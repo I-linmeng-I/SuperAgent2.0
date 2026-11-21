@@ -8,7 +8,7 @@
 
 ## 1. 总原则
 
-- **决策与投递分离。** 四个智能体（`agents/`）只产决策与产出；发消息走 `lark/`，动仓库走 `git/`。
+- **决策与投递分离。** 智能体（`agents/`）只产决策与产出；发消息走 `lark/`，动仓库走 `git/`。
 - **执行层只有一层壳。** 智能体本体是 Copilot CLI 子进程，本项目不自研 agent 循环，也不实现任何工具。
 - **IO 集中在四个包。** 飞书 `lark/`、CLI `cli/`、git `git/`、记忆 `memory/`。
 - **编排只有一层。** `flows/` 是唯一把决策与副作用串起来的地方。
@@ -48,17 +48,17 @@ SuperAgent2.0/
 │  │  ├─ outbound.ts          代发工人产出 / 话题内 @用户 / 合并审批卡片
 │  │  └─ routing.ts           (bot, topicId) → 坐标解析
 │  │
-│  ├─ agents/                 四个智能体，与 project.json 的 models key 同名
+│  ├─ agents/                 智能体，与 project.json 的 models key 同名
 │  │  ├─ router.ts            项目包工头：新开 vs 并入
-│  │  ├─ planner.ts           任务包工头：下一棒 / 提议合并
-│  │  ├─ worker.ts            工人：在 worktree 里产出
-│  │  ├─ memory-agent.ts      记忆归纳：会话 → L1，L1 → L2
+│  │  ├─ planner.ts           任务包工头：接线员 + 审计员
+│  │  ├─ worker.ts            工人：在 worktree 里产出，角色靠角色块
+│  │  ├─ roleblock.ts         agent 定义 → 角色块（一次性，入配置复用）
+│  │  ├─ memory-agent.ts      待重做，见 docs/memory.md
 │  │  ├─ tools.ts             工具固定枚举 + 到 Copilot CLI 参数的映射
 │  │  └─ prompts/.github/agents/
 │  │     ├─ router.md
 │  │     ├─ planner.md
-│  │     ├─ worker.md
-│  │     └─ memory.md
+│  │     └─ worker.md         通用工人定义；角色块正文来自被接管项目
 │  │
 │  ├─ cli/                    Copilot CLI 子进程
 │  │  ├─ spawn.ts             spawn + stdin + cwd + 工具白名单 + 模型选型 + 思考强度
@@ -153,23 +153,28 @@ SuperAgent2.0/
 
 展示句由 `planner` 的决策直接生成，不需要反向解析工人输出。
 
-### 4.4 agents（四个智能体）
+### 4.4 agents（智能体）
 
-| 文件                | 实现内容                                                                                           | 边界                                 |
-| ------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `router.ts`       | 输入入口消息 + 活跃任务清单 → `ProjectDecision`。有 topicId 直接 attach，无 topicId 走 LLM 判定 | 不执行、不建实体、不发消息、不写记忆 |
-| `planner.ts`      | 输入任务 + 工人产出或用户消息 + L1 工作流 → `TaskDecision`。判定完成时产出 `proposeMerge`     | 不亲自产出、不直接调 CLI             |
-| `worker.ts`       | 输入指令 + worktree 路径 → 在 worktree 内跑 Copilot CLI，收集产出为 `WorkerReport`              | 不合并、不改记忆                     |
-| `memory-agent.ts` | 会话 → `MemoryOp[]`；L1 → L2 `MemoryOp[]`。有工具，走 Copilot CLI                            | **不直接写 Markdown**          |
-| `tools.ts`        | 工具固定枚举，映射到 Copilot CLI 参数；`memory` 角色同样允许配置工具                             | 不自实现任何工具                     |
-| `prompts/.github/agents/*.md` | 四段系统提示词，标准 Markdown，走 `--agent` 加载（frontmatter 需 `description`） | 不放凭据、不放渠道信息               |
+| 文件                            | 实现内容                                                                                           | 边界                                 |
+| ------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `router.ts`                   | 输入入口消息 + 活跃任务清单 → `ProjectDecision`。有 topicId 直接 attach，无 topicId 走 LLM 判定 | 不执行、不建实体、不发消息、不写记忆 |
+| `planner.ts`                  | **接线员 + 审计员**。输入任务 + 工人产出或用户消息 + 工作流配置 → `TaskDecision`（下一棒 / 终止工人会话 / 请求人工介入 / 提议合并） | 不改写投递内容；不亲自产出；不直接调 CLI |
+| `worker.ts`                   | 在 worktree 内跑 Copilot CLI，产出 `WorkerReport`。**角色由角色块决定，不用 `--agent`**     | 不合并、不改记忆、不自行决定下一棒   |
+| `roleblock.ts`                | 把 agent 定义 `.md` 转成角色块：剥离 frontmatter 与名字，身份陈述改写为祈使句，带关键事实完整重述 | 不产出业务判断                       |
+| `memory-agent.ts`             | **待重做**，见 [memory.md](memory.md)                                                      | —                                   |
+| `tools.ts`                    | 工具固定枚举，映射到 Copilot CLI 参数                                                             | 不自实现任何工具                     |
+| `prompts/.github/agents/*.md` | 仅 `router` / `planner` 走 `--agent` 加载；**工人不加载任何包工头定义**               | 不放凭据、不放渠道信息               |
+
+角色块由 `planner` 触发 `roleblock.ts` 生产，**一次性**写入 `project.json` 后复用；只有归因为角色块本身写得不好时才重做。不用 `--agent` 做角色轮转，理由见 §7。
 
 ### 4.5 cli（Copilot CLI 执行层）
 
 | 文件         | 实现内容                                                                                                                                                                                                     | 边界                   |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- |
-| `spawn.ts` | 按角色选型启动 `copilot` 子进程：cwd = 会话目录（项目会话 `data/projects/<id>/`，任务会话 `data/projects/<id>/<taskId>/`；worker 用 worktree）、模型、reasoning、工具可见集与 allow 规则；指令走 stdin | 不做业务判断、不管重试 |
+| `spawn.ts` | 启动 `copilot` 子进程：cwd = 会话目录（项目会话 `data/projects/<id>/`，任务会话用该任务的 worktree）、模型、reasoning、工具可见集与 allow 规则；指令走 stdin；**跨轮复用同一任务的 `--session-id`** | 不做业务判断、不管重试 |
 | `parse.ts` | CLI 流式输出 → 结构化结果（文本 + 工具调用 + 错误事件 + `timedOut`）；有事件但无文本时抛错                                                                                                                | 不解析展示句格式       |
+
+`spawn.ts` 的两条硬约束（由 §7 实测得出）：**system prompt 与工具集在一个任务内不得变化**；角色差异只通过指令末尾的角色块表达。
 
 ### 4.6 git（工作区与合并）
 
@@ -197,7 +202,7 @@ SuperAgent2.0/
 | ---------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------- |
 | `session/transcript.ts`          | `append(projectId, taskId, entry)`；`locate(ref)` 供 `read.ts` 用            | 只追加，不改写                   |
 | `flows/handle-inbound.ts`        | 归一化 → `router` → attach / create → `planner` → 派给 `worker` 或 @用户 | 不含判定规则本身                 |
-| `flows/handle-worker-report.ts`  | 工人产出 → `planner` 取下一棒 → 代发 → 记会话                                 | 不修改 L1（归 `memory-agent`） |
+| `flows/handle-worker-report.ts`  | 工人产出 → `planner` 取下一棒 → 代发 → 记会话                                 | 不写记忆（记忆通道待重做）     |
 | `flows/handle-merge-decision.ts` | 卡片回调 → 批准 / 驳回 / 打回 → 调 `git` → 删或留 worktree → 记会话          | 不自行改判用户选择               |
 
 ## 5. 核心端口
@@ -275,20 +280,65 @@ interface TranscriptPort {
 - `providers` 全局定义一次，项目按名字引用。`type` 目前只有 `openai`（OpenAI 兼容协议）。
 - `reasoning`：CLI 支持 7 档（`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，见 `copilot --help`，实际可用档位取决于模型）。`project.json` 默认只开放 `minimal` / `low` / `medium` 三档，需要更高档时在项目配置里显式放开。
 - `tools` 是固定枚举，取值即 Copilot CLI 的工具标识（`--available-tools`）。同一套代码，不同项目可给同一角色不同的工具面。
+- **工人会话内工具集恒定**，不同角色的工具面要合并成一份**最小必要并集**写入 `worker.tools`（见 §7.4）。不能按轮次改工具集，否则缓存归零。
 - `tools` 只决定模型「看得见哪些工具」，**不等于授权**。非交互模式无法弹确认，还必须有 `--allow-tool` 规则（`spawn.ts` 的 `allowRules`）。缺规则时工具请求一律被拒，表现为「跑完、exitCode 0、文件未改」。
 - `memory` 角色**有工具**，与其它三个角色一致；差别只是它必须产出 op。
 
 ## 7. 执行层：Copilot CLI
 
-- 四个角色全部由 Copilot CLI 承担，本项目不自研 agent 循环，也不实现任何工具。
+- 所有角色全部由 Copilot CLI 承担，本项目不自研 agent 循环，也不实现任何工具。
 - 工具集 = 固定枚举（`agents/tools.ts`），在 `project.json` 按角色勾选。
 - 具体枚举标识符清单 **未确认**：实现时以本机 `copilot` 版本的工具名为准，逐个核对后写入 `tools.ts`。
 - **指令走 stdin**（`copilot help parallel-work`：`prompt given with -i, -p or piped stdin`），不占命令行长度；子进程不经 shell，Windows 上以 `node <npm-loader.js>` 直启。
-- **子进程 cwd = 会话目录**：项目会话 `data/projects/<projectId>/`，任务会话 `data/projects/<projectId>/<taskId>`。worker 自己的 worktree 才是它的 cwd。全局层不在任何 cwd 内，可接受。
 - 跨轮复用会话用 `--session-id`；`COPILOT_PROVIDER_*` 与 `COPILOT_PROVIDERS_CONFIG` 每次运行前清空父进程残留，避免 BYOK 被别处的配置文件覆盖。
-- **系统提示词走自定义 agent**：`--agent <name>` + `--add-dir <dir>`，定义文件在 `<dir>/.github/agents/*.md`。`--add-dir` 的相对路径按子进程 cwd 解析，而 cwd 是会话目录，所以 `spawn.ts` 解析为仓库根下 `src/agents/prompts` 的绝对路径。
-- **worker 不加载包工头定义**：工人的 agent 属于被接管项目（worktree 内），`--add-dir` 只给 `router` / `planner` / `memory`。
-- **第三方 `baseUrl`：已验证**（`copilot help providers-local`）。CLI 支持 BYOK，provider `type: "openai"` + `baseUrl`，走 `providers.json`（可用 `COPILOT_PROVIDERS_CONFIG` 指定文件）；单次运行可用 `COPILOT_PROVIDER_BASE_URL` + `COPILOT_MODEL` 覆盖，apiKey 可选。因此 `providers` 这套配置可生效，`cli/spawn.ts` 负责将其转成 CLI 可读形式。
+- **第三方 `baseUrl`：已验证**（`copilot help providers-local`）。CLI 支持 BYOK，provider `type: "openai"` + `baseUrl`，走 `providers.json`（可用 `COPILOT_PROVIDERS_CONFIG` 指定文件）；单次运行可用 `COPILOT_PROVIDER_BASE_URL` + `COPILOT_MODEL` 覆盖，apiKey 可选。`cli/spawn.ts` 负责将其转成 CLI 可读形式。
+
+### 7.1 会话形态（强制）
+
+| 项 | 规则 |
+|---|---|
+| 会话边界 | **一个任务 = 一个工人会话**。`--session-id` 从建任务用到任务结束 |
+| 项目会话 | `cwd = data/projects/<projectId>/`，长驻 |
+| 任务会话（审计者） | 独立会话，`cwd = data/projects/<projectId>/<taskId>/` |
+| 工人会话 | `cwd = 该任务的 worktree` |
+| system prompt | **一个任务内恒定**，永不重写 |
+| 工具集 | **一个任务内恒定**，取最小必要并集，见 §7.4 |
+| 角色切换 | 角色块放在当轮 user 指令**末尾**；不使用 `--agent` 做轮转 |
+
+`--add-dir` 指向 `src/agents/prompts` 的绝对路径（相对路径按子进程 cwd 解析，cwd 是会话目录，会失效）。`router` / `planner` 用包工头定义；**工人用一份固定的通用工人定义**，角色块正文来自被接管项目的 `.github/agents/*.md`，由 `roleblock.ts` 读出后拼进指令，不通过 `--agent` 切换。
+
+### 7.2 角色块
+
+- 位置：当轮 user 消息的**最后一块**。
+- 内容：目标 / 允许产出 / 禁止 / 交付，全部写成祈使句。
+- 剥离：frontmatter、名字、身份陈述（「你是资深 X 专家」这类）。
+- **不得写「上一轮角色已失效」之类否定句**。否定句会把旧角色重新拉回注意力。
+- 每轮**完整自足**，靠位置覆盖，不靠否定。
+- 关键事实在角色块里**完整重述**，不写编号引用（实测：重述比只给编号更稳，且 reasoning 开销更低）。
+
+### 7.3 实测约束（已验证）
+
+实测环境：Copilot CLI 1.0.112 + BYOK `deepseek-flash`，历史约 2.1 万 token。
+
+| 改动 | cache 命中 |
+|---|---|
+| system 不变 | 99.6% |
+| system 只改 1 个字符 | **0%** |
+| 角色卡加在 system 最前面 | **0%** |
+| 角色卡放在当轮 user 末尾 | 99.5% |
+
+- **换 agent 定义不丢信息**：换掉整个 system 角色后，仍能准确答出历史正文里的内容。所以「换角色必然重新理解」不成立。
+- **resume 是完整历史重发**，不是只发增量（请求体字节逐轮增长）。
+- **工具集规模是缓存分水岭**：96 工具 / 32,741 tok → 命中 95%+；167 工具 / 48,611 tok → 命中 0。阈值落在两者之间，**未确认**。
+- **旧角色块不干扰新角色块**：历史中累积 3 个同角色块、或 3 个不同角色块后，新角色块的格式约束仍 100% 生效（4/4）。
+- **`--agent` 不可用于角色轮转**：它同时改 system prompt 与工具集，两项都会把缓存打到 0。
+
+### 7.4 工具集取最小并集
+
+工人会话内工具集恒定 ⇒ 不同角色的工具必须取并集。但并集不能取全集：超过某个规模后缓存恒为 0（§7.3）。
+
+所以并集是**最小必要并集**：只留真正会被产出用到的工具，剔除只属于编排、记忆写入等角色的工具。
+
 
 ## 8. 任务与合并生命周期
 
@@ -331,10 +381,14 @@ v0 不含 `memory/` 与 `memory-agent`，L1 先用两份手写 md。
 ## 10. 待决定
 
 1. **`tools` 枚举标识符清单** —— 需按本机 Copilot CLI 版本核对后固化；同时要产出对应的 `allowRules`。
-2. **Copilot CLI 是否支持第三方 `baseUrl`** —— 决定 `providers` 能否生效，v0 第一件事验证。
-3. **op 种类与 id 生成** —— 推荐 4 种 op + 单调序号 id。[memory.md](memory.md) 标为未确认。
-4. **打回后是否自动 rebase** —— 推荐 `planner` 打回时先让 `worker` 把 `task/<taskId>` rebase 到最新 `baseBranch`，再返工。
-5. **`session.jsonl` 粒度** —— 推荐只记「用户消息 / worker 最终产出 / planner 决策」三类，不记 worker 内部每轮工具调用。
+2. **缓存规模阈值** —— 已知 96 工具命中、167 工具归零，具体分界点**未确认**；工人工具并集的规模上限由它决定。
+3. **长历史下角色块累积的影响** —— 已验证 3~4 个角色块不干扰；更长历史**未验证**。
+4. **真实强度下的事实维持** —— 已验证：30 条干扰记录 + 6 轮无关对话后仍能按已确认事实产出。真实场景（上百条干扰、连续多轮错误推理）**未验证**。
+5. **记忆系统全部内容** —— 见 [memory.md](memory.md)，待重做。
+6. **工人输出应该含什么** —— 待重做。
+7. **打回后是否自动 rebase** —— 推荐 `planner` 打回时先让 `worker` 把 `task/<taskId>` rebase 到最新 `baseBranch`，再返工。
+8. **`session.jsonl` 粒度** —— 推荐只记「用户消息 / worker 产出 / planner 决策」三类，不记 worker 内部每轮工具调用。
+
 
 ## 11. 明确不做
 
