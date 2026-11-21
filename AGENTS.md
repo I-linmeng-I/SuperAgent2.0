@@ -8,7 +8,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 
 **当前状态：设计期。** 只有文档，没有实现代码。动代码前先对齐 `docs/`。
 
-**技术选型（已定）：** TypeScript 实现；后续做一个 Web 面板来操控这套体系。
+**技术选型（已定）：** TypeScript 实现；执行层用 **DeepSeek Harness（DSH）**，经官方 SDK `@deepseek-ai/dsh-sdk-client` 启动 `dsh --profile sdk` 子进程；后续做一个 Web 面板来操控这套体系。
 
 ## 两个上游仓库
 
@@ -33,21 +33,21 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 3. **任务会话与工人会话必须分离。** 理由不是成本，是判断独立性：两者要在不同上下文、不同思考链下判断。合并等于让工人自己审自己。
 
 
-## 会话模型（已验证）
+## 会话模型
 
 | 项 | 结论 |
 |---|---|
-| 会话边界 | 一个任务 = 一个工人会话，`--session-id` 贯穿任务生命周期 |
+| 会话边界 | 一个任务 = 一个 DSH session，`sessionId` 贯穿任务生命周期，续接用 `resumeSession` |
 | 任务会话定位 | **接线员 + 审计员**。零语义修改：用户的回复逐字经代码落盘后完整投递，工人需人工介入时原文直发飞书 |
-| system prompt | 恒定，永不变 |
-| 工具集 | 恒定，一次定死的最小并集 |
-| 角色切换 | 角色块放当轮 user 消息**末尾**；不用 `--agent` |
+| system prompt | 由 profile preset 固定，一个任务内不变 |
+| 工具面 | 由 profile preset 固定，一次定死的最小必要并集 |
+| 角色切换 | 角色块放当轮 prompt **末尾**；不换 profile、不换 preset |
 | 角色块内容 | 从目标 agent 的 `.md` 剥离 frontmatter 与名字，身份陈述改写为祈使句，带关键事实的完整重述 |
 | 角色块生产 | 任务会话生产，一次性，写入项目配置复用 |
 
-## 执行层实测约束（已验证）
+## 执行层约束
 
-实测环境：Copilot CLI 1.0.112 + BYOK `deepseek-flash`，历史约 2.1 万 token。
+**历史实测（Copilot CLI 1.0.112 + BYOK `deepseek-flash`，历史约 2.1 万 token）：** 下表数字来自 CLI，换到 DSH 后**未重新验证**；方向与 DSH 文档「The static prefix is stable for a fixed profile, provider, model, and tool roster」一致。
 
 | 改动 | cache 命中 |
 |---|---|
@@ -59,7 +59,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 - **换 agent 定义不丢信息**：换掉整个 system 角色后，仍能准确答出历史正文里的内容。
 - **resume 是完整历史重发**，不是只发增量（请求体字节逐轮增长）。
 - **工具集规模是缓存分水岭**：96 工具 / 32,741 tok → 命中 95%+；167 工具 / 48,611 tok → 命中 0。阈值落在两者之间，**未确认**。
-- **`--agent` 不可用于角色轮转**：它同时改 system prompt 与工具集，两项都会把缓存打到 0。
+- **`--agent` 不可用于角色轮转**：它同时改 system prompt 与工具集，两项都会把缓存打到 0。DSH 里的等价物是 profile / preset，同样不可用于轮转。
 
 ## Output Style
 
