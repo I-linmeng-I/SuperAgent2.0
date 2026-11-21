@@ -1,0 +1,18 @@
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 运行时数据（docs/framework.md §2：data/ 全部 gitignore）
+data/
+
+# 日志与临时文件
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/*
+!.vscode/tasks.json
+!.vscode/settings.json
+.idea/
