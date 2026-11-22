@@ -7,14 +7,17 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:unit": "vitest run tests/unit tests/integration",
+    "test:unit": "vitest run tests/lark",
     "test:live": "vitest run tests/live"
   },
   "dependencies": {
-    "@larksuite/channel": "^0.6.0"
+    "@larksuite/channel": "^0.6.0",
+    "adm-zip": "^0.6.1"
   },
   "devDependencies": {
+    "@types/adm-zip": "^0.5.8",
     "@types/node": "^22.10.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.7.0",
     "vitest": "^5.1.1"
   }

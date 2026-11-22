@@ -37,7 +37,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 
 | 项 | 结论 |
 |---|---|
-| 会话边界 | 一个任务 = 一个 DSH session，`sessionId` 贯穿任务生命周期，续接用 `resumeSession` |
+| 会话边界 | 一个任务 = 一个 DSH session，`sessionId` 贯穿任务生命周期，续接复用同一个 `sessionId`（SDK 无 `resumeSession` 方法） |
 | 任务会话定位 | **接线员 + 审计员**。零语义修改：用户的回复逐字经代码落盘后完整投递，工人需人工介入时原文直发飞书 |
 | system prompt | 由 profile preset 固定，一个任务内不变 |
 | 工具面 | 由 profile preset 固定，一次定死的最小必要并集 |

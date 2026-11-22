@@ -1,0 +1,170 @@
+﻿/**
+ * 端口定义（docs/framework.md §5）。
+ *
+ * 边界：只写契约，不写实现。lark/ 实现通信层端口，测试时全换 fake。
+ */
+
+import type {
+  AttachmentBundleManifest,
+  InboundMessage,
+  OutboundFileContent,
+  OutboundFormat,
+  OutboundImageContent,
+  OutboundMessage,
+  WorkerReport,
+} from './message.js'
+import type {
+  ChannelStatusEvent,
+  PermissionCheckResult,
+  ProjectChannelStatus,
+} from './channel-status.js'
+
+/** 合并审批卡片的三个出口（docs/framework.md §8） */
+export type MergeAction = 'approve' | 'reject' | 'rework'
+
+/** 回投目标：有 messageId 就回复它，没有就新发一条 */
+export interface ReplyTarget {
+  chatId: string
+  messageId?: string
+  /** 有话题时回复留在话题内 */
+  threadId?: string
+}
+
+export interface WorkerReportInput {
+  projectId: string
+  /** 指定任务 ID 时自动路由到对应任务话题内发送 */
+  taskId?: string
+  target?: ReplyTarget
+  report: WorkerReport
+}
+
+export interface AskUserInput {
+  projectId: string
+  /** 指定任务 ID 时自动路由到对应任务话题内发送 */
+  taskId?: string
+  target?: ReplyTarget
+  /** 被 @ 的用户 open_id（ou_…） */
+  userId: string
+  userName?: string
+  text: string
+}
+
+export interface MergeCardInput {
+  projectId: string
+  target?: ReplyTarget
+  taskId: string
+  title: string
+  summary?: string
+  /** PR 链接 */
+  prUrl?: string
+  /** 预演冲突时的文件清单；干净合并时为空 */
+  conflictFiles?: string[]
+}
+
+/** 开新任务并在原消息下建话题的输入 */
+export interface OpenTaskTopicInput {
+  projectId: string
+  taskId: string
+  chatId: string
+  /** 触发新建任务的那条群消息 ID（om_…） */
+  triggerMessageId: string
+  /** 在新话题内发出的首条回复正文（如「在的」） */
+  initialText: string
+  title?: string
+  /** 若触发消息含暂存附件，建话题后自动原子迁入该任务目录 */
+  stagingAttachmentHash?: string
+}
+
+export interface OpenTaskTopicResult {
+  binding: TopicBinding
+  replyMessageId: string
+}
+
+/** 将话题外消息并入旧任务并在旧任务话题内复述的输入（不针对该消息建新话题） */
+export interface RelayUserMessageToTaskInput {
+  projectId: string
+  taskId: string
+  /** 用户在话题外发送的正文（已剥离 @bot 占位符） */
+  text: string
+  /** 若话题外消息含暂存附件，一并原子迁入旧任务目录 */
+  stagingAttachmentHash?: string
+}
+
+/** 按 (projectId, taskId) 直接向对应任务话题发送任意格式消息的输入 */
+export interface SendToTaskInput {
+  projectId: string
+  taskId: string
+  format: OutboundFormat
+  content: string | object | OutboundFileContent | OutboundImageContent
+  updateMessageId?: string
+}
+
+/** L1 记忆 active-tasks.md 中的话题与任务绑定记录 */
+export interface TopicBinding {
+  projectId: string
+  taskId: string
+  /** 飞书话题 ID（omt_…） */
+  topicId: string
+  /** 所在群 chat_id（oc_…） */
+  chatId?: string
+  /** 话题根消息 message_id（om_…），出站回复该话题时作为 replyTo + reply_in_thread: true */
+  rootMessageId?: string
+  title?: string
+}
+
+/** 话题 ↔ 任务绑定持久化端口（读写 L1 memory/active-tasks.md，支持双向查询） */
+export interface TopicBindingPort {
+  getBinding(topicId: string): Promise<TopicBinding | undefined>
+  getBindingByTask(projectId: string, taskId: string): Promise<TopicBinding | undefined>
+  listBindings(projectId?: string): Promise<TopicBinding[]>
+  saveBinding(binding: TopicBinding): Promise<void>
+  removeBinding(topicId: string): Promise<void>
+}
+
+/** 执行层会话繁忙检测与投递端口（lark/ 不直接依赖 dsh/） */
+export interface SessionDispatchPort {
+  /** 检测目标 taskId 当前是否处于繁忙（DSH 正在执行中） */
+  isBusy(taskId: string): Promise<boolean>
+  /** 投递入站消息；若存在，则在检测到繁忙时自动以 steer 模式投递 */
+  dispatch?(message: InboundMessage, options: { mode: 'normal' | 'steer' }): Promise<void>
+}
+
+/** 通道状态中心端口（供未来 Web 面板拉取快照与实时订阅） */
+export interface ChannelStatusHubPort {
+  getStatus(projectId: string): ProjectChannelStatus | undefined
+  getAllStatuses(): ProjectChannelStatus[]
+  onStatusChange(listener: (event: ChannelStatusEvent) => void): () => void
+  updateStatus(projectId: string, patch: Partial<ProjectChannelStatus>): void
+}
+
+/** 应用权限检查端口（供启动自检与 Web 面板主动检查复用） */
+export interface PermissionInspectorPort {
+  checkPermissions(projectId: string): Promise<PermissionCheckResult>
+  checkAllPermissions(): Promise<PermissionCheckResult[]>
+}
+
+/** 通信层对外主端口 */
+export interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
+  /** 订阅入口消息；连接建立后开始派发 */
+  start(handler: (message: InboundMessage) => Promise<void>): Promise<void>
+  stop(): Promise<void>
+  /** 开新任务并在原消息下建话题，返回真实 thread_id 并持久化至 L1 active-tasks.md */
+  openTaskTopic(input: OpenTaskTopicInput): Promise<OpenTaskTopicResult>
+  /** 话题外消息并入旧任务：不新建话题，由对应 Bot 在旧任务话题内复述 `[user] <原文>` */
+  relayUserMessageToTask(input: RelayUserMessageToTaskInput): Promise<void>
+  /** 按 (projectId, taskId) 自动定位对应话题并经 outbox 保序发送 */
+  sendToTask(input: SendToTaskInput): Promise<void>
+  /** 统一出站发送接口（经 outbox 持久化保序投递；若带 taskId 自动填充对应话题坐标） */
+  send(message: OutboundMessage): Promise<void>
+  sendWorkerReport(input: WorkerReportInput): Promise<void>
+  askUser(input: AskUserInput): Promise<void>
+  sendMergeCard(input: MergeCardInput): Promise<void>
+  /** 将暂存于 _staging/attachfile/<hash>/ 的新任务附件原子迁入 <taskId>/attachfile/<hash>/ */
+  promoteAttachmentsToTask(
+    projectId: string,
+    taskId: string,
+    hash: string,
+  ): Promise<AttachmentBundleManifest | undefined>
+}
+
+

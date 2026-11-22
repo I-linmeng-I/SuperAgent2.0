@@ -1,0 +1,194 @@
+import type { ApiMessageItem, BotIdentity, CardActionEvent, NormalizedMessage } from '@larksuite/channel'
+import type { OutboundMessage } from '../../src/domain/message.js'
+import type { DownloadedAttachmentData } from '../../src/lark/attachments.js'
+import type { LarkBotClient, ReplyInThreadResult } from '../../src/lark/client.js'
+import { OPTIONAL_SCOPES, REQUIRED_SCOPES } from '../../src/lark/permissions.js'
+
+export interface FakeLarkBotClientOptions {
+  appId: string
+  botOpenId: string
+  botName?: string
+  grantedScopes?: string[]
+  failConnect?: Error | null
+  failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
+}
+
+/**
+ * 内存 Fake 飞书客户端，用于全链路离线测试多 Bot 路由、卡片回调、附件下载、断连队列与状态事件。
+ */
+export class FakeLarkBotClient implements LarkBotClient {
+  readonly appId: string
+  readonly botIdentity: BotIdentity
+  connected = false
+  grantedScopes: string[]
+  failConnect: Error | null
+  failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
+
+  readonly sentMessages: OutboundMessage[] = []
+  readonly resources = new Map<string, () => Promise<DownloadedAttachmentData>>()
+  readonly driveFiles = new Map<string, () => Promise<DownloadedAttachmentData>>()
+  readonly rawMessages = new Map<string, ApiMessageItem[]>()
+  readonly messageThreads = new Map<string, string>()
+
+  private sendAttempts = 0
+  private msgHandlers = new Set<(msg: NormalizedMessage) => void | Promise<void>>()
+  private cardHandlers = new Set<(evt: CardActionEvent) => void | Promise<void>>()
+  private reconnectingHandlers = new Set<() => void>()
+  private reconnectedHandlers = new Set<() => void>()
+  private errorHandlers = new Set<(err: Error) => void>()
+
+  constructor(opts: FakeLarkBotClientOptions) {
+    this.appId = opts.appId
+    this.botIdentity = {
+      openId: opts.botOpenId,
+      name: opts.botName ?? `Bot-${opts.appId}`,
+    }
+    this.grantedScopes = opts.grantedScopes ?? [
+      ...REQUIRED_SCOPES.map((s) => s.scope),
+      ...OPTIONAL_SCOPES.map((s) => s.scope),
+    ]
+    this.failConnect = opts.failConnect ?? null
+    this.failSendPredicate = opts.failSendPredicate
+  }
+
+  async connect(): Promise<void> {
+    if (this.failConnect) {
+      throw this.failConnect
+    }
+    this.connected = true
+  }
+
+  async disconnect(): Promise<void> {
+    this.connected = false
+  }
+
+  getBotIdentity(): BotIdentity | undefined {
+    return this.connected ? this.botIdentity : undefined
+  }
+
+  onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void {
+    this.msgHandlers.add(handler)
+    return () => this.msgHandlers.delete(handler)
+  }
+
+  onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void {
+    this.cardHandlers.add(handler)
+    return () => this.cardHandlers.delete(handler)
+  }
+
+  onReconnecting(handler: () => void): () => void {
+    this.reconnectingHandlers.add(handler)
+    return () => this.reconnectingHandlers.delete(handler)
+  }
+
+  onReconnected(handler: () => void): () => void {
+    this.reconnectedHandlers.add(handler)
+    return () => this.reconnectedHandlers.delete(handler)
+  }
+
+  onError(handler: (err: Error) => void): () => void {
+    this.errorHandlers.add(handler)
+    return () => this.errorHandlers.delete(handler)
+  }
+
+  async sendMessage(message: OutboundMessage): Promise<{ messageId: string }> {
+    this.sendAttempts += 1
+    if (!this.connected) {
+      throw new Error('Bot disconnected')
+    }
+    if (this.failSendPredicate) {
+      const err = this.failSendPredicate(message, this.sendAttempts)
+      if (err) throw err
+    }
+    this.sentMessages.push(message)
+    return { messageId: `om_sent_${this.sentMessages.length}` }
+  }
+
+  async replyInThread(params: {
+    replyToMessageId: string
+    text: string
+  }): Promise<ReplyInThreadResult> {
+    if (!this.connected) {
+      throw new Error('Bot disconnected')
+    }
+    const threadId = this.messageThreads.get(params.replyToMessageId) ?? `omt_fake_${params.replyToMessageId}`
+    const messageId = `om_thread_${this.sentMessages.length + 1}`
+    this.messageThreads.set(params.replyToMessageId, threadId)
+    this.messageThreads.set(messageId, threadId)
+    this.sentMessages.push({
+      projectId: this.appId,
+      chatId: 'oc_fake',
+      topicId: threadId,
+      replyToMessageId: params.replyToMessageId,
+      replyInThread: true,
+      format: 'text',
+      content: params.text,
+    })
+    return {
+      messageId,
+      threadId,
+      rootId: params.replyToMessageId,
+    }
+  }
+
+  async fetchGrantedScopes(): Promise<string[]> {
+    return [...this.grantedScopes]
+  }
+
+  async downloadResource(
+    messageId: string,
+    fileKey: string,
+    _type: 'image' | 'file',
+  ): Promise<DownloadedAttachmentData> {
+    const loader = this.resources.get(`${messageId}:${fileKey}`) ?? this.resources.get(fileKey)
+    if (!loader) {
+      throw new Error(`Resource not found: ${messageId}:${fileKey}`)
+    }
+    return loader()
+  }
+
+  async downloadDriveFile(fileToken: string): Promise<DownloadedAttachmentData> {
+    const loader = this.driveFiles.get(fileToken)
+    if (!loader) {
+      throw new Error(`Drive file not found: ${fileToken}`)
+    }
+    return loader()
+  }
+
+  async fetchRawMessage(messageId: string): Promise<ApiMessageItem[]> {
+    return this.rawMessages.get(messageId) ?? []
+  }
+
+  async lookupMessageThreadId(messageId: string): Promise<string | undefined> {
+    return this.messageThreads.get(messageId)
+  }
+
+  // ---- 测试注入辅助方法 ----
+
+  async emitMessage(msg: NormalizedMessage): Promise<void> {
+    for (const h of this.msgHandlers) {
+      await h(msg)
+    }
+  }
+
+  async emitCardAction(evt: CardActionEvent): Promise<void> {
+    for (const h of this.cardHandlers) {
+      await h(evt)
+    }
+  }
+
+  emitReconnecting(): void {
+    this.connected = false
+    for (const h of this.reconnectingHandlers) h()
+  }
+
+  emitReconnected(): void {
+    this.connected = true
+    for (const h of this.reconnectedHandlers) h()
+  }
+
+  emitError(err: Error): void {
+    this.connected = false
+    for (const h of this.errorHandlers) h(err)
+  }
+}

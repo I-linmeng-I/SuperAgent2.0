@@ -1,0 +1,360 @@
+import { promises as fs } from 'node:fs'
+import {
+  createLarkChannel,
+  type ApiMessageItem,
+  type BotIdentity,
+  type CardActionEvent,
+  type LarkChannel,
+  type NormalizedMessage,
+  type SendOptions,
+} from '@larksuite/channel'
+import type {
+  OutboundFileContent,
+  OutboundImageContent,
+  OutboundMessage,
+} from '../domain/message.js'
+import type { DownloadedAttachmentData } from './attachments.js'
+import type { InboundClientCapabilities } from './inbound.js'
+
+export interface LarkBotClientEvents {
+  onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void
+  onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void
+  onReconnecting(handler: () => void): () => void
+  onReconnected(handler: () => void): () => void
+  onError(handler: (err: Error) => void): () => void
+}
+
+export interface ReplyInThreadResult {
+  messageId: string
+  threadId?: string
+  rootId?: string
+}
+
+/**
+ * 单项目 Bot 的通道客户端抽象（真实环境为 RealLarkBotClient，单测时换 Fake）。
+ */
+export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientEvents {
+  readonly appId: string
+  connect(): Promise<void>
+  disconnect(): Promise<void>
+  getBotIdentity(): BotIdentity | undefined
+  sendMessage(message: OutboundMessage): Promise<{ messageId: string }>
+  /** 对指定消息以话题模式回复（reply_in_thread: true），用于开新任务建话题并获取真实 thread_id */
+  replyInThread(params: { replyToMessageId: string; text: string }): Promise<ReplyInThreadResult>
+  fetchGrantedScopes(): Promise<string[]>
+}
+
+interface ManagedCardEntry {
+  kind: 'card-id' | 'raw-card'
+  cardId?: string
+  sequence: number
+}
+
+async function resolveMediaBuffer(filePath?: string, base64?: string): Promise<Buffer> {
+  if (base64) {
+    return Buffer.from(base64, 'base64')
+  }
+  if (filePath) {
+    return fs.readFile(filePath)
+  }
+  throw new Error('Outbound media requires either filePath or base64')
+}
+
+export interface RealLarkBotClientOptions {
+  appId: string
+  appSecret: string
+  domain?: string
+  connectTimeoutMs?: number
+  httpTimeoutMs?: number
+}
+
+/**
+ * 基于 @larksuite/channel 的真实飞书客户端薄封装：
+ * - 关闭 safety.chatQueue，确保目标会话繁忙时入站不阻塞（支持自动插话）
+ * - 开启 includeRawEvent 与 resolveChatMode，完整读取 CardKit 2.0 表单与话题模式
+ * - 支持 text / markdown / CardKit 2.0 卡片发送（createCard + cardId 失败降级 raw card）与原地更新
+ * - 支持消息资源下载、云空间文件下载、threadId 反查与应用权限查询
+ */
+export class RealLarkBotClient implements LarkBotClient {
+  readonly appId: string
+  private readonly appSecret: string
+  private readonly baseUrl: string
+  private readonly channel: LarkChannel
+  private readonly managedCards = new Map<string, ManagedCardEntry>()
+  private readonly threadIdCache = new Map<string, string>()
+
+  constructor(opts: RealLarkBotClientOptions) {
+    this.appId = opts.appId
+    this.appSecret = opts.appSecret
+    this.baseUrl = (opts.domain ?? 'https://open.feishu.cn').replace(/\/$/, '')
+    this.channel = createLarkChannel({
+      appId: opts.appId,
+      appSecret: opts.appSecret,
+      source: 'superagent-2.0',
+      policy: {
+        dmMode: 'open',
+        requireMention: false,
+        respondToMentionAll: false,
+      },
+      safety: {
+        chatQueue: { enabled: false },
+      },
+      includeRawEvent: true,
+      resolveChatMode: true,
+      ...(opts.connectTimeoutMs !== undefined ? { connectTimeoutMs: opts.connectTimeoutMs } : {}),
+      ...(opts.httpTimeoutMs !== undefined ? { httpTimeoutMs: opts.httpTimeoutMs } : {}),
+    })
+  }
+
+  get rawChannel(): LarkChannel {
+    return this.channel
+  }
+
+  async connect(): Promise<void> {
+    await this.channel.connect()
+  }
+
+  async disconnect(): Promise<void> {
+    await this.channel.disconnect()
+  }
+
+  getBotIdentity(): BotIdentity | undefined {
+    try {
+      return this.channel.getBotIdentity()
+    } catch {
+      return this.channel.botIdentity
+    }
+  }
+
+  onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void {
+    return this.channel.on('message', handler)
+  }
+
+  onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void {
+    return this.channel.on('cardAction', async (evt) => {
+      await handler(evt)
+    })
+  }
+
+  onReconnecting(handler: () => void): () => void {
+    return this.channel.on('reconnecting', handler)
+  }
+
+  onReconnected(handler: () => void): () => void {
+    return this.channel.on('reconnected', handler)
+  }
+
+  onError(handler: (err: Error) => void): () => void {
+    return this.channel.on('error', (err) => handler(err))
+  }
+
+  async sendMessage(message: OutboundMessage): Promise<{ messageId: string }> {
+    const sendOpts: SendOptions | undefined = message.replyToMessageId
+      ? {
+          replyTo: message.replyToMessageId,
+          ...(message.replyInThread ? { replyInThread: true } : {}),
+        }
+      : undefined
+
+    if (message.format === 'card') {
+      const cardObj =
+        typeof message.content === 'string'
+          ? (JSON.parse(message.content) as object)
+          : message.content
+
+      if (message.updateMessageId) {
+        const entry = this.managedCards.get(message.updateMessageId)
+        if (entry && entry.kind === 'card-id' && entry.cardId) {
+          entry.sequence += 1
+          await this.channel.updateCardById(entry.cardId, cardObj, entry.sequence)
+        } else {
+          await this.channel.updateCard(message.updateMessageId, cardObj)
+        }
+        return { messageId: message.updateMessageId }
+      }
+
+      try {
+        const { cardId } = await this.channel.createCard(cardObj)
+        try {
+          const res = await this.channel.send(message.chatId, { cardId }, sendOpts)
+          this.managedCards.set(res.messageId, { kind: 'card-id', cardId, sequence: 0 })
+          return { messageId: res.messageId }
+        } catch {
+          const res = await this.channel.send(message.chatId, { card: cardObj }, sendOpts)
+          this.managedCards.set(res.messageId, { kind: 'raw-card', cardId, sequence: 0 })
+          return { messageId: res.messageId }
+        }
+      } catch {
+        const res = await this.channel.send(message.chatId, { card: cardObj }, sendOpts)
+        this.managedCards.set(res.messageId, { kind: 'raw-card', sequence: 0 })
+        return { messageId: res.messageId }
+      }
+    }
+
+    if (message.format === 'file') {
+      const filePayload = message.content as OutboundFileContent
+      const source = await resolveMediaBuffer(filePayload.filePath, filePayload.base64)
+      const res = await this.channel.send(
+        message.chatId,
+        { file: { source, fileName: filePayload.fileName } },
+        sendOpts,
+      )
+      return { messageId: res.messageId }
+    }
+
+    if (message.format === 'image') {
+      const imagePayload = message.content as OutboundImageContent
+      const source = await resolveMediaBuffer(imagePayload.filePath, imagePayload.base64)
+      const res = await this.channel.send(message.chatId, { image: { source } }, sendOpts)
+      return { messageId: res.messageId }
+    }
+
+    const bodyText =
+      typeof message.content === 'string' ? message.content : JSON.stringify(message.content)
+
+    if (message.format === 'markdown') {
+      const res = await this.channel.send(message.chatId, { markdown: bodyText }, sendOpts)
+      return { messageId: res.messageId }
+    }
+
+    const res = await this.channel.send(message.chatId, { text: bodyText }, sendOpts)
+    return { messageId: res.messageId }
+  }
+
+  async replyInThread(params: {
+    replyToMessageId: string
+    text: string
+  }): Promise<ReplyInThreadResult> {
+    const resp = await this.channel.rawClient.im.v1.message.reply({
+      path: { message_id: params.replyToMessageId },
+      data: {
+        msg_type: 'text',
+        content: JSON.stringify({ text: params.text }),
+        reply_in_thread: true,
+      },
+    })
+    if (resp.code !== undefined && resp.code !== 0) {
+      throw new Error(`Feishu im.v1.message.reply failed: code=${resp.code} msg=${resp.msg ?? ''}`)
+    }
+    const messageId = resp.data?.message_id
+    if (!messageId) {
+      throw new Error('Feishu im.v1.message.reply returned no message_id')
+    }
+    const threadId = resp.data?.thread_id
+    const rootId = resp.data?.root_id
+    if (threadId) {
+      this.threadIdCache.set(messageId, threadId)
+      if (rootId) {
+        this.threadIdCache.set(rootId, threadId)
+      }
+    }
+    return {
+      messageId,
+      ...(threadId ? { threadId } : {}),
+      ...(rootId ? { rootId } : {}),
+    }
+  }
+
+  async downloadResource(
+    messageId: string,
+    fileKey: string,
+    type: 'image' | 'file',
+  ): Promise<DownloadedAttachmentData> {
+    const res = await this.channel.downloadResourceWithMeta(messageId, fileKey, type)
+    return {
+      buffer: res.buffer,
+      ...(res.contentType ? { contentType: res.contentType } : {}),
+    }
+  }
+
+  async downloadDriveFile(fileToken: string): Promise<DownloadedAttachmentData> {
+    const token = await this.fetchTenantAccessToken()
+    const resp = await fetch(
+      `${this.baseUrl}/open-apis/drive/v1/files/${encodeURIComponent(fileToken)}/download`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    )
+    if (!resp.ok) {
+      throw new Error(`Feishu drive file download failed: HTTP ${resp.status}`)
+    }
+    const contentType = resp.headers.get('content-type')?.split(';')[0]?.trim()
+    const contentLengthHeader = resp.headers.get('content-length')
+    const expectedSize = contentLengthHeader ? Number(contentLengthHeader) : undefined
+    const disposition = resp.headers.get('content-disposition') ?? ''
+    const fileNameMatch =
+      disposition.match(/filename\*=UTF-8''([^;\r\n]+)/i) ??
+      disposition.match(/filename="?([^";\r\n]+)"?/i)
+    const fileName = fileNameMatch?.[1] ? decodeURIComponent(fileNameMatch[1]) : undefined
+    const arrayBuf = await resp.arrayBuffer()
+    return {
+      buffer: Buffer.from(arrayBuf),
+      ...(contentType ? { contentType } : {}),
+      ...(expectedSize !== undefined && Number.isFinite(expectedSize) ? { expectedSize } : {}),
+      ...(fileName ? { fileName } : {}),
+    }
+  }
+
+  async fetchRawMessage(messageId: string): Promise<ApiMessageItem[]> {
+    return this.channel.fetchRawMessage(messageId, { cardContentType: 'user_card_content' })
+  }
+
+  async lookupMessageThreadId(messageId: string): Promise<string | undefined> {
+    const cached = this.threadIdCache.get(messageId)
+    if (cached) return cached
+    try {
+      const items = await this.channel.fetchRawMessage(messageId, { cardContentType: null })
+      const first = items[0] as (ApiMessageItem & { thread_id?: string }) | undefined
+      if (first?.thread_id) {
+        this.threadIdCache.set(messageId, first.thread_id)
+        return first.thread_id
+      }
+      return undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  async fetchGrantedScopes(): Promise<string[]> {
+    const token = await this.fetchTenantAccessToken()
+    const resp = await fetch(
+      `${this.baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(this.appId)}?lang=zh_cn`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    )
+    if (!resp.ok) {
+      throw new Error(`Feishu application.get failed: HTTP ${resp.status}`)
+    }
+    const data = (await resp.json()) as {
+      code?: number
+      msg?: string
+      data?: { app?: { scopes?: Array<{ scope?: string }> } }
+    }
+    if (data.code !== 0) {
+      throw new Error(`Feishu application.get failed: code=${data.code} msg=${data.msg ?? ''}`)
+    }
+    const scopes = data.data?.app?.scopes ?? []
+    return scopes.map((s) => s.scope).filter((s): s is string => typeof s === 'string' && s.length > 0)
+  }
+
+  private async fetchTenantAccessToken(): Promise<string> {
+    const resp = await fetch(`${this.baseUrl}/open-apis/auth/v3/tenant_access_token/internal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
+    })
+    if (!resp.ok) {
+      throw new Error(`Feishu tenant_access_token failed: HTTP ${resp.status}`)
+    }
+    const data = (await resp.json()) as {
+      code?: number
+      msg?: string
+      tenant_access_token?: string
+    }
+    if (data.code !== 0 || !data.tenant_access_token) {
+      throw new Error(`Feishu tenant_access_token failed: code=${data.code} msg=${data.msg ?? ''}`)
+    }
+    return data.tenant_access_token
+  }
+}
