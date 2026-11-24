@@ -6,9 +6,13 @@
 
 SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项目 + 任务」为坐标向包工头下达意图，由包工头拆解、派活、收口，而不是直接指挥单个 agent。
 
-**当前状态：设计期。** 只有文档，没有实现代码。动代码前先对齐 `docs/`。
+**当前状态：通信层与执行层（Copilot 封装）已落地，审计与记忆提示词已完成实测校准。**
+- `src/lark/` + `src/config/` + `src/domain/` 已实现并通过真实飞书联调（[docs/test/feishu-IO.md](docs/test/feishu-IO.md)）。
+- `src/harness/`（Copilot SDK 2.0.1 封装、失败分类、Rewind 封装）与 `src/agents/{capability,role-block}.ts` 已实现并通过单测（`tests/harness/` 10 个文件）；`harness/router.ts` 未建。
+- `planner.md` 与 `memory.md` 提示词已落盘并通过真实 LLM 评测 36/36 PASS（[docs/test/audit-handoff.md](docs/test/audit-handoff.md)）。
+- 智能体业务壳（`router/planner/worker/memory-agent`）、编排（`src/flows/`）、`src/git/`、`src/memory/`、`src/session/`、Web 面板均未实现。实现进度表见 [docs/framework.md](docs/framework.md) §0。动代码前先对齐 `docs/`。
 
-**技术选型（已定）：** TypeScript 实现；执行层用 **DeepSeek Harness（DSH）**，经官方 SDK `@deepseek-ai/dsh-sdk-client` 启动 `dsh --profile sdk` 子进程；后续做一个 Web 面板来操控这套体系。
+**技术选型（已定）：** TypeScript 实现；执行层 **v0 用 Copilot CLI**（BYOK 环境变量模式，无订阅、免登录，实测见 [docs/test/harness-byok.md](docs/test/harness-byok.md)），四个角色全部走它。DeepSeek Harness（DSH，经官方 SDK `@deepseek-ai/dsh-sdk-client`）保留为**后续第二条实现**，v0 不做。后续做一个 Web 面板来操控这套体系。
 
 ## 两个上游仓库
 
@@ -23,6 +27,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 - 代码分层、目录、端口、执行层约束 → [docs/framework.md](docs/framework.md)
 - 设计期的协作习惯与用户画像 → [docs/collaboration.md](docs/collaboration.md)
 - 记忆系统 → [docs/memory.md](docs/memory.md)
+- 研究参考与论文索引 → [docs/references.md](docs/references.md)
 
 不要把这些文档的内容复制到别处，需要引用就链接。
 
@@ -37,17 +42,18 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 
 | 项 | 结论 |
 |---|---|
-| 会话边界 | 一个任务 = 一个 DSH session，`sessionId` 贯穿任务生命周期，续接复用同一个 `sessionId`（SDK 无 `resumeSession` 方法） |
+| 会话边界 | 一个任务 = 一个 harness session。v0 用 Copilot `--session-id` 贯穿任务生命周期，续接复用同一 id |
 | 任务会话定位 | **接线员 + 审计员**。零语义修改：用户的回复逐字经代码落盘后完整投递，工人需人工介入时原文直发飞书 |
-| system prompt | 由 profile preset 固定，一个任务内不变 |
-| 工具面 | 由 profile preset 固定，一次定死的最小必要并集 |
-| 角色切换 | 角色块放当轮 prompt **末尾**；不换 profile、不换 preset |
+| system prompt | 由 Copilot 自身决定，一个任务内不变；角色切换只靠当轮 prompt 末尾的角色块 |
+| 工具面 | 由 `--available-tools` / `--excluded-tools` / MCP 开关固定，一次定死的最小必要并集 |
+| 角色切换 | 角色块放当轮 prompt **末尾**；不换 agent、不换工具面 |
 | 角色块内容 | 从目标 agent 的 `.md` 剥离 frontmatter 与名字，身份陈述改写为祈使句，带关键事实的完整重述 |
 | 角色块生产 | 任务会话生产，一次性，写入项目配置复用 |
+| 偏离处置 | 三情况分流：**情况 1**（用户觉得不对，任务会话未交接）→ 对现有任务会话调 `SessionHandle.rewind`（底层 `session.rpc.history.rewind`）退到偏离点，**不新建 sessionId**；**情况 2 / 3**（工人偏离，任务会话判定出 / 未判定出）→ **新建 sessionId**。判定依据见 [docs/architecture.md](docs/architecture.md) §6.3.1 |
 
 ## 执行层约束
 
-**历史实测（Copilot CLI 1.0.112 + BYOK `deepseek-flash`，历史约 2.1 万 token）：** 下表数字来自 CLI，换到 DSH 后**未重新验证**；方向与 DSH 文档「The static prefix is stable for a fixed profile, provider, model, and tool roster」一致。
+**实测（Copilot CLI 1.0.112 + BYOK `deepseek-flash`，历史约 2.1 万 token）：** 下表数字来自 Copilot CLI 本身，v0 走的就是这条路径，换到 DSH 后需重新验证。
 
 | 改动 | cache 命中 |
 |---|---|
@@ -60,6 +66,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 - **resume 是完整历史重发**，不是只发增量（请求体字节逐轮增长）。
 - **工具集规模是缓存分水岭**：96 工具 / 32,741 tok → 命中 95%+；167 工具 / 48,611 tok → 命中 0。阈值落在两者之间，**未确认**。
 - **`--agent` 不可用于角色轮转**：它同时改 system prompt 与工具集，两项都会把缓存打到 0。DSH 里的等价物是 profile / preset，同样不可用于轮转。
+- **按轮回退底层只在 SDK 的 `session.rpc.history`，执行层已封装**：CLI 命令行面与 `CopilotSession` 公开方法均无 `rewind`；`rewind` / `truncate` / `previewRewind` / `listRewindPoints` 都在 `session.rpc.history.*`，现已包进 `SessionHandle`（同名 4 方法，`src/harness/copilot/session.ts`），上层不再直接调 SDK。文件回滚需建会话时 `trackFileChanges: true`（`SessionSpec`）。实测 7/7 PASS（`tests/live/rewind-probe.ts`，含 1 条走执行层）。离线封装单测见 `tests/harness/rewind.test.ts`。文档见 [docs/harness-capabilities.md](docs/harness-capabilities.md) §3.4。
 
 ## Output Style
 

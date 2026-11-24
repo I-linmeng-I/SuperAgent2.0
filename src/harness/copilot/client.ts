@@ -1,0 +1,111 @@
+/**
+ * CopilotClient 生命周期包装。
+ * 设计见 docs/framework.md §4.5。
+ *
+ * 边界：只负责「起一个客户端、关一个客户端、删一个会话」。
+ * 不创建会话、不发消息、不解析事件 —— 那些在 session.ts。
+ */
+
+import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk'
+
+import { HarnessError, type HarnessClientOptions } from '../types.js'
+import { toHarnessError } from './errors.js'
+import { validateHomePath } from './home.js'
+
+/** 客户端句柄。 */
+export interface CopilotClientHandle {
+  /** 底层 SDK 客户端，供 session.ts 创建会话。 */
+  readonly raw: CopilotClient
+  /** 显式启动；不调用时首次 `createSession` 会自动启动。 */
+  start(): Promise<void>
+  /** 关闭全部会话与运行时，返回清理错误数组。 */
+  stop(): Promise<Error[]>
+  /** 永久删除会话及其磁盘数据。 */
+  deleteSession(sessionId: string): Promise<void>
+  /** 等价 `stop()`，供 `await using` 使用。 */
+  [Symbol.asyncDispose](): Promise<void>
+}
+
+/**
+ * 构造客户端。
+ *
+ * 固定 `mode: "empty"`（关闭全部可选能力，避免污染）。
+ * 运行时固定 `forInProcess`，`baseDirectory` 落到 `COPILOT_HOME`。
+ *
+ * 注意：SDK 不接受客户端级 `env` 与 `workingDirectory`。
+ * 这里显式拒绝而不是静默忽略，避免调用方以为设置生效了。
+ */
+export function createClient(options: HarnessClientOptions): CopilotClientHandle {
+  validateHomePath(options.baseDirectory)
+
+  const unsupported = options as unknown as Record<string, unknown>
+  if ('env' in unsupported) {
+    throw new HarnessError('invalid-options', 'SDK 不支持客户端级 env，请改用 provider 级配置')
+  }
+  if ('workingDirectory' in unsupported) {
+    throw new HarnessError(
+      'invalid-options',
+      'SDK 不支持客户端级 workingDirectory，请改用 SessionSpec.workingDirectory',
+    )
+  }
+
+  const connection = options.connection ?? 'in-process'
+  const runtime =
+    connection === 'stdio'
+      ? RuntimeConnection.forSpawnedStdio({ baseDirectory: options.baseDirectory })
+      : RuntimeConnection.forInProcess({
+          baseDirectory: options.baseDirectory,
+          ...(options.sessionIdleTimeoutSeconds === undefined
+            ? {}
+            : { sessionIdleTimeoutSeconds: options.sessionIdleTimeoutSeconds }),
+        })
+
+  let raw: CopilotClient
+  try {
+    raw = new CopilotClient({ mode: 'empty', runtime })
+  } catch (error) {
+    throw toHarnessError(error)
+  }
+
+  let started = false
+  let stopped = false
+
+  return {
+    raw,
+
+    async start(): Promise<void> {
+      if (started) return
+      try {
+        await raw.start()
+        started = true
+      } catch (error) {
+        throw toHarnessError(error)
+      }
+    },
+
+    async stop(): Promise<Error[]> {
+      if (stopped) return []
+      stopped = true
+      try {
+        return await raw.stop()
+      } catch (error) {
+        throw toHarnessError(error)
+      }
+    },
+
+    async deleteSession(sessionId: string): Promise<void> {
+      if (!sessionId || sessionId.trim() === '') {
+        throw new HarnessError('invalid-options', 'sessionId 不能为空')
+      }
+      try {
+        await raw.deleteSession(sessionId)
+      } catch (error) {
+        throw toHarnessError(error)
+      }
+    },
+
+    async [Symbol.asyncDispose](): Promise<void> {
+      await this.stop()
+    },
+  }
+}

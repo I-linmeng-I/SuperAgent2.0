@@ -1,0 +1,111 @@
+/**
+ * 角色块注入。
+ * 设计见 docs/framework.md §4.4、AGENTS.md「会话模型」。
+ *
+ * 边界：只做「角色 Markdown → 角色块」与「角色块追加到当轮 prompt 末尾」。
+ * 不创建会话、不发消息、不碰 SDK、不选工具集、不做重试。
+ *
+ * 硬约束：角色块**绝不**写入 `systemMessage`（KV cache 命中率归零，实测 0%）。
+ * 角色块只作为当轮 user 消息末尾的文本块追加。
+ */
+
+import { HarnessError } from '../harness/types.js'
+
+/**
+ * 角色块开头的祈使语气标记。
+ * 身份陈述原文保留，整体以本标记转为祈使指令。测试断言依赖本常量。
+ */
+export const ROLE_BLOCK_MARKER = '【角色设定 · 以下为祈使句指令，逐条执行】'
+
+/** 位于文档最开头的 YAML frontmatter。 */
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n?/
+
+/** 标题行（agent 名）。 */
+const NAME_HEADING = /^#{1,6}[ \t]+(.*)$/
+
+/** 角色块构建选项。 */
+export interface RoleBlockOptions {
+  /** 角色显示名。提供时额外剥离与名字逐字相同的裸行。 */
+  name?: string
+}
+
+/**
+ * 剥离位于文档最开头的 YAML frontmatter。
+ * 只处理开头一处，正文中间的 `---` 不视为 frontmatter。
+ */
+export function stripFrontmatter(markdown: string): string {
+  return markdown.replace(FRONTMATTER, '')
+}
+
+/**
+ * 剥离名字行。
+ *
+ * 规则：跳过开头的空行，若首个非空行是标题行，则在未提供 `name` 或标题
+ * 与 `name` 相符时整行移除；若提供 `name` 且首个非空行逐字等于 `name`，
+ * 也移除该行。
+ */
+export function stripNameHeading(markdown: string, name?: string): string {
+  const lines = markdown.split(/\r?\n/)
+  const first = lines.findIndex((line) => line.trim() !== '')
+  if (first === -1) return markdown
+
+  const trimmed = (lines[first] ?? '').trim()
+
+  const heading = NAME_HEADING.exec(trimmed)
+  if (heading !== null) {
+    const title = (heading[1] ?? '').trim()
+    if (name === undefined || title === name || title.includes(name)) {
+      lines.splice(first, 1)
+      return lines.join('\n')
+    }
+  }
+
+  if (name !== undefined && trimmed === name) {
+    lines.splice(first, 1)
+    return lines.join('\n')
+  }
+
+  return markdown
+}
+
+/**
+ * 把角色 Markdown 转成角色块。
+ *
+ * 步骤：剥离 frontmatter → 剥离名字行 → 正文前置祈使语气标记。
+ * 空输入、或剥离后正文为空 → 抛 `HarnessError`，`code = 'invalid-options'`。
+ */
+export function buildRoleBlock(markdown: string, options: RoleBlockOptions = {}): string {
+  if (typeof markdown !== 'string' || markdown.trim() === '') {
+    throw new HarnessError('invalid-options', 'role markdown 不能为空')
+  }
+
+  let body = stripFrontmatter(markdown)
+  body = stripNameHeading(body, options.name)
+  body = body.trim()
+
+  if (body === '') {
+    throw new HarnessError(
+      'invalid-options',
+      '角色块正文为空（剥离 frontmatter 与名字行后无内容）',
+    )
+  }
+
+  return `${ROLE_BLOCK_MARKER}\n\n${body}`
+}
+
+/**
+ * 把角色块追加到当轮 prompt 末尾。
+ *
+ * 位置固定为末尾：缓存命中依赖「角色块在当轮 user 末尾」这一位置。
+ * 空 prompt 或空角色块 → 抛 `HarnessError`，`code = 'invalid-options'`。
+ */
+export function injectRoleBlock(prompt: string, roleBlock: string): string {
+  if (typeof prompt !== 'string' || prompt.trim() === '') {
+    throw new HarnessError('invalid-options', 'prompt 不能为空')
+  }
+  if (typeof roleBlock !== 'string' || roleBlock.trim() === '') {
+    throw new HarnessError('invalid-options', 'roleBlock 不能为空')
+  }
+
+  return `${prompt}\n\n${roleBlock}`
+}

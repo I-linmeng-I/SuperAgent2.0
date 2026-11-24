@@ -20,11 +20,14 @@ async function main() {
         console.error(`  - ${m.scope} : ${m.description}`)
       }
     },
+    reconnect: { keepaliveIntervalMs: 15000, staleTimeoutMs: 60000 },
   })
 
   comm.onStatusChange((evt) => {
+    const s = evt.snapshot
+    const health = s.status === 'connected' ? 'ok' : s.status === 'error' || s.status === 'disconnected' ? 'down' : 'degraded'
     console.log(
-      `[STATUS] ${evt.projectId}: ${evt.previousStatus || 'none'} -> ${evt.snapshot.status} (Outbox pending: ${evt.snapshot.pendingOutboxCount})`,
+      `[STATUS] ${evt.projectId}: ${evt.previousStatus || 'none'} -> ${s.status} (health=${health}, ws=${s.wsState ?? '-'}, retries=${s.reconnectAttempts}, next=${s.nextReconnectAt ? new Date(s.nextReconnectAt).toISOString() : 'none'}, outbox=${s.pendingOutboxCount})`,
     )
   })
 

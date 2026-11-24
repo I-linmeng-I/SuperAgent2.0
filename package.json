@@ -8,10 +8,12 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run tests/lark",
+    "test:harness": "vitest run tests/harness",
     "test:live": "vitest run tests/live"
   },
   "dependencies": {
     "@larksuite/channel": "^0.6.0",
+    "@microsoft/copilot-sdk": "^2.0.1",
     "adm-zip": "^0.6.1"
   },
   "devDependencies": {

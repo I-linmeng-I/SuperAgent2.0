@@ -34,14 +34,21 @@ export class StatusHub implements ChannelStatusHubPort {
       patch.lastError !== undefined &&
       (patch.lastError.message !== current?.lastError?.message ||
         patch.lastError.at !== current?.lastError?.at)
+    const connectionDetailsChanged =
+      patch.wsState !== undefined && patch.wsState !== current?.wsState
 
     const now = Date.now()
     const next: ProjectChannelStatus = {
       projectId,
       appId: patch.appId ?? current?.appId ?? '',
       status: patch.status ?? current?.status ?? 'disconnected',
+      wsState: patch.wsState !== undefined ? patch.wsState : current?.wsState,
       pendingOutboxCount: patch.pendingOutboxCount ?? current?.pendingOutboxCount ?? 0,
+      reconnectAttempts: patch.reconnectAttempts ?? current?.reconnectAttempts ?? 0,
       lastConnectedAt: patch.lastConnectedAt ?? current?.lastConnectedAt,
+      lastInboundAt: patch.lastInboundAt ?? current?.lastInboundAt,
+      nextReconnectAt:
+        patch.nextReconnectAt !== undefined ? patch.nextReconnectAt : current?.nextReconnectAt,
       lastError: patch.lastError !== undefined ? patch.lastError : current?.lastError,
       permissions: patch.permissions !== undefined ? patch.permissions : current?.permissions,
       updatedAt: now,
@@ -49,7 +56,14 @@ export class StatusHub implements ChannelStatusHubPort {
 
     this.statuses.set(projectId, next)
 
-    if (!current || statusChanged || outboxChanged || permissionAlert || errorChanged) {
+    if (
+      !current ||
+      statusChanged ||
+      outboxChanged ||
+      permissionAlert ||
+      errorChanged ||
+      connectionDetailsChanged
+    ) {
       let eventType: ChannelStatusEventType = 'status_changed'
       if (outboxChanged && !statusChanged) {
         eventType = 'outbox_changed'

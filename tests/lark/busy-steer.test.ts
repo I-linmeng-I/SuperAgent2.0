@@ -8,7 +8,7 @@ import type { NormalizedMessage, CardActionEvent } from '@larksuite/channel'
 
 describe('busy-steer', () => {
   it('flags deliveryMode as steer when target task is busy', async () => {
-    const router = new Router('default-proj', new Map(), { getBinding: vi.fn().mockResolvedValue(undefined) } as any)
+    const router = new Router('default-proj', { getBinding: vi.fn().mockResolvedValue(undefined) } as any)
     vi.spyOn(router, 'route').mockResolvedValue({ projectId: 'proj1', taskId: 'task1', isDefaultRoute: false })
 
     const dispatcher: SessionDispatchPort = { isBusy: vi.fn().mockResolvedValue(true) }

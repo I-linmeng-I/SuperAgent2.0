@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import AdmZip from 'adm-zip'
-import { normalize, type CardActionEvent, type RawMessageEvent } from '@larksuite/channel'
+import { normalize, type CardActionEvent, type NormalizedMessage, type RawMessageEvent } from '@larksuite/channel'
 import { loadWorkspaceConfig } from '../../src/config/global.js'
 import {
   LarkCommLayer,
@@ -12,6 +12,7 @@ import {
   TopicBindingFilePort,
   AttachmentService,
   buildMergeCard,
+  type InboundHandler,
 } from '../../src/lark/index.js'
 import type { ChannelStatusEvent } from '../../src/domain/channel-status.js'
 import type { InboundMessage, OutboundMessage } from '../../src/domain/message.js'
@@ -84,7 +85,6 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
       defaultProjectId,
       dataDir: tmpDataDir,
       failFastOnConnect: true,
-      defaultRouteArbitrationMs: 300,
       dispatcher: {
         isBusy: async (taskId) => busyTasks.has(taskId),
         dispatch: async (msg, opts) => {
@@ -298,11 +298,11 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
       await Promise.all([
         (async () => {
           const res = await rts.get('default-assistant').inbound.handleMessage(defMsg, defClient)
-          if (res) await (comm as any).routeWithArbitration(res)
+          if (res) await (comm as any).dispatchInbound(res)
         })(),
         (async () => {
           const res = await rts.get('html-tools').inbound.handleMessage(htmlMsg, htmlClient)
-          if (res) await (comm as any).routeWithArbitration(res)
+          if (res) await (comm as any).dispatchInbound(res)
         })(),
       ])
     }
@@ -693,4 +693,173 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
       await fs.rm(outboxDir, { recursive: true, force: true }).catch(() => {})
     }
   }, 60_000)
+
+  it('LIVE-AUTO-07: 真实长连接被断开后，重连监督器重建连接并恢复真实出站与 WS 状态上报', async () => {
+    const htmlClient = realClients.get('html-tools')!
+    const before = comm.getStatus('html-tools')!
+    expect(before.status).toBe('connected')
+    const beforeConnectedAt = before.lastConnectedAt ?? 0
+
+    // 让 lastConnectedAt 可区分
+    await new Promise((r) => setTimeout(r, 1100))
+
+    // 真实断开：关闭已建立的飞书 WebSocket
+    await htmlClient.disconnect()
+    expect(htmlClient.getConnectionStatus()?.state).not.toBe('connected')
+
+    // 走与自动重连完全相同的 recoverRuntime 路径
+    await comm.reconnectProject('html-tools')
+
+    const after = comm.getStatus('html-tools')!
+    expect(after.status).toBe('connected')
+    expect(after.lastConnectedAt ?? 0).toBeGreaterThan(beforeConnectedAt)
+    expect(after.reconnectAttempts).toBe(0)
+    expect(after.nextReconnectAt).toBeNull()
+
+    const wsState = htmlClient.getConnectionStatus()
+    expect(wsState?.state).toBe('connected')
+
+    const stateSnapshot = comm.getChannelStates().find((s) => s.projectId === 'html-tools')
+    expect(stateSnapshot?.health).toBe('ok')
+    expect(stateSnapshot?.wsState).toBe('connected')
+
+    // 恢复后真实出站：发一条文本并回拉核对 sender 与正文
+    const res = await htmlClient.sendMessage({
+      projectId: 'html-tools',
+      chatId: TEST_CHAT_ID,
+      format: 'text',
+      content: `[LIVE-AUTO-07] 重连后出站验证 ${runTag}`,
+    })
+    const meta = await fetchMessageMeta(htmlClient, res.messageId)
+    expect(meta?.sender?.id).toBe(htmlClient.appId)
+    const body = JSON.parse(meta?.body?.content ?? '{}') as { text?: string }
+    expect(body.text).toContain('[LIVE-AUTO-07]')
+
+    console.log(
+      `[EVIDENCE LIVE-AUTO-07] reconnected html-tools lastConnectedAt=${after.lastConnectedAt} ws=${wsState?.state} outbound=${res.messageId}`,
+    )
+  }, 60_000)
+
+  it('LIVE-AUTO-08: 合并转发与引用回复的真实附件下载——多文件全部落盘、SHA-256 一致、重名去重、来源标记正确', async () => {
+    const htmlClient = realClients.get('html-tools')!
+    const rawIm = htmlClient.rawChannel.rawClient.im.v1.message
+    const rts = (comm as any).runtimes as Map<string, any>
+    const inbound = rts.get('html-tools').inbound as InboundHandler
+
+    // 1) 真实发送 3 个文件消息（后两个故意同名，用于验证去重命名）
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sa2-merge-'))
+    const fileSpecs = [
+      { name: '合并甲.txt', body: `合并转发验证文件甲 ${runTag}\n` },
+      { name: '重名.txt', body: `合并转发验证重名文件一 ${runTag}\n` },
+      { name: '重名.txt', body: `合并转发验证重名文件二 ${runTag}\n` },
+    ]
+    const fileMessageIds: string[] = []
+    const localSha: string[] = []
+    try {
+      for (let i = 0; i < fileSpecs.length; i++) {
+        const spec = fileSpecs[i]!
+        const localPath = path.join(dir, `src-${i}.txt`)
+        await fs.writeFile(localPath, spec.body, 'utf8')
+        localSha.push(crypto.createHash('sha256').update(Buffer.from(spec.body, 'utf8')).digest('hex'))
+        const sent = await htmlClient.sendMessage({
+          projectId: 'html-tools',
+          chatId: TEST_CHAT_ID,
+          format: 'file',
+          content: { filePath: localPath, fileName: spec.name },
+        })
+        fileMessageIds.push(sent.messageId)
+        await new Promise((r) => setTimeout(r, 400))
+      }
+
+      // 2) 通过真实 mergeForward 接口把这 3 条文件消息合并转发到测试群
+      const mergeRes = await rawIm.mergeForward({
+        data: { receive_id: TEST_CHAT_ID, message_id_list: fileMessageIds },
+        params: { receive_id_type: 'chat_id' },
+      })
+      expect(mergeRes.code).toBe(0)
+      const mergeMessageId = mergeRes.data?.message?.message_id
+      expect(mergeMessageId).toMatch(/^om_/)
+
+      const mergeItems = await htmlClient.fetchRawMessage(mergeMessageId!)
+      expect(mergeItems.length).toBe(fileSpecs.length + 1)
+      expect(mergeItems.filter((i) => i.msg_type === 'file')).toHaveLength(fileSpecs.length)
+
+      // 3) 真实 reply 接口引用第 1 条文件消息
+      const replyRes = await rawIm.reply({
+        path: { message_id: fileMessageIds[0]! },
+        data: { msg_type: 'text', content: JSON.stringify({ text: `引用这条文件 ${runTag}` }) },
+      })
+      expect(replyRes.code).toBe(0)
+      const replyMessageId = replyRes.data?.message_id
+      expect(replyMessageId).toMatch(/^om_/)
+      const replyItems = await htmlClient.fetchRawMessage(replyMessageId!)
+      expect((replyItems[0] as any)?.parent_id).toBe(fileMessageIds[0])
+
+      const makeEnvelope = (over: Record<string, unknown>) =>
+        ({
+          messageId: 'om_placeholder',
+          chatId: TEST_CHAT_ID,
+          chatType: 'group' as const,
+          chatMode: 'normal' as const,
+          senderId: REAL_USER_OPEN_ID_HTML,
+          senderType: 'user',
+          senderIsBot: false,
+          content: '在吗',
+          rawContentType: 'text',
+          resources: [],
+          mentions: [],
+          mentionAll: false,
+          mentionedBot: true,
+          createTime: Date.now(),
+          ...over,
+        }) as unknown as NormalizedMessage
+
+      // 4) 合并转发入站：真实拉取子消息并逐个下载
+      const mergeBundle = await (async () => {
+        const msg = makeEnvelope({
+          messageId: mergeMessageId,
+          rawContentType: 'merge_forward',
+          content: '[merge_forward]',
+        })
+        return inbound.handleMessage(msg, htmlClient)
+      })()
+      expect(mergeBundle).not.toBeNull()
+      expect(mergeBundle!.attachments).toHaveLength(fileSpecs.length)
+      expect(mergeBundle!.attachmentBundle?.staged).toBe(true)
+      for (const att of mergeBundle!.attachments) {
+        expect(att.source).toBe('merge_forward')
+        expect(att.size).toBeGreaterThan(0)
+        const onDisk = await fs.readFile(att.absolutePath)
+        expect(crypto.createHash('sha256').update(onDisk).digest('hex')).toBe(att.sha256)
+      }
+      const mergeShas = mergeBundle!.attachments.map((a) => a.sha256).sort()
+      expect(mergeShas).toEqual([...localSha].sort())
+      const mergeNames = mergeBundle!.attachments.map((a) => a.safeName).sort()
+      expect(mergeNames).toContain('合并甲.txt')
+      expect(mergeNames.filter((n) => n.startsWith('重名')).length).toBe(2)
+
+      // 5) 引用回复入站：真实拉取被引用消息并下载其文件
+      const replyBundle = await (async () => {
+        const msg = makeEnvelope({
+          messageId: replyMessageId,
+          replyToMessageId: fileMessageIds[0],
+          content: `引用这条文件 ${runTag}`,
+        })
+        return inbound.handleMessage(msg, htmlClient)
+      })()
+      expect(replyBundle).not.toBeNull()
+      expect(replyBundle!.attachments).toHaveLength(1)
+      expect(replyBundle!.attachments[0]!.source).toBe('reply')
+      expect(replyBundle!.attachments[0]!.sha256).toBe(localSha[0])
+      expect(replyBundle!.quoted?.messageId).toBe(fileMessageIds[0])
+      const replyOnDisk = await fs.readFile(replyBundle!.attachments[0]!.absolutePath)
+      expect(crypto.createHash('sha256').update(replyOnDisk).digest('hex')).toBe(localSha[0])
+
+      console.log(
+        `[EVIDENCE LIVE-AUTO-08] merge_msg=${mergeMessageId} merge_items=${mergeItems.length} merge_files=${mergeBundle!.attachments.map((a) => a.safeName).join('|')} reply_msg=${replyMessageId} reply_file=${replyBundle!.attachments[0]!.safeName} sha_ok=3+1`,
+      )
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  }, 120_000)
 })

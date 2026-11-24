@@ -1,0 +1,91 @@
+/**
+ * F. ROLE —— 角色块注入（4 条，离线）。
+ *
+ * 对应 docs/test/harness-copilot.md 的 ROLE-01..ROLE-04。
+ * 硬约束：角色块绝不进 systemMessage，只追加到当轮 prompt 末尾。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import {
+  ROLE_BLOCK_MARKER,
+  buildRoleBlock,
+  injectRoleBlock,
+  stripFrontmatter,
+  stripNameHeading,
+} from '../../src/agents/role-block.js'
+
+import { expectHarnessError } from './helpers.js'
+
+const WITH_FRONTMATTER = `---
+name: coder
+description: 写代码
+---
+
+# coder
+
+你是 coder，负责实现与修 bug。
+`
+
+describe('ROLE 角色块构建', () => {
+  it('ROLE-01 剥离 YAML frontmatter → 输出不含 --- 包围块', () => {
+    const stripped = stripFrontmatter(WITH_FRONTMATTER)
+    expect(stripped).not.toContain('name: coder')
+    expect(stripped).not.toContain('description: 写代码')
+    expect(stripped.startsWith('---')).toBe(false)
+
+    const block = buildRoleBlock(WITH_FRONTMATTER)
+    expect(block).not.toContain('---')
+    expect(block).not.toContain('name: coder')
+    expect(block).not.toContain('description: 写代码')
+  })
+
+  it('ROLE-02 剥离名字行 → 输出不含 agent 名标题', () => {
+    const stripped = stripNameHeading(stripFrontmatter(WITH_FRONTMATTER), 'coder')
+    expect(stripped).not.toContain('# coder')
+
+    const block = buildRoleBlock(WITH_FRONTMATTER, { name: 'coder' })
+    expect(block).not.toContain('# coder')
+    expect(block).toContain('你是 coder')
+  })
+
+  it('ROLE-03 身份陈述改祈使句 → 原文「你是 X」保留，整体转为祈使语气标记', () => {
+    const block = buildRoleBlock(WITH_FRONTMATTER, { name: 'coder' })
+
+    // 身份陈述原文逐字保留
+    expect(block).toContain('你是 coder，负责实现与修 bug。')
+    // 整体以祈使语气标记开头
+    expect(block.startsWith(ROLE_BLOCK_MARKER)).toBe(true)
+    expect(block).toBe(`${ROLE_BLOCK_MARKER}\n\n你是 coder，负责实现与修 bug。`)
+  })
+
+  it('ROLE-04 空输入 → 抛 HarnessError，code=invalid-options', () => {
+    expectHarnessError(() => buildRoleBlock(''), 'invalid-options')
+    expectHarnessError(() => buildRoleBlock('   \n\t '), 'invalid-options')
+    expectHarnessError(() => buildRoleBlock(undefined as unknown as string), 'invalid-options')
+    // 只有 frontmatter + 标题，剥离后正文为空
+    expectHarnessError(
+      () => buildRoleBlock('---\nname: x\n---\n\n# x\n'),
+      'invalid-options',
+    )
+  })
+})
+
+describe('ROLE 注入位置', () => {
+  it('角色块追加到当轮 prompt 末尾', () => {
+    const block = buildRoleBlock(WITH_FRONTMATTER, { name: 'coder' })
+    const merged = injectRoleBlock('帮我修这个 bug', block)
+
+    expect(merged.startsWith('帮我修这个 bug')).toBe(true)
+    expect(merged.endsWith(block)).toBe(true)
+    expect(merged).toBe(`帮我修这个 bug\n\n${block}`)
+  })
+
+  it('空 prompt 或空角色块 → invalid-options', () => {
+    const block = buildRoleBlock('你是 coder。')
+    expectHarnessError(() => injectRoleBlock('', block), 'invalid-options')
+    expectHarnessError(() => injectRoleBlock('   ', block), 'invalid-options')
+    expectHarnessError(() => injectRoleBlock('prompt', ''), 'invalid-options')
+    expectHarnessError(() => injectRoleBlock('prompt', '  '), 'invalid-options')
+  })
+})

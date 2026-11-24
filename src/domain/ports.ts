@@ -14,6 +14,7 @@ import type {
   WorkerReport,
 } from './message.js'
 import type {
+  ChannelStateSnapshot,
   ChannelStatusEvent,
   PermissionCheckResult,
   ProjectChannelStatus,
@@ -148,6 +149,12 @@ export interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort 
   /** 订阅入口消息；连接建立后开始派发 */
   start(handler: (message: InboundMessage) => Promise<void>): Promise<void>
   stop(): Promise<void>
+  /** Web 面板轮询用：所有项目 Bot 连接状态 + 健康度（ok / degraded / down） */
+  getChannelStates(): ChannelStateSnapshot[]
+  /** Web 面板实时推送用：订阅连接状态变化事件（SSE / WebSocket 数据源） */
+  onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void
+  /** 手动触发重连（面板「重连」按钮 / 运维脚本） */
+  reconnectProject(projectId: string): Promise<void>
   /** 开新任务并在原消息下建话题，返回真实 thread_id 并持久化至 L1 active-tasks.md */
   openTaskTopic(input: OpenTaskTopicInput): Promise<OpenTaskTopicResult>
   /** 话题外消息并入旧任务：不新建话题，由对应 Bot 在旧任务话题内复述 `[user] <原文>` */

@@ -46,7 +46,14 @@ export interface InboundHandlerOptions {
 }
 
 interface ExtractedRawResource {
+  /** 资源所属消息 ID（合并转发时为子消息自身的 ID，仅用于追踪） */
   messageId: string
+  /**
+   * 真正可用于下载的消息 ID。
+   * 合并转发里的子消息资源 URL 是以「合并转发那条消息」为容器的，
+   * 子消息自身的 file_key 是新拷贝的，用子消息 ID 下载会返回 234003 File not in msg。
+   */
+  downloadMessageId: string
   kind: 'image' | 'file' | 'audio' | 'video'
   fileKey: string
   fileName?: string
@@ -115,16 +122,20 @@ function toDownloadResourceType(kind: ResourceDescriptor['type']): 'image' | 'fi
 function extractResourcesFromApiItems(items: ApiMessageItem[]): ExtractedRawResource[] {
   const results: ExtractedRawResource[] = []
   const isMergeForward = items.some((i) => i.msg_type === 'merge_forward') || items.length > 1
+  // 容器消息 ID：合并转发时 items[0] 是那条 merge_forward 消息，子消息资源都用它下载
+  const containerMessageId = items[0]?.message_id
 
   for (const item of items) {
     const messageId = item.message_id
+    const downloadMessageId = containerMessageId ?? messageId
     const msgType = item.msg_type
     const body = tryParseJson(item.body?.content)
-    if (!messageId || !msgType || !body) continue
+    if (!messageId || !downloadMessageId || !msgType || !body) continue
 
     if (msgType === 'image' && typeof body.image_key === 'string') {
       results.push({
         messageId,
+        downloadMessageId,
         kind: 'image',
         fileKey: body.image_key,
         isMergeForward,
@@ -132,6 +143,7 @@ function extractResourcesFromApiItems(items: ApiMessageItem[]): ExtractedRawReso
     } else if (msgType === 'file' && typeof body.file_key === 'string') {
       results.push({
         messageId,
+        downloadMessageId,
         kind: 'file',
         fileKey: body.file_key,
         fileName: typeof body.file_name === 'string' ? body.file_name : undefined,
@@ -140,6 +152,7 @@ function extractResourcesFromApiItems(items: ApiMessageItem[]): ExtractedRawReso
     } else if ((msgType === 'media' || msgType === 'video') && typeof body.file_key === 'string') {
       results.push({
         messageId,
+        downloadMessageId,
         kind: 'video',
         fileKey: body.file_key,
         fileName: typeof body.file_name === 'string' ? body.file_name : undefined,
@@ -148,6 +161,7 @@ function extractResourcesFromApiItems(items: ApiMessageItem[]): ExtractedRawReso
     } else if (msgType === 'audio' && typeof body.file_key === 'string') {
       results.push({
         messageId,
+        downloadMessageId,
         kind: 'audio',
         fileKey: body.file_key,
         fileName: typeof body.file_name === 'string' ? body.file_name : undefined,
@@ -160,6 +174,7 @@ function extractResourcesFromApiItems(items: ApiMessageItem[]): ExtractedRawReso
           if (node.tag === 'img' && typeof node.image_key === 'string') {
             results.push({
               messageId,
+              downloadMessageId,
               kind: 'image',
               fileKey: node.image_key,
               isMergeForward,
@@ -335,10 +350,11 @@ export class InboundHandler {
     }
 
     // 3. 当前消息为 merge_forward 时，拉取子消息资源
+    //    注意：子消息的 file_key 是合并转发时生成的新拷贝，必须用合并转发容器消息 ID 下载
     if (msg.rawContentType === 'merge_forward' && client.fetchRawMessage) {
       const items = await client.fetchRawMessage(msg.messageId)
       for (const extracted of extractResourcesFromApiItems(items)) {
-        const key = `${extracted.messageId}:${extracted.fileKey}`
+        const key = `${extracted.downloadMessageId}:${extracted.fileKey}`
         if (seenResourceKeys.has(key)) continue
         seenResourceKeys.add(key)
         pendingItems.push({
@@ -348,7 +364,7 @@ export class InboundHandler {
           sourceMessageId: extracted.messageId,
           download: () =>
             client.downloadResource(
-              extracted.messageId,
+              extracted.downloadMessageId,
               extracted.fileKey,
               toDownloadResourceType(extracted.kind),
             ),
@@ -369,7 +385,7 @@ export class InboundHandler {
           content: summarizeApiItems(items),
         }
         for (const extracted of extractResourcesFromApiItems(items)) {
-          const key = `${extracted.messageId}:${extracted.fileKey}`
+          const key = `${extracted.downloadMessageId}:${extracted.fileKey}`
           if (seenResourceKeys.has(key)) continue
           seenResourceKeys.add(key)
           pendingItems.push({
@@ -379,7 +395,7 @@ export class InboundHandler {
             sourceMessageId: extracted.messageId,
             download: () =>
               client.downloadResource(
-                extracted.messageId,
+                extracted.downloadMessageId,
                 extracted.fileKey,
                 toDownloadResourceType(extracted.kind),
               ),

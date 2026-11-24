@@ -1,6 +1,8 @@
 import type { CardActionEvent, NormalizedMessage } from '@larksuite/channel'
 import type { ProjectConfig } from '../config/project.js'
 import type {
+  BotWsState,
+  ChannelStateSnapshot,
   ChannelStatusEvent,
   PermissionCheckResult,
   ProjectChannelStatus,
@@ -34,6 +36,19 @@ import { Router } from './routing.js'
 import { StatusHub } from './status-hub.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
 
+export interface ReconnectPolicy {
+  /** 是否开启自动重连，默认 true */
+  enabled?: boolean
+  /** 首次重试延迟（毫秒），默认 1000 */
+  baseDelayMs?: number
+  /** 重试延迟上限（毫秒），默认 30000 */
+  maxDelayMs?: number
+  /** reconnecting 状态下多久没有恢复就主动断开重连（毫秒），默认 60000；0 关闭 */
+  staleTimeoutMs?: number
+  /** SDK keepalive 探活间隔（毫秒），默认 15000 */
+  keepaliveIntervalMs?: number
+}
+
 export interface LarkCommLayerOptions {
   projects: ProjectConfig[]
   defaultProjectId: string
@@ -44,14 +59,10 @@ export interface LarkCommLayerOptions {
   clientFactory?: (project: ProjectConfig) => LarkBotClient
   dedupTtlMs?: number
   burstWindowMs?: number
-  /**
-   * 跨 Bot 兜底仲裁窗口（ms）：当进程内存在多个项目 Bot 且默认仓库 Bot 准备按 isDefaultRoute 兜底派发时，
-   * 等待极短窗口，若同群其他 Bot 认领了同一 messageId（显式 @ 或话题绑定），则立即取消默认兜底，彻底防双回复。
-   * 单 Bot 场景或设为 0 时不等待。默认 300ms。
-   */
-  defaultRouteArbitrationMs?: number
-  /** 为 true 时，若有 Bot 启动连接失败则直接抛错；默认 false（记录 error 状态，不影响其他项目 Bot） */
+  /** 为 true 时，首个连接失败直接抛错；默认 false（记录 error 状态并进入自动重连） */
   failFastOnConnect?: boolean
+  /** 自动重连与 SDK keepalive 策略 */
+  reconnect?: ReconnectPolicy
   onPermissionAlert?: (result: PermissionCheckResult) => void
 }
 
@@ -62,11 +73,16 @@ interface ProjectRuntime {
   burstBuffer: BurstAttachmentBuffer
   inbound: InboundHandler
   unsubscribers: Array<() => void>
-}
-
-interface PendingDefaultDispatch {
-  timer: ReturnType<typeof setTimeout>
-  cancel: () => void
+  /** stop() 后不再调度任何重连 */
+  stopRequested: boolean
+  /** 当前连续重连尝试次数 */
+  reconnectAttempts: number
+  /** 计划中的重连定时器 */
+  reconnectTimer?: NodeJS.Timeout
+  /** reconnecting 状态的看门狗 */
+  staleTimer?: NodeJS.Timeout
+  /** 防止 connect() 并发重入 */
+  connecting: boolean
 }
 
 export function formatPermissionAlert(result: PermissionCheckResult): string {
@@ -98,12 +114,15 @@ export class LarkCommLayer implements LarkPort {
   private readonly router: Router
   private readonly outbound: OutboundHandler
   private readonly runtimes = new Map<string, ProjectRuntime>()
-  private readonly botOpenIdToProjectId = new Map<string, string>()
-  private readonly defaultRouteArbitrationMs: number
-  private readonly claimedMessageIds = new Map<string, number>()
-  private readonly pendingDefaults = new Map<string, PendingDefaultDispatch>()
   private readonly failFastOnConnect: boolean
   private readonly onPermissionAlert?: (result: PermissionCheckResult) => void
+  private readonly clientFactory: (project: ProjectConfig) => LarkBotClient
+  private readonly reconnectEnabled: boolean
+  private readonly reconnectBaseDelayMs: number
+  private readonly reconnectMaxDelayMs: number
+  private readonly staleTimeoutMs: number
+  private readonly keepaliveIntervalMs: number
+  private readonly permissionsChecked = new Set<string>()
   private messageHandler?: (message: InboundMessage) => Promise<void>
   private started = false
 
@@ -119,27 +138,47 @@ export class LarkCommLayer implements LarkPort {
     this.dispatcher = opts.dispatcher ?? { isBusy: async () => false }
     this.attachments = new AttachmentService(this.dataDir)
     this.dedup = new Dedup(opts.dedupTtlMs)
-    this.router = new Router(this.defaultProjectId, this.botOpenIdToProjectId, this.topicBindings)
-    this.defaultRouteArbitrationMs =
-      opts.defaultRouteArbitrationMs ?? (opts.projects.length > 1 ? 300 : 0)
+    this.router = new Router(this.defaultProjectId, this.topicBindings)
     this.failFastOnConnect = opts.failFastOnConnect ?? false
     this.onPermissionAlert = opts.onPermissionAlert
+    this.reconnectEnabled = opts.reconnect?.enabled ?? true
+    this.reconnectBaseDelayMs = opts.reconnect?.baseDelayMs ?? 1000
+    this.reconnectMaxDelayMs = opts.reconnect?.maxDelayMs ?? 30000
+    this.staleTimeoutMs = opts.reconnect?.staleTimeoutMs ?? 60000
+    this.keepaliveIntervalMs = opts.reconnect?.keepaliveIntervalMs ?? 15000
 
-    const clientFactory =
+    this.clientFactory =
       opts.clientFactory ??
       ((project: ProjectConfig) =>
         new RealLarkBotClient({
           appId: project.appId,
           appSecret: project.appSecret,
+          keepalive: {
+            enabled: true,
+            intervalMs: this.keepaliveIntervalMs,
+            onUnrecoverable: (err) => {
+              const rt = this.runtimes.get(project.id)
+              if (rt) {
+                this.handleConnectionFailure(
+                  rt,
+                  err instanceof Error ? err : new Error(String(err)),
+                )
+              }
+            },
+          },
         }))
 
     for (const project of this.projects) {
-      const client = clientFactory(project)
+      const client = this.clientFactory(project)
       const outbox = new Outbox(
         project.id,
         this.statusHub,
         async (msg) => {
-          await client.sendMessage(msg)
+          const rt = this.runtimes.get(project.id)
+          if (!rt) {
+            throw new Error(`Unknown projectId "${project.id}"`)
+          }
+          await rt.client.sendMessage(msg)
         },
         this.dataDir,
       )
@@ -157,6 +196,8 @@ export class LarkCommLayer implements LarkPort {
         appId: project.appId,
         status: 'disconnected',
         pendingOutboxCount: 0,
+        reconnectAttempts: 0,
+        nextReconnectAt: null,
       })
 
       this.runtimes.set(project.id, {
@@ -166,6 +207,9 @@ export class LarkCommLayer implements LarkPort {
         burstBuffer,
         inbound,
         unsubscribers: [],
+        stopRequested: false,
+        reconnectAttempts: 0,
+        connecting: false,
       })
     }
 
@@ -185,67 +229,35 @@ export class LarkCommLayer implements LarkPort {
 
     const connectedRuntimes: ProjectRuntime[] = []
 
-    // Phase 1: 先建立全部 Bot 连接并注册所有 Bot 的 openId + name，避免跨 App @ 漏识别
+    // 建立各项目 Bot 连接，记录自身 openId（用于拦自身消息）
     for (const rt of this.runtimes.values()) {
+      rt.stopRequested = false
       await rt.outbox.init()
       rt.outbox.pause()
-      this.statusHub.updateStatus(rt.project.id, {
-        appId: rt.project.appId,
-        status: 'starting',
-      })
+      this.bindClientEvents(rt)
 
-      try {
-        await rt.client.connect()
-        const identity = rt.client.getBotIdentity()
-        if (identity) {
-          this.router.registerBotIdentity(rt.project.id, {
-            openId: identity.openId,
-            name: identity.name,
-          })
-          if (identity.openId) {
-            rt.inbound.setBotOpenId(identity.openId)
-          }
-        }
-
-        const now = Date.now()
-        this.statusHub.updateStatus(rt.project.id, {
-          appId: rt.project.appId,
-          status: 'connected',
-          lastConnectedAt: now,
-        })
-
+      const ok = await this.connectRuntime(rt, true)
+      if (ok) {
         connectedRuntimes.push(rt)
-      } catch (err) {
-        rt.outbox.pause()
-        this.statusHub.updateStatus(rt.project.id, {
-          appId: rt.project.appId,
-          status: 'error',
-          lastError: {
-            message: err instanceof Error ? err.message : String(err),
-            at: Date.now(),
-          },
-        })
-        if (this.failFastOnConnect) {
-          throw err
-        }
+      } else if (this.failFastOnConnect) {
+        throw new Error(`Bot connect failed for project "${rt.project.id}"`)
       }
     }
 
-    // Phase 2: 全部身份注册完毕后再绑定事件、做权限预检并排空离线队列
+    // 首次连接成功后做权限预检（重连不重复做）
     for (const rt of connectedRuntimes) {
-      this.bindClientEvents(rt)
-      await this.checkPermissions(rt.project.id)
-      await rt.outbox.resume()
+      if (!this.permissionsChecked.has(rt.project.id)) {
+        this.permissionsChecked.add(rt.project.id)
+        await this.checkPermissions(rt.project.id)
+      }
     }
   }
 
   async stop(): Promise<void> {
     this.started = false
-    for (const pending of this.pendingDefaults.values()) {
-      pending.cancel()
-    }
-    this.pendingDefaults.clear()
     for (const rt of this.runtimes.values()) {
+      rt.stopRequested = true
+      this.clearReconnectTimers(rt)
       rt.outbox.pause()
       for (const unsub of rt.unsubscribers) {
         unsub()
@@ -254,8 +266,150 @@ export class LarkCommLayer implements LarkPort {
       await rt.client.disconnect().catch(() => {})
       this.statusHub.updateStatus(rt.project.id, {
         status: 'disconnected',
+        reconnectAttempts: 0,
+        nextReconnectAt: null,
       })
     }
+  }
+
+  /**
+   * 连接监督器核心：尝试建立连接，成功则复位重试计数并恢复离线队列；失败则按指数退避安排重连。
+   * @param initial 首次启动连接（用于区分 starting / reconnecting 状态）
+   */
+  private async connectRuntime(rt: ProjectRuntime, initial = false): Promise<boolean> {
+    if (rt.stopRequested || rt.connecting) return false
+    rt.connecting = true
+    const retrying = !initial && rt.reconnectAttempts > 0
+    this.statusHub.updateStatus(rt.project.id, {
+      appId: rt.project.appId,
+      status: retrying ? 'reconnecting' : 'starting',
+      reconnectAttempts: rt.reconnectAttempts,
+      nextReconnectAt: null,
+    })
+
+    try {
+      await rt.client.connect()
+      const identity = rt.client.getBotIdentity()
+      if (identity?.openId) {
+        rt.inbound.setBotOpenId(identity.openId)
+      }
+      rt.reconnectAttempts = 0
+      this.statusHub.updateStatus(rt.project.id, {
+        appId: rt.project.appId,
+        status: 'connected',
+        lastConnectedAt: Date.now(),
+        reconnectAttempts: 0,
+        nextReconnectAt: null,
+      })
+      this.applyWsSnapshot(rt)
+      await rt.outbox.resume()
+      return true
+    } catch (err) {
+      rt.outbox.pause()
+      this.handleConnectionFailure(rt, err instanceof Error ? err : new Error(String(err)))
+      return false
+    } finally {
+      rt.connecting = false
+    }
+  }
+
+  /** 记录错误并按指数退避安排下一次重连（幂等：已有定时器时不重复安排） */
+  private handleConnectionFailure(rt: ProjectRuntime, err: Error): void {
+    if (rt.stopRequested) return
+    rt.outbox.pause()
+    this.statusHub.updateStatus(rt.project.id, {
+      appId: rt.project.appId,
+      status: 'error',
+      lastError: { message: err.message, at: Date.now() },
+      reconnectAttempts: rt.reconnectAttempts,
+    })
+    this.scheduleReconnect(rt)
+  }
+
+  private scheduleReconnect(rt: ProjectRuntime): void {
+    if (rt.stopRequested || !this.reconnectEnabled || rt.reconnectTimer) return
+    rt.reconnectAttempts += 1
+    const exponent = Math.min(rt.reconnectAttempts - 1, 10)
+    const delay = Math.min(
+      this.reconnectMaxDelayMs,
+      this.reconnectBaseDelayMs * 2 ** exponent,
+    )
+    const nextReconnectAt = Date.now() + delay
+    this.statusHub.updateStatus(rt.project.id, {
+      reconnectAttempts: rt.reconnectAttempts,
+      nextReconnectAt,
+    })
+    rt.reconnectTimer = setTimeout(() => {
+      rt.reconnectTimer = undefined
+      void this.recoverRuntime(rt)
+    }, delay)
+    rt.reconnectTimer.unref?.()
+  }
+
+  /** 断开旧连接后重新建立（用于 keepalive 不可恢复、reconnecting 超时与手动重连） */
+  private async recoverRuntime(rt: ProjectRuntime): Promise<void> {
+    if (rt.stopRequested) return
+    this.clearReconnectTimers(rt)
+    try {
+      await rt.client.disconnect()
+    } catch {
+      // 旧连接断开失败不阻塞重连
+    }
+    await this.connectRuntime(rt)
+  }
+
+  private clearReconnectTimers(rt: ProjectRuntime): void {
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer)
+      rt.reconnectTimer = undefined
+    }
+    if (rt.staleTimer) {
+      clearTimeout(rt.staleTimer)
+      rt.staleTimer = undefined
+    }
+  }
+
+  /** reconnecting 看门狗：超过 staleTimeoutMs 未恢复则主动断开重连 */
+  private armStaleWatchdog(rt: ProjectRuntime): void {
+    if (this.staleTimeoutMs <= 0 || rt.stopRequested || rt.staleTimer) return
+    rt.staleTimer = setTimeout(() => {
+      rt.staleTimer = undefined
+      if (rt.stopRequested) return
+      void this.recoverRuntime(rt)
+    }, this.staleTimeoutMs)
+    rt.staleTimer.unref?.()
+  }
+
+  /** 手动重连入口（供 Web 面板「重连」按钮与运维脚本使用） */
+  async reconnectProject(projectId: string): Promise<void> {
+    const rt = this.runtimes.get(projectId)
+    if (!rt) {
+      throw new Error(`Unknown projectId "${projectId}"`)
+    }
+    await this.recoverRuntime(rt)
+  }
+
+  private applyWsSnapshot(rt: ProjectRuntime): void {
+    const snap = rt.client.getConnectionStatus?.()
+    if (!snap) return
+    this.statusHub.updateStatus(rt.project.id, {
+      wsState: snap.state as BotWsState,
+      nextReconnectAt: snap.nextConnectTime ?? null,
+      reconnectAttempts: snap.reconnectAttempts ?? rt.reconnectAttempts,
+    })
+  }
+
+  /** 供 Web 面板拉取：所有项目 Bot 的连接状态 + 派生健康度 */
+  getChannelStates(): ChannelStateSnapshot[] {
+    return this.statusHub.getAllStatuses().map((s) => ({
+      ...s,
+      health: s.status === 'connected' ? 'ok' : s.status === 'error' || s.status === 'disconnected' ? 'down' : 'degraded',
+    }))
+  }
+
+  /** 供 Web 面板实时订阅（同 onStatusChange，语义化别名） */
+  onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void {
+    return this.statusHub.onStatusChange(listener)
   }
 
   async openTaskTopic(input: OpenTaskTopicInput): Promise<OpenTaskTopicResult> {
@@ -408,13 +562,18 @@ export class LarkCommLayer implements LarkPort {
   }
 
   private bindClientEvents(rt: ProjectRuntime): void {
+    if (rt.unsubscribers.length > 0) return
+
     const unsubMsg = rt.client.onMessage(async (msg: NormalizedMessage) => {
+      this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
       const inbound = await rt.inbound.handleMessage(msg, rt.client)
       if (!inbound) return
-      await this.routeWithArbitration(inbound)
+      this.clearConsumedBurstAttachments(inbound)
+      await this.dispatchInbound(inbound)
     })
 
     const unsubCard = rt.client.onCardAction(async (evt: CardActionEvent) => {
+      this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
       const inbound = await rt.inbound.handleCardAction(evt, rt.client)
       if (!inbound) return
       await this.dispatchInbound(inbound)
@@ -425,96 +584,29 @@ export class LarkCommLayer implements LarkPort {
       this.statusHub.updateStatus(rt.project.id, {
         status: 'reconnecting',
       })
+      this.applyWsSnapshot(rt)
+      this.armStaleWatchdog(rt)
     })
 
     const unsubReconnected = rt.client.onReconnected(() => {
+      this.clearReconnectTimers(rt)
+      rt.reconnectAttempts = 0
       this.statusHub.updateStatus(rt.project.id, {
         status: 'connected',
         lastConnectedAt: Date.now(),
+        reconnectAttempts: 0,
+        nextReconnectAt: null,
       })
+      this.applyWsSnapshot(rt)
       void rt.outbox.resume()
     })
 
     const unsubError = rt.client.onError((err: Error) => {
-      rt.outbox.pause()
-      this.statusHub.updateStatus(rt.project.id, {
-        status: 'error',
-        lastError: {
-          message: err.message,
-          at: Date.now(),
-        },
-      })
+      this.handleConnectionFailure(rt, err)
+      this.applyWsSnapshot(rt)
     })
 
     rt.unsubscribers.push(unsubMsg, unsubCard, unsubReconnecting, unsubReconnected, unsubError)
-  }
-
-  /**
-   * 跨 Bot 仲裁防双回复：
-   * - 飞书同群消息在所有 Bot 上共享同一个 messageId（om_...）。
-   * - 显式 @ 或已绑定话题命中（isDefaultRoute === false）立即认领 messageId，
-   *   取消同 messageId 上挂起的默认兜底派发，并清理其他 Bot 缓冲中已消费的连发附件。
-   * - 默认兜底（isDefaultRoute === true）在多 Bot 模式下等待极短窗口（defaultRouteArbitrationMs），
-   *   确认无其他 Bot 认领该 messageId 后再派发，兜底防护 Bot 改名或并发到达时序差。
-   */
-  private async routeWithArbitration(inbound: InboundMessage): Promise<void> {
-    const messageId = inbound.messageId
-    this.sweepClaimedMessageIds()
-
-    if (!inbound.isDefaultRoute) {
-      this.claimedMessageIds.set(messageId, Date.now())
-      const pending = this.pendingDefaults.get(messageId)
-      if (pending) {
-        pending.cancel()
-        this.pendingDefaults.delete(messageId)
-      }
-      this.clearConsumedBurstAttachments(inbound)
-      await this.dispatchInbound(inbound)
-      return
-    }
-
-    if (this.claimedMessageIds.has(messageId)) {
-      return
-    }
-
-    if (this.defaultRouteArbitrationMs <= 0 || this.runtimes.size <= 1) {
-      this.claimedMessageIds.set(messageId, Date.now())
-      this.clearConsumedBurstAttachments(inbound)
-      await this.dispatchInbound(inbound)
-      return
-    }
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false
-      const finish = (fn?: () => void) => {
-        if (settled) return
-        settled = true
-        this.pendingDefaults.delete(messageId)
-        fn?.()
-        resolve()
-      }
-
-      const timer = setTimeout(() => {
-        if (settled) return
-        if (this.claimedMessageIds.has(messageId)) {
-          finish()
-          return
-        }
-        this.claimedMessageIds.set(messageId, Date.now())
-        this.clearConsumedBurstAttachments(inbound)
-        this.pendingDefaults.delete(messageId)
-        settled = true
-        this.dispatchInbound(inbound).then(resolve, reject)
-      }, this.defaultRouteArbitrationMs)
-
-      this.pendingDefaults.set(messageId, {
-        timer,
-        cancel: () => {
-          clearTimeout(timer)
-          finish()
-        },
-      })
-    })
   }
 
   private clearConsumedBurstAttachments(inbound: InboundMessage): void {
@@ -525,15 +617,6 @@ export class LarkCommLayer implements LarkPort {
     for (const rt of this.runtimes.values()) {
       if (rt.project.id === inbound.projectId) continue
       rt.burstBuffer.removeByMessageIds(consumedIds)
-    }
-  }
-
-  private sweepClaimedMessageIds(): void {
-    const cutoff = Date.now() - 5 * 60 * 1000
-    for (const [id, ts] of this.claimedMessageIds.entries()) {
-      if (ts < cutoff) {
-        this.claimedMessageIds.delete(id)
-      }
     }
   }
 

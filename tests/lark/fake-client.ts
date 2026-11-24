@@ -20,6 +20,8 @@ export class FakeLarkBotClient implements LarkBotClient {
   readonly appId: string
   readonly botIdentity: BotIdentity
   connected = false
+  /** connect() 被调用的累计次数（用于断言自动重连行为） */
+  connectCalls = 0
   grantedScopes: string[]
   failConnect: Error | null
   failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
@@ -52,6 +54,7 @@ export class FakeLarkBotClient implements LarkBotClient {
   }
 
   async connect(): Promise<void> {
+    this.connectCalls += 1
     if (this.failConnect) {
       throw this.failConnect
     }

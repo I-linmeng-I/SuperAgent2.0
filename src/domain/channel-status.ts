@@ -12,6 +12,12 @@ export type BotConnectionStatus =
   | 'disconnected'
   | 'error'
 
+/** 底层 WebSocket 生命周期状态（来自 @larksuiteoapi/node-sdk WSClient） */
+export type BotWsState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed'
+
+/** 供 Web 面板直接渲染的连接健康度（由连接状态派生） */
+export type ChannelHealth = 'ok' | 'degraded' | 'down'
+
 /** 最近一次通信层错误信息 */
 export interface ChannelErrorInfo {
   code?: string
@@ -44,12 +50,25 @@ export interface ProjectChannelStatus {
   projectId: string
   appId: string
   status: BotConnectionStatus
+  /** 底层 WS 生命周期状态（若 SDK 未提供则为空） */
+  wsState?: BotWsState
   /** 离线持久化出站队列中待补发的消息条数 */
   pendingOutboxCount: number
+  /** 当前连续重连尝试次数，连接成功后归零 */
+  reconnectAttempts: number
   lastConnectedAt?: number
+  /** 最近一次收到飞书事件（消息/卡片回调）的时间，用于判断长连接是否真的活着 */
+  lastInboundAt?: number
+  /** 下一次自动重连的计划时间；null 表示当前没有待执行的重连 */
+  nextReconnectAt?: number | null
   lastError?: ChannelErrorInfo
   permissions?: PermissionCheckResult
   updatedAt: number
+}
+
+/** 供 Web 面板轮询/推送使用的连接状态快照（在原始快照上附加派生健康度） */
+export interface ChannelStateSnapshot extends ProjectChannelStatus {
+  health: ChannelHealth
 }
 
 export type ChannelStatusEventType =

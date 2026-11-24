@@ -7,6 +7,7 @@ import {
   type LarkChannel,
   type NormalizedMessage,
   type SendOptions,
+  type WSConnectionStatus,
 } from '@larksuite/channel'
 import type {
   OutboundFileContent,
@@ -37,6 +38,8 @@ export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientE
   readonly appId: string
   connect(): Promise<void>
   disconnect(): Promise<void>
+  /** 底层 WS 生命周期快照；Fake 客户端可不实现 */
+  getConnectionStatus?(): WSConnectionStatus | undefined
   getBotIdentity(): BotIdentity | undefined
   sendMessage(message: OutboundMessage): Promise<{ messageId: string }>
   /** 对指定消息以话题模式回复（reply_in_thread: true），用于开新任务建话题并获取真实 thread_id */
@@ -66,10 +69,60 @@ export interface RealLarkBotClientOptions {
   domain?: string
   connectTimeoutMs?: number
   httpTimeoutMs?: number
+  /**
+   * SDK 内置 keepalive 看门狗：独立定时器探测长连接，卡死时强制重连。
+   * 默认开启（15s 探测一次）；`onUnrecoverable` 在强制重连也失败时触发。
+   */
+  keepalive?: {
+    enabled?: boolean
+    intervalMs?: number
+    onUnrecoverable?: (err: unknown) => void
+  }
+}
+
+export interface IsolatedLarkCache {
+  get(key: string | Symbol, options?: { namespace?: string }): Promise<any>
+  set(
+    key: string | Symbol,
+    value: any,
+    expire?: number,
+    options?: { namespace?: string },
+  ): Promise<boolean>
+}
+
+/**
+ * 为每个 Bot 构造独立的内存缓存实例：
+ * `@larksuite/channel` 未传入 `cache` 时会共用 `@larksuiteoapi/node-sdk` 的进程级全局 `internalCache`，
+ * 且 `SeenCache` 固定使用 `namespace: "channel:seen"`。同进程多 Bot 同群场景下，
+ * 先收到但路由忽略的 Bot 会抢先把 `messageId` 写入全局去重表，导致后到的目标 Bot 被 SDK 静默丢弃。
+ */
+export function createIsolatedMemoryCache(): IsolatedLarkCache {
+  const store = new Map<string | Symbol, { value: unknown; expire?: number }>()
+  const toKey = (key: string | Symbol, namespace?: string): string | Symbol =>
+    namespace ? `${namespace}/${String(key)}` : key
+
+  return {
+    async get(key, options) {
+      const k = toKey(key, options?.namespace)
+      const entry = store.get(k)
+      if (!entry) return undefined
+      if (entry.expire !== undefined && entry.expire <= Date.now()) {
+        store.delete(k)
+        return undefined
+      }
+      return entry.value
+    },
+    async set(key, value, expire, options) {
+      const k = toKey(key, options?.namespace)
+      store.set(k, { value, ...(expire !== undefined ? { expire } : {}) })
+      return true
+    },
+  }
 }
 
 /**
  * 基于 @larksuite/channel 的真实飞书客户端薄封装：
+ * - 为每个 Bot 注入独立 cache，避免多 Bot 同进程在 SDK 全局 internalCache 上发生 SeenCache 串扰
  * - 关闭 safety.chatQueue，确保目标会话繁忙时入站不阻塞（支持自动插话）
  * - 开启 includeRawEvent 与 resolveChatMode，完整读取 CardKit 2.0 表单与话题模式
  * - 支持 text / markdown / CardKit 2.0 卡片发送（createCard + cardId 失败降级 raw card）与原地更新
@@ -91,6 +144,7 @@ export class RealLarkBotClient implements LarkBotClient {
       appId: opts.appId,
       appSecret: opts.appSecret,
       source: 'superagent-2.0',
+      cache: createIsolatedMemoryCache(),
       policy: {
         dmMode: 'open',
         requireMention: false,
@@ -101,6 +155,15 @@ export class RealLarkBotClient implements LarkBotClient {
       },
       includeRawEvent: true,
       resolveChatMode: true,
+      keepalive: {
+        enabled: opts.keepalive?.enabled ?? true,
+        ...(opts.keepalive?.intervalMs !== undefined
+          ? { intervalMs: opts.keepalive.intervalMs }
+          : {}),
+        ...(opts.keepalive?.onUnrecoverable
+          ? { onUnrecoverable: opts.keepalive.onUnrecoverable }
+          : {}),
+      },
       ...(opts.connectTimeoutMs !== undefined ? { connectTimeoutMs: opts.connectTimeoutMs } : {}),
       ...(opts.httpTimeoutMs !== undefined ? { httpTimeoutMs: opts.httpTimeoutMs } : {}),
     })
@@ -123,6 +186,14 @@ export class RealLarkBotClient implements LarkBotClient {
       return this.channel.getBotIdentity()
     } catch {
       return this.channel.botIdentity
+    }
+  }
+
+  getConnectionStatus(): WSConnectionStatus | undefined {
+    try {
+      return this.channel.getConnectionStatus()
+    } catch {
+      return undefined
     }
   }
 
