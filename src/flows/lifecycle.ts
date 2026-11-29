@@ -1,0 +1,247 @@
+/**
+ * 任务生命周期：建单 / 结单 / 打回 / 重开（docs/orchestration.md §7.1、memory.md §6.1.1）。
+ *
+ * 只产 `MemoryOp[]`（`caller: 'flow'` 提交），不直接写库、不发消息。
+ * `phase` / `counters` / `worker_session_id` 等字段由这里独占维护。
+ */
+
+import { HarnessError } from '../domain/errors.js'
+import {
+  type ActiveTaskExtra,
+  type ConfirmedFact,
+  type MemoryEntry,
+  type MemoryOp,
+  type SourceRef,
+} from '../memory/index.js'
+import { BOOTSTRAP_SCRIPT } from './bootstrap.js'
+
+/** 普通任务在没有 workflow 时的默认工位名（与角色块 `worker` 不同：它是业务角色名） */
+export const DEFAULT_WORKER_ROLE = 'worker'
+
+/** workflow 分区里的一条角色定义（`extra` 的结构化视图） */
+export interface WorkflowRole {
+  role: string
+  isEntry: boolean
+  expectedOutput: string
+  handsOffTo: string[]
+  maxRejectRounds: number
+}
+
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+/** 从 `workflow` 桶的 active 条目解析角色定义；结构不合法的条目跳过 */
+export function parseWorkflow(entries: readonly MemoryEntry[]): WorkflowRole[] {
+  const roles: WorkflowRole[] = []
+  for (const entry of entries) {
+    if (entry.bucket !== 'workflow' || entry.status !== 'active') continue
+    const extra = entry.extra
+    const role = typeof extra.role === 'string' ? extra.role : entry.entryKey
+    if (!role) continue
+    roles.push({
+      role,
+      isEntry: extra.is_entry === true,
+      expectedOutput: typeof extra.expected_output === 'string' ? extra.expected_output : '',
+      handsOffTo: readStringArray(extra.hands_off_to),
+      maxRejectRounds:
+        typeof extra.max_reject_rounds === 'number' ? extra.max_reject_rounds : 0,
+    })
+  }
+  return roles
+}
+
+export function entryAgentOf(roles: readonly WorkflowRole[]): string | undefined {
+  return roles.find((role) => role.isEntry)?.role
+}
+
+/** workflow 允许的下一棒集合（所有角色的 `hands_off_to` 并集） */
+export function handoffTargets(roles: readonly WorkflowRole[]): string[] {
+  const set = new Set<string>()
+  for (const role of roles) {
+    set.add(role.role)
+    for (const next of role.handsOffTo) set.add(next)
+  }
+  return [...set]
+}
+
+export interface CreateTaskInput {
+  projectId: string
+  taskId: string
+  topicId: string
+  chatId: string
+  rootMessageId: string
+  workerSessionId: string
+  title: string
+  body: string
+  checklistPath: string
+  gateTypes: readonly string[]
+  sourceRef: SourceRef
+  /** 初始化任务：`gate_types = []` + 默认 workflow */
+  bootstrap?: boolean
+  /** 已有真实 workflow 时传 true，不再写默认条目 */
+  hasWorkflow: boolean
+}
+
+/** 建单：`active-tasks` 一条 + （首次）workflow 默认条目一条 */
+export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
+  const extra: ActiveTaskExtra = {
+    task_id: input.taskId,
+    topic_id: input.topicId,
+    chat_id: input.chatId,
+    root_message_id: input.rootMessageId,
+    worker_session_id: input.workerSessionId,
+    phase: 'active',
+    current_agent: input.bootstrap ? DEFAULT_WORKER_ROLE : '',
+    next_step: '',
+    confirmed_facts: [],
+    non_goals: [],
+    gate_types: [...input.gateTypes],
+    checklist_path: input.checklistPath,
+    counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
+    deviation_patterns: [],
+  }
+
+  const ops: MemoryOp[] = [
+    {
+      op: 'add',
+      bucket: 'active-tasks',
+      entry_key: input.taskId,
+      title: input.title.slice(0, 40),
+      body: input.body.slice(0, 200),
+      extra: { ...extra },
+      source_ref: input.sourceRef,
+    },
+  ]
+
+  if (!input.hasWorkflow) {
+    if (input.bootstrap) {
+      // 初始化任务：占位定义，真实角色等 memory-agent 从对话里归纳。
+      // 角色名取 `worker` 而不是自定义名：它是四个运行时角色之一，**不需要 `.md` 角色块**
+      // 也能跑，从而不会被 `resolveWorkflow` 的「入口角色定义文件丢失」判降级。
+      // `hands_off_to` 自指：既允许多轮继续，也允许 `to_agent = null` 随时结单。
+      ops.push({
+        op: 'add',
+        bucket: 'workflow',
+        entry_key: DEFAULT_WORKER_ROLE,
+        title: '初始化流程（临时定义）',
+        body: '初始化任务期间使用的占位角色，待用户确认后由归纳替换',
+        extra: {
+          role: DEFAULT_WORKER_ROLE,
+          is_entry: true,
+          expected_output: BOOTSTRAP_SCRIPT,
+          hands_off_to: [DEFAULT_WORKER_ROLE],
+          max_reject_rounds: 0,
+        },
+        source_ref: input.sourceRef,
+      })
+    } else {
+      // 普通任务尚无 workflow：给一个「单工位」定义（入口 = 唯一工人，`hands_off_to` 为空 = 一棒结单）。
+      // 不能用初始化占位（`assistant` + 「先确认项目定位」）：那会让审计拿错误的 expected_output
+      // 判这一棒不达标，进而把每个普通任务都判 UNCERTAIN。
+      ops.push({
+        op: 'add',
+        bucket: 'workflow',
+        entry_key: DEFAULT_WORKER_ROLE,
+        title: '单工位默认流程',
+        body: '用户未定义工作流时的默认：一个工人一棒做完即结单',
+        extra: {
+          role: DEFAULT_WORKER_ROLE,
+          is_entry: true,
+          expected_output: '按用户要求完成本任务，并在结论中说明改了哪些文件与如何验证',
+          hands_off_to: [],
+          max_reject_rounds: 2,
+        },
+        source_ref: input.sourceRef,
+      })
+    }
+  }
+
+  return ops
+}
+
+export interface PatchTaskInput {
+  taskId: string
+  currentTitle: string
+  currentBody: string
+  extra: ActiveTaskExtra
+  patch: Partial<ActiveTaskExtra> & { title?: string; body?: string }
+  sourceRef: SourceRef
+}
+
+/** 推进任务（phase / counters / current_agent / next_step 等） */
+export function buildTaskPatchOp(input: PatchTaskInput): MemoryOp {
+  const { title: nextTitle, body: nextBody, ...extraPatch } = input.patch
+  const nextExtra: ActiveTaskExtra = { ...input.extra, ...extraPatch }
+  return {
+    op: 'merge',
+    bucket: 'active-tasks',
+    entry_key: input.taskId,
+    body: (nextBody ?? input.currentBody).slice(0, 200),
+    ...(nextTitle ? { title: nextTitle.slice(0, 40) } : {}),
+    extra: { ...nextExtra },
+    source_ref: input.sourceRef,
+  }
+}
+
+export function buildCloseTaskOp(input: {
+  taskId: string
+  reason: string
+  sourceRef?: SourceRef
+}): MemoryOp {
+  return {
+    op: 'invalidate',
+    bucket: 'active-tasks',
+    entry_key: input.taskId,
+    reason: input.reason.slice(0, 120),
+    ...(input.sourceRef ? { source_ref: input.sourceRef } : {}),
+  }
+}
+
+export interface ResetInput {
+  tier: 'plain' | 'hard' | 'all'
+  purgeDeviationPatterns: boolean
+  taskId: string
+  currentTitle: string
+  currentBody: string
+  extra: ActiveTaskExtra
+  sourceRef: SourceRef
+}
+
+/**
+ * `/reset` 对章程的作用（§4.2）。
+ *
+ * - `plain` / `hard`：只把 `phase` 回 `active`、计数器归零；
+ * - `all`：再清 `confirmed_facts`；`purge` 才清 `deviation_patterns`。
+ */
+export function buildResetOps(input: ResetInput): MemoryOp[] {
+  const clearedFacts: ConfirmedFact[] = input.tier === 'all' ? [] : input.extra.confirmed_facts
+  const patterns =
+    input.tier === 'all' && input.purgeDeviationPatterns ? [] : input.extra.deviation_patterns
+
+  const nextExtra: ActiveTaskExtra = {
+    ...input.extra,
+    phase: 'active',
+    counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
+    confirmed_facts: clearedFacts,
+    deviation_patterns: patterns,
+  }
+
+  return [
+    {
+      op: 'merge',
+      bucket: 'active-tasks',
+      entry_key: input.taskId,
+      body: input.currentBody.slice(0, 200),
+      extra: { ...nextExtra },
+      source_ref: input.sourceRef,
+    },
+  ]
+}
+
+/** 结单后不允许再推进 */
+export function assertTaskActive(extra: ActiveTaskExtra): void {
+  if (!['active', 'reviewing', 'waiting_user', 'blocked'].includes(extra.phase)) {
+    throw new HarnessError('invalid-options', `task phase "${String(extra.phase)}" is not updatable`)
+  }
+}

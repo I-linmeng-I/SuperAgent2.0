@@ -66,6 +66,15 @@ export interface ProjectChannelStatus {
   updatedAt: number
 }
 
+/**
+ * 状态补丁。与 `Partial<ProjectChannelStatus>` 的唯一差别在 `lastError`：
+ * 传 `null` 表示**显式清除**上次错误（连接恢复时必须清），传 `undefined` 表示不改。
+ * 否则「握手超时后又连上了」会永久留一条红字。
+ */
+export type ChannelStatusPatch = Omit<Partial<ProjectChannelStatus>, 'lastError'> & {
+  lastError?: ChannelErrorInfo | null
+}
+
 /** 供 Web 面板轮询/推送使用的连接状态快照（在原始快照上附加派生健康度） */
 export interface ChannelStateSnapshot extends ProjectChannelStatus {
   health: ChannelHealth

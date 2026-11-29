@@ -1,0 +1,143 @@
+/**
+ * 面板对外出口。
+ *
+ * 装配方式（等 `src/index.ts` 落地时接进去）：
+ * ```ts
+ * const panel = await startPanelServer({
+ *   source: createPanelDataSource(lark, loaded.projects),
+ *   port: loaded.global.web.port,
+ * })
+ * ```
+ */
+
+import type { ProjectConfig } from '../config/project.js'
+import {
+  createProjectConfig,
+  deleteProjectConfig,
+  readProjectCreateDefaults,
+  readProjectEditView,
+  saveProjectEdit,
+  type ProjectCreateInput,
+  type ProjectEditPatch,
+  type ProjectEditView,
+} from './projects.js'
+import type {
+  PanelChannelSource,
+  PanelDataSource,
+  PanelProjectInfo,
+} from './types.js'
+
+export { startPanelServer } from './server.js'
+export type { PanelServer, PanelServerOptions } from './server.js'
+export { buildSnapshot, deriveHealth, summarize, toChannelView } from './snapshot.js'
+export {
+  PANEL_ROLES,
+  REASONING_LEVELS,
+  ROLE_LABELS,
+  ProjectEditError,
+  createProjectConfig,
+  deleteProjectConfig,
+  readProjectCreateDefaults,
+  readProjectEditView,
+  saveProjectEdit,
+} from './projects.js'
+export type {
+  PanelRole,
+  ProjectCreateDefaults,
+  ProjectCreateInput,
+  ProjectEditErrorCode,
+  ProjectEditPatch,
+  ProjectEditView,
+  ProjectRoleCreateInput,
+  ProjectRoleEditView,
+  ProjectRolePatch,
+  ReasoningLevel,
+} from './projects.js'
+export type {
+  PanelChannelSource,
+  PanelChannelView,
+  PanelDataSource,
+  PanelProjectInfo,
+  PanelSnapshot,
+  PanelSummary,
+} from './types.js'
+
+/**
+ * 白名单投影：只取面板需要的身份字段。
+ *
+ * 刻意逐字段赋值而不是 spread，避免将来 `ProjectConfig` 新增 `appSecret` /
+ * `githubToken` 之类字段时被顺手带到浏览器。
+ */
+export function toPanelProjectInfo(project: ProjectConfig): PanelProjectInfo {
+  return {
+    id: project.id,
+    name: project.name,
+    repoPath: project.repoPath,
+    baseBranch: project.baseBranch,
+  }
+}
+
+/** 把通信层 + 项目清单组装成面板数据源 */
+export function createPanelDataSource(
+  channels: PanelChannelSource,
+  projects: readonly ProjectConfig[] | readonly PanelProjectInfo[],
+  options: { dataDir?: string } = {},
+): PanelDataSource {
+  const infos: PanelProjectInfo[] = projects.map((project) =>
+    'appSecret' in project
+      ? toPanelProjectInfo(project as ProjectConfig)
+      : {
+          id: project.id,
+          name: project.name,
+          repoPath: project.repoPath,
+          baseBranch: project.baseBranch,
+        },
+  )
+  const dataDir = options.dataDir ?? 'data'
+
+  return {
+    listProjects: () => infos,
+    getChannelStates: () => channels.getChannelStates(),
+    onChannelStateChange: (listener) => channels.onChannelStateChange(listener),
+    // 运维例外：手动重连。通信层不提供时省略该方法，面板自动隐藏按钮。
+    ...(channels.reconnectProject
+      ? { reconnect: (projectId: string) => channels.reconnectProject!(projectId) }
+      : {}),
+    // 项目编辑/删除：只写 project.json，需重启生效；内存清单同步更新，避免面板留着已删的行。
+    readProject: (projectId: string) => readProjectEditView(dataDir, projectId),
+    saveProject: async (projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView> => {
+      const view = await saveProjectEdit(dataDir, projectId, patch)
+      const existing = infos.find((info) => info.id === projectId)
+      if (existing) {
+        existing.name = view.name
+        existing.repoPath = view.repoPath
+        existing.baseBranch = view.baseBranch
+      } else {
+        infos.push({
+          id: view.id,
+          name: view.name,
+          repoPath: view.repoPath,
+          baseBranch: view.baseBranch,
+        })
+      }
+      return view
+    },
+    deleteProject: async (projectId: string): Promise<void> => {
+      await deleteProjectConfig(dataDir, projectId)
+      const index = infos.findIndex((info) => info.id === projectId)
+      if (index >= 0) infos.splice(index, 1)
+    },
+    // 新建项目（绑定已有仓库路径）：写 project.json，需重启生效；内存清单同步补行。
+    readProjectDefaults: () => readProjectCreateDefaults(dataDir),
+    createProject: async (input: ProjectCreateInput): Promise<ProjectEditView> => {
+      const view = await createProjectConfig(dataDir, input)
+      infos.push({
+        id: view.id,
+        name: view.name,
+        repoPath: view.repoPath,
+        baseBranch: view.baseBranch,
+      })
+      return view
+    },
+  }
+}

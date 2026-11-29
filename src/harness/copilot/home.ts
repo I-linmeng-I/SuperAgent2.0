@@ -1,9 +1,12 @@
 /**
- * COPILOT_HOME 隔离目录管理。
+ * COPILOT_HOME 目录工具函数。
  * 设计见 docs/framework.md §4.5 / §7.3。
  *
  * 边界：只管目录与 settings.json 的读写，不启动进程、不碰 SDK。
- * 隔离理由：每个 (harness, role) 一个独立 home，避免 MCP / 插件 / 指令文件互相污染。
+ *
+ * **已定方案：v0 不做 per-role home 隔离，全部角色共用单一全局 home**（§7.3 实测结论）。
+ * 因此这里的 `resolveHomePath(base, role)` 只作为 DSH 后续可能需要的通用工具保留，
+ * **当前不得接线**；能力面控制改由客户端 `mode` + `SessionSpec.availableTools` 承担。
  */
 
 import { promises as fs } from 'node:fs'

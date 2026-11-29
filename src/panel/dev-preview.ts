@@ -1,0 +1,169 @@
+/**
+ * 面板本地预览（假数据，不连飞书）。
+ *
+ * 用途：只调 UI 时不必启动真 Bot。
+ * 运行：`npx tsx src/panel/dev-preview.ts`
+ */
+
+import { startPanelServer } from './server.js'
+import type { PanelDataSource } from './types.js'
+import type { ProjectEditPatch, ProjectEditView } from './projects.js'
+import type { ChannelStateSnapshot } from '../domain/channel-status.js'
+
+const now = Date.now()
+
+const states: ChannelStateSnapshot[] = [
+  {
+    projectId: 'default-assistant',
+    appId: 'cli_a1b2c3',
+    status: 'connected',
+    health: 'ok',
+    wsState: 'connected',
+    pendingOutboxCount: 0,
+    reconnectAttempts: 0,
+    lastConnectedAt: now - 47 * 60_000,
+    lastInboundAt: now - 8_000,
+    nextReconnectAt: null,
+    permissions: {
+      projectId: 'default-assistant',
+      appId: 'cli_a1b2c3',
+      ok: true,
+      checkedAt: now - 47 * 60_000,
+      grantedScopes: ['im:message', 'im:message.send_as_bot', 'im:chat'],
+      missingRequired: [],
+      missingOptional: [],
+    },
+    updatedAt: now,
+  },
+  {
+    projectId: 'html-tools',
+    appId: 'cli_d4e5f6',
+    status: 'reconnecting',
+    health: 'degraded',
+    wsState: 'reconnecting',
+    pendingOutboxCount: 3,
+    reconnectAttempts: 2,
+    lastConnectedAt: now - 96 * 60_000,
+    lastInboundAt: now - 31 * 60_000,
+    nextReconnectAt: now + 12_000,
+    lastError: { code: 'ws_closed', message: 'WebSocket closed abnormally (1006)', at: now - 4000 },
+    permissions: {
+      projectId: 'html-tools',
+      appId: 'cli_d4e5f6',
+      ok: false,
+      checkedAt: now - 96 * 60_000,
+      grantedScopes: ['im:message'],
+      missingRequired: [{ scope: 'im:message.send_as_bot', description: '以应用身份发消息', required: true }],
+      missingOptional: [],
+    },
+    updatedAt: now,
+  },
+  {
+    projectId: 'html-tools-2',
+    appId: 'cli_g7h8i9',
+    status: 'disconnected',
+    health: 'down',
+    wsState: 'failed',
+    pendingOutboxCount: 11,
+    reconnectAttempts: 7,
+    lastConnectedAt: now - 5 * 3600_000,
+    nextReconnectAt: null,
+    lastError: { code: 'auth_failed', message: 'app_secret invalid', at: now - 3 * 3600_000 },
+    updatedAt: now,
+  },
+]
+
+const previewProjects = [
+  { id: 'default-assistant', name: '默认助手', repoPath: 'd:/SourceCode/assistant', baseBranch: 'main' },
+  { id: 'html-tools', name: 'HTML 工具', repoPath: 'd:/SourceCode/html-tools', baseBranch: 'main' },
+  { id: 'html-tools-2', name: 'HTML 工具（备用）', repoPath: 'd:/SourceCode/html-tools-2', baseBranch: 'dev' },
+  { id: 'not-started', name: '未启动项目', repoPath: 'd:/SourceCode/other', baseBranch: 'main' },
+]
+
+const source: PanelDataSource = {
+  listProjects: () => previewProjects,
+  getChannelStates: () => states,
+  onChannelStateChange: () => () => {},
+  reconnect: async (projectId) => {
+    console.log(`[dev-preview] 触发重连：${projectId}`)
+  },
+  // 假数据编辑：只证明 UI 通路，不落盘
+  readProject: async (projectId) => previewView(projectId),
+  saveProject: async (projectId, patch) => applyPreviewPatch(projectId, patch),
+  deleteProject: async (projectId) => {
+    console.log(`[dev-preview] 删除项目：${projectId}`)
+  },
+  readProjectDefaults: async () => ({
+    availableProviders: ['teamorouter'],
+    availableModels: ['deepseek-flash', 'deepseek-pro'],
+    modelProviders: { 'deepseek-flash': 'teamorouter', 'deepseek-pro': 'teamorouter' },
+  }),
+  createProject: async (input) => {
+    console.log(`[dev-preview] 新建项目：${input.id}`, input)
+    previewProjects.push({
+      id: input.id,
+      name: input.name,
+      repoPath: input.repoPath,
+      baseBranch: input.baseBranch,
+    })
+    return previewView(input.id)
+  },
+}
+
+const previewModels = () => ({
+  router: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'low' as const },
+  planner: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'medium' as const },
+  worker: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'medium' as const },
+  memory: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'minimal' as const },
+})
+
+const previewState = new Map<string, ProjectEditView>()
+
+function previewView(projectId: string): ProjectEditView {
+  const existing = previewState.get(projectId)
+  if (existing) return existing
+  const row = source
+    .listProjects()
+    .find((project) => project.id === projectId)
+  const view: ProjectEditView = {
+    id: projectId,
+    name: row?.name ?? projectId,
+    repoPath: row?.repoPath ?? '',
+    baseBranch: row?.baseBranch ?? 'main',
+    appId: 'cli_demo123456',
+    appSecret: 'iEzW…5pvY',
+    hasSecret: true,
+    models: previewModels(),
+    isDefault: projectId === 'default-assistant',
+    availableProviders: ['teamorouter'],
+    availableModels: ['deepseek-flash', 'deepseek-pro'],
+  }
+  previewState.set(projectId, view)
+  return view
+}
+
+function applyPreviewPatch(projectId: string, patch: ProjectEditPatch): ProjectEditView {
+  const view = previewView(projectId)
+  if (patch.name !== undefined) view.name = patch.name
+  if (patch.repoPath !== undefined) view.repoPath = patch.repoPath
+  if (patch.baseBranch !== undefined) view.baseBranch = patch.baseBranch
+  if (patch.appId !== undefined) view.appId = patch.appId
+  if (patch.appSecret) {
+    view.appSecret = patch.appSecret
+    view.hasSecret = true
+  }
+  for (const role of ['router', 'planner', 'worker', 'memory'] as const) {
+    const rolePatch = patch.models?.[role]
+    if (!rolePatch) continue
+    if (rolePatch.model !== undefined) view.models[role].model = rolePatch.model
+    if (rolePatch.reasoning !== undefined) view.models[role].reasoning = rolePatch.reasoning || ''
+  }
+  console.log(`[dev-preview] 保存项目：${projectId}`, patch)
+  return view
+}
+
+const server = await startPanelServer({
+  source,
+  port: Number(process.env.PANEL_PORT ?? 4321),
+})
+console.log(`面板预览：${server.url}`)

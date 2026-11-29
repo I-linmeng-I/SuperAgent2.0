@@ -5,6 +5,7 @@
   "type": "module",
   "description": "自动化工厂 / 包工头体系",
   "scripts": {
+    "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run tests/lark",

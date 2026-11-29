@@ -1,0 +1,270 @@
+/**
+ * 角色 → 运行时实例的路由（docs/framework.md §4.5、docs/orchestration.md §2.3 / §3.4 / §6.2）。
+ *
+ * 职责只有三件：
+ * 1. `sessionKey → sessionId` 查表与建档（先落盘再发 prompt）；
+ * 2. 按角色选 client —— 包工头/记忆走 `empty`，工人走 `coding-agent`
+ *    （`HarnessClientOptions.mode` 是客户端级，同一 client 内全部会话共用，故必须两组）；
+ * 3. 把编译好的 `SessionSpec` 交给 client，并透传 abort / rewind / restart。
+ *
+ * 不做业务判断：不拼 prompt、不选工具面、不判断该不该回退。
+ *
+ * 分层：本文件只依赖 `harness/types.ts`，不 import `flows/` 与 `session/`
+ * （端口用结构化最小接口声明，`ProjectSessionRegistry` 与之结构兼容）。
+ */
+
+import { randomUUID } from 'node:crypto'
+
+import { HarnessError } from '../domain/errors.js'
+import type {
+  HarnessClient,
+  InferenceSpec,
+  RewindMode,
+  RewindPoints,
+  RewindResult,
+  SessionHandle,
+  SessionSpec,
+  StructuredOutputSchema,
+  TurnWatchdog,
+  WatchdogReason,
+} from './types.js'
+
+/** 四个角色（与 `flows/ports.ts` 的 `Role` 结构一致；此处不 import flows） */
+export type RuntimeRole = 'router' | 'planner' | 'worker' | 'memory'
+
+/** 会话 id 登记的**最小**接口；`ProjectSessionRegistry` 结构兼容 */
+export interface SessionIdRegistry {
+  find(projectId: string, sessionKey: string): string | undefined
+  save(projectId: string, sessionKey: string, sessionId: string): unknown
+}
+
+export interface RuntimeRunRequest {
+  role: RuntimeRole
+  projectId: string
+  /** 逻辑键：`project:<pid>` / `review:<pid>/<tid>` / `worker:<pid>/<tid>` / `memory:<pid>` */
+  sessionKey: string
+  prompt: string
+  /** `project.json models.<role>.tools` 原样 */
+  tools?: readonly string[]
+  /** 复述短轮：由规格编译器把工具面收窄为只读 */
+  restate?: boolean
+  /** 结构化输出 schema（planner / memory / router 必带） */
+  responseSchema?: StructuredOutputSchema
+  timeoutMs?: number
+  /** 慢轮看门狗（§9.2）；不传则不中止 */
+  watchdog?: TurnWatchdog
+}
+
+export interface RuntimeRunResult {
+  text: string
+  sessionId: string
+  toolCalls: number
+  elapsedMs: number
+  timedOut: boolean
+  /** 本轮被看门狗中止（不是失败，可续跑） */
+  nudged?: true
+  /** 看门狗触发维度（`nudged = true` 时出现） */
+  nudgeReason?: WatchdogReason
+  entryEventId?: string
+}
+
+export interface RuntimeRouterOptions {
+  /** `empty` client：承载 router / planner / memory */
+  managers: HarnessClient
+  /** `coding-agent` client：承载 worker */
+  workers: HarnessClient
+  registry: SessionIdRegistry
+  inferenceFor: (role: RuntimeRole) => InferenceSpec
+  /** 由编排层提供的规格编译器（cwd / 工具面见 §6.2） */
+  compileSpec: (req: RuntimeRunRequest, sessionId: string | undefined) => SessionSpec
+  /** 会话磁盘数据已不存在、被迫重建时的回调（编排层据此写 `handoff_logs`） */
+  onSessionLost?: (req: RuntimeRunRequest, previousSessionId: string) => void
+  createSessionId?: (sessionKey: string) => string
+  now?: () => number
+}
+
+interface SessionSlot {
+  sessionId: string
+  handle: SessionHandle
+}
+
+interface ProgressTracker {
+  startedAt: number
+  toolCalls: number
+}
+
+export class RuntimeRouter {
+  private readonly slots = new Map<string, SessionSlot>()
+  private readonly running = new Map<string, ProgressTracker>()
+  /** `restart()` 刚写入、但尚无磁盘会话的 id：下次 run 直接建，不走 resume */
+  private readonly pendingNewSessions = new Set<string>()
+  private readonly now: () => number
+
+  constructor(private readonly options: RuntimeRouterOptions) {
+    this.now = options.now ?? Date.now
+  }
+
+  /**
+   * 跑一轮。
+   *
+   * 会话档顺序：缓存 → 注册表 `resumeSession` → 新建。
+   * `resumeSession` 失败视为「磁盘会话已删」，回调 `onSessionLost` 后重建，不重试原 id。
+   */
+  async run(req: RuntimeRunRequest): Promise<RuntimeRunResult> {
+    const { handle, sessionId } = await this.acquire(req)
+    const tracker: ProgressTracker = { startedAt: this.now(), toolCalls: 0 }
+    this.running.set(req.sessionKey, tracker)
+    const off = handle.on((event) => {
+      if (event.type === 'tool-call') tracker.toolCalls += 1
+    })
+
+    try {
+      const result = await handle.send(
+        req.prompt,
+        req.timeoutMs === undefined &&
+          req.responseSchema === undefined &&
+          req.watchdog === undefined
+          ? undefined
+          : {
+              ...(req.timeoutMs === undefined ? {} : { timeoutMs: req.timeoutMs }),
+              ...(req.responseSchema === undefined
+                ? {}
+                : { responseSchema: req.responseSchema }),
+              ...(req.watchdog === undefined ? {} : { watchdog: req.watchdog }),
+            },
+      )
+      return {
+        text: result.text ?? '',
+        sessionId,
+        toolCalls: result.toolCallCount,
+        elapsedMs: result.elapsedMs,
+        timedOut: result.timedOut,
+        ...(result.nudged === true ? { nudged: true as const } : {}),
+        ...(result.nudgeReason === undefined ? {} : { nudgeReason: result.nudgeReason }),
+        entryEventId: await this.captureEntryEventId(handle),
+      }
+    } finally {
+      off()
+      this.running.delete(req.sessionKey)
+    }
+  }
+
+  /**
+   * 本轮起点事件 id。
+   *
+   * 轮次结束后 `listRewindPoints()` 的**最后一个**点就是本轮的根 user turn。
+   * 拿不到（会话忙 / 远端不支持）时返回 `undefined` —— 绝不伪造，`/stop` 会据此降级提示。
+   */
+  private async captureEntryEventId(handle: SessionHandle): Promise<string | undefined> {
+    try {
+      const points = await handle.listRewindPoints()
+      if (points.unavailableReason) return undefined
+      return points.points.at(-1)?.eventId
+    } catch {
+      return undefined
+    }
+  }
+
+  private async acquire(req: RuntimeRunRequest): Promise<SessionSlot> {
+    const cached = this.slots.get(req.sessionKey)
+    if (cached) return cached
+
+    const client = req.role === 'worker' ? this.options.workers : this.options.managers
+    const inference = this.options.inferenceFor(req.role)
+    const known = this.options.registry.find(req.projectId, req.sessionKey)
+    // `restart()` 写入的新 id 还没有磁盘会话：直接建，不拿它去 resume
+    const fresh = this.pendingNewSessions.delete(`${req.projectId}::${req.sessionKey}`)
+
+    if (known && !fresh) {
+      try {
+        const handle = await client.resumeSession(
+          known,
+          this.options.compileSpec(req, undefined),
+          inference,
+        )
+        const slot: SessionSlot = { sessionId: known, handle }
+        this.slots.set(req.sessionKey, slot)
+        return slot
+      } catch {
+        // 磁盘会话已删 / 无法恢复：重建并记账，不重试同一 id（§3.4 规则 2）
+        this.options.onSessionLost?.(req, known)
+      }
+    }
+
+    const createId = this.options.createSessionId ?? (() => `sess_${randomUUID()}`)
+    // `fresh` 时沿用 restart 已写入的新 id，避免又换一个 id、也不再记一条「会话丢失」
+    const sessionId = known && fresh ? known : createId(req.sessionKey)
+    const handle = await client.createSession(
+      this.options.compileSpec(req, sessionId),
+      inference,
+    )
+    // 先落盘再发 prompt：崩溃后还能找回这条会话
+    this.options.registry.save(req.projectId, req.sessionKey, sessionId)
+    const slot: SessionSlot = { sessionId, handle }
+    this.slots.set(req.sessionKey, slot)
+    return slot
+  }
+
+  /** 换新 sessionId（`/reset`、情况 2/3 的 RESTART）；旧 id 保留在注册表历史里 */
+  async restart(projectId: string, sessionKey: string): Promise<{ sessionId: string }> {
+    const createId = this.options.createSessionId ?? (() => `sess_${randomUUID()}`)
+    const sessionId = createId(sessionKey)
+    this.options.registry.save(projectId, sessionKey, sessionId)
+    this.pendingNewSessions.add(`${projectId}::${sessionKey}`)
+    const slot = this.slots.get(sessionKey)
+    if (slot) {
+      this.slots.delete(sessionKey)
+      await slot.handle.disconnect()
+    }
+    return { sessionId }
+  }
+
+  async abort(sessionKey: string): Promise<void> {
+    const slot = this.slots.get(sessionKey)
+    if (!slot) return
+    await slot.handle.abort()
+  }
+
+  async listRewindPoints(projectId: string, sessionKey: string): Promise<RewindPoints> {
+    const slot = this.requireSlot(sessionKey)
+    return slot.handle.listRewindPoints()
+  }
+
+  async rewind(
+    projectId: string,
+    sessionKey: string,
+    eventId: string,
+    mode: RewindMode,
+  ): Promise<RewindResult> {
+    const slot = this.requireSlot(sessionKey)
+    return slot.handle.rewind(eventId, mode)
+  }
+
+  progress(sessionKey: string): { elapsedMs: number; toolCalls: number } | undefined {
+    const tracker = this.running.get(sessionKey)
+    if (!tracker) return undefined
+    return { elapsedMs: this.now() - tracker.startedAt, toolCalls: tracker.toolCalls }
+  }
+
+  /** 当前生效的 sessionId（未建过返回 undefined）；不需要建会话的能力面查询用 */
+  currentSessionId(projectId: string, sessionKey: string): string | undefined {
+    return this.slots.get(sessionKey)?.sessionId ?? this.options.registry.find(projectId, sessionKey)
+  }
+
+  /** 释放全部会话句柄（磁盘状态保留，可 resume） */
+  async dispose(): Promise<void> {
+    for (const slot of this.slots.values()) {
+      await slot.handle.disconnect()
+    }
+    this.slots.clear()
+    this.running.clear()
+  }
+
+  private requireSlot(sessionKey: string): SessionSlot {
+    const slot = this.slots.get(sessionKey)
+    if (!slot) {
+      throw new HarnessError('invalid-options', `no active session for "${sessionKey}"`)
+    }
+    return slot
+  }
+}

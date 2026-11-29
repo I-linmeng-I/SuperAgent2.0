@@ -4,6 +4,8 @@ dist/
 
 # 运行时数据（docs/framework.md §2：data/ 全部 gitignore）
 data/
+# 任务 git worktree（与 data/ 平级，见 docs/framework.md §4.6）
+.worktrees/
 
 # 日志与临时文件
 *.log

@@ -57,6 +57,36 @@ function taskKey(projectId: string, taskId: string): string {
   return `${projectId}::${taskId}`
 }
 
+/** 从一条 markdown 条目里解析出 (taskId, topicId)，用于精确匹配。 */
+function parseBindingLineIds(line: string): { taskId?: string; topicId?: string } {
+  const taskMatch =
+    line.match(/\*\*(?:taskId|任务ID)\*\*:\s*`([^`]+)`/i) ?? line.match(/\btaskId:\s*`([^`]+)`/i)
+  const topicMatch =
+    line.match(/\*\*(?:topicId|话题ID)\*\*:\s*`([^`]+)`/i) ?? line.match(/\btopicId:\s*`([^`]+)`/i)
+  const taskId = taskMatch?.[1]?.trim()
+  const topicId = topicMatch?.[1]?.trim()
+  return {
+    ...(taskId ? { taskId } : {}),
+    ...(topicId ? { topicId } : {}),
+  }
+}
+
+/**
+ * 判断一行是否属于指定绑定：**只认解析后的 id 完全相等**。
+ *
+ * 原实现用 `line.includes('`'+topicId+'`')`，会把「标题里碰巧包含同一字符串」的
+ * 另一条任务一并删掉。
+ */
+function lineMatchesBinding(
+  line: string,
+  binding: { taskId: string; topicId: string },
+): boolean {
+  const ids = parseBindingLineIds(line)
+  if (ids.topicId !== undefined && ids.topicId === binding.topicId) return true
+  if (ids.taskId !== undefined && ids.taskId === binding.taskId) return true
+  return false
+}
+
 /**
  * TopicBindingPort 的 L1 记忆实现：读写 data/projects/<projectId>/memory/active-tasks.md。
  * 启动或重建实例时自动全量扫描所有项目的 active-tasks.md，重建 topicId <-> (projectId, taskId) 双向索引。
@@ -65,8 +95,24 @@ export class TopicBindingFilePort implements TopicBindingPort {
   private readonly byTopic = new Map<string, TopicBinding>()
   private readonly byTask = new Map<string, TopicBinding>()
   private loaded = false
+  /** 写串行化：读-改-写全程互斥，避免并发保存丢写。 */
+  private writeChain: Promise<void> = Promise.resolve()
 
   constructor(private readonly dataDir: string = 'data') {}
+
+  /** 丢弃内存索引，下次访问重新扫盘（外部改动或跨进程写入后调用）。 */
+  invalidate(): void {
+    this.loaded = false
+  }
+
+  private serialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.writeChain.then(fn, fn)
+    this.writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
 
   async reload(): Promise<void> {
     this.byTopic.clear()
@@ -125,6 +171,10 @@ export class TopicBindingFilePort implements TopicBindingPort {
   }
 
   async saveBinding(binding: TopicBinding): Promise<void> {
+    await this.serialized(() => this.doSaveBinding(binding))
+  }
+
+  private async doSaveBinding(binding: TopicBinding): Promise<void> {
     await this.ensureLoaded()
     const activeTasksPath = path.join(
       this.dataDir,
@@ -148,8 +198,7 @@ export class TopicBindingFilePort implements TopicBindingPort {
     const filtered = lines.filter((line) => {
       const trimmed = line.trim()
       if (trimmed === '- 暂无。') return false
-      if (line.includes(`\`${binding.topicId}\``)) return false
-      if (line.includes(`**taskId**: \`${binding.taskId}\``)) return false
+      if (lineMatchesBinding(line, binding)) return false
       return true
     })
 
@@ -179,6 +228,10 @@ export class TopicBindingFilePort implements TopicBindingPort {
   }
 
   async removeBinding(topicId: string): Promise<void> {
+    await this.serialized(() => this.doRemoveBinding(topicId))
+  }
+
+  private async doRemoveBinding(topicId: string): Promise<void> {
     await this.ensureLoaded()
     const existing = this.byTopic.get(topicId)
     if (!existing) return
@@ -195,7 +248,7 @@ export class TopicBindingFilePort implements TopicBindingPort {
       const content = await fs.readFile(activeTasksPath, 'utf8')
       const filtered = content
         .split(/\r?\n/)
-        .filter((line) => !line.includes(`\`${topicId}\``))
+        .filter((line) => !lineMatchesBinding(line, { taskId: existing.taskId, topicId }))
       const hasEntries = filtered.some((line) => line.trim().startsWith('- **taskId**'))
       while (filtered.length > 0 && filtered[filtered.length - 1] === '') {
         filtered.pop()

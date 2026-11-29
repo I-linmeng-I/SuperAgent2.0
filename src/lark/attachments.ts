@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import AdmZip from 'adm-zip'
+import { DEFAULT_LARK_CONFIG } from '../config/defaults.js'
 import type {
   AttachmentBundleManifest,
   AttachmentFileRecord,
@@ -208,8 +209,77 @@ export class BurstAttachmentBuffer {
 /**
  * 附件下载屏障、完整性校验、.zip 安全解压/失败回退与 _staging 原子迁入服务。
  */
+export interface AttachmentServiceOptions {
+  /** 并发下载数。默认 4。 */
+  downloadConcurrency?: number
+  /** 单个附件下载超时（毫秒）。默认 60000；0 = 不限。 */
+  downloadTimeoutMs?: number
+}
+
+/** 有界并发 map：保持结果顺序，限制同时在飞的下载数。 */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let cursor = 0
+  const workerCount = Math.max(1, Math.min(limit, items.length))
+  const workers = Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await fn(items[index]!, index)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+/**
+ * 给下载加超时。
+ *
+ * 注意：超时只是让**等待方**失败，底层请求本身无法取消（SDK 无取消入口），
+ * 因此超时后仍可能有一小段时间在网络层偷跑；这比整条入站消息永久挂起好。
+ */
+async function withDownloadTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  item: PendingAttachmentInput,
+  index: number,
+): Promise<T> {
+  if (timeoutMs <= 0) return promise
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Attachment download timed out after ${timeoutMs}ms (index=${index}, name=${item.originalName ?? 'unknown'})`,
+              ),
+            ),
+          timeoutMs,
+        )
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export class AttachmentService {
-  constructor(private readonly dataDir: string = 'data') {}
+  private readonly downloadConcurrency: number
+  private readonly downloadTimeoutMs: number
+
+  constructor(private readonly dataDir: string = 'data', options: AttachmentServiceOptions = {}) {
+    this.downloadConcurrency = Math.max(1, options.downloadConcurrency ?? DEFAULT_LARK_CONFIG.attachments.downloadConcurrency)
+    this.downloadTimeoutMs = Math.max(0, options.downloadTimeoutMs ?? DEFAULT_LARK_CONFIG.attachments.downloadTimeoutMs)
+  }
 
   getBundleDir(projectId: string, taskId: string | undefined, hash: string): string {
     return taskId
@@ -239,20 +309,44 @@ export class AttachmentService {
     const records: AttachmentFileRecord[] = []
 
     try {
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i]
-        if (!item) continue
-        const downloaded = await item.download()
-        const buffer = downloaded.buffer
-
-        if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-          throw new Error(`Downloaded attachment is empty (index=${i}, name=${item.originalName ?? 'unknown'})`)
-        }
-        if (downloaded.expectedSize !== undefined && downloaded.expectedSize > 0 && buffer.length !== downloaded.expectedSize) {
-          throw new Error(
-            `Attachment size mismatch for ${item.originalName ?? 'unknown'}: expected ${downloaded.expectedSize}, got ${buffer.length}`,
+      // 阶段 1：并发下载 + 完整性校验。网络 I/O 并行，命名与落盘仍在阶段 2 顺序进行以保证确定性。
+      const downloads = await mapWithConcurrency(
+        items,
+        this.downloadConcurrency,
+        async (item, i) => {
+          if (!item) return undefined
+          const downloaded = await withDownloadTimeout(
+            item.download(),
+            this.downloadTimeoutMs,
+            item,
+            i,
           )
-        }
+          const buffer = downloaded.buffer
+
+          if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+            throw new Error(
+              `Downloaded attachment is empty (index=${i}, name=${item.originalName ?? 'unknown'})`,
+            )
+          }
+          if (
+            downloaded.expectedSize !== undefined &&
+            downloaded.expectedSize > 0 &&
+            buffer.length !== downloaded.expectedSize
+          ) {
+            throw new Error(
+              `Attachment size mismatch for ${item.originalName ?? 'unknown'}: expected ${downloaded.expectedSize}, got ${buffer.length}`,
+            )
+          }
+          return { item, downloaded }
+        },
+      )
+
+      // 阶段 2：按原顺序落盘 / 解压 / 记账
+      for (let i = 0; i < downloads.length; i++) {
+        const entry = downloads[i]
+        if (!entry) continue
+        const { item, downloaded } = entry
+        const buffer = downloaded.buffer
 
         const effectiveMime = downloaded.contentType ?? item.mimeType ?? 'application/octet-stream'
         const originalName = item.originalName ?? downloaded.fileName ?? `${item.kind}_${i + 1}`

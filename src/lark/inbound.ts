@@ -299,6 +299,14 @@ export class InboundHandler {
       mentionedBot: msg.mentionedBot,
       chatMode,
     })
+    if (process.env['SA2_DEBUG_LARK'] === '1') {
+      // 临时诊断：区分「事件没到」与「路由判给别的 bot / 被判退」
+      console.log(
+        `[debug-inbound] project=${this.opts.projectId} chat=${msg.chatId} thread=${msg.threadId ?? '-'} ` +
+          `mentionedBot=${String(msg.mentionedBot)} mentions=${(msg.mentions ?? []).length} ` +
+          `route=${route ? `${route.projectId}${route.taskId ? `/${route.taskId}` : ''}` : 'null'}`,
+      )
+    }
     if (!route) return null
 
     let text = msg.content ?? ''

@@ -3,8 +3,9 @@
 用途：汇总 SuperAgent 2.0 在**任务审计（防偏离 / 防误杀）**与**常驻记忆维护（归纳 / 去重 / 防倒灌）**设计中参考的前沿论文与开源实现，以及与本项目实测数据的对应关系，便于后续研究与论文撰写。
 
 > **链接核验状态说明**：
-> - 本文档全部 **13 篇论文**（5 篇 2024–2025 奠基论文 + 8 篇 2025.10–2026.06 最新论文）的 arXiv ID、发表日期、作者与摘要均于 2026-11-24 通过 Semantic Scholar API **已验证**。
+> - 本文档第一、二节全部 **13 篇论文**（5 篇 2024–2025 奠基论文 + 8 篇 2025.10–2026.06 最新论文）的 arXiv ID、发表日期、作者与摘要均于 2026-11-24 通过 Semantic Scholar API **已验证**。
 > - `vectorize-io/hindsight` 仓库的源码路径、行号与结论均于 2026-11-24 通过 GitHub 源码检索 **已验证**。
+> - 第五节 **14 篇 2025.10–2026.11 论文** + 4 篇经典基线（2023–2024）的 arXiv ID、标题、发表日期与摘要均于 2026-11-25 通过 arXiv Atom API **已验证**；本节所有数值均可在对应摘要原文中查到。
 
 ---
 
@@ -43,6 +44,8 @@
 
 仓库地址：<https://github.com/vectorize-io/hindsight>（源码与文档均 **已验证**）
 
+> **定位：仅作机制参考，运行时已决定不接入（2026-11-25，见 [memory.md](memory.md) §2）。** 下面这些工程做法被吸收进本项目自己的 SQLite 记忆层，但不再部署 Hindsight、不建立 repo bank。
+
 本项目 L1/L2 常驻记忆坚持「小体积全量注入、不上 embedding」（见 [memory.md](memory.md) §1），因此不照搬 Hindsight 的向量检索与图激活，而是定向借鉴其在**小模型防漂移、防重、防旧事实倒灌与 KV Cache 复用**上的 5 项工程机制：
 
 ### 1. 逐条事实对照判决（Per-Fact Verdict）替代直接吐增删列表
@@ -69,7 +72,8 @@
   - 同批新事实按旧到新排列、较后一条为当前状态：[`prompts.py#L161-L175`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/consolidation/prompts.py#L161-L175)
   - 博文说明：[`blog/2026-02-09-resolving-memory-conflicts.md`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-docs/blog/2026-02-09-resolving-memory-conflicts.md)、[`blog/2026-05-21-agent-memory-consolidation.md`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-docs/blog/2026-05-21-agent-memory-consolidation.md)
 - **核心结论**：冲突不是静默覆盖，而是保留演进叙述（“现为 X；此前为 Y”）；且旧时间戳事实绝不得覆盖更新的认知。
-- **本项目落地**：[memory.md](memory.md) §6.6 第 4 条、`MEM-05` / `MEM-06` / `MEM-ADV-03`（其中 `MEM-ADV-03` 实测暴露并验证了同批冲突规则的必要性）。
+- **本项目取舍**：**不采用「正文保留演进叙述」这一条**。旧值已由 `supersede` 的旧条目与 `memory_op_log.before_json` 保留；写进正文会让长度随改口次数累加，撞 200 字上限后改口直接写入失败。只保留「同批冲突以较后为准」与「旧时间戳不得覆盖新认知」两条。
+- **本项目落地**：[memory.md](memory.md) §6.6 第 4 条、`MEM-05`（改口只写当前新值）/ `MEM-06` / `MEM-ADV-03`（其中 `MEM-ADV-03` 实测暴露并验证了同批冲突规则的必要性）。
 
 ### 5. `MISSION` 与容量水位放 User 消息以保前缀缓存
 - **源码证据**：[`prompts.py#L82-L94`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/consolidation/prompts.py#L82-L94)、[`prompts.py#L238-L253`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/consolidation/prompts.py#L238-L253)
@@ -84,5 +88,90 @@
 | :--- | :--- | :--- |
 | KV Cache 与角色切换位置实测 | [AGENTS.md](../AGENTS.md)「执行层约束」 | System 不变命中 99.6%；System 改 1 字符或前置角色卡命中 **0%**；角色块放当轮 User 末尾命中 **99.5%**；工具集规模 96 工具（32.7k tok）命中 95%+ vs 167 工具（48.6k tok）命中 0% |
 | 任务审计与记忆维护真实 LLM 评测 | [test/audit-handoff.md](test/audit-handoff.md)、`tests/live/prompt-eval.ts` | `deepseek-flash` 实测 **36/36 PASS**（代码/写作/PPT/纯讨论四类场景；含 `MEM-ADV-03` 同批冲突缺陷发现与修复前后对比） |
-| 真实飞书多 Bot 通信层联调 | [test/feishu-IO.md](test/feishu-IO.md) | 真实飞书服务器 `LIVE-AUTO-01..08` 8/8 PASS + 离线单测 10 文件 34 用例 PASS |
+| 真实飞书多 Bot 通信层联调 | [test/feishu-IO.md](test/feishu-IO.md) | 真实飞书服务器 `LIVE-AUTO-01..08` 8/8 PASS + 离线单测 14 文件 71 用例 PASS |
 | BYOK 执行层与按轮回退（Rewind） | [test/harness-byok.md](test/harness-byok.md)、[harness-capabilities.md](harness-capabilities.md) §3.4 | 空 `COPILOT_HOME` 隔离前缀开销从 43.8k tok / 26s 降至 13.9k tok / 10s；`session.rpc.history.rewind` 实测 7/7 PASS |
+
+---
+
+## 五、经验记忆与自我改进：2026 年证据（有效区间与失效条件）
+
+本节回答一个具体问题：**让 agent 通过长期记忆总结成功/失败经验，是否真的能提升能力？**
+
+结论先说：**能，但有效区间极窄**，且「两三个提示词 + 一次自我复盘」的原始形态已被反复证否。2026 年所有拿到正收益的工作，都给纠错配了一个**独立判据**（可执行验证器 / 真实 A/B / 独立回放 / 因果归因）。收益来自多了一个外部信号，不来自「模型更会反省」。
+
+### 5.1 收窄证据：什么情况下无效甚至有副作用
+
+| 论文 | 日期 | 链接（状态） | 核心结论（摘要原文可查） |
+| :--- | :---: | :--- | :--- |
+| *Revisiting LLMs as Context Engineers* (Junrui Zhang et al.) | 2026-11-23 | <https://arxiv.org/abs/2611.30494>（已验证） | 8B 规模下 **无单一赢家**，打不过 CoT 基线；加参数、加迭代轮数均不能稳定提升。收益与「失败模式多样性」**负相关 $r=-0.5,\ p\le 0.05$**。瓶颈写明：*whether LLMs can extract effective experiences out of natively diverse failures* |
+| *Can an AI Agent Be Epistemic Akratic? Higher-Order Evidence & the Limits of Self-Correction* (Eno Agolli) | 2026-11-11 | <https://arxiv.org/abs/2611.14889>（已验证） | 让 agent 服从自己的自我评估会**降低**它区分好坏推理的能力；「结论与自评一致」可以通过**降低任一侧**达成。结论：负面评估只能**标记待查**，不得拥有**删除权** |
+| *RecurSciBench: Benchmarking Recursive Self-Improvement in Data-Driven Scientific Research* | 2026-11-24 | <https://arxiv.org/abs/2611.32508>（已验证） | 自改进收益**因系统与领域而异**；**整体正收益可与单项任务退化并存**；源领域无收益也可能跨域迁移 |
+| *Evolve to Learn: Gradient-aligned experience evolution for model self-improvement* (E2L) | 2026-11-24 | <https://arxiv.org/abs/2611.32390>（已验证） | 原句：*experiences that improve test-time performance may provide limited or even harmful training signals*。梯度对齐比「即时表现提升」更可靠 |
+| *Don't Just Trust Your Memory: Evidence-Linked Memory Reduces Memory-Induced Degradation* (WikiTrace) | 2026-11-10 | <https://arxiv.org/abs/2611.14320>（已验证） | 命名 **memory-induced degradation**：agent 有记忆时反而做错。根因是 lesson 只带成功/失败标签、**不带原始轨迹**，agent 无法校验，导致错误、**误用**或误读 |
+| *When Should Agents Remember? Falsification-Gated Self-Evolution for LLM Agents* (FGSE) | 2026-11-10 | <https://arxiv.org/abs/2611.14326>（已验证） | 原句：*local success is an unreliable signal for reusable and safe knowledge*。每条 lesson 建模为**结构化假设**（前置条件 + 行为变更 + 预期效果 + 验证器），过 target-transfer / falsification / archived-regression 三重探针后才 commit。结果：伪造失败 5.0%、回归损伤 1.3%、有害写入 3.6% |
+| *From Reflection to Co-Evolution: Self-Evolving Agents with Locally Verified Memory* (Anchor) | 2026-11-07 | <https://arxiv.org/abs/2611.10382>（已验证） | 实测两条：**多数候选记忆几乎不改变行为分布**；**成功与失败的动作都可能被强化或抑制**。留存前须测 shift magnitude + source-role alignment |
+| *LEDGE: Separating Critic and Editor Failures in Text-to-Image Self-Correction* | 2026-11-16 | <https://arxiv.org/abs/2611.20446>（已验证） | 拆开「诊断错」与「改不动」。未训练的 VLM critic 仅 **72.0% → 74.1%（+2.1pp）**；oracle 监督后精确诊断率 **33.3% → 70.8%**，GenEval 至 76.0%。即：**「自我诊断」本身需要被训练出来** |
+
+### 5.2 正向证据：拿到收益的那些，都加了什么
+
+| 论文 | 日期 | 链接（状态） | 有效条件 |
+| :--- | :---: | :--- | :--- |
+| *Review the Episodes, Refine the Lessons: Simple Memory Evolution for Embodied Agents* (SimplEvo) | 2026-11-08 | <https://arxiv.org/abs/2611.11509>（已验证） | **最接近纯文本记忆形态**：无权重更新、无特权信息。GPT-6-Astra 在 EBench 上 SR **46.7% → 81.7%**；文本记忆 vs 存视觉帧同等 SR 且更少 token；**记忆可跨模型迁移**。代价是：单一任务族、严格 train-test 协议、记忆在测试时冻结 |
+| *Agentic Context Engineering: Evolving Contexts for Self-Improving Language Models* (ACE) | 2025-10 / v3 2026-03 | <https://arxiv.org/abs/2510.04618>（已验证） | 上下文当**可演化 playbook**，增量结构化更新，对抗 brevity bias 与 context collapse。agents **+10.6%**、finance **+8.6%**；**无需标注监督**，靠自然执行反馈 |
+| *SPAR: Experience-Driven Strategy Evolution in Multi-Session B2B Sales* (EMNLP 2026 Industry) | 2026-11-01 | <https://arxiv.org/abs/2611.01695>（已验证） | 策略建模为**可测假设**，外环用**因果归因**区分「策略错」与「外部因素」。1688 平台真实 A/B、20 万商家，转化 **+15.8%**。方法论型经验唯一的大规模正例，代价是**真实 A/B 反馈** |
+| *Discovering Effective Agent Memory Designs through Program Evolution* (MAPE) | 2026-11-12 | <https://arxiv.org/abs/2611.17068>（已验证） | LoCoMo/LongMemEval **+12% 绝对准确率 @ 35% 服务成本**。两条可复用模式：①保留原始会话作可检索证据；②按查询意图组合检索证据。移植到 5 个已有系统**全部提升** |
+| *NeoResearch: Literature- and Experience-Guided Autonomous Time Series Model Discovery* | 2026-11-13 | <https://arxiv.org/abs/2611.18235>（已验证） | 分层经验记忆把文献结论与实验结果连接，固化**条件性教训（conditional lessons）**，附适用条件，可跨任务复用 |
+| *LUCID: Statistically Grounded Self-Correction for LLM Reasoning Evaluation* (EACL 2027 Findings) | 2026-11-23 | <https://arxiv.org/abs/2611.31595>（已验证） | prompt 自纠 + 统计校准。校准差 **7.8pp → 0.9pp**，误报减半，F1 **+32%**。但明确写：prompt 反馈**只移动阈值、不改善区分能力**，因此必须加前后置检查并**回滚无效轮** |
+
+**经典基线（仅作对照，非本节新证据）：**
+
+| 论文 | 链接（状态） | 结论 |
+| :--- | :--- | :--- |
+| *Large Language Models Cannot Self-Correct Reasoning Yet*（ICLR 2024） | <https://arxiv.org/abs/2310.01798>（已验证） | 无外部反馈的内在自纠会让推理**变差** |
+| *When Can LLMs Actually Correct Their Own Mistakes? A Critical Survey*（TACL 2024） | <https://arxiv.org/abs/2406.01297>（已验证） | 除极适合自纠的任务外，**没有一篇**证明仅靠 prompt 自我反馈能成功；可用的自纠依赖**可靠外部反馈**或**大规模微调** |
+| *Reflexion: Language Agents with Verbal Reinforcement Learning*（NeurIPS 2023） | <https://arxiv.org/abs/2303.11366>（已验证） | 语言化反思存记忆缓冲区，HumanEval pass@1 **91%**。前提是任务自带**可执行反馈信号** |
+| *ExpeL: LLM Agents Are Experiential Learners*（AAAI-24） | <https://arxiv.org/abs/2308.10144>（已验证） | 从训练任务集抽自然语言经验，随经验累积稳定提升；无需参数更新 |
+
+### 5.3 两类经验：事实型 vs 方法论型
+
+2026 年的证据支持把「经验」拆成两类，两者可行性差距很大。
+
+| 维度 | 事实型（环境约束 / 踩坑事实） | 方法论型（流程 / 策略） |
+| :--- | :--- | :--- |
+| 例子 | 该 API 不提供此字段；此依赖版本已过时；本仓库只读 `checklist.md`；本字段必须是 ISO 时间 | 「这次失败了，下次换个顺序」「先写测试再写实现」 |
+| 可验证性 | **强**：可执行验证器能直接判定真假 | **弱**：无即时判据，只能事后看整体表现 |
+| 失效半径 | 局部，写错也只影响同类场景 | 大，写错会污染全任务族 |
+| 文献支持 | ACE 的 domain insights、NeoResearch 的条件性教训、MAPE 的原始证据保留 | 仅 SPAR（真实 A/B + 因果归因）与 SimplEvo（单一任务族 + 冻结记忆）成立 |
+| 本项目判断 | **可做**，是当前 `confirmed_facts` 规则的直接外延 | **未确认**，缺乏低成本验证手段 |
+
+关键判据来自带宽：参数规模吸收的是互联网级语料，文本记忆每个任务只承载 $10^2$–$10^3$ token。文本通道**只能追加「权重里不可能有的、局部且依赖时间的真实事实」**，无法追加通用能力。凡是「通用能力」级别的改进，都属于训练层。
+
+因此：*Anchor* 的「成功与失败的动作都可能被强化或抑制」与 *E2L* 的「即时提升可能是有害训练信号」共同说明，**极性（成功/失败）不是可用信号**；可用的是「带前置条件 + 带证据 + 过验证器」。
+
+### 5.4 跨项目 / 跨类型 agent 群讨论：现有证据不支持
+
+一类常见做法是让多个 agent（甚至跨项目、跨任务类型）集体复盘失败与成功，再提炼方法。2026 年证据均指向负面：
+
+| 失效机制 | 出处 | 说明 |
+| :--- | :--- | :--- |
+| 失败多样性越高，抽取收益越低 | 2611.30494 | 跨项目群讨论是**多样性最大**的场景，落在负相关最不利端 |
+| 判定者无独立判据，一致性可伪造 | 2611.14889 | 「结论与自评一致」可通过**降低任一侧**达成；集体一致不等于更正确 |
+| 无验证器时只能用局部成功当标签 | 2611.14326 | 局部成功被明确证明不可靠 |
+| 提炼即 collapse | 2510.04618 | 反复重写压缩会侵蚀细节（brevity bias / context collapse）；群讨论的产物正是这种压缩摘要 |
+| 跨域迁移不保证，可能单项退化 | 2611.32508 | 整体涨可与单项跌并存 |
+| 抽取阶段即丢失关键信息 | 2611.17068 | 保留原始会话才能挽回被摘要省略的细节 |
+
+**本项目结论：不采纳「跨项目 agent 群讨论总结经验」。** 如需保留，只能是**只读建议**（标记待查、不具写入权），与 2611.14889 对负面评估的定位一致。
+
+### 5.5 落进本项目的接口
+
+| 论文要求 | 本项目已有对应物 | 缺口 |
+| :--- | :--- | :--- |
+| 结构化假设 + 验证器（2611.14326） | `handoff_logs` 的 `verdict` + `cited_fact_ids` + `deviation_pattern` | 无 lesson 级 schema |
+| 经验必须可追溯（2611.14320） | `confirmed_facts` 只认用户原文 + `source_turn` 指针 | 未外延到经验记忆 |
+| 可回滚 / 语义事务 | `SessionHandle.rewind` + git worktree + `git merge --no-ff --no-commit` 预演 | — |
+| 判定独立性（2310.01798） | 任务会话与工人会话强制分离 | — |
+| 归档回归探针（2611.14326 第三探针） | — | **缺** |
+| 只标记不删除（2611.14889） | `UNCERTAIN` → 路由至话题内 `@用户` | — |
+
+**建议路线：只做事实型经验的「候选 + 门禁 + 可回滚」，且仅在该任务存在验证器时开启；不做全自动方法论总结。** 该路线与本项目「保留人工介入余地」的设计一致。相关设计讨论见 [memory.md](memory.md)。

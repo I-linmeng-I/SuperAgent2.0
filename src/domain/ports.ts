@@ -16,6 +16,7 @@ import type {
 import type {
   ChannelStateSnapshot,
   ChannelStatusEvent,
+  ChannelStatusPatch,
   PermissionCheckResult,
   ProjectChannelStatus,
 } from './channel-status.js'
@@ -135,7 +136,8 @@ export interface ChannelStatusHubPort {
   getStatus(projectId: string): ProjectChannelStatus | undefined
   getAllStatuses(): ProjectChannelStatus[]
   onStatusChange(listener: (event: ChannelStatusEvent) => void): () => void
-  updateStatus(projectId: string, patch: Partial<ProjectChannelStatus>): void
+  /** `patch.lastError = null` 表示显式清除上次错误，见 `ChannelStatusPatch` */
+  updateStatus(projectId: string, patch: ChannelStatusPatch): void
 }
 
 /** 应用权限检查端口（供启动自检与 Web 面板主动检查复用） */

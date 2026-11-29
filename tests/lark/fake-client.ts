@@ -1,4 +1,10 @@
-import type { ApiMessageItem, BotIdentity, CardActionEvent, NormalizedMessage } from '@larksuite/channel'
+import type {
+  ApiMessageItem,
+  BotAddedEvent,
+  BotIdentity,
+  CardActionEvent,
+  NormalizedMessage,
+} from '@larksuite/channel'
 import type { OutboundMessage } from '../../src/domain/message.js'
 import type { DownloadedAttachmentData } from '../../src/lark/attachments.js'
 import type { LarkBotClient, ReplyInThreadResult } from '../../src/lark/client.js'
@@ -11,6 +17,8 @@ export interface FakeLarkBotClientOptions {
   grantedScopes?: string[]
   failConnect?: Error | null
   failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
+  /** 握手耗时（毫秒），用于模拟首发握手卡住 / 超时窗口内的重入 */
+  connectDelayMs?: number
 }
 
 /**
@@ -25,6 +33,7 @@ export class FakeLarkBotClient implements LarkBotClient {
   grantedScopes: string[]
   failConnect: Error | null
   failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
+  connectDelayMs: number
 
   readonly sentMessages: OutboundMessage[] = []
   readonly resources = new Map<string, () => Promise<DownloadedAttachmentData>>()
@@ -35,6 +44,7 @@ export class FakeLarkBotClient implements LarkBotClient {
   private sendAttempts = 0
   private msgHandlers = new Set<(msg: NormalizedMessage) => void | Promise<void>>()
   private cardHandlers = new Set<(evt: CardActionEvent) => void | Promise<void>>()
+  private botAddedHandlers = new Set<(evt: BotAddedEvent) => void | Promise<void>>()
   private reconnectingHandlers = new Set<() => void>()
   private reconnectedHandlers = new Set<() => void>()
   private errorHandlers = new Set<(err: Error) => void>()
@@ -51,10 +61,14 @@ export class FakeLarkBotClient implements LarkBotClient {
     ]
     this.failConnect = opts.failConnect ?? null
     this.failSendPredicate = opts.failSendPredicate
+    this.connectDelayMs = opts.connectDelayMs ?? 0
   }
 
   async connect(): Promise<void> {
     this.connectCalls += 1
+    if (this.connectDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.connectDelayMs))
+    }
     if (this.failConnect) {
       throw this.failConnect
     }
@@ -77,6 +91,18 @@ export class FakeLarkBotClient implements LarkBotClient {
   onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void {
     this.cardHandlers.add(handler)
     return () => this.cardHandlers.delete(handler)
+  }
+
+  onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void {
+    this.botAddedHandlers.add(handler)
+    return () => this.botAddedHandlers.delete(handler)
+  }
+
+  /** 测试钩子：模拟 bot 被拉进群 */
+  async emitBotAdded(evt: BotAddedEvent): Promise<void> {
+    for (const handler of [...this.botAddedHandlers]) {
+      await handler(evt)
+    }
   }
 
   onReconnecting(handler: () => void): () => void {

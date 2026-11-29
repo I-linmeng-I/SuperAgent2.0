@@ -1,0 +1,450 @@
+/**
+ * Web 面板服务。
+ *
+ * 两端职责：
+ * - **观察面**（`/`）：静态页 + `GET /api/state` 首屏快照 + `GET /api/events` SSE 推送，只读；
+ *   唯一写入口是手动重连（运维例外）。
+ * - **设置页**（`/settings`）：`GET/PUT /api/settings`，只读写配置文件，不下达任何业务动作。
+ *
+ * 默认只绑 `127.0.0.1`，不做鉴权；要暴露到局域网请自行加反代与鉴权。
+ */
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { PANEL_CSS, PANEL_HTML, PANEL_JS } from './assets.js'
+import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
+import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
+import { buildSnapshot } from './snapshot.js'
+import type { PanelDataSource } from './types.js'
+
+export interface PanelServerOptions {
+  source: PanelDataSource
+  /** 监听端口，`0` 表示随机可用端口（测试用）。缺省 4321 */
+  port?: number
+  /** 监听地址，缺省 `127.0.0.1` */
+  host?: string
+  /** 配置目录（设置页读写目标）。缺省 `data` */
+  dataDir?: string
+  /** SSE 心跳注释间隔（毫秒），`<= 0` 关闭。缺省 25000 */
+  heartbeatMs?: number
+  /** 状态变更到推送的最小间隔（毫秒），抑制事件风暴。缺省 120 */
+  minPushIntervalMs?: number
+}
+
+export interface PanelServer {
+  readonly port: number
+  readonly url: string
+  /** 当前 SSE 连接数（诊断用） */
+  readonly clientCount: number
+  close(): Promise<void>
+}
+
+const STATIC: Record<string, { type: string; body: string }> = {
+  '/': { type: 'text/html; charset=utf-8', body: PANEL_HTML },
+  '/index.html': { type: 'text/html; charset=utf-8', body: PANEL_HTML },
+  '/settings': { type: 'text/html; charset=utf-8', body: PANEL_HTML },
+  '/app.css': { type: 'text/css; charset=utf-8', body: PANEL_CSS },
+  '/app.js': { type: 'text/javascript; charset=utf-8', body: PANEL_JS },
+}
+
+/** 读请求体并解析 JSON；空体视为 `{}` */
+function readJsonBody(req: IncomingMessage, limitBytes = 1_000_000): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > limitBytes) {
+        reject(new Error('payload_too_large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({})
+        return
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown)
+      } catch {
+        reject(new Error('invalid_json'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function writeSse(res: ServerResponse, payload: unknown): void {
+  res.write(`event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`)
+}
+
+/** 项目编辑错误 → HTTP 语义（404 / 403 / 409 / 400） */
+function sendProjectError(res: ServerResponse, error: unknown): void {
+  if (error instanceof ProjectEditError) {
+    const status =
+      error.code === 'not_found'
+        ? 404
+        : error.code === 'forbidden'
+          ? 403
+          : error.code === 'conflict'
+            ? 409
+            : 400
+    sendJson(res, status, { ok: false, error: error.code, message: error.message })
+    return
+  }
+  sendJson(res, 500, {
+    ok: false,
+    error: 'project_edit_failed',
+    message: error instanceof Error ? error.message : String(error),
+  })
+}
+
+export async function startPanelServer(options: PanelServerOptions): Promise<PanelServer> {
+  const { source } = options
+  const host = options.host ?? '127.0.0.1'
+  const dataDir = options.dataDir ?? 'data'
+  const heartbeatMs = options.heartbeatMs ?? 25_000
+  const minPushIntervalMs = options.minPushIntervalMs ?? 120
+
+  const clients = new Set<ServerResponse>()
+  let heartbeat: NodeJS.Timeout | undefined
+  let pushTimer: NodeJS.Timeout | undefined
+  let pushPending = false
+  let closed = false
+
+  const broadcast = (): void => {
+    pushPending = false
+    if (clients.size === 0) return
+    const frame = JSON.stringify(buildSnapshot(source))
+    for (const res of clients) {
+      try {
+        res.write(`event: snapshot\ndata: ${frame}\n\n`)
+      } catch {
+        clients.delete(res)
+      }
+    }
+  }
+
+  /** 抑制事件风暴：窗口期内多次变更合并为一次推送 */
+  const scheduleBroadcast = (): void => {
+    if (pushPending || closed) return
+    pushPending = true
+    pushTimer = setTimeout(() => {
+      pushTimer = undefined
+      if (!closed) broadcast()
+    }, minPushIntervalMs)
+    pushTimer.unref?.()
+  }
+
+  const unsubscribe = source.onChannelStateChange(() => scheduleBroadcast())
+
+  const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const method = req.method ?? 'GET'
+    const url = (req.url ?? '/').split('?')[0] ?? '/'
+
+    // 设置页读写（只碰配置文件，不下达业务动作）
+    if (url === '/api/settings') {
+      if (method === 'GET' || method === 'HEAD') {
+        try {
+          const view = await readSettings(dataDir)
+          sendJson(res, 200, view)
+        } catch (error: unknown) {
+          sendJson(res, 500, {
+            error: 'read_failed',
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+        return
+      }
+      if (method === 'PUT' || method === 'POST') {
+        try {
+          const body = await readJsonBody(req)
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+            return
+          }
+          const result = await saveSettings(dataDir, body as SettingsPatch)
+          sendJson(res, 200, result)
+        } catch (error: unknown) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'invalid_settings',
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+        return
+      }
+      sendJson(res, 405, { error: 'method_not_allowed' })
+      return
+    }
+
+    // 新建项目表单的前置上下文（可选 provider / 模型），只读配置文件。
+    if (url === '/api/project-defaults') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const readDefaults = source.readProjectDefaults
+      if (typeof readDefaults !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'project_create_not_supported' })
+        return
+      }
+      try {
+        sendJson(res, 200, await readDefaults.call(source))
+      } catch (error: unknown) {
+        sendProjectError(res, error)
+      }
+      return
+    }
+
+    // 新建项目：绑定一个已有仓库路径，只写 data/projects/{id}/project.json，需重启生效。
+    if (url === '/api/projects') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const createProject = source.createProject
+      if (typeof createProject !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'project_create_not_supported' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      try {
+        const view = await createProject.call(source, body as ProjectCreateInput)
+        scheduleBroadcast()
+        sendJson(res, 200, { ok: true, project: view, restartRequired: true })
+      } catch (error: unknown) {
+        sendProjectError(res, error)
+      }
+      return
+    }
+
+    // 项目编辑 / 删除：只写 data/projects/{id}/project.json，需重启进程生效。
+    const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(url)
+    if (projectMatch) {
+      const raw = projectMatch[1] ?? ''
+      let projectId: string
+      try {
+        projectId = decodeURIComponent(raw)
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'bad_project_id', message: '项目 id 无法解码' })
+        return
+      }
+
+      const readProject = source.readProject
+      const saveProject = source.saveProject
+      const removeProject = source.deleteProject
+
+      if (method === 'GET' || method === 'HEAD') {
+        if (typeof readProject !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'project_edit_not_supported' })
+          return
+        }
+        try {
+          sendJson(res, 200, await readProject.call(source, projectId))
+        } catch (error: unknown) {
+          sendProjectError(res, error)
+        }
+        return
+      }
+
+      if (method === 'PUT' || method === 'POST') {
+        if (typeof saveProject !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'project_edit_not_supported' })
+          return
+        }
+        let body: unknown
+        try {
+          body = await readJsonBody(req)
+        } catch (error: unknown) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'invalid_body',
+            message: error instanceof Error ? error.message : String(error),
+          })
+          return
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+          return
+        }
+        try {
+          const view = await saveProject.call(source, projectId, body as ProjectEditPatch)
+          scheduleBroadcast()
+          sendJson(res, 200, { ok: true, project: view, restartRequired: true })
+        } catch (error: unknown) {
+          sendProjectError(res, error)
+        }
+        return
+      }
+
+      if (method === 'DELETE') {
+        if (typeof removeProject !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'project_edit_not_supported' })
+          return
+        }
+        try {
+          await removeProject.call(source, projectId)
+          scheduleBroadcast()
+          sendJson(res, 200, { ok: true, projectId, restartRequired: true })
+        } catch (error: unknown) {
+          sendProjectError(res, error)
+        }
+        return
+      }
+
+      sendJson(res, 405, { error: 'method_not_allowed' })
+      return
+    }
+
+    // 手动重连（运维例外，不是业务控制面）
+    const reconnectMatch = /^\/api\/channels\/([^/]+)\/reconnect$/.exec(url)
+    if (reconnectMatch) {
+      const raw = reconnectMatch[1] ?? ''
+      let projectId: string
+      try {
+        projectId = decodeURIComponent(raw)
+      } catch {
+        sendJson(res, 400, { error: 'bad_project_id' })
+        return
+      }
+
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const reconnect = source.reconnect
+      if (typeof reconnect !== 'function') {
+        sendJson(res, 501, { error: 'reconnect_not_supported' })
+        return
+      }
+      const known =
+        source.listProjects().some((project) => project.id === projectId) ||
+        source.getChannelStates().some((channel) => channel.projectId === projectId)
+      if (!known) {
+        sendJson(res, 404, { error: 'unknown_project', projectId })
+        return
+      }
+
+      void reconnect
+        .call(source, projectId)
+        .then(() => {
+          sendJson(res, 200, { ok: true, projectId })
+        })
+        .catch((error: unknown) => {
+          sendJson(res, 500, {
+            ok: false,
+            projectId,
+            error: 'reconnect_failed',
+            message: error instanceof Error ? error.message : String(error),
+          })
+        })
+      return
+    }
+
+    if (method !== 'GET' && method !== 'HEAD') {
+      sendJson(res, 405, { error: 'method_not_allowed' })
+      return
+    }
+
+    const asset = STATIC[url]
+    if (asset) {
+      res.writeHead(200, {
+        'content-type': asset.type,
+        'cache-control': 'no-store',
+        'content-length': Buffer.byteLength(asset.body),
+      })
+      res.end(method === 'HEAD' ? undefined : asset.body)
+      return
+    }
+
+    if (url === '/api/state') {
+      sendJson(res, 200, buildSnapshot(source))
+      return
+    }
+
+    if (url === '/api/events') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      res.write('retry: 3000\n\n')
+      writeSse(res, buildSnapshot(source))
+      clients.add(res)
+      req.on('close', () => clients.delete(res))
+      return
+    }
+
+    sendJson(res, 404, { error: 'not_found' })
+  })
+
+  if (heartbeatMs > 0) {
+    heartbeat = setInterval(() => {
+      for (const res of clients) {
+        try {
+          res.write(': ping\n\n')
+        } catch {
+          clients.delete(res)
+        }
+      }
+    }, heartbeatMs)
+    heartbeat.unref?.()
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(options.port ?? 4321, host, () => {
+      server.removeListener('error', reject)
+      resolve()
+    })
+  })
+
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : (options.port ?? 4321)
+
+  return {
+    port,
+    url: `http://${host}:${port}`,
+    get clientCount() {
+      return clients.size
+    },
+    close: async () => {
+      closed = true
+      unsubscribe()
+      if (pushTimer) clearTimeout(pushTimer)
+      if (heartbeat) clearInterval(heartbeat)
+      for (const res of clients) res.destroy()
+      clients.clear()
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()))
+      })
+    },
+  }
+}

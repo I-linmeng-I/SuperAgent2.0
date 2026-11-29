@@ -51,4 +51,21 @@ describe('status-hub', () => {
     expect(listener).toHaveBeenCalledTimes(1)
     expect(listener.mock.calls[0][0].type).toBe('permission_alert')
   })
+
+  it('lastError 传 null 可清除，传 undefined 不改', () => {
+    hub.updateStatus('proj1', {
+      status: 'error',
+      lastError: { code: 'ws_handshake', message: 'handshake did not complete', at: 1 },
+    })
+    expect(hub.getStatus('proj1')?.lastError?.message).toBe('handshake did not complete')
+
+    hub.updateStatus('proj1', { status: 'connected' })
+    expect(hub.getStatus('proj1')?.lastError?.message).toBe('handshake did not complete')
+
+    const listener = vi.fn()
+    hub.onStatusChange(listener)
+    hub.updateStatus('proj1', { lastError: null })
+    expect(hub.getStatus('proj1')?.lastError).toBeUndefined()
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
 })

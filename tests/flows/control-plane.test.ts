@@ -1,0 +1,181 @@
+/**
+ * ORC-CMD-* / ORC-CIRCUIT-*：控制面解析与熔断（纯函数）。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import { parseCommand, parseResetArgs, resolveCommand } from '../../src/flows/commands.js'
+import { describeOutbox, describePermissions } from '../../src/flows/inbound.js'
+import {
+  CIRCUIT_LIMITS,
+  classifySituation,
+  emptyCounters,
+  evaluateCircuit,
+  nextCounters,
+  resetCounters,
+} from '../../src/flows/circuit.js'
+
+describe('ORC-CMD 指令解析', () => {
+  it('CMD-01 /stop → { cmd: stop, scope: task, args: [] }', () => {
+    const resolved = resolveCommand('/stop', { hasTask: true })
+    expect(resolved?.kind).toBe('ok')
+    if (resolved?.kind === 'ok') {
+      expect(resolved.cmd.name).toBe('stop')
+      expect(resolved.cmd.args).toEqual([])
+      expect(resolved.spec.scope).toBe('task')
+    }
+  })
+
+  it('CMD-02 /reset 三档解析正确（默认 plain）', () => {
+    expect(parseResetArgs([])).toEqual({ tier: 'plain', purgeDeviationPatterns: false })
+    expect(parseResetArgs(['hard']).tier).toBe('hard')
+    expect(parseResetArgs(['all']).tier).toBe('all')
+    expect(parseResetArgs(['all', 'purge'])).toEqual({
+      tier: 'all',
+      purgeDeviationPatterns: true,
+    })
+  })
+
+  it('CMD-03 未知指令返回 unknown 而不抛错', () => {
+    const resolved = resolveCommand('/nope', { hasTask: true })
+    expect(resolved?.kind).toBe('unknown')
+  })
+
+  it('CMD-04 话题外 /stop 报作用域违规', () => {
+    const resolved = resolveCommand('/stop', { hasTask: false })
+    expect(resolved?.kind).toBe('scope-violation')
+  })
+
+  it('CMD-05 /stop@bot 带 @ 后缀也能识别', () => {
+    expect(parseCommand('/stop@mybot')?.name).toBe('stop')
+    expect(parseCommand('/reset@mybot hard')?.args).toEqual(['hard'])
+  })
+
+  it('CMD-06 非 / 开头一律不进控制面', () => {
+    expect(parseCommand('你好 /stop')).toBeUndefined()
+    expect(parseCommand('')).toBeUndefined()
+    expect(resolveCommand('普通消息', { hasTask: true })).toBeUndefined()
+  })
+})
+
+describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
+  it('未接入通信层时如实说明，不假装成功', async () => {
+    expect(await describePermissions({}, 'p1')).toContain('未接入')
+    expect(describeOutbox({}, 'p1')).toContain('未接入')
+  })
+
+  it('权限齐全 / 缺必检权限两种口径', async () => {
+    const ok = await describePermissions(
+      {
+        channel: {
+          permissions: async () => ({
+            projectId: 'p1',
+            appId: 'a',
+            ok: true,
+            checkedAt: 0,
+            grantedScopes: ['im:message', 'im:chat'],
+            missingRequired: [],
+            missingOptional: [{ scope: 'contact:user', description: '通讯录', required: false }],
+          }),
+          status: () => undefined,
+        },
+      },
+      'p1',
+    )
+    expect(ok).toContain('已开通 2 项')
+    expect(ok).toContain('contact:user')
+
+    const missing = await describePermissions(
+      {
+        channel: {
+          permissions: async () => ({
+            projectId: 'p1',
+            appId: 'a',
+            ok: false,
+            checkedAt: 0,
+            grantedScopes: ['im:message'],
+            missingRequired: [{ scope: 'im:chat', description: '群信息', required: true }],
+            missingOptional: [],
+          }),
+          status: () => undefined,
+        },
+      },
+      'p1',
+    )
+    expect(missing).toContain('缺必检权限：im:chat')
+  })
+
+  it('/outbox 报连接状态与积压条数', () => {
+    const text = describeOutbox(
+      {
+        channel: {
+          permissions: async () => {
+            throw new Error('unused')
+          },
+          status: () => ({
+            projectId: 'p1',
+            appId: 'a',
+            status: 'reconnecting',
+            pendingOutboxCount: 3,
+            reconnectAttempts: 2,
+            updatedAt: 0,
+          }),
+        },
+      },
+      'p1',
+    )
+    expect(text).toContain('reconnecting')
+    expect(text).toContain('待补发 3 条')
+    expect(text).toContain('连续重连 2 次')
+  })
+})
+
+describe('ORC-CIRCUIT 熔断计数器', () => {  it('CIRCUIT-01 auto_restart 达 1 → halt', () => {
+    const counters = nextCounters(emptyCounters(), 'restart')
+    expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 })).toEqual({
+      halt: true,
+      reason: `auto_restart 达上限 ${CIRCUIT_LIMITS.auto_restart} 次`,
+    })
+  })
+
+  it('CIRCUIT-02 reject_streak 达 2 → halt', () => {
+    let counters = emptyCounters()
+    counters = nextCounters(counters, 'reject')
+    expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(false)
+    counters = nextCounters(counters, 'reject')
+    expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(true)
+  })
+
+  it('CIRCUIT-03 gate_fail_streak 达 2 → halt', () => {
+    let counters = emptyCounters()
+    counters = nextCounters(counters, 'gate-fail')
+    counters = nextCounters(counters, 'gate-fail')
+    expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(true)
+  })
+
+  it('CIRCUIT-04 nudge 达 2 → halt', () => {
+    expect(
+      evaluateCircuit({ counters: emptyCounters(), nudgeCount: 2, restateRound: 0 }).halt,
+    ).toBe(true)
+  })
+
+  it('CIRCUIT-05 三情况分流', () => {
+    expect(classifySituation({ userComplains: true })).toBe(1)
+    expect(classifySituation({ userComplains: false, auditVerdict: 'REJECT' })).toBe(2)
+    expect(classifySituation({ userComplains: true, auditVerdict: 'PASS' })).toBe(3)
+    expect(classifySituation({ userComplains: false, auditVerdict: 'PASS' })).toBeUndefined()
+  })
+
+  it('CIRCUIT-06 三个计数器互不影响；pass 只清 reject/gate', () => {
+    const afterRestart = nextCounters(emptyCounters(), 'restart')
+    expect(afterRestart).toEqual({ auto_restart: 1, reject_streak: 0, gate_fail_streak: 0 })
+
+    const afterPass = nextCounters(
+      { auto_restart: 1, reject_streak: 2, gate_fail_streak: 1 },
+      'pass',
+    )
+    expect(afterPass).toEqual({ auto_restart: 1, reject_streak: 0, gate_fail_streak: 0 })
+
+    expect(resetCounters()).toEqual({ auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 })
+  })
+})

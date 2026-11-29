@@ -1,0 +1,76 @@
+/**
+ * 智能体对执行层的最小依赖（agents 层的输入端口）。
+ *
+ * 为什么不在 `flows/ports.ts`：依赖方向是 `flows → agents → harness`，
+ * agents 不能 import flows。编排端口在 `flows/ports.ts` 里 re-export 本文件。
+ *
+ * 边界：只写契约，不写实现；`harness/router.ts` 结构上即满足本接口。
+ */
+
+import type {
+  RewindMode,
+  RewindPoints,
+  RewindResult,
+  StructuredOutputSchema,
+  TurnWatchdog,
+  WatchdogReason,
+} from '../harness/types.js'
+
+/** 四个角色 */
+export type Role = 'router' | 'planner' | 'worker' | 'memory'
+
+/** 角色选型：harness + provider + model（`project.json models.<role>`） */
+export interface AgentModelRef {
+  harness: 'copilot' | 'dsh'
+  provider: string
+  model: string
+  maxTokens?: number
+  reasoning?: 'minimal' | 'low' | 'medium' | 'high'
+}
+
+export interface AgentRunRequest {
+  role: Role
+  /** 项目级会话也需要它：会话 id 按项目分库存放 */
+  projectId: string
+  /** 逻辑键：`project:<pid>` / `review:<pid>/<tid>` / `worker:<pid>/<tid>` / `memory:<pid>` */
+  sessionKey: string
+  /** `project.json models.<role>.tools` 原样；语义见 orchestration.md §2.3 */
+  tools?: readonly string[]
+  /** 交接包全文，角色块已拼在末尾 */
+  prompt: string
+  /** 结构化输出 schema（planner / memory / router 必带，§6.1） */
+  responseSchema?: StructuredOutputSchema
+  timeoutMs?: number
+  /** 慢轮看门狗（§9.2）；不传则不中止 */
+  watchdog?: TurnWatchdog
+  /** 复述短轮：工人工具面收窄为只读 */
+  restate?: boolean
+}
+
+export interface AgentRunResult {
+  text: string
+  sessionId: string
+  toolCalls: number
+  elapsedMs: number
+  timedOut: boolean
+  /** 本轮被看门狗中止（不是失败，可续跑） */
+  nudged?: true
+  /** 看门狗触发维度（`nudged = true` 时出现） */
+  nudgeReason?: WatchdogReason
+  /** 本轮起点事件 id；拿不到时 undefined，调用方不得伪造 */
+  entryEventId?: string
+}
+
+export interface AgentRuntimePort {
+  run(req: AgentRunRequest): Promise<AgentRunResult>
+  abort(sessionKey: string): Promise<void>
+  listRewindPoints(projectId: string, sessionKey: string): Promise<RewindPoints>
+  rewind(
+    projectId: string,
+    sessionKey: string,
+    eventId: string,
+    mode: RewindMode,
+  ): Promise<RewindResult>
+  restart(projectId: string, sessionKey: string): Promise<{ sessionId: string }>
+  progress(sessionKey: string): { elapsedMs: number; toolCalls: number } | undefined
+}

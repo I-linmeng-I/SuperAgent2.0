@@ -1,0 +1,96 @@
+/**
+ * `SessionSpec` 编译（docs/orchestration.md §6.2）。
+ *
+ * `flows/` 不直接写 SDK 选项，四个角色的会话规格全部经这里生成。
+ *
+ * 最容易踩的一条：`availableTools` 的「省略」与「空数组」在两种 client mode 下语义相反 ——
+ * `empty`（包工头/记忆）里 `[]` 就是零工具，`coding-agent`（工人）里省略才是全开。
+ * 因此工人要全开时必须**省略**该字段（`AGENTS.md`「执行层约束」）。
+ *
+ * 边界：纯函数，零 IO；不建会话、不判断该不该建。
+ */
+
+import { HarnessError } from '../domain/errors.js'
+import type { SessionSpec } from '../harness/types.js'
+import type { Role } from './ports.js'
+
+/** 复述短轮（Restate-before-Act）允许的只读工具集（§7.2） */
+export const RESTATE_READONLY_TOOLS = ['read_file', 'grep_search', 'list_dir'] as const
+
+export interface SessionCwd {
+  /** 包工头（`router`）与记忆归纳（`memory`）的 cwd：`data/projects` */
+  projectRoot: string
+  /** 任务包工头（`planner`）的 cwd：`data/projects/<pid>/<tid>` */
+  taskRoot?: string
+  /** 工人（`worker`）的 cwd：`.worktrees/<pid>/<tid>` */
+  worktreeRoot?: string
+}
+
+export interface CompileSessionSpecInput {
+  role: Role
+  cwd: SessionCwd
+  /** `project.json models.<role>.tools` 原样 */
+  tools?: readonly string[]
+  /** 已确定的会话 id；未确定时省略，由运行时生成 */
+  sessionId?: string
+  /** 工人复述短轮：工具面收窄为只读 */
+  restate?: boolean
+}
+
+function requirePath(value: string | undefined, field: keyof SessionCwd, role: Role): string {
+  if (!value || !value.trim()) {
+    throw new HarnessError('invalid-options', `role "${role}" requires cwd.${field}`)
+  }
+  return value
+}
+
+/**
+ * 工人的工具面：
+ * - 未声明 / 空数组 / 含 `*` → **省略**（`coding-agent` 下省略 = 全开）
+ * - 具体清单 → 原样使用
+ */
+function compileWorkerTools(tools: readonly string[] | undefined): string[] | undefined {
+  if (!tools || tools.length === 0) return undefined
+  if (tools.includes('*')) return undefined
+  return [...tools]
+}
+
+export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec {
+  const { role } = input
+
+  if (role === 'worker') {
+    const workingDirectory = requirePath(input.cwd.worktreeRoot, 'worktreeRoot', role)
+    const availableTools = input.restate
+      ? [...RESTATE_READONLY_TOOLS]
+      : compileWorkerTools(input.tools)
+
+    return {
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      workingDirectory,
+      // 工人读目标仓库自己的指令文件：施工条件一致（§1.3）
+      skipCustomInstructions: false,
+      // `/stop` 的 conversation-and-files 依赖它，且必须从首轮开启
+      trackFileChanges: true,
+      enableConfigDiscovery: true,
+      permissionMode: 'assisted',
+      ...(availableTools ? { availableTools } : {}),
+    }
+  }
+
+  const workingDirectory =
+    role === 'planner'
+      ? requirePath(input.cwd.taskRoot, 'taskRoot', role)
+      : requirePath(input.cwd.projectRoot, 'projectRoot', role)
+
+  return {
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    workingDirectory,
+    // 包工头与记忆归纳必须显式跳过自定义指令文件，不依赖默认值（§1.3 硬约束）
+    skipCustomInstructions: true,
+    trackFileChanges: false,
+    enableConfigDiscovery: true,
+    permissionMode: 'assisted',
+    // 包工头零工具是刻意的：输入全由交接包注入。要放开就在 project.json 里显式填。
+    availableTools: [...(input.tools ?? [])],
+  }
+}

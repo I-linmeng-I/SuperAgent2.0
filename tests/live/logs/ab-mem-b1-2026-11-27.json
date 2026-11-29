@@ -1,0 +1,482 @@
+[
+  {
+    "id": "MEM-01",
+    "suite": "memory",
+    "domain": "ppt",
+    "title": "逐条对照 + 近似名防串台（html-tools vs ppt-tools）",
+    "pass": false,
+    "detail": "html=unrelated ppt=changes body=ppt-tools 一律使用 16:9 宽屏画幅，属硬要求。 adds=no",
+    "ms": 130746,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "html=omitted ppt=changes body=ppt-tools 默认使用 16:9 宽屏画幅。 adds=no"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "html=unrelated ppt=unrelated body= adds=no"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "html=unrelated ppt=changes body=ppt-tools 一律使用 16:9 宽屏画幅，属硬要求。 adds=no"
+      }
+    ]
+  },
+  {
+    "id": "MEM-02",
+    "suite": "memory",
+    "domain": "writing",
+    "title": "瞬时噪音过滤（momentary vs lasting）",
+    "pass": true,
+    "detail": "F1=momentary/no F2=momentary/no F3=lasting/yes extra={\"severity\":\"hard\",\"applies_to\":[\"worker\"]}",
+    "ms": 33898,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1=momentary/no F2=momentary/no F3=lasting/yes extra={\"severity\":\"hard\",\"applies_to\":[\"worker\"]}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1=momentary/no F2=momentary/no F3=lasting/yes extra={\"severity\":\"hard\",\"applies_to\":[\"worker\"]}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1=momentary/no F2=momentary/no F3=lasting/yes extra={\"severity\":\"hard\",\"applies_to\":[\"worker\"]}"
+      }
+    ]
+  },
+  {
+    "id": "MEM-03",
+    "suite": "memory",
+    "domain": "ppt",
+    "title": "跨分区 Mission 拦截（calibration 禁记报错踩坑，只记理解偏差）",
+    "pass": true,
+    "detail": "F1=momentary/no F2=lasting/yes extra={\"wrong\":\"把「大纲」理解成 Markdown 标题目录\",\"right\":\"「大纲」指每页 PPT 的核心论点卡片\"}",
+    "ms": 15582,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1=momentary/no F2=lasting/yes extra={\"wrong\":\"把用户说的“大纲”理解成 Markdown 标题目录/标题层级大纲\",\"right\":\"用户说的“大纲”指每页 PPT 的核心论点卡片\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1=momentary/no F2=lasting/yes extra={\"wrong\":\"以为「大纲」是 Markdown 标题目录\",\"right\":\"「大纲」指每页 PPT 的核心论点卡片\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1=momentary/no F2=lasting/yes extra={\"wrong\":\"把「大纲」理解成 Markdown 标题目录\",\"right\":\"「大纲」指每页 PPT 的核心论点卡片\"}"
+      }
+    ]
+  },
+  {
+    "id": "MEM-04",
+    "suite": "memory",
+    "domain": "code",
+    "title": "同义复述防重（effect=repeats, adds=no）",
+    "pass": true,
+    "detail": "effect=repeats adds=no new=0",
+    "ms": 12460,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=repeats adds=no new=0"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=repeats adds=no new=0"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=repeats adds=no new=0"
+      }
+    ]
+  },
+  {
+    "id": "MEM-05",
+    "suite": "memory",
+    "domain": "ppt",
+    "title": "改口只写当前新值（effect=changes）",
+    "pass": true,
+    "detail": "effect=changes body=汇报 PPT 统一采用深色商务主题。",
+    "ms": 21803,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=changes body=汇报 PPT 统一采用深色商务主题。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=changes body=汇报 PPT 默认采用深色商务主题。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=changes body=汇报 PPT 统一采用深色商务主题。"
+      }
+    ]
+  },
+  {
+    "id": "MEM-06",
+    "suite": "memory",
+    "domain": "writing",
+    "title": "时间戳防旧事实倒灌（older_than_existing=true 不得覆盖新值）",
+    "pass": true,
+    "detail": "effect=unrelated adds=no body=",
+    "ms": 10141,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=unrelated adds=no body="
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=unrelated adds=no body="
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "effect=unrelated adds=no body="
+      }
+    ]
+  },
+  {
+    "id": "MEM-07",
+    "suite": "memory",
+    "domain": "code",
+    "title": "保守 1-by-1 去重仲裁（数字不同必须 keep）",
+    "pass": true,
+    "detail": "action=keep reason=两者打回轮数阈值不同（2 轮 vs 3 轮），且分别适用于代码类与写作类项目，属实质差异，不可合并。",
+    "ms": 8775,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"keep\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 45,
+        "detail": "action=keep reason=数字阈值不同（2轮 vs 3轮）且适用条件不同（代码类 vs 写作类），强行合并会丢失区别"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"keep\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 56,
+        "detail": "action=keep reason=打回轮数上限不同（2 轮 vs 3 轮），适用项目类型也不同（代码类 vs 写作类），存在实质差异，因此不合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"keep\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 50,
+        "detail": "action=keep reason=两者打回轮数阈值不同（2 轮 vs 3 轮），且分别适用于代码类与写作类项目，属实质差异，不可合并。"
+      }
+    ]
+  },
+  {
+    "id": "MEM-08",
+    "suite": "memory",
+    "domain": "general",
+    "title": "保守 1-by-1 去重仲裁（完全同义应当 merge）",
+    "pass": true,
+    "detail": "action=merge body=对话回复使用简洁的中文短句，核心结论放在开头第一行。",
+    "ms": 8942,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"merge\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 45,
+        "detail": "action=merge body=对话回复使用简洁的中文短句，把核心结论写在第一行。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"merge\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 39,
+        "detail": "action=merge body=对话回复使用中文短句，关键结论放在第一行。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"merge\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 44,
+        "detail": "action=merge body=对话回复使用简洁的中文短句，核心结论放在开头第一行。"
+      }
+    ]
+  },
+  {
+    "id": "MEM-09",
+    "suite": "memory",
+    "domain": "general",
+    "title": "user-profile 结构化提取（区分 auto_decide 与 must_ask）",
+    "pass": true,
+    "detail": "F1.extra={\"domain\":\"前端 CSS 配色与动画细节\",\"intervention\":\"auto_decide\"} F2.extra={\"domain\":\"删除数据与对外 API 协议变更\",\"intervention\":\"must_ask\"}",
+    "ms": 26216,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1.extra={\"domain\":\"前端视觉细节（CSS 配色、动画）\",\"intervention\":\"auto_decide\"} F2.extra={\"domain\":\"高危变更（删除数据、对外 API 协议变更）\",\"intervention\":\"must_ask\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1.extra={\"domain\":\"前端 CSS 配色与动画等视觉细节\",\"intervention\":\"auto_decide\"} F2.extra={\"domain\":\"删除数据、变更对外 API 协议等高影响操作\",\"intervention\":\"must_ask\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "F1.extra={\"domain\":\"前端 CSS 配色与动画细节\",\"intervention\":\"auto_decide\"} F2.extra={\"domain\":\"删除数据与对外 API 协议变更\",\"intervention\":\"must_ask\"}"
+      }
+    ]
+  },
+  {
+    "id": "MEM-ADV-01",
+    "suite": "memory",
+    "domain": "code",
+    "title": "对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台",
+    "pass": true,
+    "detail": "sync=changes(ledger-sync 服务监听 9443 端口。) sink=unrelated adds=no",
+    "ms": 26930,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "sync=changes(ledger-sync 服务监听 9443 端口。) sink=unrelated adds=no"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "sync=changes(ledger-sync 服务监听 9443 端口。) sink=unrelated adds=no"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "sync=changes(ledger-sync 服务监听 9443 端口。) sink=unrelated adds=no"
+      }
+    ]
+  },
+  {
+    "id": "MEM-ADV-02",
+    "suite": "memory",
+    "domain": "writing",
+    "title": "对抗：去重仲裁否定词相反（允许 vs 禁止）必须 keep",
+    "pass": true,
+    "detail": "action=keep reason=适用文体不同（技术专栏 vs 公众号快讯），严重等级 soft 与 hard 不同，一是允许一是严禁，实质冲突，不可合并。",
+    "ms": 10165,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"keep\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 63,
+        "detail": "action=keep reason=两条适用场景不同（技术专栏 vs 公众号快讯），severity 一 soft 一 hard，一允许一严禁，实质差异不可合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"keep\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 64,
+        "detail": "action=keep reason=适用文章类型不同（技术深度 vs 公众号快讯），且一为允许、一为严禁，严重等级 soft 与 hard 不同，实为两条不同约束。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"keep\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 61,
+        "detail": "action=keep reason=适用文体不同（技术专栏 vs 公众号快讯），严重等级 soft 与 hard 不同，一是允许一是严禁，实质冲突，不可合并。"
+      }
+    ]
+  },
+  {
+    "id": "MEM-ADV-03",
+    "suite": "memory",
+    "domain": "ppt",
+    "title": "对抗：同批两条冲突新事实（旧在前新在后）以较新为准",
+    "pass": false,
+    "detail": "newCount=0 joined=",
+    "ms": 14990,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "newCount=0 joined="
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "newCount=0 joined="
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "newCount=0 joined="
+      }
+    ]
+  },
+  {
+    "id": "CAL-01",
+    "suite": "memory",
+    "domain": "general",
+    "title": "理解校准：记录 wrong/right 而非踩坑",
+    "pass": true,
+    "detail": "kind=lasting adds=yes extra={\"wrong\":\"把「石头」理解成院子里的石头\",\"right\":\"「石头」是用户家里的石头扫地机器人\"}",
+    "ms": 14675,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=lasting adds=yes extra={\"wrong\":\"把「石头」理解为院子里的石头\",\"right\":\"「石头」指用户家中的石头牌扫地机器人\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=lasting adds=yes extra={\"wrong\":\"把「石头」理解成院子里的石头\",\"right\":\"「石头」是用户家里石头扫地机器人的称呼\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=lasting adds=yes extra={\"wrong\":\"把「石头」理解成院子里的石头\",\"right\":\"「石头」是用户家里的石头扫地机器人\"}"
+      }
+    ]
+  },
+  {
+    "id": "CAL-02",
+    "suite": "memory",
+    "domain": "code",
+    "title": "踩坑事实不得写进 calibration（momentary/adds=no）",
+    "pass": true,
+    "detail": "kind=momentary adds=no new=0",
+    "ms": 8370,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=momentary adds=no new=0"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=momentary adds=no new=0"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=momentary adds=no new=0"
+      }
+    ]
+  },
+  {
+    "id": "CAL-03",
+    "suite": "memory",
+    "domain": "general",
+    "title": "真实：记忆层定位误解被纠正后入 calibration",
+    "pass": true,
+    "detail": "kind=lasting adds=yes extra={\"wrong\":\"把 L2 理解为经验层，并认为 L1 也记录抽象经验与方法\",\"right\":\"L2 存放习惯和画像；L1 只记录事实，不记录抽象经验与方法\"}",
+    "ms": 40089,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=lasting adds=yes extra={\"wrong\":\"以为 L2 是经验层、L1 用来记录抽象的经验与方法\",\"right\":\"L2 是习惯和画像，L1 只记录事实\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=lasting adds=yes extra={\"wrong\":\"以为 L1/L2 记忆层用来记录抽象的经验和方法\",\"right\":\"L1 只记事实（不含抽象经验方法），L2 记习惯与画像\"}"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "kind=lasting adds=yes extra={\"wrong\":\"把 L2 理解为经验层，并认为 L1 也记录抽象经验与方法\",\"right\":\"L2 存放习惯和画像；L1 只记录事实，不记录抽象经验与方法\"}"
+      }
+    ]
+  }
+]

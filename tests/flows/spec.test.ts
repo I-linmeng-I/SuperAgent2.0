@@ -1,0 +1,86 @@
+/**
+ * ORC-PORT-04 / ORC-PORT-05：`SessionSpec` 编译（docs/orchestration.md §2.3 / §6.2）。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import { HarnessError } from '../../src/domain/errors.js'
+import { compileSessionSpec, RESTATE_READONLY_TOOLS } from '../../src/flows/spec.js'
+
+const cwd = {
+  projectRoot: 'D:/data/projects',
+  taskRoot: 'D:/data/projects/p1/t1',
+  worktreeRoot: 'D:/wt/p1/t1',
+}
+
+describe('ORC-PORT-04 availableTools 在两种 mode 下语义相反', () => {
+  it('工人 tools 为空 → 省略 availableTools（coding-agent 下省略 = 全开）', () => {
+    const spec = compileSessionSpec({ role: 'worker', cwd })
+    expect('availableTools' in spec).toBe(false)
+  })
+
+  it('工人 tools 只含 * → 省略', () => {
+    const spec = compileSessionSpec({ role: 'worker', cwd, tools: ['*'] })
+    expect('availableTools' in spec).toBe(false)
+  })
+
+  it('工人 tools 是具体清单 → 原样传入', () => {
+    const spec = compileSessionSpec({ role: 'worker', cwd, tools: ['read_file', 'edit'] })
+    expect(spec.availableTools).toEqual(['read_file', 'edit'])
+  })
+
+  it('包工头 tools 为空 → 空数组（empty 下 = 零工具）', () => {
+    const spec = compileSessionSpec({ role: 'planner', cwd })
+    expect(spec.availableTools).toEqual([])
+  })
+
+  it('包工头 tools 具体清单 → 原样传入', () => {
+    const spec = compileSessionSpec({ role: 'router', cwd, tools: ['read_file'] })
+    expect(spec.availableTools).toEqual(['read_file'])
+  })
+})
+
+describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {
+  it('router：projectRoot cwd + 显式跳过自定义指令 + 不开文件捕获', () => {
+    const spec = compileSessionSpec({ role: 'router', cwd, sessionId: 'sess_r' })
+    expect(spec.workingDirectory).toBe(cwd.projectRoot)
+    expect(spec.skipCustomInstructions).toBe(true)
+    expect(spec.trackFileChanges).toBe(false)
+    expect(spec.enableConfigDiscovery).toBe(true)
+    expect(spec.permissionMode).toBe('assisted')
+    expect(spec.sessionId).toBe('sess_r')
+  })
+
+  it('planner：taskRoot cwd', () => {
+    const spec = compileSessionSpec({ role: 'planner', cwd })
+    expect(spec.workingDirectory).toBe(cwd.taskRoot)
+    expect(spec.skipCustomInstructions).toBe(true)
+  })
+
+  it('memory：projectRoot cwd', () => {
+    const spec = compileSessionSpec({ role: 'memory', cwd })
+    expect(spec.workingDirectory).toBe(cwd.projectRoot)
+    expect(spec.skipCustomInstructions).toBe(true)
+  })
+
+  it('worker：worktree cwd + 读目标仓库指令 + 首轮起捕获文件变更', () => {
+    const spec = compileSessionSpec({ role: 'worker', cwd })
+    expect(spec.workingDirectory).toBe(cwd.worktreeRoot)
+    expect(spec.skipCustomInstructions).toBe(false)
+    expect(spec.trackFileChanges).toBe(true)
+  })
+
+  it('复述短轮把工人工具面收窄为只读', () => {
+    const spec = compileSessionSpec({ role: 'worker', cwd, restate: true })
+    expect(spec.availableTools).toEqual([...RESTATE_READONLY_TOOLS])
+  })
+
+  it('缺 cwd 时抛 HarnessError(invalid-options)', () => {
+    expect(() => compileSessionSpec({ role: 'worker', cwd: { projectRoot: 'p' } })).toThrow(
+      HarnessError,
+    )
+    expect(() => compileSessionSpec({ role: 'planner', cwd: { projectRoot: 'p' } })).toThrow(
+      HarnessError,
+    )
+  })
+})

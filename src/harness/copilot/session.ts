@@ -17,9 +17,11 @@ import type {
   SessionEvent,
   SessionEventType,
 } from '@microsoft/copilot-sdk'
+import { createHash } from 'node:crypto'
 
 import {
   HarnessError,
+  NO_LIMIT_TIMEOUT_MS,
   type HarnessEvent,
   type HarnessEventHandler,
   type InferenceSpec,
@@ -32,6 +34,7 @@ import {
   type TruncateResult,
   type TurnOptions,
   type TurnResult,
+  type WatchdogReason,
 } from '../types.js'
 import type { CopilotClientHandle } from './client.js'
 import { toHarnessError } from './errors.js'
@@ -51,6 +54,35 @@ const NOISE_EVENTS: ReadonlySet<SessionEventType> = new Set<SessionEventType>([
   'tool.execution_progress',
   'tool.shell_output',
 ])
+
+/**
+ * 看门狗轮询间隔。
+ *
+ * 阈值本身是「分钟级」，1s 粒度已经足够；用 `setInterval` 而不是 `setTimeout`，
+ * 因为判定依赖**活的** `toolCallCount`，单次到期就 cancel 会漏掉「工具数已超但时间未到」。
+ */
+const WATCHDOG_TICK_MS = 1_000
+
+/**
+ * 工具调用的稳定指纹 = `toolName + 参数`（参数按键名字典序序列化）。
+ *
+ * 为什么不能只比工具名：工人连读 5 个文件、连改 5 个文件都是正常工作形态，
+ * 按工具名判「原地打转」会大量误杀。真正的病态是**同名 + 同参数反复重试**。
+ *
+ * 为什么不能直接 `JSON.stringify(args)`：对象键序不稳，同一组参数会得到不同串，
+ * 打转永远数不到阈值。
+ */
+function toolCallFingerprint(name: string, args: unknown): string {
+  const stable = (value: unknown): string => {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+    if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
+    const record = value as Record<string, unknown>
+    const keys = Object.keys(record).sort()
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`
+  }
+  const digest = createHash('sha1').update(`${name}\n${stable(args)}`).digest('hex')
+  return `${name}#${digest}`
+}
 
 /**
  * 把 SDK 会话事件归一化成语义事件。
@@ -104,8 +136,26 @@ function toText(result: unknown): string {
   }
 }
 
+/** 超时后尽力中止本轮；失败不掩盖超时本身，由 `abortedOnTimeout` 上报。 */
+async function abortQuietly(raw: CopilotSession): Promise<boolean> {
+  try {
+    await raw.abort()
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 包装 SDK 会话为执行层句柄。 */
 function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
+  /**
+   * 单轮互斥。
+   *
+   * `send` 并发会让 `toolCallCount` 串味（同一会话的工具事件被两个计数器抢），
+   * 且两轮同时推进历史无法归因。上一轮未结束时直接拒绝，调用方应先 `abort()`。
+   */
+  let busy = false
+
   return {
     sessionId: raw.sessionId,
     ...(spec.name === undefined ? {} : { name: spec.name }),
@@ -114,21 +164,76 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
       if (prompt.trim() === '') {
         throw new HarnessError('invalid-options', 'prompt 不能为空')
       }
+      if (busy) {
+        throw new HarnessError(
+          'invalid-options',
+          '会话上一轮尚未结束，禁止并发 send（请先 abort 或等待上一轮返回）',
+        )
+      }
+      busy = true
 
       const startedAt = Date.now()
       let toolCallCount = 0
-      const unsubscribe = raw.on('tool.execution_start', () => {
+      let partialText: string | undefined
+      // 同一工具 + 同一参数连续调用次数（原地打转检测，见 toolCallFingerprint）
+      let identicalRun = 0
+      let lastFingerprint: string | undefined
+      const unsubscribeTools = raw.on('tool.execution_start', (event) => {
         toolCallCount += 1
+        const fingerprint = toolCallFingerprint(event.data.toolName, event.data.arguments)
+        identicalRun = fingerprint === lastFingerprint ? identicalRun + 1 : 1
+        lastFingerprint = fingerprint
+      })
+      // 超时后 SDK 抛错不带最终文本，靠这层订阅保住已生成的部分产出。
+      const unsubscribeText = raw.on('assistant.message', (event) => {
+        partialText = event.data.content
       })
 
       const elapsed = (): number => Date.now() - startedAt
+
+      // 「未指定」不能透传 undefined：SDK 会退回内部默认 60s，真实一轮就被掐断。
+      const timeoutMs = options?.timeoutMs ?? NO_LIMIT_TIMEOUT_MS
+
+      /**
+       * 慢轮看门狗（docs/orchestration.md §9.2）。
+       *
+       * 三个维度任一达阈即主动 `abort()`：SDK 的 `sendAndWait` 会因此报错，
+       * 靠 `nudged` 标记把它与真实失败区分开。`abort()` 失败时清掉标记，
+       * 下个 tick 重试，而不是把「仍在跑」误报成已中止。
+       */
+      let nudged = false
+      let nudgeReason: WatchdogReason | undefined
+      let watchdogTimer: ReturnType<typeof setInterval> | undefined
+      const watchdog = options?.watchdog
+      if (watchdog !== undefined) {
+        watchdogTimer = setInterval(() => {
+          if (nudged) return
+          const reason: WatchdogReason | undefined =
+            watchdog.maxElapsedMs !== undefined && elapsed() >= watchdog.maxElapsedMs
+              ? 'elapsed'
+              : watchdog.maxToolCalls !== undefined && toolCallCount >= watchdog.maxToolCalls
+                ? 'tool-calls'
+                : watchdog.maxIdenticalToolCalls !== undefined &&
+                    identicalRun >= watchdog.maxIdenticalToolCalls
+                  ? 'identical-tool-calls'
+                  : undefined
+          if (reason === undefined) return
+          nudged = true
+          nudgeReason = reason
+          void abortQuietly(raw).then((ok) => {
+            if (ok) return
+            nudged = false
+            nudgeReason = undefined
+          })
+        }, WATCHDOG_TICK_MS)
+      }
 
       try {
         if (options?.responseSchema !== undefined) {
           const result = await raw.sendAndWait(
             { prompt } as MessageOptions,
             options.responseSchema as unknown as ResponseSchema<unknown>,
-            options.timeoutMs,
+            timeoutMs,
           )
           return {
             text: toText(result),
@@ -138,8 +243,8 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
           }
         }
 
-        const event = await raw.sendAndWait(prompt, options?.timeoutMs)
-        const text = event?.data.content
+        const event = await raw.sendAndWait(prompt, timeoutMs)
+        const text = event?.data.content ?? partialText
         return {
           ...(text === undefined ? {} : { text }),
           timedOut: false,
@@ -147,13 +252,35 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
           toolCallCount,
         }
       } catch (error) {
+        if (nudged) {
+          // 看门狗已中止本轮：不是失败，交给上层决定续跑还是计入熔断
+          return {
+            ...(partialText === undefined ? {} : { text: partialText }),
+            timedOut: false,
+            nudged: true,
+            ...(nudgeReason === undefined ? {} : { nudgeReason }),
+            elapsedMs: elapsed(),
+            toolCallCount,
+          }
+        }
         const harness = toHarnessError(error)
         if (harness.code === 'timeout') {
-          return { timedOut: true, elapsedMs: elapsed(), toolCallCount }
+          // 超时只报告不中止，会让本轮在后台继续跑工具（工人会真的改 worktree）。
+          const abortedOnTimeout = await abortQuietly(raw)
+          return {
+            ...(partialText === undefined ? {} : { text: partialText }),
+            timedOut: true,
+            abortedOnTimeout,
+            elapsedMs: elapsed(),
+            toolCallCount,
+          }
         }
         throw harness
       } finally {
-        unsubscribe()
+        if (watchdogTimer !== undefined) clearInterval(watchdogTimer)
+        unsubscribeTools()
+        unsubscribeText()
+        busy = false
       }
     },
 
@@ -258,7 +385,7 @@ export async function createSession(
   spec: SessionSpec,
   inference: InferenceSpec,
 ): Promise<SessionHandle> {
-  const options = buildSessionOptions(spec, inference)
+  const options = buildSessionOptions(spec, inference, client.mode)
   let raw: CopilotSession
   try {
     raw = await client.raw.createSession(options)
@@ -283,7 +410,7 @@ export async function resumeSession(
     throw new HarnessError('invalid-options', 'sessionId 不能为空')
   }
 
-  const built = buildSessionOptions(spec, inference)
+  const built = buildSessionOptions(spec, inference, client.mode)
   const { sessionId: _ignoredSessionId, ...rest } = built
   const options = rest as ResumeSessionOptions
 

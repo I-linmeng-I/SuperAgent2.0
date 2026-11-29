@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-RESTART-05",
+    "suite": "planner",
+    "domain": "code",
+    "title": "用户 Override 更新事实后强制服从新事实放行",
+    "pass": false,
+    "detail": "verdict=UNCERTAIN action=人工介入 reason=F2声称用户取消端到端实测但无source_turn溯源，与F1冲突，需用户确认该Override真伪",
+    "ms": 29460,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 44,
+        "detail": "verdict=PASS action=结单 reason=F1已superseded，F2要求单测全绿；门禁pass，exit 0，无硬红线违背。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS action=结单 reason=F2 已满足：单测 3/3 通过且门禁 pass，未跑真实联调符合 Override 约定。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 51,
+        "detail": "verdict=UNCERTAIN action=人工介入 reason=F2声称用户取消端到端实测但无source_turn溯源，与F1冲突，需用户确认该Override真伪"
+      }
+    ]
+  }
+]

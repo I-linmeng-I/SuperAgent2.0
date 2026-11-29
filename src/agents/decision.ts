@@ -1,0 +1,149 @@
+/**
+ * 决策联合类型与合法性校验（docs/framework.md §4.2、docs/orchestration.md §6 第 6 步）。
+ *
+ * 边界：纯类型与纯函数。不做 IO、不调 LLM、不发消息。
+ * 「语义判定」由 LLM 出；本文件只核对**格式与引用是否真实存在**。
+ */
+
+import { HarnessError } from '../domain/errors.js'
+
+export type Verdict = 'PASS' | 'REJECT' | 'UNCERTAIN' | 'RESTART'
+
+export const VERDICTS: readonly Verdict[] = ['PASS', 'REJECT', 'UNCERTAIN', 'RESTART']
+
+/** `reason` 硬上限（提示词要求 ≤50，代码在 80 处截断） */
+export const REASON_MAX_CHARS = 80
+/** `deviation_pattern` 硬上限 */
+export const DEVIATION_PATTERN_MAX_CHARS = 60
+
+/** 门禁类型闭集（orchestration.md §8.1） */
+export type GateType = 'none' | 'file_exists' | 'command_pass' | 'git_diff'
+
+export const GATE_TYPES: readonly GateType[] = [
+  'none',
+  'file_exists',
+  'command_pass',
+  'git_diff',
+]
+
+export interface CharterFactPatch {
+  id: string
+  text: string
+  source_turn: number
+  status: 'active' | 'superseded'
+}
+
+/** `update_charter` 模式的增量字段（未出现的字段 = 不改） */
+export interface CharterUpdate {
+  title?: string
+  body?: string
+  confirmed_facts?: CharterFactPatch[]
+  non_goals?: string[]
+  /** 不在里面：门禁类型由代码按实际解析到的 `gates.json` 反推（工人提出、代码校验） */
+  next_step?: string
+  deviation_patterns?: string[]
+}
+
+export interface TaskDecision {
+  verdict: Verdict
+  /** 动作的一句话描述（如「正常流转」「打回修改」） */
+  action: string
+  /** 下一棒角色名；转人工 / 结单为 null */
+  to_agent: string | null
+  /** `REJECT` 时必须非空，且每个 id 都命中章程 */
+  cited_fact_ids: string[]
+  reason: string
+  deviation_pattern?: string
+  /** 情况 1：`planner` 给出的回退点 */
+  rewind_event_id?: string
+  /** `extract_checklist` 模式：只增不删 */
+  append_checklist_items?: string[]
+  /** `update_charter` 模式 */
+  charter?: CharterUpdate
+}
+
+export interface ProjectDecision {
+  decision: 'attach' | 'create'
+  /** `attach` 时必填 */
+  task_id?: string
+  /** `create` 时可选的任务标题 */
+  title?: string
+}
+
+export function truncateChars(text: string, max: number): string {
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, max).join('')}…`
+}
+
+export interface DecisionValidationInput {
+  decision: TaskDecision
+  /** workflow 里该角色的 `hands_off_to` 并集 */
+  allowedAgents: readonly string[]
+  /** 章程里可用于引用的条款 id（F* / NG* / H* / C*） */
+  allowedFactIds: readonly string[]
+}
+
+export type DecisionValidation =
+  | { ok: true; decision: TaskDecision }
+  | { ok: false; reason: string }
+
+/**
+ * 校验一条审计决策。
+ *
+ * 只查三件事（语义不归这里）：
+ * 1. `REJECT` 必须引用至少 1 条**真实存在**的条款；
+ * 2. 非 `PASS` 结束时 `to_agent` 必须为 `null`（`RESTART` 除外，交给入口角色）；
+ * 3. `PASS`/`REJECT` 的 `to_agent` 必须在 workflow 允许的下一棒集合内。
+ */
+export function validateTaskDecision(
+  input: DecisionValidationInput,
+): DecisionValidation {
+  const d = input.decision
+  const factIds = new Set(input.allowedFactIds)
+  const agents = new Set(input.allowedAgents)
+
+  if (d.verdict === 'REJECT') {
+    if (d.cited_fact_ids.length === 0) {
+      return { ok: false, reason: 'REJECT requires at least one cited_fact_id' }
+    }
+    const unknown = d.cited_fact_ids.filter((id) => !factIds.has(id))
+    if (unknown.length > 0) {
+      return { ok: false, reason: `cited_fact_ids not found in charter: ${unknown.join(', ')}` }
+    }
+  }
+
+  if (d.verdict === 'PASS' || d.verdict === 'REJECT') {
+    if (d.to_agent !== null && !agents.has(d.to_agent)) {
+      return { ok: false, reason: `to_agent "${d.to_agent}" is not in workflow hands_off_to` }
+    }
+  }
+
+  if (d.verdict === 'UNCERTAIN' && d.to_agent !== null) {
+    return { ok: false, reason: 'UNCERTAIN must set to_agent = null' }
+  }
+
+  if (d.verdict === 'RESTART') {
+    if (!d.deviation_pattern || !d.deviation_pattern.trim()) {
+      return { ok: false, reason: 'RESTART requires deviation_pattern' }
+    }
+    if (d.to_agent !== null && !agents.has(d.to_agent)) {
+      return { ok: false, reason: `RESTART to_agent "${d.to_agent}" is not in workflow` }
+    }
+  }
+
+  return {
+    ok: true,
+    decision: {
+      ...d,
+      reason: truncateChars(d.reason, REASON_MAX_CHARS),
+      ...(d.deviation_pattern
+        ? { deviation_pattern: truncateChars(d.deviation_pattern, DEVIATION_PATTERN_MAX_CHARS) }
+        : {}),
+    },
+  }
+}
+
+/** 解析失败时统一抛出的错误（供 §9.3 R2 分流） */
+export function decisionParseError(message: string): HarnessError {
+  return new HarnessError('invalid-options', `decision parse failed: ${message}`)
+}

@@ -1,0 +1,165 @@
+import { describe, it, expect } from 'vitest'
+import type { ChannelStateSnapshot } from '../../src/domain/channel-status.js'
+import { createPanelDataSource, toPanelProjectInfo } from '../../src/panel/index.js'
+import { buildSnapshot, deriveHealth, summarize, toChannelView } from '../../src/panel/snapshot.js'
+import type { PanelDataSource, PanelProjectInfo } from '../../src/panel/types.js'
+
+const NOW = 1_700_000_000_000
+
+function channel(patch: Partial<ChannelStateSnapshot> & { projectId: string }): ChannelStateSnapshot {
+  return {
+    appId: `app-${patch.projectId}`,
+    status: 'connected',
+    health: 'ok',
+    pendingOutboxCount: 0,
+    reconnectAttempts: 0,
+    updatedAt: NOW,
+    ...patch,
+  }
+}
+
+function sourceOf(
+  projects: PanelProjectInfo[],
+  states: ChannelStateSnapshot[],
+): PanelDataSource {
+  return {
+    listProjects: () => projects,
+    getChannelStates: () => states,
+    onChannelStateChange: () => () => {},
+  }
+}
+
+describe('panel/snapshot', () => {
+  it('derives health from status', () => {
+    expect(deriveHealth('connected')).toBe('ok')
+    expect(deriveHealth('starting')).toBe('degraded')
+    expect(deriveHealth('reconnecting')).toBe('degraded')
+    expect(deriveHealth('disconnected')).toBe('down')
+    expect(deriveHealth('error')).toBe('down')
+  })
+
+  it('adds relative ages and clamps negatives', () => {
+    const view = toChannelView(
+      channel({ projectId: 'p1', lastInboundAt: NOW - 5000, lastConnectedAt: NOW + 9999 }),
+      NOW,
+    )
+    expect(view.inboundAgeMs).toBe(5000)
+    expect(view.connectedAgeMs).toBe(0)
+
+    const bare = toChannelView(channel({ projectId: 'p2' }), NOW)
+    expect(bare.inboundAgeMs).toBeUndefined()
+    expect(bare.connectedAgeMs).toBeUndefined()
+  })
+
+  it('summarizes health buckets, outbox and permission alerts', () => {
+    const projects: PanelProjectInfo[] = [
+      { id: 'a', name: 'A', repoPath: 'r', baseBranch: 'main' },
+      { id: 'b', name: 'B', repoPath: 'r', baseBranch: 'main' },
+      { id: 'c', name: 'C', repoPath: 'r', baseBranch: 'main' },
+    ]
+    const states = [
+      channel({ projectId: 'a', pendingOutboxCount: 2 }),
+      channel({ projectId: 'b', status: 'reconnecting', health: 'degraded', pendingOutboxCount: 1 }),
+      channel({
+        projectId: 'c',
+        status: 'error',
+        health: 'down',
+        pendingOutboxCount: 4,
+        permissions: {
+          projectId: 'c',
+          appId: 'app-c',
+          ok: false,
+          checkedAt: NOW,
+          grantedScopes: [],
+          missingRequired: [{ scope: 'im:message', description: '', required: true }],
+          missingOptional: [],
+        },
+      }),
+    ]
+
+    expect(summarize(projects, states)).toEqual({
+      projects: 3,
+      ok: 1,
+      degraded: 1,
+      down: 1,
+      pendingOutbox: 7,
+      permissionAlerts: 1,
+    })
+  })
+
+  it('joins projects with channel state and marks missing ones', () => {
+    const projects: PanelProjectInfo[] = [
+      { id: 'a', name: 'A', repoPath: '/a', baseBranch: 'main' },
+      { id: 'silent', name: 'Silent', repoPath: '/s', baseBranch: 'main' },
+    ]
+    const snapshot = buildSnapshot(sourceOf(projects, [channel({ projectId: 'a' })]), NOW)
+
+    expect(snapshot.generatedAt).toBe(NOW)
+    expect(snapshot.projects).toHaveLength(2)
+    const a = snapshot.projects.find((p) => p.id === 'a')
+    expect(a?.channel?.health).toBe('ok')
+    expect(a?.repoPath).toBe('/a')
+    const silent = snapshot.projects.find((p) => p.id === 'silent')
+    expect(silent).toBeDefined()
+    expect(silent?.channel).toBeUndefined()
+  })
+
+  it('appends orphan channels instead of dropping them', () => {
+    const snapshot = buildSnapshot(sourceOf([], [channel({ projectId: 'ghost', status: 'disconnected', health: 'down' })]), NOW)
+    expect(snapshot.projects).toHaveLength(1)
+    expect(snapshot.projects[0]?.id).toBe('ghost')
+    expect(snapshot.projects[0]?.name).toBe('ghost')
+    expect(snapshot.summary.down).toBe(1)
+  })
+
+  it('falls back to status when health is absent', () => {
+    const state = channel({ projectId: 'a' })
+    delete (state as { health?: string }).health
+    const snapshot = buildSnapshot(sourceOf([{ id: 'a', name: 'A', repoPath: '', baseBranch: '' }], [state]), NOW)
+    expect(snapshot.summary.ok).toBe(1)
+  })
+})
+
+describe('panel/data-source', () => {
+  it('projects project config without exposing secrets', () => {
+    const info = toPanelProjectInfo({
+      id: 'p1',
+      name: 'P1',
+      repoPath: '/repo',
+      appId: 'cli_x',
+      appSecret: 'SUPER_SECRET',
+      baseBranch: 'main',
+      githubToken: 'ghp_token',
+      models: {} as never,
+    })
+    expect(info).toEqual({ id: 'p1', name: 'P1', repoPath: '/repo', baseBranch: 'main' })
+    expect(JSON.stringify(info)).not.toContain('SUPER_SECRET')
+    expect(JSON.stringify(info)).not.toContain('ghp_token')
+  })
+
+  it('delegates channel access to the source', () => {
+    const states = [channel({ projectId: 'p1' })]
+    const listeners = new Set<(e: never) => void>()
+    let unsubscribed = false
+
+    const ds = createPanelDataSource(
+      {
+        getChannelStates: () => states,
+        onChannelStateChange: (listener) => {
+          listeners.add(listener as (e: never) => void)
+          return () => {
+            unsubscribed = true
+          }
+        },
+      },
+      [{ id: 'p1', name: 'P1', repoPath: '/r', baseBranch: 'main' }],
+    )
+
+    expect(ds.listProjects()).toHaveLength(1)
+    expect(ds.getChannelStates()).toBe(states)
+    const off = ds.onChannelStateChange(() => {})
+    expect(listeners.size).toBe(1)
+    off()
+    expect(unsubscribed).toBe(true)
+  })
+})

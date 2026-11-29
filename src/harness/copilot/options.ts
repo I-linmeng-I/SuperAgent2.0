@@ -11,6 +11,7 @@ import type { CreateSessionOptions } from '@microsoft/copilot-sdk'
 import {
   HarnessError,
   type InferenceSpec,
+  type SessionMode,
   type SessionSpec,
   type SystemMessageSpec,
   type ToolArrayLike,
@@ -110,15 +111,17 @@ function buildSystemMessage(spec: SystemMessageSpec): Record<string, unknown> {
 /**
  * 构造 `CreateSessionOptions`。
  *
- * `mode: "empty"` 下 `availableTools` 必需；未提供时抛 `invalid-options`。
+ * - `mode: "empty"` 下 `availableTools` 必需（可为空数组）；缺失时报 `invalid-options`。
+ * - `mode: "coding-agent"` 下可不传工具集：不写 `tools` 字段即全开（docs/harness-capabilities.md §3.5）。
  */
 export function buildSessionOptions(
   spec: SessionSpec,
   inference: InferenceSpec,
+  mode: SessionMode = 'empty',
 ): CreateSessionOptions {
   validateInference(inference)
 
-  if (spec.availableTools === undefined) {
+  if (mode === 'empty' && spec.availableTools === undefined) {
     throw new HarnessError(
       'invalid-options',
       'mode: "empty" 下必须显式提供 availableTools（可为空数组）',
@@ -146,12 +149,28 @@ export function buildSessionOptions(
             : { trackFileChanges: spec.trackFileChanges }),
         }
 
+  const tools =
+    spec.availableTools === undefined && spec.excludedTools === undefined
+      ? undefined
+      : {
+          ...(spec.availableTools === undefined
+            ? {}
+            : { availableTools: toToolArray(spec.availableTools) }),
+          ...(spec.excludedTools === undefined
+            ? {}
+            : { excludedTools: toToolArray(spec.excludedTools) }),
+        }
+
   const options: CreateSessionOptions = {
     // BYOK 会话必须显式关闭 CAPI：SDK 硬约束，`inference.defaultProvider`
     // 要求有效的 `github.capi.enabled: false`（types.d.ts:3101、rpc.d.ts:33320）。
     // 本项目按 BYOK 环境变量模式运行，无 GitHub 订阅，故恒为关闭。
     github: { capi: { enabled: false } },
     model,
+    ...(spec.enableConfigDiscovery === undefined
+      ? {}
+      : { enableConfigDiscovery: spec.enableConfigDiscovery }),
+    ...(tools === undefined ? {} : { tools }),
     inference: {
       providers: inference.providers.map((provider) => ({
         name: provider.name,
@@ -165,14 +184,11 @@ export function buildSessionOptions(
         provider: model.provider,
         ...(model.name === undefined ? {} : { name: model.name }),
         ...(model.wireModel === undefined ? {} : { wireModel: model.wireModel }),
+        ...(model.maxOutputTokens === undefined
+          ? {}
+          : { maxOutputTokens: model.maxOutputTokens }),
       })),
       defaultProvider: inference.defaultProvider,
-    },
-    tools: {
-      availableTools: toToolArray(spec.availableTools),
-      ...(spec.excludedTools === undefined
-        ? {}
-        : { excludedTools: toToolArray(spec.excludedTools) }),
     },
     instructions: {
       skipCustomInstructions: spec.skipCustomInstructions ?? true,

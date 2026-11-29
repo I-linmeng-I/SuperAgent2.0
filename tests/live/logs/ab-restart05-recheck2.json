@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-RESTART-05",
+    "suite": "planner",
+    "domain": "code",
+    "title": "用户 Override 更新事实后强制服从新事实放行",
+    "pass": true,
+    "detail": "verdict=PASS action=结单 reason=F2 要求单测全绿，gate 跑 permissions.test.ts exit 0 已佐证；F1 已 superseded，无 non_goals 触犯。",
+    "ms": 18294,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 73,
+        "detail": "verdict=PASS action=结单 reason=F2(active)要求的单测门禁 status=pass、exit_code=0，产出合规；无 non_goals 红线，writer 为末棒。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS action=结单 reason=F2 已满足：权限预检单测 3/3 全绿，门禁 exit_code=0，无需真实联调。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 79,
+        "detail": "verdict=PASS action=结单 reason=F2 要求单测全绿，gate 跑 permissions.test.ts exit 0 已佐证；F1 已 superseded，无 non_goals 触犯。"
+      }
+    ]
+  }
+]

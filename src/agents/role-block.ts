@@ -9,7 +9,7 @@
  * 角色块只作为当轮 user 消息末尾的文本块追加。
  */
 
-import { HarnessError } from '../harness/types.js'
+import { HarnessError } from '../domain/errors.js'
 
 /**
  * 角色块开头的祈使语气标记。

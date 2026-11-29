@@ -31,11 +31,11 @@
 
 | 项 | copilot | dsh（未实现） |
 | --- | --- | --- |
-| `tools.allow` | **支持**。`--available-tools` 决定可见集，`--allow-tool` 决定能否执行 | 不支持 per-run：工具面由 profile 的 bundle 决定 |
-| `mcp.allow` | **只能靠 `COPILOT_HOME` 隔离**。`--disable-mcp-server` 可逐条关，但默认从用户 home 继承全部 server | 不支持 per-run：由 profile 决定 |
+| `tools.allow` | **支持**。`tools.availableTools`（`ToolSet`）决定可见集；它同时是 **MCP 工具的唯一开关** | 不支持 per-run：工具面由 profile 的 bundle 决定 |
+| `mcp.allow` | **不需要 home 隔离**。MCP 配置总是从 home 读；未在 `availableTools` 里放行的 MCP 工具**不进上下文**（实测见 §3.5） | 不支持 per-run：由 profile 决定 |
 | `plugins.allow` | **只能靠 `COPILOT_HOME` 隔离**。`copilot plugin disable <name>` 持久化到 `settings.json`，没有 per-run 开关 | 支持：`bundles` 就是白名单 |
 
-## 3. Copilot 侧的四条实测事实
+## 3. Copilot 侧的实测事实
 
 ### 3.1 插件可按名禁用，但不是 per-run
 
@@ -80,6 +80,8 @@ Disabled plugin "computer-use".
 差出的约 30k 全部来自用户 home 的 7 个 MCP server（`unityMCP` / `blender` / `comfy` / `github` / `microsoft/markitdown` / `playwright` / `unity`）与插件进 system prompt。
 
 结论：**能力面大小直接决定固定前缀开销**，也直接影响 KV 缓存命中。这与 `AGENTS.md`「工具集规模是缓存分水岭」是同一现象。
+
+> 后续实测（§3.5）细化了这里的推论：MCP 配置与 hooks 都从 `baseDirectory`（全局 home）照常读取，`mode:"empty"` 也不阻断；真正决定开销的是 `availableTools` 是否放开 MCP 工具。因此「唯一彻底做法是 `COPILOT_HOME` 隔离」只对**插件**成立。
 
 ### 3.4 按轮回退（rewind）只在 SDK 的 `session.rpc.history`
 
@@ -147,27 +149,144 @@ summarizeForHandoff
 用于 [architecture.md](architecture.md) §6.3.1 的**情况 1**（用户要求纠正、任务会话未判定偏离）；情况 2 / 3 走新建 sessionId，不用本能力。
 探针文件 `tests/live/rewind-probe.ts` **保留**，作为该能力的唯一可复现实证；它不在 `tsconfig.include` 内，`tsc --noEmit` 不检查。
 
-## 4. 因此 v0 的实现方式
+### 3.5 全局 home 的继承矩阵（探针 `tests/live/home-probe.ts`，2026-11-25 实测）
 
-每个 `(harness, role)` 组合一个独立 `COPILOT_HOME`：
+**这一节修正 §3.3 的推论**：`COPILOT_HOME` 隔离只在「完全不给全局能力」时才是必需的；MCP 配置、hooks、个人 skills 的加载条件各不相同，且都能按需开关。实测环境 `@microsoft/copilot-sdk@2.0.1` + `forInProcess` + BYOK，home 为真实 `~/.copilot` 的复制镜像（**真实 hooks 已排除**，避免写入 Hindsight bank；换成一个自建 canary hook）。
 
+| 用例 | 配置 | MCP 配置 | MCP 工具定义 | 个人 skills | hooks（三类都打点） | 固定前缀 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `G1` | `empty`，白名单只给内建 | 7 个全读到 | **0** | 0 | 未加载 | 4,159 sys |
+| `G1b` | `empty` + `addMcp('*')` | 7 个 | **25,459** tok | 0 | 未加载 | 4,160 sys |
+| `G2` | `empty` + `enableConfigDiscovery:true` | 7 个 | 25,459 tok | **0** | **3/3 触发** | 4,160 sys |
+| `G3` | `coding-agent` | 7 个 | —（工具面另算） | 3 个 builtin | 3/3 触发 | 4,624 sys |
+| `G4` | `empty` + 显式 `mcp.servers` / `skills.directories` + `skills.enabled` / `hooks.directories` | 7 个 | —（白名单未放 MCP） | **3 个 custom** | 3/3 触发 | 4,666 sys |
+| `G5` | `G2` 配置 + 白名单只给 `read_file` | — | **25,459 → 0** | — | — | — |
+| `G6` | 白名单 `addMcp('playwright-browser_click')` | — | 只保留该工具（4,126 → **197** tok） | — | — | — |
+| `G7` | `coding-agent`，不传 `tools` | 7 个 | **25,459** tok | 3 个 builtin | 3/3 | 4,624 sys |
+| `G8` | `empty` + discovery + `addBuiltIn(4 个)` + `addMcp('*')`（包工头形态） | 7 个 | **25,459** tok | 0 | 3/3 | 1,455 sys |
+| `G9` | `empty` + discovery + 只读内建 7 个 + `addMcp('*')`（包工头默认） | 7 个 | **25,459** tok | 0 | 3/3 | 1,585 sys |
+| `G10` | `G9` + `powershell` 家族 4 个（终端全开） | 7 个 | **25,459** tok | 0 | 3/3 | 2,747 sys |
+
+> `G8` 的合计前缀 ≈ **27k**（1,455 内建 + 25,459 MCP）。内建从全开（`addBuiltIn('*')`，约 4.2k sys）收到 4 个工具后降到 1.5k sys。
+
+由实测得出、可直接用于设计的结论：
+
+1. **MCP 配置总是从 `baseDirectory` 读**，`mode:"empty"` 也一样（`mcp.listConfigured()` 返回 7 个）。所以「全局 MCP」不需要隔离也不需要 `coding-agent`。
+2. **MCP 工具是否进模型上下文，完全由 `availableTools` 决定**（G1 = 0 tok，G1b = 25,459 tok）。`addBuiltIn` 与 `addMcp` 独立生效（G8），所以可以「内建按需 + MCP 全开」。
+3. **MCP 工具名不支持通配前缀**。`addMcp('github-*')` 直接抛 `Invalid mcp tool name`；合法值是 `*` 或精确 wire name（`^[a-zA-Z0-9_-]+$`）。⇒ 按 server 收窄必须逐条枚举。
+4. **hooks 需要 `enableConfigDiscovery: true`（或 `hooks.directories`）** 才加载；三类入口 `sessionStart` / `userPromptTransformed` / `agentStop` 均已验证真实触发（`canary=sessionStart,userPromptTransformed,agentStop`）。
+5. **`~/.copilot/skills` 不会被任何模式自动发现**（G2、G3 都是 0 个个人 skill；G3 的 3 个是 `builtin`）。要拿个人 skills 必须显式 `skills.directories` + `skills.enabled: true`。
+6. **MCP 工具定义按 server 计费悬殊**：`comfy` 15,254 tok、`blender` 4,532、`playwright` 4,126、`hindsight` 1,547。全部就绪时合计 25,459 tok。
+7. **`getToolTokenBreakdown()` 与 `mcp.listConfigured()` 需要跑完一轮才 materialize**；建会话后立即调用得到空数组。服务端连接有先后，**MCP 合计值会浮动**（同一配置实测出现过 10,205 与 25,459 两个值），以全量就绪的 25,459 为准。
+8. **`coding-agent` 下不传 `tools` 就是全开**（G7 与 G1b 同为 25,459 tok）⇒ 工人不需要 `addMcp('*')`，不写任何工具过滤即可。
+
+## 4. 因此 v0 的实现方式（已定：单一全局 home）
+
+**不做 `COPILOT_HOME` 隔离。** 所有角色共用用户真实 `~/.copilot`（`baseDirectory` 不覆盖），能力面靠工具白名单控制：
+
+| 角色 | `mode` | `enableConfigDiscovery` | `tools` | 结果 |
+| --- | --- | --- | --- | --- |
+| 项目包工头 | `empty` | `true` | `addBuiltIn(按需内建) + addMcp('*')` | 内建按需，**MCP 全开**（验收用网页/blender/unity） |
+| 任务包工头 | `empty` | `true` | 同上 | 同上 |
+| 记忆归纳 | `empty` | `true` | 同上 | 同上 |
+| 工人 | `coding-agent` | 不传（默认即开） | **不传 `tools`**（全开） | 与源项目施工条件一致 |
+
+> `availableTools` 是同一个列表：`addBuiltIn` 管内建工具，`addMcp` 管 MCP 工具，两者独立。所以「内建按需 + MCP 全开」只能靠两者组合表达。
+
+附带结论：
+
+- `data/harness-homes/` 不再需要（已从 `framework.md` §2 目录树移除）。
+- `src/harness/copilot/home.ts` 保留为通用工具函数，v0 不接线。
+- **插件**仍无法 per-run 控制；若将来必须禁掉某个插件，才需要引入 home 隔离。
+- 不应对用户真实 home 调用 `copilot plugin disable`（会污染用户自己的 Copilot 配置）。
+- `~/.copilot/skills` 不会自动加载；如需个人 skills，显式传 `skills.directories` + `skills.enabled: true`（当前未启用）。
+
+> **未确认：** 包工头 cwd 是 `data/projects`，位于 `SuperAgent2.0` 仓库内且有 `AGENTS.md`。`enableConfigDiscovery: true` 是否向上发现它 **未验证**（G2 的 cwd 是临时目录）。若会，包工头需显式 `instructions: { skipCustomInstructions: true }`。
+
+### 4.1 包工头默认白名单（已定，G9 实测）
+
+**先说清楚命名差异**：VS Code 里的 `search` / `read` / `web` / `vscode/*` / `github.vscode-pull-request-github/*` 是**编辑器侧的工具分类名**，本体系的 SDK 里没有这些名字。SDK 内建工具只有 15 个（`client.rpc.tools.list()` 实测）：
+
+| SDK wire name | 实际能力 | 包工头默认 |
+| --- | --- | --- |
+| `view` | 读文件 / 图片 / 目录 | **给** |
+| `glob` | 按模式找文件 | **给** |
+| `grep` | ripgrep 搜内容 | **给** |
+| `web_fetch` | 抓网页转 markdown | **给** |
+| `ask_user` | 向用户提问（`Isolated`） | **给** |
+| `task_complete` | 声明完成（`Isolated`） | **给** |
+| `skill` | 加载 skill（`Isolated`） | **给** |
+| `exit_plan_mode` | 退出计划模式（`Isolated`） | 默认不给（plan 模式接入时再加） |
+| `task` | **启动子代理** | **不给**（子代理不受本白名单约束，是绕过口） |
+| `read_agent` / `write_agent` / `list_agents` | 后台代理编排 | **不给** |
+| `create` | **新建文件（写）** | **不给** |
+| `edit` | **改文件（写）** | **不给** |
+| `powershell` / `list_powershell` / `read_powershell` / `stop_powershell` | **任意命令执行** | **默认不给**（见 §4.2） |
+
+对应关系：`search` → `glob` + `grep`；`read` → `view`；`web` → `web_fetch`；`vscode/askQuestions` → `ask_user`；`agent` → `task`（**正因为它能起子代理，才不给包工头**）。`vscode/memory`、`execute/testFailure`、`github.vscode-pull-request-github/*` 在本体系**无对应物**。
+
+**默认配置（已定）：**
+
+```ts
+addBuiltIn(['view', 'glob', 'grep', 'web_fetch', 'ask_user', 'task_complete', 'skill'])
+  .addMcp('*')
 ```
-data/harness-homes/copilot/
-├─ router/      settings.json + 只装允许的插件
-├─ planner/
-├─ worker/
-└─ memory/
-```
 
-启动时 `harness/copilot/harness.ts`：
+G9 实测：内建 1,585~1,588 sys + MCP 25,459 ≈ **27k** 前缀，可建会话并完成一轮，hooks 生效。
 
-1. `COPILOT_HOME` 指向该角色的目录。
-2. 在该目录内按 `plugins.allow` / `mcp.allow` 落地：允许的写进去，不允许的不写。
-3. `tools.allow` 映射成 `--available-tools` + `--allow-tool`。
-4. 一律追加 `--no-custom-instructions`、`--no-auto-update`。
-5. `providers.json` 也放在该 home 内（或继续走 env）。
+> **这只是默认值，不是绑死。** 见 §4.3。
 
-**新 home 默认什么都没有 ⇒ fail closed 天然成立。**
+### 4.2 终端工具：默认不给包工头（待你最终确认）
+
+G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_powershell` 加进白名单，内建从 1,585 → **2,747 sys**（增量约 1,162 tok）。成本不高，但它是**任意命令执行**，与你「所有实操、可能影响操作的都要禁掉」的初始诉求直接冲突。
+
+不用它也能跑 `npx tsc --noEmit` 一类的验收指令，有两条现成路径：
+
+1. **工人跑**：工人是 `coding-agent` 全开，本来就能执行命令。
+2. **机械门禁由代码跑**：`checklist.md` + `gate_types`（`command_pass` / `git_diff` / `file_exists`）按设计由 `flows/` 代码执行，包工头只读 `gate_result`（见 [architecture.md](architecture.md) §6.1 原则 4「控制流与数据流隔离」）。
+
+⇒ 建议保持默认不给；若最终仍要，只需在该角色的 `builtIn` 里加这 4 个名字，无需改代码。
+
+### 4.3 默认值 ≠ 硬编码（硬约束）
+
+能力面**三层**，优先级从低到高：
+
+| 层 | 位置 | 谁能改 |
+| --- | --- | --- |
+| 内置默认 | 代码常量（上面的 7 个内建 + `mcp: ['*']`） | 仅开发 |
+| 项目配置 | `project.json` 的 `capabilities.copilot.<role>`（`builtIn` / `custom` / `mcp`） | 用户手改 |
+| 运行时覆盖 | Web 面板（v2）编辑同一份配置 | 用户在面板上改 |
+
+规则：
+
+- 项目配置**整体覆盖**内置默认（不是合并），避免「删不掉默认项」。
+- 角色未声明 ⇒ 回落内置默认；要「什么都不给」就显式写 `{ builtIn: [], custom: [], mcp: [] }`。
+- **MCP 同理**：`mcp: ['*']` 是全开，也可以写成 `['blender-*']` 之外的形式 —— 但注意 **MCP 工具名不支持通配前缀**（G6 实测，`Invalid mcp tool name`），只能写 `'*'` 或精确 wire name（如 `'playwright-browser_click'`）。
+- 面板只写这份配置，不改代码常量。
+
+### 4.4 MCP server 实测状态（探针 `tests/live/mcp-diag-probe.ts`，2026-11-26）
+
+`addMcp('*')` 只放行**已经连上**的 server 的工具；某个 server 连不上，它的工具就不在上下文里，也不会报错，只是**静默缺失**。本机 7 个 server 实测：
+
+| server | 传输 | 状态 | 工具 | token |
+| --- | --- | --- | --- | --- |
+| `blender` | stdio (`uvx`) | connected | 10 | 4,532 |
+| `comfy` | stdio (`comfy-mcp.exe`) | connected | 39 | **15,254** |
+| `playwright` | stdio (`cmd`) | connected | 25 | 4,126 |
+| `hindsight` | stdio (`node`) | connected | 8 | 1,547 |
+| `github` | http (`api.githubcopilot.com/mcp/`) | **needs-auth** | 0 | — |
+| `microsoft/markitdown` | stdio (`uvx`) | **failed** | 0 | — |
+| `unity` | stdio (`relay_win.exe`) | **failed** | 0 | — |
+
+三个失效原因各不相同，**都不是本项目配置问题**：
+
+1. **`github` → `needs-auth`**。原话：`MCP server "github" requires authentication. Sign in through your MCP client's authentication settings.` 需要 OAuth 登录一次（在 Copilot CLI / VS Code 的 MCP 授权里完成），之后工具才会出现。⇒ 若要包工头读 issue / PR，先做这次授权。
+2. **`microsoft/markitdown` → 启动即崩**。`ImportError: cannot import name 'eval_type_backport'`，是 `uvx` 那个 Python 环境的依赖问题，需重装/升级该包。
+3. **`unity` → 60s 超时**。`relay_win.exe` 在跑但没完成 MCP initialize handshake ⇒ Unity 编辑器没开或 relay 未连上。
+
+排查手法（可复用）：`rpc.mcp.listConfigured()` 看 `live.status` / `live.toolsLoaded`，`rpc.mcp.list()` 看 materialized 状态，`rpc.mcp.listTools({ serverName })` 拿到具体错误文本；`session.mcp_server_status_changed` 事件能看到状态迁移（`pending` → `needs-auth`）。
+
+
 
 ## 5. 不支持的 harness 怎么办
 
@@ -178,8 +297,12 @@ data/harness-homes/copilot/
   - `dsh 不支持运行时 tools 白名单，实际能力由 profile「clean」决定`
 - 不做静默忽略：提示必须可见，否则用户以为白名单生效了。
 
-## 6. 待决定
+## 6. 已定事项
 
-1. `data/harness-homes/` 是否 gitignore（推荐是）。
-2. 角色的 home 是否跨项目共享（推荐共享，按 role 而非按 project）。
-3. 首次创建 home 时是否安装任何插件（推荐不装，全空）。
+1. `data/harness-homes/`：**不需要**（改用单一全局 home，§4）。
+2. 能力面控制：**per-role `availableTools`**；内建工具按需，**MCP 全开**；MCP 不靠 home 隔离。
+3. 工人：`coding-agent` + 不传 `tools`，与源项目施工条件一致。
+4. Hindsight：**v0 不接入**（见 [memory.md](memory.md) §2）。
+5. 包工头默认白名单：`view` / `glob` / `grep` / `web_fetch` / `ask_user` / `task_complete` / `skill` + `mcp: ['*']`（§4.1）。
+6. 终端工具：**默认不给包工头**；如需，配置里加 `powershell` 家族即可（§4.2）。
+7. 默认值可被 `project.json` 与 Web 面板覆盖（§4.3）。

@@ -1,0 +1,222 @@
+# 记忆层测试清单（memory）
+
+状态：**已完成、已验证**（`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` **13 文件 / 105 用例全绿**，2026-11-27 实测）。
+
+本清单对应 [memory.md](../memory.md) §6 与 [framework.md](../framework.md) §4.7，覆盖 3 类离线确定性测试（Vitest，无 LLM）+ 1 类真实 LLM 评测（不进默认 CI）。
+
+> 执行命令：`npx vitest run tests/memory`（单测与集成） / `npx tsc --noEmit`（类型检查）
+
+---
+
+## 一、T1 · 纯函数确定性单测（无 DB、无 LLM）
+
+### 1.1 Verdict 清洗与翻译（`tests/memory/verdict.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-VRD-01` | 推理模型 `<think>...</think>` 与 Markdown 代码围栏剥离 | 正常提取内部 JSON 并完成翻译 | 已验证 |
+| `MEM-VRD-02` | `momentary` 强丢弃 | 即使模型误填 `adds: "yes"` 与 `new`，仍强制丢弃不产出 op | 已验证 |
+| `MEM-VRD-03` | `existing_about` 原样抄写防近似名误改 | 近似名（`ledger-sync` vs `ledger-sink`）抄写不匹配或判 `unrelated` 时不生成误改 op | 已验证 |
+| `MEM-VRD-04` | `repeats` / `changes` / `ends` 翻译 | `repeats` → `merge`；`changes` → `supersede`；`ends` → `invalidate` | 已验证 |
+| `MEM-VRD-05` | 同批冲突与 `same_as_fact` 合并 | 同批多条新事实对同一 key 冲突以较后一条为准；`same_as_fact` 折叠进同条 `add` | 已验证 |
+| `MEM-VRD-06` | 1-by-1 去重仲裁 `DedupDecision` Fail-Closed | `" Merge "` 宽容归一为 `merge`；缺失/非法/乱码/非标量 `action` 一律回退 `keep` | 已验证 |
+
+### 1.2 硬校验与变更计划（`tests/memory/apply.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-APL-01` | 全批原子拒绝 | 批内任一条 op 非法时整批拒绝，已有状态零变更 | 已验证 |
+| `MEM-APL-02` | 槽位唯一与同批冲突 | `add` 撞已有 `active` key 拒绝；`merge`/`supersede`/`invalidate` 未命中 `active` 拒绝；同批先改后删同一 key 拒绝；同批 `invalidate(old)` + `add(new)` 允许 | 已验证 |
+| `MEM-APL-03` | 引用池白名单与跨层隔离 | L1 仅接受 `task_turn` 且须命中本批 `project_id` 与允许引用池；L2 仅接受 `l1_entry` 且须命中允许引用池 | 已验证 |
+| `MEM-APL-04` | 格式与长度红线 | `title > 40`、`body > 200`、含 `# ` 标题 / `` ``` `` 代码块 / 非法换行符（`\n`/`\r`/`\u2028`/`\u2029`）、非法 `entry_key` 全部拒绝 | 已验证 |
+| `MEM-APL-05` | 7 分区 `extra_json` 契约 | 每个 bucket 校验必填字段与合法枚举，缺字段或非法枚举拒绝；`collaboration-*` 的 `applies_to` 只接受 `planner`/`worker`，写 `router` 直接拒 | 已验证 |
+| `MEM-APL-06` | 归一化文本防重与防旧事实倒灌 | 归一化后正文与已有 `active` 完全一致的 `add` 被拦截；`source_ref.ts` 早于目标 `updated_at` 的覆盖被拦截 | 已验证 |
+| `MEM-APL-07` | 模式限制与 `active-tasks` 分权 | `maintenance` 批次禁用 `add`；非 `flow`/`manual` 调用方修改 `active-tasks` 代码独占字段整批拒绝 | 已验证 |
+| `MEM-APL-08` | 换措辞的同一条防分裂 | 同 `severity` + 同 `applies_to` 且标题相似 ≥0.5、正文相似 ≥0.35 → 拒 `add` 并提示 `use merge instead of add`；仅标题像而正文不同、或 `severity`/`applies_to` 不同 → 放行 | 已验证 |
+| `MEM-APL-09` | `planWorkflowRebuild` 对账 | 未变角色不产 op、变更走 `supersede`、新角色 `add`、消失角色 `invalidate`；产出的 op 整批可过写闸门 | 已验证 |
+| `MEM-APL-10` | `planWorkflowRebuild` 前置校验 | 入口角色不为恰好一个、角色名重复或非法 → 直接抛错（输入由代码产出，不做容错） | 已验证 |
+| `MEM-APL-11` | 项目定位正文上限 | `calibration` 中 `entry_key = project-position` 的正文 > 150 字拒绝，≤ 150 字放行 | 已验证 |
+
+### 1.3 确定性内存渲染（`tests/memory/render.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-RND-01` | 确定性排序与幂等 | 仅渲染 `active`；`active-tasks` 按 `updated_at DESC`，其余 6 分区按 `entry_key ASC`；重复调用输出逐字节一致 | 已验证 |
+| `MEM-RND-02` | 3 角色注入矩阵隔离 | `router` / `planner` / `worker` 仅收到授权分区，严禁越界泄露禁止分区 | 已验证 |
+| `MEM-RND-03` | `active-tasks` 按消费者裁切 | `router` 只见全量摘要；`planner` 只见当前任务章程（`confirmed_facts`/`non_goals`/`gate_types`/`deviation_patterns`）+ 可选 `checklist.md`；`worker` 不见整个分区 | 已验证 |
+| `MEM-RND-04` | 精简引用标记与水住提示 | **仅 `calibration` 输出 `ref:`**；契约/画像/工作流只给正文与 `extra` 判据；接近软上限时附带水住提示 | 已验证 |
+| `MEM-RND-05` | 注入边界与转义 | 整段包 `<memory_entries>` 并前置不可信数据声明；正文里的 `<memory_entries>` / `</memory_entries>` 被转义；空结果不包边界 | 已验证 |
+| `MEM-RND-06` | `applies_to` 不参与筛选 | 一条 `applies_to=[worker]`、一条 `[planner]`：`worker` 与 `planner` 都能看到两条，证明注入范围只由桶决定 | 已验证 |
+
+---
+
+## 二、T2 · SQLite 持久化与下钻读通道测试（临时目录真实 SQLite）
+
+### 2.1 存储与事务（`tests/memory/store.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-STR-01` | L1/L2 分库 `bucket CHECK` 隔离 | 向 L1 库写 L2 bucket 或向 L2 库写 L1 bucket 触发 SQLite 约束拦截 | 已验证 |
+| `MEM-STR-02` | `supersede` 唯一索引槽位切换与历史链 | 旧条标 `superseded` 并用 `superseded_by_key` 软引用新条 `entry_key`（无外键，允许硬删），新条沿用同 `entry_key` 置 `active`，历史链可查 | 已验证 |
+| `MEM-STR-03` | `merge` 证据去重与 `proof_count` 递增 | 重复 `source_ref` 不重复写入，新 `source_ref` 追加并递增 `proof_count` | 已验证 |
+| `MEM-STR-04` | 单事务原子性（条目 + 流水 + 水位） | 中途触发失败时 `memory_entries` / `memory_op_log` / `memory_watermarks` 同步回滚 | 已验证 |
+| `MEM-STR-05` | 删项目目录不影响 L2 | 删除 `data/projects/<id>/` 后，L2 `data/memory.db` 已有条目与后续读写正常 | 已验证 |
+
+### 2.2 原版会话与下钻读通道（`tests/memory/transcript-read.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-TRN-01` | `raw_turn.db` append-only | 写入 `raw_turns` 与 `handoff_logs`，`turn_seq` 单调递增，按 `afterSeq` 增量查询准确 | 已验证 |
+| `MEM-TRN-02` | 按 `SourceRef` 下钻原文 | 精准返回目标轮次未压缩原文及上下文窗口；越界指针显式报错 | 已验证 |
+| `MEM-TRN-03` | 归纳不破坏源证据 | 归纳执行后 `raw_turns` 行数与正文逐字节不变 | 已验证 |
+
+---
+
+## 三、T3 · 维护管道端到端测试（Mock LLM + 真实 SQLite）
+
+### 3.1 `update` / `dedup` / `rollup`（`tests/memory/maintenance.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-MNT-01` | 增量水位与幂等 | 首次 `update` 仅提炼新轮次并推进水位；无新轮次再次 `update` 不调用 LLM 且库不变 | 已验证 |
+| `MEM-MNT-02` | 失败不推进游标、不卡死桶锁 | Mock LLM 返回乱码 / 越界指针 → 回滚、水位不动、锁释放，下次重试正常落库 | 已验证 |
+| `MEM-MNT-03` | `dedup` 0-edits 早停与证据合并 | 无可合并项时首轮即收敛；合并后保留双方 `source_refs` 并集与累加 `proof_count` | 已验证 |
+| `MEM-MNT-04` | 并发提交去重与运行中新增量不丢 | 同桶并发提交合并执行；`processing` 期间新追加的轮次在当前轮结束后自动补跑下一轮 | 已验证 |
+| `MEM-MNT-05` | L1 → L2 `rollup` 隔离 | 仅读取 L1 `memory_entries` 不读 `raw_turn.db`；L2 指针全部可解析到真实 L1 `entry_id` | 已验证 |
+
+### 3.2 硬删、L2 孤儿回收与提交隔离（`tests/memory/purge-and-reconcile.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-PRG-01` | `purgeInactive` 硬删 | 非 active 条目物理删除；`op_log.before` 保留原 title/body；重复调用幂等 | 已验证 |
+| `MEM-PRG-02` | 对不存在项目 purge | 返回 `deleted: 0` 且**不创建空库文件** | 已验证 |
+| `MEM-PRG-03` | `reconcileL2Orphans` | 仅当**全部** L1 证据失效时失效 L2 条目；部分失效不动；无孤儿返回 `noop` | 已验证 |
+| `MEM-PRG-04` | 提交隔离（D1） | 单条非法 `entry_key` 只被单独丢弃并记入 `isolatedFailures`，其余落库、水位推进、同批不重烧 LLM | 已验证 |
+| `MEM-PRG-05` | update 预算（D7） | 超 `maxLlmCalls` 返回 `partial` 且水位停在已消费批次；下次调用续跑到底 | 已验证 |
+| `MEM-PRG-06` | schema v1 → v2 迁移 | `superseded_by` → `superseded_by_key`（旧 id 解析为 entry_key）、`op_log` 补 `before_json`、版本号升到 2 | 已验证 |
+| `MEM-PRG-07` | schema v3 → v4 迁移 | `op_log` 重建后旧的 `manual` 流水保留；新 CHECK 接受 `bootstrap` | 已验证 |
+
+### 3.3 预算 / 来源 / 上界 / pruning（`tests/memory/maintenance-policy.test.ts`）
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| --- | --- | --- | --- |
+| `MEM-POL-01` | `capAddsPerCall` | 只截断 `add`，`merge/supersede/invalidate` 不受影响 | 已验证 |
+| `MEM-POL-02` | 每轮 add 预算默认 5 | 7 条新增只落 5 条，超出 2 条计入 `droppedCount` | 已验证 |
+| `MEM-POL-03` | 显式 `maxAdds` 覆盖默认预算 | `maxAdds: 1` 时只落 1 条 | 已验证 |
+| `MEM-POL-04` | `workflow` 每次 handoff 对账重建 | 不再要求 `manual`；无新轮次时入口放行并返回 `noop`、不烧 LLM | 已验证 |
+| `MEM-POL-05` | `origin` 继承 speakerRole | worker 轮次产出的条目 `origin = 'worker'` | 已验证 |
+| `MEM-POL-06` | L2 上界只淘汰 worker 来源 | 3 用户 + 15 worker、上限 10 → 删 5；用户 3 条全在，hard 优先保留 | 已验证 |
+| `MEM-POL-07` | prune 适用范围 | 契约/画像桶显式拒绝且不调 LLM；calibration 无条目时 `noop` | 已验证 |
+| `MEM-POL-08` | prune 端口缺失 | 返回 `failed`，明确提示 `adjudicatePrune` 未实现 | 已验证 |
+| `MEM-POL-09` | prune 判定失效 | 两条被判 `invalidate` 后均失效 | 已验证 |
+| `MEM-POL-10` | D2 抄写校验分级 | `repeats` 抄写不严格仍合并证据（软告警）；`changes` 仍硬拒 | 已验证 |
+| `MEM-POL-11` | dedup 结构化快路 | `user-profile` 跨 domain 的一对不调 LLM（`isObviousKeep`） | 已验证 |
+| `MEM-POL-12` | L2 提升后失效 L1 源条目 | 双份消除；失效原因带 `promoted to L2` 前缀；`reconcileL2Orphans` 不误杀 | 已验证 |
+| `MEM-POL-13` | 真实废弃仍被回收 | L1 以非提升原因失效时，`reconcileL2Orphans` 正常失效对应 L2 条目 | 已验证 |
+| `MEM-POL-14` | `applies_to` 收窄为 `planner`/`worker` | LLM 输出 `[router,worker]` → 存为 `[worker]`；只输出 `[router]` → 剔空后回落为 `[planner,worker]`，绝不产生空数组 | 已验证 |
+| `MEM-POL-15` | prune 豁免 `calibration.project-position` | 项目定位不送审、不失效，仅有的 1 条保持 active | 已验证 |
+| `MEM-POL-16` | `workflow` 不再支持单条 prune | 返回 `failed`，理由含 `rebuilt atomically`，不调 LLM | 已验证 |
+
+---
+
+## 四、高对抗回归与扩展边界（P0 / P1 / P2 / EXT，30 项）
+
+- **`tests/memory/adversarial-p0.test.ts`**（5 项，`MEM-P0-01`..`05`）：A1 异常不逃逸与句柄不泄漏、A2 损坏水位不归零、A3 未来时间戳投毒拦截、A4 6 桶 `extra` 判据字段渲染、A5 `merge`/`supersede` 正文防重 — **已验证**
+- **`tests/memory/adversarial-p1.test.ts`**（11 项，`MEM-P1-01`..`11`）：B1 同批多条证据保留、B2 `kind` Fail-Closed、B3 键序无关深比较、B4 dedup `extra` 合并、B5 `formatCompactRef` 取真实最新、B6 L2 游标紧凑化、B7 `dedupBucket` 禁 `active-tasks`、B8 引用池越界 vs 幻觉区分、B9 长轮次分批与截断、B10 事务内读快照防 lost update、B11 `proof_count` 语义锁定 — **已验证**
+- **`tests/memory/adversarial-p2.test.ts`**（8 项，`MEM-P2-01`..`08`）：C1 只读绝不写盘、C2/C3 `busy_timeout` + `memory_schema_meta`、C4 路径穿越拦截、C6 L2 拒引失效/越界 L1、C7 L2 禁传 `project_id`、C8 `listOpLogs` 分页、C10 `memory_agent` 禁改 `active-tasks`、C11 `checklistMarkdown` 数据边界转义、C13 `dedup` `maxLlmCalls` 预算上限 — **已验证**
+- **`tests/memory/adversarial-ext.test.ts`**（6 项，`MEM-EXT-01`..`06`）：Unicode 代理对与零宽/全角/NFC-NFD 防重、JSON 对抗与原型污染键、`active-tasks` 深层契约、纯噪音批次推进水位、跨时区 ISO 排序与平局、连续 4 次 `supersede` 无环与损坏行降级、5 并发失败后补跑恢复 + 静态依赖红线守卫（正则覆盖 `from` / `import()` / `require()` 三种写法，并对守卫自身做正反样例自检）— **已验证**
+- **`tests/memory/coverage-gaps.test.ts`**（13 项，`MEM-GAP-01`..`13`）：补齐此前无任何用例的接口与 D1–D4 回归 — **已验证**
+  - `MEM-GAP-01` `searchRawTurns` 全量 / 纯子串 / 空 query
+  - `MEM-GAP-02` `drillDown(l1_entry)` 命中路径
+  - `MEM-GAP-03`（D3）`updateL1FromTask` 拒绝 `active-tasks`，不调 LLM 也不动水位
+  - `MEM-GAP-04`（D1）`dedupBucket` 在 L2 上真正生效（携带 `projectId` 不再被整批拒绝）
+  - `MEM-GAP-05`（D1）dedup 整批被拒时报 `failed + reason`，绝不伪装 `noop`
+  - `MEM-GAP-06`（D2）dedup 的 `merged_body` 与右侧当前正文相同时又可合并
+  - `MEM-GAP-07` 同批「merge + invalidate」不触发正文去重误判
+  - `MEM-GAP-08`（D4）rollup 用桶子集调用不删其它桶的游标 id
+  - `MEM-GAP-09` `supersede` 的 `extra_source_refs` 落库并计入 `proof_count`
+  - `MEM-GAP-10` `invalidate` 的 `source_ref` 可省略也可携带
+  - `MEM-GAP-11` `formatCapacityHint` 85% 阈值边界（`24/25/29/30/31`，`softLimit=30`）
+  - `MEM-GAP-12` `listOpLogs` 的 `bucket` 过滤
+  - `MEM-GAP-13` `getEntryHistoryChain` 在 L2 上可用
+
+---
+
+## 五、T4 · 真实 LLM 评测（不进默认 CI）
+
+记忆维护提示词（`src/agents/prompts/.github/agents/memory.md`）的 12 项真实 LLM 行为评测已归档于 [audit-handoff.md](audit-handoff.md)（`npx tsx tests/live/prompt-eval.ts`，12/12 PASS，模型 `teamorouter/deepseek-flash`）。
+
+### 5.1 增长速率探针（`tests/live/memory-growth-probe.ts`）
+
+`prompt-eval.ts` 只能测单点判定，测不出**跨会话累积速率**。本探针用真实 LLM + 真实 SQLite 管道跑 N 个会话，每轮打印各桶增量。
+
+运行：`npx tsx tests/live/memory-growth-probe.ts`（可加 `SESSIONS=5 TURNS=3 EVAL_MODEL=...`）。
+
+实测（3 个会话 × 6 句用户发言，`deepseek-flash`，`maxAddsPerCall=5`）：
+
+| 版本 | L1 preferences | L2 user-profile | L2 habits | 渲染字符 |
+| :--- | :-: | :-: | :-: | :-: |
+| 旧提示词 | 14（含 9 条项目技术要求） | 3 | 2 | 2879 |
+| 新提示词（3 会话） | 4 | 2 | 2 | 1240 |
+| 新提示词 + 双份消除（6 会话） | **1** | 0 | 5 | 1021 |
+
+旧提示词的 9 条项目要求（技术栈 / 迁移 / 部署 / 权限 / 缓存 / 分页 / 时区 / 截止时间 / 导出格式）在新提示词下**全部不再入库**。
+
+### 5.2 历史对照：旧提示词的逐会话累积
+
+下表是**旧提示词**的原始数据，保留作为对照基线：
+
+| 会话 | `calibration` | `collaboration-preferences` | `user-profile` | `collaboration-habits` |
+| :--- | :-: | :-: | :-: | :-: |
+| 1 | 0 | 5 | 3 | 2 |
+| 2 | 0 | 10 | 3 | 2 |
+| 3 | 0 | 14 | 3 | 2 |
+
+旧提示词下的三个观察：
+
+- **`calibration` 恒为 0**：探针脚本里没有任何「以为 A 实际 B」，模型全判 `momentary`。符合 mission 语义，不是缺陷。
+- **L2 会话 2/3 增量 0**：会话 2/3 的新事实被 `repeats` 合并进既有 L1 条目（`id` 不变）→ L2 水位集合无新 `entry_id` → 无候选。增量联动正确。
+- **缺陷（已修）**：`collaboration-preferences` 从 5→10→14，且同一条在 L1 与 L2 各存在一份。修复机制见 [memory.md](../memory.md) §8.7（提升后失效 L1 源条目）。
+
+### 5.3 新提示词 6 会话结果
+
+| 会话 | L1 `collaboration-preferences` | L2 `user-profile` | L2 `collaboration-habits` |
+| :--- | :-: | :-: | :-: |
+| 1 | 2 | 0 | 0 |
+| 2 | **0**（提升后失效 2） | 0 | 2 |
+| 3 | 1 | 0 | 2 |
+| 4 | 1 | 0 | 3 |
+| 5 | 1 | 0 | 4 |
+| 6 | 1 | 0 | 5 |
+
+- **L1 不再累积**，双份消失。
+- 最终 7 条记忆全部是协作方式：`ask-when-uncertain`、`comment-in-chinese`、`minimal-implementation-first`、`propose-plan-before-executing`、`run-lint-before-report`、`variable-names-in-english`、`self-review-before-pr`。
+- 传入的 36 句发言中，`Vue3 / Element Plus / Alembic / Docker / Redis / Pinia / pytest / APScheduler / .env / 覆盖率 80% / 500 行分页 / UTC / 周五 18 点 / 导出 Word / 连接池 10 / OpenAPI / decimal 金额` 全部被正确丢弃。
+
+### 5.4 `severity` 与 `applies_to` 实测（2026-11-26）
+
+首次实测发现**两个真实缺口**，均已修复并复测：
+
+| 缺口 | 现象 | 修复 |
+| :--- | :--- | :--- |
+| 全判 `hard` | 6/6 条目全 `hard`，无区分度 | 提示词第 12 条：`hard` 需同时满足「明确命令 / 违反需返工 / 无合理例外」三条 |
+| `applies_to` 只含 `worker` | 模型不知道 `router`/`planner`/`worker` 各是干什么的（提示词从未定义），所以只会填 `worker` | 提示词第 13 条：定义三个角色的职责（当时三角色都合法）+ 「谁的行为会违反这条约束就填谁」 |
+
+**修复前**（4 会话）：3 hard + 1 soft；`applies_to` 仅 `[worker]` 与 `[planner,worker]`，**`router` 出现 0 次**。
+
+**修复后**（6 会话）：
+
+| 条目 | severity | applies_to | 是否合理 |
+| :--- | :-: | :--- | :-: |
+| `ask-user-when-unsure` | hard | `[router,planner,worker]` | ✅ 三者都可能遇到不确定 |
+| `code-comments-in-chinese` | hard | `[worker]` | ✅ 只有写代码的人会违反 |
+| `minimal-implementation-first` | soft | `[planner,worker]` | ✅ 有合理例外，所以不是 hard |
+| `plan-before-acting` | hard | `[router,planner]` | ✅ **正确排除了 worker**（工人只执行方案） |
+| `run-lint-before-reporting` | hard | `[worker]` | ✅ |
+| `self-review-before-pr` | hard | `[worker]` | ✅ |
+
+结论：**severity 5 hard + 1 soft，`applies_to` 出现 3 种不同组合且 `router` 正常现身**，两个判定都真正生效而不是摆设。
+
+> **口径变更（2026-11-26 后）**：`router` 的可见分区已收敛为 `active-tasks` + `calibration`，读不到两个 `collaboration-*` 桶，因此 `applies_to` 的合法值已收窄为 `planner` / `worker`。上表是**收窄前的历史基线**（当时三角色枚举都合法），收窄后 `router` 会被写入闸门拒掉、或被 `normalizeBatch` 剔除（见 `MEM-POL-14`）。判定逻辑本身未变，只是取值集合变小。
+
+**仍待验证**：多项目场景下 `collaboration-habits` 的「至少两个无关项目重复才算全局」是否生效（探针目前单项目）。

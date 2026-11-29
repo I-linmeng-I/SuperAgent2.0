@@ -1,6 +1,7 @@
 import type {
   ChannelStatusEvent,
   ChannelStatusEventType,
+  ChannelStatusPatch,
   ProjectChannelStatus,
   PermissionCheckResult,
 } from '../domain/channel-status.js'
@@ -23,17 +24,22 @@ export class StatusHub implements ChannelStatusHubPort {
     return () => this.listeners.delete(listener)
   }
 
-  updateStatus(projectId: string, patch: Partial<ProjectChannelStatus>): void {
+  updateStatus(projectId: string, patch: ChannelStatusPatch): void {
     const current = this.statuses.get(projectId)
     const statusChanged = patch.status !== undefined && patch.status !== current?.status
     const outboxChanged =
       patch.pendingOutboxCount !== undefined &&
       patch.pendingOutboxCount !== current?.pendingOutboxCount
     const permissionAlert = Boolean(patch.permissions && patch.permissions.ok === false)
+    // null 表示显式清除；undefined 表示不动
+    const nextLastError =
+      patch.lastError === undefined ? current?.lastError : patch.lastError === null ? undefined : patch.lastError
     const errorChanged =
       patch.lastError !== undefined &&
-      (patch.lastError.message !== current?.lastError?.message ||
-        patch.lastError.at !== current?.lastError?.at)
+      (nextLastError === undefined
+        ? current?.lastError !== undefined
+        : nextLastError.message !== current?.lastError?.message ||
+          nextLastError.at !== current?.lastError?.at)
     const connectionDetailsChanged =
       patch.wsState !== undefined && patch.wsState !== current?.wsState
 
@@ -49,7 +55,7 @@ export class StatusHub implements ChannelStatusHubPort {
       lastInboundAt: patch.lastInboundAt ?? current?.lastInboundAt,
       nextReconnectAt:
         patch.nextReconnectAt !== undefined ? patch.nextReconnectAt : current?.nextReconnectAt,
-      lastError: patch.lastError !== undefined ? patch.lastError : current?.lastError,
+      lastError: nextLastError,
       permissions: patch.permissions !== undefined ? patch.permissions : current?.permissions,
       updatedAt: now,
     }

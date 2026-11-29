@@ -79,8 +79,22 @@ describe('OPT 选项构造', () => {
     expect(options.inference.models[0]?.provider).toBe('deepseek')
   })
 
-  it('OPT-06 BYOK 缺 defaultProvider → invalid-options', () => {
-    const broken: InferenceSpec = { ...inference, defaultProvider: '' }
+  it('OPT-05b 模型的 maxOutputTokens 透传到 SDK 的 inference.models', () => {
+    const withLimit: InferenceSpec = {
+      ...inference,
+      models: [{ id: 'deepseek-flash', provider: 'deepseek', name: 'Flash', maxOutputTokens: 8192 }],
+    }
+    const options = buildSessionOptions({ availableTools: [] }, withLimit)
+    expect(options.inference.models[0]?.maxOutputTokens).toBe(8192)
+    expect(options.inference.models[0]?.name).toBe('Flash')
+  })
+
+  it('OPT-05c 未声明 maxOutputTokens 时不写该字段', () => {
+    const options = buildSessionOptions({ availableTools: [] }, inference)
+    expect(options.inference.models[0]).not.toHaveProperty('maxOutputTokens')
+  })
+
+  it('OPT-06 BYOK 缺 defaultProvider → invalid-options', () => {    const broken: InferenceSpec = { ...inference, defaultProvider: '' }
     expectHarnessError(() => buildSessionOptions({ availableTools: [] }, broken), 'invalid-options')
     expectHarnessError(() => validateInference(broken), 'invalid-options')
   })
@@ -113,5 +127,45 @@ describe('OPT 辅助导出', () => {
   it('validateSessionName 接受合法名字', () => {
     expect(() => validateSessionName('coder')).not.toThrow()
     expect(() => validateSessionName('a'.repeat(100))).not.toThrow()
+  })
+})
+
+describe('OPT 客户端 mode（工人构造路径）', () => {
+  it('OPT-09 coding-agent 下可省略 availableTools 且不写 tools 字段', () => {
+    const options = buildSessionOptions({}, inference, 'coding-agent')
+    expect(options.tools).toBeUndefined()
+  })
+
+  it('OPT-10 coding-agent 下显式给 availableTools 仍会透传', () => {
+    const options = buildSessionOptions({ availableTools: ['builtin:bash'] }, inference, 'coding-agent')
+    expect(toolsOf(options).availableTools).toEqual(['builtin:bash'])
+  })
+
+  it('OPT-11 empty 下缺 availableTools 仍报错（不能因 mode 参数消失而放宽）', () => {
+    expectHarnessError(() => buildSessionOptions({}, inference, 'empty'), 'invalid-options')
+  })
+
+  it('OPT-12 enableConfigDiscovery 透传到会话选项', () => {
+    const enabled = buildSessionOptions(
+      { availableTools: [], enableConfigDiscovery: true },
+      inference,
+    )
+    expect((enabled as unknown as { enableConfigDiscovery?: boolean }).enableConfigDiscovery).toBe(
+      true,
+    )
+
+    const omitted = buildSessionOptions({ availableTools: [] }, inference)
+    expect(
+      (omitted as unknown as { enableConfigDiscovery?: boolean }).enableConfigDiscovery,
+    ).toBeUndefined()
+  })
+
+  it('OPT-13 createClient 默认 empty，显式 coding-agent 时句柄暴露该模式', async () => {
+    const { createClient } = await import('../../src/harness/copilot/client.js')
+    const empty = createClient({ baseDirectory: 'C:/tmp/sa2-opt-empty' })
+    expect(empty.mode).toBe('empty')
+
+    const coding = createClient({ baseDirectory: 'C:/tmp/sa2-opt-coding', mode: 'coding-agent' })
+    expect(coding.mode).toBe('coding-agent')
   })
 })

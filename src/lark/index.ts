@@ -1,9 +1,11 @@
 import type { CardActionEvent, NormalizedMessage } from '@larksuite/channel'
-import type { ProjectConfig } from '../config/project.js'
+import path from 'node:path'
+import { saveProjectLarkChatId, type ProjectConfig } from '../config/project.js'
 import type {
   BotWsState,
   ChannelStateSnapshot,
   ChannelStatusEvent,
+  ChannelStatusPatch,
   PermissionCheckResult,
   ProjectChannelStatus,
 } from '../domain/channel-status.js'
@@ -27,6 +29,7 @@ import type {
 } from '../domain/ports.js'
 import { AttachmentService, BurstAttachmentBuffer } from './attachments.js'
 import { RealLarkBotClient, type LarkBotClient } from './client.js'
+import { DEFAULT_LARK_CONFIG } from '../config/defaults.js'
 import { Dedup } from './dedup.js'
 import { InboundHandler } from './inbound.js'
 import { Outbox } from './outbox.js'
@@ -49,6 +52,41 @@ export interface ReconnectPolicy {
   keepaliveIntervalMs?: number
 }
 
+/**
+ * 通信层诊断事件。
+ *
+ * 只在「入站处理失败」与「出站队列坏行被隔离」时上报 —— 这两类若静默，
+ * 表现就是「用户发了消息但机器人没反应」，极难查。
+ */
+export type LarkDiagnosticEvent =
+  | {
+      kind: 'inbound-error'
+      projectId: string
+      inboundKind: 'message' | 'card_action' | 'bot_added'
+      messageId?: string
+      chatId?: string
+      error: Error
+    }
+  | {
+      kind: 'outbox-corrupt'
+      projectId: string
+      count: number
+      filePath: string
+    }
+
+/** `botAdded` 事件归一化后的业务视图（已剥离飞书原始结构） */
+export interface BotAddedContext {
+  projectId: string
+  /** 本次被拉进的群 `chat_id`（`oc_…`） */
+  chatId: string
+  /** true 表示本次事件刚把 chatId 写入 `project.json`（首次绑定） */
+  isNewBinding: boolean
+  operatorOpenId?: string
+  botName?: string
+}
+
+export type BotAddedHandler = (context: BotAddedContext) => void | Promise<void>
+
 export interface LarkCommLayerOptions {
   projects: ProjectConfig[]
   defaultProjectId: string
@@ -64,6 +102,27 @@ export interface LarkCommLayerOptions {
   /** 自动重连与 SDK keepalive 策略 */
   reconnect?: ReconnectPolicy
   onPermissionAlert?: (result: PermissionCheckResult) => void
+  /** 诊断事件回调（入站失败 / 出站坏行）。不传时降级为写入 statusHub.lastError。 */
+  onDiagnostic?: (event: LarkDiagnosticEvent) => void
+  /** 附件并发下载数，默认 4 */
+  attachmentConcurrency?: number
+  /** 单附件下载超时（毫秒），默认 60000 */
+  attachmentTimeoutMs?: number
+  /** 去重表存储参数（缺省取 `lark.json` 的 `dedup`） */
+  dedupOptions?: {
+    maxEntries?: number
+    sweepIntervalMs?: number
+    compactThreshold?: number
+  }
+  /** 去重表是否落盘（重启后仍能拦重复事件）。默认 true。 */
+  persistDedup?: boolean
+  /**
+   * bot 被拉进群后的业务入口（建立初始化任务等）。
+   *
+   * lark 层只负责确定性部分：首次绑定写入 `project.json`、多群拒绕。
+   * 开场消息与初始化任务由业务侧实现；未注册时降级为一条固定开场提示。
+   */
+  onBotAdded?: BotAddedHandler
 }
 
 interface ProjectRuntime {
@@ -83,6 +142,10 @@ interface ProjectRuntime {
   staleTimer?: NodeJS.Timeout
   /** 防止 connect() 并发重入 */
   connecting: boolean
+  /** 正在进行的握手；`connecting` 为真时非空，供后来的调用等待同一轮结果 */
+  connectPromise?: Promise<boolean>
+  /** 正在执行的恢复流程（disconnect + connect 全段），用于防重入 */
+  recovering?: Promise<void>
 }
 
 export function formatPermissionAlert(result: PermissionCheckResult): string {
@@ -123,7 +186,9 @@ export class LarkCommLayer implements LarkPort {
   private readonly staleTimeoutMs: number
   private readonly keepaliveIntervalMs: number
   private readonly permissionsChecked = new Set<string>()
+  private readonly onDiagnostic?: (event: LarkDiagnosticEvent) => void
   private messageHandler?: (message: InboundMessage) => Promise<void>
+  private botAddedHandler?: BotAddedHandler
   private started = false
 
   constructor(opts: LarkCommLayerOptions) {
@@ -136,16 +201,26 @@ export class LarkCommLayer implements LarkPort {
     this.statusHub = opts.statusHub ?? new StatusHub()
     this.topicBindings = opts.topicBindings ?? new TopicBindingFilePort(this.dataDir)
     this.dispatcher = opts.dispatcher ?? { isBusy: async () => false }
-    this.attachments = new AttachmentService(this.dataDir)
-    this.dedup = new Dedup(opts.dedupTtlMs)
+    this.attachments = new AttachmentService(this.dataDir, {
+      downloadConcurrency: opts.attachmentConcurrency,
+      downloadTimeoutMs: opts.attachmentTimeoutMs,
+    })
+    this.dedup = new Dedup(
+      opts.dedupTtlMs,
+      opts.persistDedup === false
+        ? { ...opts.dedupOptions }
+        : { filePath: path.join(this.dataDir, 'dedup.jsonl'), ...opts.dedupOptions },
+    )
     this.router = new Router(this.defaultProjectId, this.topicBindings)
     this.failFastOnConnect = opts.failFastOnConnect ?? false
     this.onPermissionAlert = opts.onPermissionAlert
+    this.onDiagnostic = opts.onDiagnostic
+    this.botAddedHandler = opts.onBotAdded
     this.reconnectEnabled = opts.reconnect?.enabled ?? true
-    this.reconnectBaseDelayMs = opts.reconnect?.baseDelayMs ?? 1000
-    this.reconnectMaxDelayMs = opts.reconnect?.maxDelayMs ?? 30000
-    this.staleTimeoutMs = opts.reconnect?.staleTimeoutMs ?? 60000
-    this.keepaliveIntervalMs = opts.reconnect?.keepaliveIntervalMs ?? 15000
+    this.reconnectBaseDelayMs = opts.reconnect?.baseDelayMs ?? DEFAULT_LARK_CONFIG.reconnect.baseDelayMs
+    this.reconnectMaxDelayMs = opts.reconnect?.maxDelayMs ?? DEFAULT_LARK_CONFIG.reconnect.maxDelayMs
+    this.staleTimeoutMs = opts.reconnect?.staleTimeoutMs ?? DEFAULT_LARK_CONFIG.reconnect.staleTimeoutMs
+    this.keepaliveIntervalMs = opts.reconnect?.keepaliveIntervalMs ?? DEFAULT_LARK_CONFIG.reconnect.keepaliveIntervalMs
 
     this.clientFactory =
       opts.clientFactory ??
@@ -181,6 +256,16 @@ export class LarkCommLayer implements LarkPort {
           await rt.client.sendMessage(msg)
         },
         this.dataDir,
+        {
+          onCorrupt: ({ corrupt }) => {
+            this.onDiagnostic?.({
+              kind: 'outbox-corrupt',
+              projectId: project.id,
+              count: corrupt.length,
+              filePath: path.join(this.dataDir, 'projects', project.id, 'outbox.jsonl'),
+            })
+          },
+        },
       )
       const burstBuffer = new BurstAttachmentBuffer(opts.burstWindowMs)
       const inbound = new InboundHandler({
@@ -222,10 +307,17 @@ export class LarkCommLayer implements LarkPort {
     }, this.topicBindings)
   }
 
-  async start(handler: (message: InboundMessage) => Promise<void>): Promise<void> {
+  async start(
+    handler: (message: InboundMessage) => Promise<void>,
+    options: { onBotAdded?: BotAddedHandler } = {},
+  ): Promise<void> {
     if (this.started) return
     this.messageHandler = handler
+    if (options.onBotAdded) this.botAddedHandler = options.onBotAdded
     this.started = true
+
+    // 先把已见事件表载入内存，再去连 WS：否则重连后首批事件会重复处理。
+    await this.dedup.init()
 
     const connectedRuntimes: ProjectRuntime[] = []
 
@@ -270,15 +362,48 @@ export class LarkCommLayer implements LarkPort {
         nextReconnectAt: null,
       })
     }
+    await this.dedup.flush()
   }
 
   /**
    * 连接监督器核心：尝试建立连接，成功则复位重试计数并恢复离线队列；失败则按指数退避安排重连。
+   *
+   * 同一时刻只允许一轮握手。握手进行中再进来的调用**等待那一轮的结果**，而不是静默
+   * 返回 false —— 否则面板「重连」按钮在 15s 握手窗口内点了毫无反应。
+   *
    * @param initial 首次启动连接（用于区分 starting / reconnecting 状态）
    */
-  private async connectRuntime(rt: ProjectRuntime, initial = false): Promise<boolean> {
-    if (rt.stopRequested || rt.connecting) return false
+  private connectRuntime(
+    rt: ProjectRuntime,
+    initial = false,
+    internal = false,
+  ): Promise<boolean> {
+    if (rt.stopRequested) return Promise.resolve(false)
+    if (rt.connecting) return rt.connectPromise ?? Promise.resolve(false)
+    // 外部调用（重连定时器 / 看门狗 / 手动）与正在进行的恢复互斥；恢复流程自己可以继续。
+    if (!internal && rt.recovering) return Promise.resolve(false)
+
     rt.connecting = true
+    const run = this.runConnect(rt, initial)
+    rt.connectPromise = run
+    const clear = (): void => {
+      rt.connecting = false
+      if (rt.connectPromise === run) rt.connectPromise = undefined
+    }
+    return run.then(
+      (ok) => {
+        clear()
+        return ok
+      },
+      (err: unknown) => {
+        clear()
+        throw err
+      },
+    )
+  }
+
+  /** `connectRuntime` 的单轮实现（并发守卫由调用方负责） */
+  private async runConnect(rt: ProjectRuntime, initial: boolean): Promise<boolean> {
     const retrying = !initial && rt.reconnectAttempts > 0
     this.statusHub.updateStatus(rt.project.id, {
       appId: rt.project.appId,
@@ -300,6 +425,8 @@ export class LarkCommLayer implements LarkPort {
         lastConnectedAt: Date.now(),
         reconnectAttempts: 0,
         nextReconnectAt: null,
+        // 连接已恢复：清掉上次握手失败留下的红字，否则面板会永久显示它
+        lastError: null,
       })
       this.applyWsSnapshot(rt)
       await rt.outbox.resume()
@@ -308,8 +435,6 @@ export class LarkCommLayer implements LarkPort {
       rt.outbox.pause()
       this.handleConnectionFailure(rt, err instanceof Error ? err : new Error(String(err)))
       return false
-    } finally {
-      rt.connecting = false
     }
   }
 
@@ -347,15 +472,37 @@ export class LarkCommLayer implements LarkPort {
   }
 
   /** 断开旧连接后重新建立（用于 keepalive 不可恢复、reconnecting 超时与手动重连） */
-  private async recoverRuntime(rt: ProjectRuntime): Promise<void> {
-    if (rt.stopRequested) return
-    this.clearReconnectTimers(rt)
-    try {
-      await rt.client.disconnect()
-    } catch {
-      // 旧连接断开失败不阻塞重连
+  private recoverRuntime(rt: ProjectRuntime): Promise<void> {
+    if (rt.stopRequested) return Promise.resolve()
+    // 重入直接复用同一轮：否则第二个调用会在第一轮 connect 成功后抢着 disconnect，
+    // 表现就是「重连成功后立刻又掉线」。
+    if (rt.recovering) return rt.recovering
+    // 首轮握手还在进行（例如启动时正等 SDK 的 15s 兜底）：等它自己收敛，
+    // 不叠一轮 disconnect+connect，也不静默返回 —— 手动重连必须拿得到结果。
+    if (rt.connecting) {
+      const inFlight = rt.connectPromise ?? Promise.resolve(false)
+      return inFlight.then(
+        () => undefined,
+        () => undefined,
+      )
     }
-    await this.connectRuntime(rt)
+
+    const run = (async () => {
+      this.clearReconnectTimers(rt)
+      try {
+        await rt.client.disconnect()
+      } catch {
+        // 旧连接断开失败不阻塞重连
+      }
+      await this.connectRuntime(rt, false, true)
+    })()
+
+    rt.recovering = run
+    const clear = (): void => {
+      if (rt.recovering === run) rt.recovering = undefined
+    }
+    void run.then(clear, clear)
+    return run
   }
 
   private clearReconnectTimers(rt: ProjectRuntime): void {
@@ -421,10 +568,17 @@ export class LarkCommLayer implements LarkPort {
       replyToMessageId: input.triggerMessageId,
       text: input.initialText,
     })
-    const topicId =
-      replyRes.threadId ??
-      (await rt.client.lookupMessageThreadId?.(replyRes.messageId)) ??
-      `omt_${input.triggerMessageId}`
+    const threadId =
+      replyRes.threadId ?? (await rt.client.lookupMessageThreadId?.(replyRes.messageId))
+    if (threadId === undefined || threadId.trim() === '') {
+      // 宁可直接失败，也不要写入伪造的 omt_ id：
+      // 伪造值永远不会命中真实事件的 threadId，话题路由会整体失效且无从发现。
+      throw new Error(
+        `openTaskTopic(${input.projectId}/${input.taskId}) 拿不到真实 thread_id：` +
+          'replyInThread 未返回 threadId，且客户端不支持反查',
+      )
+    }
+    const topicId = threadId
     const rootMessageId = replyRes.rootId ?? input.triggerMessageId
     const binding: TopicBinding = {
       projectId: input.projectId,
@@ -516,7 +670,7 @@ export class LarkCommLayer implements LarkPort {
     return this.statusHub.onStatusChange(listener)
   }
 
-  updateStatus(projectId: string, patch: Partial<ProjectChannelStatus>): void {
+  updateStatus(projectId: string, patch: ChannelStatusPatch): void {
     this.statusHub.updateStatus(projectId, patch)
   }
 
@@ -529,11 +683,25 @@ export class LarkCommLayer implements LarkPort {
       fetchScopes: async () => rt.client.fetchGrantedScopes(),
     })
     const result = await inspector.check(rt.project.id, rt.project.appId, rt.project.appSecret)
+    this.permissionsChecked.add(rt.project.id)
     this.statusHub.updateStatus(rt.project.id, { permissions: result })
     if (!result.ok) {
       this.onPermissionAlert?.(result)
     }
     return result
+  }
+
+  /**
+   * 丢弃权限检查缓存，下次 start() / 重连时会重新检查。
+   *
+   * 原实现只增不删，用户补完权限后状态面板会一直停在「缺权限」，只能重启进程。
+   */
+  invalidatePermissionCache(projectId?: string): void {
+    if (projectId === undefined) {
+      this.permissionsChecked.clear()
+      return
+    }
+    this.permissionsChecked.delete(projectId)
   }
 
   async checkAllPermissions(): Promise<PermissionCheckResult[]> {
@@ -565,18 +733,40 @@ export class LarkCommLayer implements LarkPort {
     if (rt.unsubscribers.length > 0) return
 
     const unsubMsg = rt.client.onMessage(async (msg: NormalizedMessage) => {
-      this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
-      const inbound = await rt.inbound.handleMessage(msg, rt.client)
-      if (!inbound) return
-      this.clearConsumedBurstAttachments(inbound)
-      await this.dispatchInbound(inbound)
+      try {
+        this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
+        const inbound = await rt.inbound.handleMessage(msg, rt.client)
+        if (!inbound) return
+        this.clearConsumedBurstAttachments(inbound)
+        await this.dispatchInbound(inbound)
+      } catch (error) {
+        this.reportInboundError(rt, 'message', error, {
+          messageId: msg.messageId,
+          chatId: msg.chatId,
+        })
+      }
     })
 
     const unsubCard = rt.client.onCardAction(async (evt: CardActionEvent) => {
-      this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
-      const inbound = await rt.inbound.handleCardAction(evt, rt.client)
-      if (!inbound) return
-      await this.dispatchInbound(inbound)
+      try {
+        this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
+        const inbound = await rt.inbound.handleCardAction(evt, rt.client)
+        if (!inbound) return
+        await this.dispatchInbound(inbound)
+      } catch (error) {
+        this.reportInboundError(rt, 'card_action', error, {
+          messageId: evt.messageId,
+          chatId: evt.chatId,
+        })
+      }
+    })
+
+    const unsubBotAdded = rt.client.onBotAdded(async (evt) => {
+      try {
+        await this.handleBotAdded(rt, evt)
+      } catch (error) {
+        this.reportInboundError(rt, 'bot_added', error, { chatId: evt.chatId })
+      }
     })
 
     const unsubReconnecting = rt.client.onReconnecting(() => {
@@ -596,9 +786,17 @@ export class LarkCommLayer implements LarkPort {
         lastConnectedAt: Date.now(),
         reconnectAttempts: 0,
         nextReconnectAt: null,
+        // SDK 自愈成功：同样清掉上一次的握手失败红字
+        lastError: null,
       })
       this.applyWsSnapshot(rt)
       void rt.outbox.resume()
+      // 上次权限检查没通过时，重连后自动复查一次（用户可能刚补了权限）
+      const lastPermission = this.statusHub.getStatus(rt.project.id)?.permissions
+      if (lastPermission && !lastPermission.ok) {
+        this.permissionsChecked.delete(rt.project.id)
+        void this.checkPermissions(rt.project.id).catch(() => {})
+      }
     })
 
     const unsubError = rt.client.onError((err: Error) => {
@@ -606,7 +804,115 @@ export class LarkCommLayer implements LarkPort {
       this.applyWsSnapshot(rt)
     })
 
-    rt.unsubscribers.push(unsubMsg, unsubCard, unsubReconnecting, unsubReconnected, unsubError)
+    rt.unsubscribers.push(
+      unsubMsg,
+      unsubCard,
+      unsubBotAdded,
+      unsubReconnecting,
+      unsubReconnected,
+      unsubError,
+    )
+  }
+
+  /**
+   * bot 被拉进群：确定性部分由这里完成，业务部分交给 `onBotAdded`。
+   *
+   * 定位是**一个项目只服务一个群**：已绑定到其他群时直接拒绝，不静默切换，
+   * 也不在业务侧做迁就。重复事件由 `dedup` 拦住，避免重连后重复建初始化任务。
+   */
+  private async handleBotAdded(
+    rt: ProjectRuntime,
+    evt: { chatId: string; operator?: { openId?: string }; botName?: string; raw?: unknown },
+  ): Promise<void> {
+    const raw = evt.raw as { header?: { event_id?: string } } | undefined
+    const eventId = raw?.header?.event_id
+    const dedupKey = `${rt.project.id}:botAdded:${
+      eventId ?? `${evt.chatId}:${evt.operator?.openId ?? ''}`
+    }`
+    if (this.dedup.isDuplicate(dedupKey)) return
+
+    const bound = rt.project.larkChatId
+    if (bound && bound !== evt.chatId) {
+      await rt.outbox.enqueue({
+        projectId: rt.project.id,
+        chatId: evt.chatId,
+        format: 'text',
+        content: '我只服务一个群，本项目已绑定到另一个群，请到那个群继续。',
+      })
+      return
+    }
+
+    let isNewBinding = false
+    if (!bound) {
+      await saveProjectLarkChatId(
+        rt.project.id,
+        evt.chatId,
+        path.join(this.dataDir, 'projects'),
+      )
+      // rt.project 与 this.projects 中的元素是同一个对象，就地更新即可
+      rt.project.larkChatId = evt.chatId
+      isNewBinding = true
+    }
+
+    const context: BotAddedContext = {
+      projectId: rt.project.id,
+      chatId: evt.chatId,
+      isNewBinding,
+      ...(evt.operator?.openId ? { operatorOpenId: evt.operator.openId } : {}),
+      ...(evt.botName ? { botName: evt.botName } : {}),
+    }
+
+    if (this.botAddedHandler) {
+      await this.botAddedHandler(context)
+      return
+    }
+
+    // 业务入口未注册时的降级开场：不冒充任务，只告知可用动作。
+    if (isNewBinding) {
+      await rt.outbox.enqueue({
+        projectId: rt.project.id,
+        chatId: evt.chatId,
+        format: 'text',
+        content: '我在。项目还没初始化：先聊清这个项目是什么、怎么跑，再开工。',
+      })
+    }
+  }
+
+  /**
+   * 入站处理失败兜底。
+   *
+   * 关键：绝不让异常逃回 SDK 回调层 —— 那会静默吞掉整条消息（附件下载失败时
+   * 用户看到的只是「机器人不理我」）。同时写状态 + 诊断回调，并尽力回一条提示。
+   */
+  private reportInboundError(
+    rt: ProjectRuntime,
+    inboundKind: 'message' | 'card_action' | 'bot_added',
+    error: unknown,
+    ctx: { messageId?: string; chatId?: string },
+  ): void {
+    const err = error instanceof Error ? error : new Error(String(error))
+    this.statusHub.updateStatus(rt.project.id, {
+      lastError: { message: `inbound ${inboundKind} failed: ${err.message}`, at: Date.now() },
+    })
+    this.onDiagnostic?.({
+      kind: 'inbound-error',
+      projectId: rt.project.id,
+      inboundKind,
+      ...(ctx.messageId ? { messageId: ctx.messageId } : {}),
+      ...(ctx.chatId ? { chatId: ctx.chatId } : {}),
+      error: err,
+    })
+    if (ctx.chatId) {
+      // 尽力告知用户；队列暂停时也会落盘，恢复后补发。
+      void rt.outbox
+        .enqueue({
+          projectId: rt.project.id,
+          chatId: ctx.chatId,
+          format: 'text',
+          content: `⚠️ 这条消息处理失败，未被执行：${err.message}`,
+        })
+        .catch(() => {})
+    }
   }
 
   private clearConsumedBurstAttachments(inbound: InboundMessage): void {
@@ -621,11 +927,16 @@ export class LarkCommLayer implements LarkPort {
   }
 
   private async dispatchInbound(inbound: InboundMessage): Promise<void> {
-    if (this.dispatcher.dispatch) {
-      await this.dispatcher.dispatch(inbound, { mode: inbound.deliveryMode })
-    }
+    // 单一投递出口：一条入站消息只投递一次。
+    // 业务入口（start 注册的 handler）是默认出口——它负责逐字落盘与语义判断，
+    // 并依据 inbound.deliveryMode（normal / steer）自行决定是否插话执行层会话。
+    // 只有在没有注册业务入口时，才直接投给执行层，避免投递丢失。
     if (this.messageHandler) {
       await this.messageHandler(inbound)
+      return
+    }
+    if (this.dispatcher.dispatch) {
+      await this.dispatcher.dispatch(inbound, { mode: inbound.deliveryMode })
     }
   }
 }

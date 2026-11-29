@@ -101,6 +101,26 @@ describe('CLI 客户端生命周期', () => {
     // 已释放后再 stop 仍安全
     await expect(handle.stop()).resolves.toHaveLength(0)
   })
+
+  it('CLI-07 stop() 首次失败后可以重试（成功前不置位）', async () => {
+    const handle = createClient({ baseDirectory: newBaseDirectory('stop-retry') })
+    await handle.start()
+
+    const realStop = handle.raw.stop.bind(handle.raw)
+    let attempts = 0
+    handle.raw.stop = async (): Promise<Error[]> => {
+      attempts += 1
+      if (attempts === 1) {
+        throw new Error('stop boom')
+      }
+      return realStop()
+    }
+
+    await expect(handle.stop()).rejects.toBeInstanceOf(HarnessError)
+    // 原实现此处会因 stopped 已置位直接返回 []，底层根本没重试
+    await expect(handle.stop()).resolves.toEqual([])
+    expect(attempts).toBe(2)
+  })
 })
 
 describe('CLI 辅助边界', () => {

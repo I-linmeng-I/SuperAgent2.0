@@ -1,0 +1,135 @@
+/**
+ * 编排层端口（docs/orchestration.md §2.2）。
+ *
+ * 为什么不在 `src/domain/ports.ts`：domain 层禁止依赖 `memory/` / `harness/`
+ * （framework.md §3），而这些端口要引用它们的类型。`flows/` 可以依赖全部，
+ * 所以编排端口定义在这里，`domain/ports.ts` 保持只装通信层端口。
+ *
+ * 边界：只写契约，不写实现。测试时全换 fake。
+ */
+
+import type {
+  ActiveTaskExtra,
+  CandidateFact,
+  CommitBatchResult,
+  ConsumerRole,
+  MemoryEntry,
+  MemoryOpBatch,
+  PruneResult,
+} from '../memory/index.js'
+import type {
+  AppendHandoffLogInput,
+  AppendRawTurnInput,
+  EffectEntry,
+  HandoffLogRecord,
+  RawTurnRecord,
+  UnfinishedTask,
+} from '../session/transcript.js'
+
+/** 四个角色（§3.1） */
+export type {
+  AgentModelRef,
+  AgentRunRequest,
+  AgentRunResult,
+  AgentRuntimePort,
+  Role,
+} from '../agents/runtime.js'
+
+export interface CommandResult {
+  exitCode: number | null
+  stdoutTail: string
+  stderrTail: string
+  timedOut: boolean
+  /** 未启用白名单时只有 `spawn-failed` 会出现（§8.1） */
+  rejected?: 'not-allowed' | 'spawn-failed'
+}
+
+export interface CommandPort {
+  run(spec: {
+    cmd: string
+    args: string[]
+    cwd: string
+    timeoutMs: number
+  }): Promise<CommandResult>
+}
+
+export type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: string[] }
+
+export interface GitPort {
+  createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
+  /** 在 worktree 里提交本任务全部改动（预演合并前必须调，否则 task 分支为空） */
+  commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
+  probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
+  commitMerge(projectId: string, taskId: string): Promise<void>
+  abortMerge(projectId: string): Promise<void>
+  removeWorktree(projectId: string, taskId: string): Promise<void>
+}
+
+export interface MemoryPort {
+  /** 按 `ROLE_VISIBLE_BUCKETS` 渲染注入文本（memory/render.ts） */
+  renderFor(
+    role: ConsumerRole,
+    q: { projectId: string; taskId?: string; checklistMarkdown?: string },
+  ): Promise<string>
+  /** 读当前任务章程（`active-tasks` 中 `entryKey === taskId` 的 `extra`） */
+  readCharter(projectId: string, taskId: string): Promise<ActiveTaskExtra | undefined>
+  listActive(
+    scope: 'L1' | 'L2',
+    projectId: string | undefined,
+    bucket?: string,
+  ): Promise<MemoryEntry[]>
+  /** 统一写闸门：`caller` 决定分权（`flow` / `planner` / `memory_agent` / `manual`） */
+  commitBatch(batch: MemoryOpBatch): Promise<CommitBatchResult>
+  /** 从原始轮次提炼候选事实（供 memory-agent 归纳，不改库） */
+  candidatesFor(projectId: string, taskId: string, afterSeq: number): Promise<CandidateFact[]>
+  openTask(p: {
+    projectId: string
+    taskId: string
+    triggerSource?: 'task_lifecycle' | 'bootstrap'
+  }): Promise<void>
+  closeTask(p: { projectId: string; taskId: string; reason: string }): Promise<void>
+  /** 每轮 handoff 后的 L1 归纳（顺序见 §11.4） */
+  maintainAfterHandoff(
+    projectId: string,
+    taskId: string,
+    opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
+  ): Promise<void>
+  maintainOnClose(projectId: string, taskId: string): Promise<void>
+  maintainOnStartup(projectId: string): Promise<void>
+  /**
+   * 单条有效性仲裁（`calibration` 专用，`memory.md` §7.5）。
+   *
+   * 两个调用点共用这一个入口：
+   * 1. 自动：`maintainAfterHandoff` 里 calibration 达软上限后（与 dedup 同一时机）；
+   * 2. 手动：Web 面板按需触发（**不**提供聊天指令，避免用户用一句话批量删记忆）。
+   *
+   * 契约/画像类桶与 `workflow` 一律返回 `failed`（它们没有「过期」维度）。
+   */
+  pruneBucket(p: {
+    scope: 'L1' | 'L2'
+    projectId?: string
+    bucket: string
+    maxLlmCalls?: number
+  }): Promise<PruneResult>
+}
+
+/**
+ * 任务原版会话与副作用流水（`src/session/transcript.ts`）。
+ *
+ * 读通道的 `locate(ref)` 下钻由 `memory/read.ts` 直接用，不经此端口。
+ */
+export interface TranscriptPort {
+  appendTurn(projectId: string, taskId: string, e: AppendRawTurnInput): RawTurnRecord
+  appendHandoff(projectId: string, taskId: string, e: AppendHandoffLogInput): HandoffLogRecord
+  /** 最新一轮（构造 L1 `sourceRef` 时必须用它，不得自己拼时间戳） */
+  lastTurn(projectId: string, taskId: string): RawTurnRecord | undefined
+  /** 幂等副作用登记：同一 `effectKey` 第二次返回 `duplicate` */
+  recordEffect(projectId: string, taskId: string, e: EffectEntry): 'applied' | 'duplicate'
+  /** 读一条副作用（`/stop` 靠它取本棒起点事件 id；不存在返回 undefined） */
+  getEffect(
+    projectId: string,
+    taskId: string,
+    effectKey: string,
+  ): { kind: string; payload: Record<string, unknown>; createdAt: string } | undefined
+  listUnfinishedTasks(projectId: string): UnfinishedTask[]
+}

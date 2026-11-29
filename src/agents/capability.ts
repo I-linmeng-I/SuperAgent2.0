@@ -10,7 +10,7 @@
 
 import { ToolSet } from '@microsoft/copilot-sdk'
 
-import { HarnessError } from '../harness/types.js'
+import { HarnessError } from '../domain/errors.js'
 
 /**
  * 角色能力面声明。

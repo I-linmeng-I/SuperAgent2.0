@@ -1,6 +1,6 @@
 # 飞书通信层全量测试清单（feishu-IO）
 
-状态：通信层已完成（真实飞书服务器自动化联调 **8/8 已验证**；纯逻辑单测 **10 文件 / 34 用例已验证**；需人工在飞书客户端点击/发送的交互项 LIVE-MANUAL-03..05 未验证）。
+状态：通信层已完成（真实飞书服务器自动化联调 **8/8 已验证**；纯逻辑单测 **14 文件 / 71 用例已验证**；需人工在飞书客户端点击/发送的交互项 LIVE-MANUAL-03..05 未验证）。
 
 本清单覆盖 SuperAgent 2.0 飞书通信层（`src/config/`、`src/domain/`、`src/lark/`）的全部测试条目。凡涉及飞书服务器连接，均以真实服务器联调（`tests/live/lark-real.test.ts` 与 `tests/live/lark-probe.ts`）为准，每条发出消息均回拉飞书 `im.v1.message.get` 核对真实 `thread_id` 与 `sender.id`。
 
@@ -47,6 +47,7 @@
 | `tests/lark/outbound-queue.test.ts` | FIFO 排空、失败暂停落盘后恢复 | 2 | 已验证 |
 | `tests/lark/reconnect.test.ts` | 首次连接失败后指数退避自动重连恢复、已连接后 `error` 事件自动重连、`reconnecting` 超时看门狗、手动 `reconnectProject`、`stop()` 后不再重连 | 5 | 已验证 |
 | `tests/lark/merge-forward.test.ts` | 合并转发子消息资源必须用容器消息 ID 下载（错误场景：子消息 ID → 234003）；同名文件去重命名 | 1 | 已验证 |
+| `tests/lark/bot-added.test.ts` | `botAdded` 首次绑定写入 `project.json.larkChatId` 并回调业务层；第二个群被拒绝并回消息；未注册回调时降级开场 | 3 | 已验证 |
 
 连接可用性专项说明：
 

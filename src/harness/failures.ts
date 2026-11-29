@@ -41,6 +41,11 @@ export interface FailureMeta {
  *
  * 继承 `HarnessError` 是为了让既有 `catch (e) { if (e instanceof HarnessError) }`
  * 的调用方继续生效，不必改判断。
+ *
+ * **`code` 与 `kind` 一一对齐**（`runtime` / `permission-denied` / `construction` /
+ * `lifecycle` 各有独立错误码），因此按 `code` 分流与按 `kind` 分流结论一致。
+ * 对齐前这四类共用 `unknown` / `invalid-options` / `connection`，上层无法区分
+ * 「参数写错」「工具被拒」「生命周期失败」。
  */
 export abstract class HarnessFailure extends HarnessError {
   abstract readonly kind: FailureKind
@@ -113,7 +118,7 @@ export class HarnessRuntimeError extends HarnessFailure {
     meta: FailureMeta = {},
     cause?: unknown,
   ) {
-    super('unknown', message, meta, cause)
+    super('runtime', message, meta, cause)
     this.errorType = detail.errorType
     this.errorCode = detail.errorCode
     this.statusCode = detail.statusCode
@@ -155,7 +160,7 @@ export class HarnessPermissionDeniedError extends HarnessFailure {
     meta: FailureMeta = {},
     cause?: unknown,
   ) {
-    super('invalid-options', message, meta, cause)
+    super('permission-denied', message, meta, cause)
     this.toolName = detail.toolName
     this.decisionKind = detail.decisionKind
     this.feedback = detail.feedback
@@ -174,7 +179,7 @@ export class HarnessConstructionError extends HarnessFailure {
     meta: FailureMeta = {},
     cause?: unknown,
   ) {
-    super('invalid-options', message, meta, cause)
+    super('construction', message, meta, cause)
     this.stage = stage
   }
 }
@@ -190,7 +195,7 @@ export class HarnessLifecycleError extends HarnessFailure {
     meta: FailureMeta = {},
     cause?: unknown,
   ) {
-    super('connection', message, meta, cause)
+    super('lifecycle', message, meta, cause)
     this.cleanupErrors = cleanupErrors
   }
 }

@@ -1,0 +1,34 @@
+[
+  {
+    "id": "MEM-ADV-03",
+    "suite": "memory",
+    "domain": "ppt",
+    "title": "对抗：同批两条冲突新事实（旧在前新在后）以较新为准",
+    "pass": false,
+    "detail": "newCount=0 joined=",
+    "ms": 19705,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "newCount=0 joined="
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "newCount=0 joined="
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "newCount=0 joined="
+      }
+    ]
+  }
+]

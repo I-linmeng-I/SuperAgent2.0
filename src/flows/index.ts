@@ -1,0 +1,255 @@
+/**
+ * 编排层装配（docs/orchestration.md §2.1 `flows/index.ts`）。
+ *
+ * 只做「把端口接成可调用的 handler」，不含业务判断。
+ * 进程入口 `src/index.ts` 负责真正的 IO 构造。
+ */
+
+import type { InboundMessage } from '../domain/message.js'
+import type { MergeAction } from '../domain/ports.js'
+import { readFile } from 'node:fs/promises'
+
+import { createMaintenanceScheduler, type MaintenanceScheduler } from './maintenance.js'
+import { handleInbound, type InboundDeps, type InboundOutcome } from './inbound.js'
+import {
+  handleMergeDecision,
+  type MergeDecisionInput,
+  type MergeDecisionResult,
+} from './merge-decision.js'
+import { Notifier, type NotifyLarkPort } from './notify.js'
+import { TaskDirector } from './director.js'
+import { FileMemoryPort } from './memory-port.js'
+import { runGates, type GateResultSummary, type GateRunInput } from './gate.js'
+import type { GateResultSummary as GateSummary } from './gate.js'
+import type { CommandPort, GitPort, MemoryPort, TranscriptPort } from './ports.js'
+import type { AnnounceDetail } from '../domain/gates.js'
+import { checkPhaseTransition } from './task-state.js'
+import type { AgentRuntimePort } from '../agents/runtime.js'
+import type { PruneResult } from '../memory/index.js'
+import type { TaskSnapshot } from './worker-report.js'
+
+export interface FlowsOptions {
+  runtime: AgentRuntimePort
+  memory: MemoryPort
+  transcript: TranscriptPort
+  git: GitPort
+  command: CommandPort
+  lark: NotifyLarkPort
+  /** 任务快照（章程 + workflow + 注入文本 + checklist） */
+  loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
+  readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
+  writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
+  /** 门禁被清空时删掉 `checklist.md` */
+  removeChecklist: (projectId: string, taskId: string) => Promise<void>
+  checkpointPath: (projectId: string, taskId: string) => string
+  worktreePathFor: (projectId: string, taskId: string) => string
+  toolsFor: (role: 'router' | 'planner' | 'worker' | 'memory') => readonly string[] | undefined
+  roleBlockFor: (agent: string) => string | undefined
+  /** 通信层只读状态（`/perms` `/outbox`）；缺省时指令如实回复「未接入」 */
+  channel?: InboundDeps['channel']
+  /** 播报详细度：任务级 `/verbose` > 项目配置 > `full` */
+  detailFor?: (projectId: string, taskId: string) => Promise<AnnounceDetail>
+  /** `/verbose on|off` 的写入口 */
+  setTaskVerbose?: (projectId: string, taskId: string, on: boolean) => Promise<void>
+  /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
+  resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
+  /** 任务话题的建/并入（生产实现接 `lark.openTaskTopic` / `relayUserMessageToTask`） */
+  taskTopic: {
+    open(input: {
+      projectId: string
+      taskId: string
+      chatId: string
+      triggerMessageId: string
+      initialText: string
+      title?: string
+    }): Promise<{ topicId: string; rootMessageId: string }>
+    relay(input: { projectId: string; taskId: string; text: string }): Promise<void>
+  }
+  baseBranchFor: (projectId: string) => string
+  newTaskId?: () => string
+  now?: () => string
+  /** 门禁是否启用（关闭时按 `none` 处理） */
+  enableGates?: boolean
+  /** git 层提供：worktree 相对 HEAD 的变更文件（供 `git_diff` 门禁） */
+  listChangedFiles?: (worktreePath: string) => Promise<string[]>
+  maxRounds?: number
+  /** 编排运行参数（来自 `data/orchestration.json`） */
+  limits?: InboundDeps['limits']
+  /** 门禁命令默认超时（毫秒），缺省取 `orchestration.json` 的 `gate.defaultTimeoutMs` */
+  gateDefaultTimeoutMs?: number
+}
+
+export interface Flows {
+  handleInbound(msg: InboundMessage): Promise<InboundOutcome>
+  handleMergeDecision(input: MergeDecisionInput): Promise<MergeDecisionResult>
+  /** 进程启动时的补跑（每项目调一次） */
+  startup(projectIds: readonly string[]): Promise<void>
+  /**
+   * 记忆单条有效性仲裁（`calibration` 专用）。
+   *
+   * 只暴露给面板/运维脚本，**不提供聊天指令** —— 一句话批量删记忆的风险远大于收益。
+   */
+  pruneBucket(p: {
+    scope: 'L1' | 'L2'
+    projectId?: string
+    bucket: string
+    maxLlmCalls?: number
+  }): Promise<PruneResult>
+  director: TaskDirector
+}
+
+let taskCounter = 0
+
+function defaultTaskId(): string {
+  taskCounter = (taskCounter + 1) % 1_000_000
+  // `entry_key` 正则只允许 `[a-z0-9-]`（禁止下划线），否则 active-tasks 整批被拒
+  return `t-${Date.now().toString(36)}-${taskCounter.toString(36).padStart(3, '0')}`
+}
+
+/** 从 `checklist.md` 原文拿门禁类型（`gate_types` 的唯一真源在执行结果里，这里只供记录） */
+export function summarizeGate(summary: GateResultSummary): GateSummary {
+  return summary
+}
+
+export function createFlows(options: FlowsOptions): Flows {
+  const notify = new Notifier({ lark: options.lark, transcript: options.transcript })
+  const director = new TaskDirector()
+  const maintenance: MaintenanceScheduler = createMaintenanceScheduler({
+    memory: options.memory,
+    onDegraded: (info) => {
+      console.error(`[maintenance] degraded project=${info.projectId} task=${info.taskId ?? '-'}`, info.error)
+    },
+  })
+
+  const runGate = options.enableGates === false
+    ? undefined
+    : async (input: GateRunInput): Promise<{ summary: GateResultSummary; tampered: boolean }> => {
+        if (!options.listChangedFiles) {
+          throw new Error('gate: listChangedFiles is required for git_diff')
+        }
+        return runGates(
+          {
+            command: options.command,
+            listChangedFiles: options.listChangedFiles,
+            ...(options.gateDefaultTimeoutMs !== undefined
+              ? { defaultTimeoutMs: options.gateDefaultTimeoutMs }
+              : {}),
+          },
+          input,
+        )
+      }
+
+  const deps: InboundDeps = {
+    runtime: options.runtime,
+    memory: options.memory,
+    transcript: options.transcript,
+    git: options.git,
+    command: options.command,
+    notify,
+    director,
+    maintenance,
+    loadSnapshot: options.loadSnapshot,
+    readChecklist: options.readChecklist,
+    writeChecklist: options.writeChecklist,
+    removeChecklist: options.removeChecklist,
+    checkpointPath: options.checkpointPath,
+    worktreePathFor: options.worktreePathFor,
+    commitOps: async (_projectId, _taskId, ops) => {
+      await options.memory.commitBatch({
+        scope: 'L1',
+        project_id: _projectId,
+        trigger_source: 'task_lifecycle',
+        caller: 'flow',
+        ops,
+      })
+    },
+    ...(runGate ? { runGate } : {}),
+    taskTopic: options.taskTopic,
+    baseBranchFor: options.baseBranchFor,
+    toolsFor: options.toolsFor,
+    roleBlockFor: options.roleBlockFor,
+    ...(options.channel ? { channel: options.channel } : {}),
+    ...(options.detailFor ? { detailFor: options.detailFor } : {}),
+    ...(options.setTaskVerbose ? { setTaskVerbose: options.setTaskVerbose } : {}),
+    newTaskId: options.newTaskId ?? defaultTaskId,
+    now: options.now ?? (() => new Date().toISOString()),
+    ...(options.maxRounds !== undefined ? { maxRounds: options.maxRounds } : {}),
+    ...(options.limits ? { limits: options.limits } : {}),
+  }
+
+  return {
+    director,
+    handleInbound: (msg) => handleInbound(deps, msg),
+    pruneBucket: (p) => options.memory.pruneBucket(p),
+    handleMergeDecision: (input) =>
+      handleMergeDecision(
+        {
+          git: options.git,
+          memory: options.memory,
+          transcript: options.transcript,
+          notify,
+          maintenance,
+          ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
+          loadCharter: (projectId, taskId) => options.memory.readCharter(projectId, taskId),
+          patchCharter: async (projectId, taskId, patch) => {
+            const charter = await options.memory.readCharter(projectId, taskId)
+            const lastTurn = options.transcript.lastTurn(projectId, taskId)
+            if (!charter || !lastTurn) return
+            // 阶段转移守卫（docs/framework.md §4.2）：非法就不写 phase，只记一行流水
+            const extra: Record<string, unknown> = { ...charter, ...patch }
+            if (patch.phase !== undefined) {
+              const check = checkPhaseTransition(charter.phase, patch.phase)
+              extra['phase'] = check.phase
+              if (!check.ok) {
+                options.transcript.appendHandoff(projectId, taskId, {
+                  sessionId: charter.worker_session_id,
+                  fromAgent: null,
+                  toAgent: null,
+                  verdict: 'UNCERTAIN',
+                  action: '非法阶段转移',
+                  reason: check.reason ?? `phase ${charter.phase} → ${String(patch.phase)} 非法`,
+                  sourceTurnSeq: lastTurn.turnSeq,
+                })
+              }
+            }
+            await options.memory.commitBatch({
+              scope: 'L1',
+              project_id: projectId,
+              trigger_source: 'task_lifecycle',
+              caller: 'flow',
+              ops: [
+                {
+                  op: 'merge',
+                  bucket: 'active-tasks',
+                  entry_key: taskId,
+                  body: '（合并审批打回）',
+                  extra,
+                  source_ref: {
+                    kind: 'task_turn',
+                    project_id: projectId,
+                    task_id: taskId,
+                    turn_seq: lastTurn.turnSeq,
+                    ts: lastTurn.createdAt,
+                  },
+                },
+              ],
+            })
+          },
+        },
+        input,
+      ),
+    async startup(projectIds) {
+      for (const projectId of projectIds) {
+        await maintenance.onStartup(projectId)
+      }
+    },
+  }
+}
+
+/** 读角色 Markdown（`src/agents/prompts/.github/agents/<name>.md`） */
+export async function readPromptMarkdown(path: string): Promise<string> {
+  return readFile(path, 'utf8')
+}
+
+export { FileMemoryPort }
+export type { MergeAction }

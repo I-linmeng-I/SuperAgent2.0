@@ -1,0 +1,507 @@
+/**
+ * 面板的项目编辑与删除（读写 `data/projects/{id}/project.json`）。
+ *
+ * 边界：
+ * - 只碰 `project.json` 这一个文件；**删除只删配置目录**，不动 `repoPath` 指向的仓库。
+ * - 写盘后需重启进程生效（与设置页一致），本模块不重建通道、不重建运行时。
+ * - `appSecret` 打码回显；提交空串或打码串视为「不改」。
+ * - `models.<role>.provider` 只读（用户已定），只允许改 `model` 与 `reasoning`。
+ * - `defaultProjectId` 指向的项目禁止删除（否则下次启动 `loadWorkspaceConfig` 直接失败）。
+ */
+
+import { promises as fs } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import path from 'node:path'
+
+import { maskSecret } from './settings.js'
+
+/** 四个角色，顺序与 `docs/framework.md` §4.1 一致 */
+export const PANEL_ROLES = ['router', 'planner', 'worker', 'memory'] as const
+export type PanelRole = (typeof PANEL_ROLES)[number]
+
+export const ROLE_LABELS: Record<PanelRole, string> = {
+  router: 'router',
+  planner: 'planner',
+  worker: 'worker',
+  memory: 'memory',
+}
+
+/** 思考强度白名单（与 `config/project.ts` 的 `RoleConfig.reasoning` 一致） */
+export const REASONING_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
+
+/** 错误分类，服务端据此映射 HTTP 状态码 */
+export type ProjectEditErrorCode = 'not_found' | 'invalid' | 'conflict' | 'forbidden'
+
+export class ProjectEditError extends Error {
+  readonly code: ProjectEditErrorCode
+
+  constructor(code: ProjectEditErrorCode, message: string) {
+    super(message)
+    this.name = 'ProjectEditError'
+    this.code = code
+  }
+}
+
+export interface ProjectRoleEditView {
+  /** 只读：不提供 patch 入口 */
+  provider: string
+  model: string
+  /** 空串 = 未设置 */
+  reasoning: ReasoningLevel | ''
+}
+
+export interface ProjectRolePatch {
+  model?: string
+  /** 空串或 `null` = 删除该项 */
+  reasoning?: ReasoningLevel | '' | null
+}
+
+export interface ProjectEditView {
+  id: string
+  name: string
+  repoPath: string
+  baseBranch: string
+  appId: string
+  /** 打码后的密钥；无密钥时为空串 */
+  appSecret: string
+  hasSecret: boolean
+  larkChatId?: string
+  models: Record<PanelRole, ProjectRoleEditView>
+  /** 是否 `defaultProjectId` 指向它（该项目的配置不可删除） */
+  isDefault: boolean
+  /** 可选 provider（来自 `data/config.json` 的 `providers` 键） */
+  availableProviders: string[]
+  /** 可选模型 id（来自 `data/config.json` 的顶层 `models[]`） */
+  availableModels: string[]
+}
+
+export interface ProjectEditPatch {
+  name?: string
+  repoPath?: string
+  baseBranch?: string
+  appId?: string
+  /** 空串或打码回显 = 不改 */
+  appSecret?: string
+  models?: Partial<Record<PanelRole, ProjectRolePatch>>
+}
+
+// ---------------------------------------------------------------------------
+// 基础工具
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function projectsDirOf(dataDir: string): string {
+  return path.join(dataDir, 'projects')
+}
+
+function projectFileOf(dataDir: string, id: string): string {
+  return path.join(projectsDirOf(dataDir), id, 'project.json')
+}
+
+/** 项目 id 只允许安全字符，避免 `../` 之类的路径穿越 */
+function assertSafeProjectId(id: string): string {
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new ProjectEditError('invalid', '项目 id 不能为空')
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(id) || id === '.' || id === '..') {
+    throw new ProjectEditError('invalid', `项目 id "${id}" 含非法字符`)
+  }
+  return id
+}
+
+function assertNonEmpty(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ProjectEditError('invalid', `${label} 不能为空`)
+  }
+  return value.trim()
+}
+
+async function readJsonFile(filePath: string, notFoundMessage: string): Promise<Record<string, unknown>> {
+  let text: string
+  try {
+    text = await fs.readFile(filePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new ProjectEditError('not_found', notFoundMessage)
+    }
+    throw new Error(
+      `Failed to read ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (!isRecord(parsed)) throw new ProjectEditError('invalid', `${filePath} 顶层不是对象`)
+    return parsed
+  } catch (error) {
+    if (error instanceof ProjectEditError) throw error
+    throw new ProjectEditError(
+      'invalid',
+      `Invalid JSON in ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+async function writeJsonAtomic(filePath: string, value: Record<string, unknown>): Promise<void> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  const temp = `${filePath}.${randomBytes(4).toString('hex')}.tmp`
+  await fs.writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  await fs.rename(temp, filePath)
+}
+
+// ---------------------------------------------------------------------------
+// config.json 上下文（默认可选 provider / model）
+// ---------------------------------------------------------------------------
+
+async function readGlobalContext(
+  dataDir: string,
+): Promise<{ defaultProjectId?: string; availableProviders: string[]; availableModels: string[] }> {
+  let root: Record<string, unknown> = {}
+  try {
+    root = await readJsonFile(path.join(dataDir, 'config.json'), 'config.json 不存在')
+  } catch (error) {
+    // 全局配置读不到不该让编辑弹层打不开：退回空上下文
+    if (!(error instanceof ProjectEditError)) throw error
+    root = {}
+  }
+
+  const availableProviders = isRecord(root.providers) ? Object.keys(root.providers) : []
+  const availableModels: string[] = []
+  if (Array.isArray(root.models)) {
+    for (const item of root.models) {
+      if (isRecord(item) && typeof item.id === 'string' && item.id.trim()) {
+        availableModels.push(item.id.trim())
+      }
+    }
+  }
+
+  const defaultProjectId =
+    typeof root.defaultProjectId === 'string' && root.defaultProjectId.trim()
+      ? root.defaultProjectId.trim()
+      : undefined
+
+  return { ...(defaultProjectId ? { defaultProjectId } : {}), availableProviders, availableModels }
+}
+
+/** 跨项目检查 `appId` 唯一（`loadWorkspaceConfig` 启动时会强制这一条） */
+async function findProjectUsingAppId(
+  dataDir: string,
+  appId: string,
+  exceptId: string,
+): Promise<string | undefined> {
+  let entries
+  try {
+    entries = await fs.readdir(projectsDirOf(dataDir), { withFileTypes: true })
+  } catch {
+    return undefined
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === exceptId) continue
+    try {
+      const raw = JSON.parse(
+        await fs.readFile(path.join(projectsDirOf(dataDir), entry.name, 'project.json'), 'utf8'),
+      ) as unknown
+      if (isRecord(raw) && typeof raw.appId === 'string' && raw.appId.trim() === appId) {
+        return entry.name
+      }
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
+// ---------------------------------------------------------------------------
+// 读
+// ---------------------------------------------------------------------------
+
+export async function readProjectEditView(dataDir: string, projectId: string): Promise<ProjectEditView> {
+  const id = assertSafeProjectId(projectId)
+  const raw = await readJsonFile(projectFileOf(dataDir, id), `项目 "${id}" 不存在`)
+  const context = await readGlobalContext(dataDir)
+
+  const modelsRaw = isRecord(raw.models) ? raw.models : {}
+  const models = {} as Record<PanelRole, ProjectRoleEditView>
+  for (const role of PANEL_ROLES) {
+    const entry = isRecord(modelsRaw[role]) ? modelsRaw[role] : {}
+    const reasoning = typeof entry.reasoning === 'string' ? entry.reasoning : ''
+    models[role] = {
+      provider: typeof entry.provider === 'string' ? entry.provider : '',
+      model: typeof entry.model === 'string' ? entry.model : '',
+      reasoning: (REASONING_LEVELS as readonly string[]).includes(reasoning)
+        ? (reasoning as ReasoningLevel)
+        : '',
+    }
+  }
+
+  const secret = typeof raw.appSecret === 'string' ? raw.appSecret : ''
+
+  return {
+    id,
+    name: typeof raw.name === 'string' ? raw.name : id,
+    repoPath: typeof raw.repoPath === 'string' ? raw.repoPath : '',
+    baseBranch: typeof raw.baseBranch === 'string' ? raw.baseBranch : '',
+    appId: typeof raw.appId === 'string' ? raw.appId : '',
+    appSecret: maskSecret(secret),
+    hasSecret: secret.length > 0,
+    ...(typeof raw.larkChatId === 'string' && raw.larkChatId.trim()
+      ? { larkChatId: raw.larkChatId.trim() }
+      : {}),
+    models,
+    isDefault: context.defaultProjectId === id,
+    availableProviders: context.availableProviders,
+    availableModels: context.availableModels,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 写
+// ---------------------------------------------------------------------------
+
+/** 提交值是否其实是打码回显（= 用户没改这一项） */
+function isMaskedEcho(submitted: unknown, current: unknown): boolean {
+  return (
+    typeof submitted === 'string' &&
+    typeof current === 'string' &&
+    current.length > 0 &&
+    submitted === maskSecret(current)
+  )
+}
+
+function normalizeReasoning(value: unknown): ReasoningLevel | null {
+  if (value === undefined) return null
+  if (value === null || value === '') return null
+  if (typeof value !== 'string' || !(REASONING_LEVELS as readonly string[]).includes(value)) {
+    throw new ProjectEditError(
+      'invalid',
+      `思考强度只能是 ${REASONING_LEVELS.join(' / ')} 或留空`,
+    )
+  }
+  return value as ReasoningLevel
+}
+
+export async function saveProjectEdit(
+  dataDir: string,
+  projectId: string,
+  patch: ProjectEditPatch,
+): Promise<ProjectEditView> {
+  const id = assertSafeProjectId(projectId)
+  const filePath = projectFileOf(dataDir, id)
+  const raw = await readJsonFile(filePath, `项目 "${id}" 不存在`)
+
+  if (patch.name !== undefined) raw.name = assertNonEmpty(patch.name, '项目名称')
+  if (patch.repoPath !== undefined) raw.repoPath = assertNonEmpty(patch.repoPath, '仓库路径')
+  if (patch.baseBranch !== undefined) raw.baseBranch = assertNonEmpty(patch.baseBranch, 'base 分支')
+
+  if (patch.appId !== undefined) {
+    const appId = assertNonEmpty(patch.appId, '机器人 appId')
+    const clash = await findProjectUsingAppId(dataDir, appId, id)
+    if (clash) {
+      throw new ProjectEditError('conflict', `appId "${appId}" 已被项目 "${clash}" 使用`)
+    }
+    raw.appId = appId
+  }
+
+  if (patch.appSecret !== undefined) {
+    const submitted = typeof patch.appSecret === 'string' ? patch.appSecret.trim() : ''
+    const current = typeof raw.appSecret === 'string' ? raw.appSecret : ''
+    // 空串 = 不改（不删密钥，避免误清空导致重启后连不上）
+    if (submitted && !isMaskedEcho(submitted, current)) {
+      raw.appSecret = submitted
+    }
+  }
+
+  if (patch.models !== undefined) {
+    if (!isRecord(patch.models)) {
+      throw new ProjectEditError('invalid', 'models 必须是对象')
+    }
+    const current = isRecord(raw.models) ? raw.models : {}
+    for (const role of PANEL_ROLES) {
+      const rolePatch = (patch.models as Record<string, unknown>)[role]
+      if (rolePatch === undefined) continue
+      if (!isRecord(rolePatch)) {
+        throw new ProjectEditError('invalid', `models.${role} 必须是对象`)
+      }
+      const entry = isRecord(current[role]) ? { ...current[role] } : {}
+
+      if (rolePatch.model !== undefined) {
+        entry.model = assertNonEmpty(rolePatch.model, `models.${role}.model`)
+      }
+
+      if (rolePatch.reasoning !== undefined) {
+        const reasoning = normalizeReasoning(rolePatch.reasoning)
+        if (reasoning === null) delete entry.reasoning
+        else entry.reasoning = reasoning
+      }
+
+      current[role] = entry
+    }
+    raw.models = current
+  }
+
+  await writeJsonAtomic(filePath, raw)
+  return readProjectEditView(dataDir, id)
+}
+
+// ---------------------------------------------------------------------------
+// 新建项目（绑定已有仓库）
+// ---------------------------------------------------------------------------
+
+export interface ProjectRoleCreateInput {
+  /** 缺省时用 `data/config.json models[]` 的首个模型 */
+  model?: string
+  /** 空串或 `null` = 不设置 */
+  reasoning?: ReasoningLevel | '' | null
+}
+
+export interface ProjectCreateInput {
+  id: string
+  name: string
+  /** 被接管仓库的绝对路径；面板不校验它是否真的存在（与「尚未绑定仓库」语义一致） */
+  repoPath: string
+  baseBranch: string
+  appId: string
+  appSecret: string
+  models?: Partial<Record<PanelRole, ProjectRoleCreateInput>>
+}
+
+/** 新建项目表单需要的前置上下文（来自 `data/config.json`） */
+export interface ProjectCreateDefaults {
+  availableProviders: string[]
+  availableModels: string[]
+  /** 模型 id → provider；未登记时缺省 */
+  modelProviders: Record<string, string>
+}
+
+async function readModelRegistry(
+  dataDir: string,
+): Promise<{ providers: string[]; models: Array<{ id: string; provider: string }> }> {
+  let root: Record<string, unknown> = {}
+  try {
+    root = await readJsonFile(path.join(dataDir, 'config.json'), 'config.json 不存在')
+  } catch {
+    root = {}
+  }
+
+  const providers = isRecord(root.providers) ? Object.keys(root.providers) : []
+  const models: Array<{ id: string; provider: string }> = []
+  if (Array.isArray(root.models)) {
+    for (const item of root.models) {
+      if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue
+      const provider =
+        typeof item.provider === 'string' && item.provider.trim()
+          ? item.provider.trim()
+          : (providers[0] ?? '')
+      models.push({ id: item.id.trim(), provider })
+    }
+  }
+  return { providers, models }
+}
+
+export async function readProjectCreateDefaults(dataDir: string): Promise<ProjectCreateDefaults> {
+  const registry = await readModelRegistry(dataDir)
+  const modelProviders: Record<string, string> = {}
+  for (const model of registry.models) modelProviders[model.id] = model.provider
+  return {
+    availableProviders: registry.providers,
+    availableModels: registry.models.map((model) => model.id),
+    modelProviders,
+  }
+}
+
+/**
+ * 新建项目配置：写 `data/projects/{id}/project.json`。
+ *
+ * 与编辑一致，写盘后需重启进程生效；本函数不建目录以外的任何副作用。
+ */
+export async function createProjectConfig(
+  dataDir: string,
+  input: ProjectCreateInput,
+): Promise<ProjectEditView> {
+  if (!isRecord(input)) {
+    throw new ProjectEditError('invalid', '请求体必须是对象')
+  }
+  const id = assertSafeProjectId(input.id)
+  const filePath = projectFileOf(dataDir, id)
+  try {
+    await fs.access(filePath)
+    throw new ProjectEditError('conflict', `项目 "${id}" 已存在`)
+  } catch (error) {
+    if (error instanceof ProjectEditError) throw error
+  }
+
+  const name = assertNonEmpty(input.name, '项目名称')
+  const repoPath = assertNonEmpty(input.repoPath, '仓库路径')
+  const baseBranch = assertNonEmpty(input.baseBranch, 'base 分支')
+  const appId = assertNonEmpty(input.appId, '机器人 appId')
+  const appSecret = assertNonEmpty(input.appSecret, '机器人 appSecret')
+
+  const clash = await findProjectUsingAppId(dataDir, appId, id)
+  if (clash) {
+    throw new ProjectEditError('conflict', `appId "${appId}" 已被项目 "${clash}" 使用`)
+  }
+
+  const registry = await readModelRegistry(dataDir)
+  const fallback = registry.models[0]
+  if (!fallback) {
+    throw new ProjectEditError(
+      'invalid',
+      'data/config.json 的 models[] 未登记任何模型，无法创建项目',
+    )
+  }
+
+  const models: Record<string, unknown> = {}
+  for (const role of PANEL_ROLES) {
+    const desired = isRecord(input.models) ? (input.models as Record<string, unknown>)[role] : undefined
+    const entry = isRecord(desired) ? desired : {}
+    const modelId =
+      typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : fallback.id
+    const provider = registry.models.find((model) => model.id === modelId)?.provider
+    if (!provider) {
+      throw new ProjectEditError(
+        'invalid',
+        `模型 "${modelId}" 未在 data/config.json 的 models[] 登记`,
+      )
+    }
+    const roleConfig: Record<string, unknown> = { provider, model: modelId, tools: [] }
+    const reasoning = normalizeReasoning(entry.reasoning)
+    if (reasoning) roleConfig.reasoning = reasoning
+    models[role] = roleConfig
+  }
+
+  await writeJsonAtomic(filePath, { id, name, repoPath, baseBranch, appId, appSecret, models })
+  return readProjectEditView(dataDir, id)
+}
+
+/**
+ * 删除项目：只删 `data/projects/{id}` 整个配置目录。
+ *
+ * 拒绝两种情况：
+ * 1. 该项目是 `defaultProjectId`（删了下次启动直接失败）；
+ * 2. 项目不存在。
+ *
+ * `repoPath` 指向的仓库目录**不动**。
+ */
+export async function deleteProjectConfig(dataDir: string, projectId: string): Promise<void> {
+  const id = assertSafeProjectId(projectId)
+  const dir = path.join(projectsDirOf(dataDir), id)
+
+  try {
+    await fs.access(path.join(dir, 'project.json'))
+  } catch {
+    throw new ProjectEditError('not_found', `项目 "${id}" 不存在`)
+  }
+
+  const context = await readGlobalContext(dataDir)
+  if (context.defaultProjectId === id) {
+    throw new ProjectEditError(
+      'forbidden',
+      `项目 "${id}" 是 defaultProjectId，请先在设置页把默认项目改到别处再删除`,
+    )
+  }
+
+  await fs.rm(dir, { recursive: true, force: true })
+}

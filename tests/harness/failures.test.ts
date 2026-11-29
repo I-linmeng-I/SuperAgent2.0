@@ -105,16 +105,31 @@ describe('失败分类（BND-01..07）', () => {
     const error = new HarnessConstructionError('createSession', 'session construction failed')
     expect(error.kind).toBe('construction')
     expect(error.stage).toBe('createSession')
-    expect(error.code).toBe('invalid-options')
+    expect(error.code).toBe('construction')
   })
 
   it('BND-07 生命周期错误携带 cleanupErrors', () => {
     const cleanup: Error[] = [new Error('dispose failed')]
     const error = new HarnessLifecycleError('stop failed', cleanup)
     expect(error.kind).toBe('lifecycle')
-    expect(error.code).toBe('connection')
+    expect(error.code).toBe('lifecycle')
     expect(error.cleanupErrors).toHaveLength(1)
     expect(error.cleanupErrors[0]?.message).toBe('dispose failed')
+  })
+
+  it('code 与 kind 一一对齐（消除双轴冲突）', () => {
+    const pairs: Array<[HarnessFailure, string]> = [
+      [new HarnessTimeoutError('t', { elapsedMs: 1, timeoutMs: 1 }), 'timeout'],
+      [new HarnessAbortedError('a'), 'aborted'],
+      [new HarnessRuntimeError('r'), 'runtime'],
+      [new HarnessPermissionDeniedError('d'), 'permission-denied'],
+      [new HarnessConstructionError('createSession', 'c'), 'construction'],
+      [new HarnessLifecycleError('l'), 'lifecycle'],
+    ]
+    for (const [error, expected] of pairs) {
+      // 按 code 分流与按 kind 分流必须得到同一结论
+      expect(error.code).toBe(expected)
+    }
   })
 
   it('所有领域错误都是 HarnessError 的子类（既有 catch 不破）', () => {

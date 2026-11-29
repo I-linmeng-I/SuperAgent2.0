@@ -8,7 +8,7 @@
 
 import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk'
 
-import { HarnessError, type HarnessClientOptions } from '../types.js'
+import { HarnessError, type HarnessClientOptions, type SessionMode } from '../types.js'
 import { toHarnessError } from './errors.js'
 import { validateHomePath } from './home.js'
 
@@ -16,6 +16,8 @@ import { validateHomePath } from './home.js'
 export interface CopilotClientHandle {
   /** 底层 SDK 客户端，供 session.ts 创建会话。 */
   readonly raw: CopilotClient
+  /** 客户端的容量模式（`empty` / `coding-agent`），决定会话是否必须显式给工具集。 */
+  readonly mode: SessionMode
   /** 显式启动；不调用时首次 `createSession` 会自动启动。 */
   start(): Promise<void>
   /** 关闭全部会话与运行时，返回清理错误数组。 */
@@ -50,6 +52,7 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
   }
 
   const connection = options.connection ?? 'in-process'
+  const mode: SessionMode = options.mode ?? 'empty'
   const runtime =
     connection === 'stdio'
       ? RuntimeConnection.forSpawnedStdio({ baseDirectory: options.baseDirectory })
@@ -62,7 +65,8 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
 
   let raw: CopilotClient
   try {
-    raw = new CopilotClient({ mode: 'empty', runtime })
+    // SDK 在客户端级要求显式给出 mode；空串或非法值由 SDK 自己拒绝。
+    raw = new CopilotClient({ mode, runtime })
   } catch (error) {
     throw toHarnessError(error)
   }
@@ -72,6 +76,7 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
 
   return {
     raw,
+    mode,
 
     async start(): Promise<void> {
       if (started) return
@@ -85,12 +90,15 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
 
     async stop(): Promise<Error[]> {
       if (stopped) return []
-      stopped = true
+      // 只有 stop 真正成功才置位：失败时允许调用方重试，否则资源泄漏无法回收。
+      let cleanupErrors: Error[]
       try {
-        return await raw.stop()
+        cleanupErrors = await raw.stop()
       } catch (error) {
         throw toHarnessError(error)
       }
+      stopped = true
+      return cleanupErrors
     },
 
     async deleteSession(sessionId: string): Promise<void> {

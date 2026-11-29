@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import {
   createLarkChannel,
   type ApiMessageItem,
+  type BotAddedEvent,
   type BotIdentity,
   type CardActionEvent,
   type LarkChannel,
@@ -20,6 +21,8 @@ import type { InboundClientCapabilities } from './inbound.js'
 export interface LarkBotClientEvents {
   onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void
   onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void
+  /** bot 被拉进群（`im.chat.member.bot.added_v1`），用于项目↔群的一次性绑定 */
+  onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void
   onReconnecting(handler: () => void): () => void
   onReconnected(handler: () => void): () => void
   onError(handler: (err: Error) => void): () => void
@@ -203,6 +206,12 @@ export class RealLarkBotClient implements LarkBotClient {
 
   onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void {
     return this.channel.on('cardAction', async (evt) => {
+      await handler(evt)
+    })
+  }
+
+  onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void {
+    return this.channel.on('botAdded', async (evt) => {
       await handler(evt)
     })
   }

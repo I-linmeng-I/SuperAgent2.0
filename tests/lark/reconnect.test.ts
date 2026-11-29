@@ -81,7 +81,28 @@ describe('lark 连接监督器（自动重连）', () => {
     const recovered = comm.getStatus('proj-a')
     expect(recovered?.reconnectAttempts).toBe(0)
     expect(recovered?.nextReconnectAt).toBeNull()
+    expect(recovered?.lastError).toBeUndefined()
     expect(comm.getChannelStates()[0]?.health).toBe('ok')
+
+    await comm.stop()
+  })
+
+  it('握手进行中手动重连会等待同一轮，不静默返回', async () => {
+    const fake = new FakeLarkBotClient({
+      appId: 'cli_proj-a',
+      botOpenId: 'ou_bot_a',
+      connectDelayMs: 80,
+    })
+    const comm = await createComm(fake)
+
+    const starting = comm.start(async () => {})
+    // start() 的首轮握手正在进行，此时点「重连」
+    await comm.reconnectProject('proj-a')
+    await starting
+
+    // 只应有一轮握手：没有额外 connect，也没有被 disconnect 打断
+    expect(fake.connectCalls).toBe(1)
+    expect(comm.getStatus('proj-a')?.status).toBe('connected')
 
     await comm.stop()
   })

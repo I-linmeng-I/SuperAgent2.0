@@ -1,0 +1,92 @@
+/**
+ * Web 面板（只读观察面）契约与数据模型。
+ *
+ * 边界：面板只读，不下达任何业务指令。控制面仍然只有飞书一个入口。
+ * 本文件不引用 `domain/ports.ts`，避免与编排层正在增长的端口段争抢同一批文件。
+ */
+
+import type { ChannelStateSnapshot, ChannelStatusEvent } from '../domain/channel-status.js'
+import type {
+  ProjectCreateDefaults,
+  ProjectCreateInput,
+  ProjectEditPatch,
+  ProjectEditView,
+} from './projects.js'
+
+/** 面板展示所需的项目身份信息（**不含** appSecret / githubToken 等任何凭据） */
+export interface PanelProjectInfo {
+  id: string
+  name: string
+  repoPath: string
+  baseBranch: string
+}
+
+/** 通道快照 + 由快照时间戳派生的相对时间，供前端直接渲染 */
+export interface PanelChannelView extends ChannelStateSnapshot {
+  /** 距最近一次收到飞书事件的毫秒数；无记录时缺省 */
+  inboundAgeMs?: number
+  /** 距最近一次连接建立/恢复的毫秒数；无记录时缺省 */
+  connectedAgeMs?: number
+}
+
+/** 面板首屏快照 */
+export interface PanelSnapshot {
+  generatedAt: number
+  projects: Array<PanelProjectInfo & { channel?: PanelChannelView }>
+  summary: PanelSummary
+  /** 面板能力声明，前端据此决定是否渲染按钮 */
+  capabilities: PanelCapabilities
+}
+
+export interface PanelCapabilities {
+  /** 数据源是否提供手动重连（运维例外） */
+  reconnect: boolean
+  /** 数据源是否提供项目编辑/删除（只写 `project.json`，需重启生效） */
+  editProjects: boolean
+  /** 数据源是否提供新建项目（绑定一个已有仓库路径） */
+  createProject: boolean
+}
+
+export interface PanelSummary {
+  projects: number
+  ok: number
+  degraded: number
+  down: number
+  /** 所有项目待补发消息条数之和 */
+  pendingOutbox: number
+  /** 存在未开通必需权限的项目数 */
+  permissionAlerts: number
+}
+
+/**
+ * 面板数据源：面板只依赖这三个方法。
+ *
+ * `LarkPort` 结构上满足它，装配处直接传 `lark` 即可，无需面板反向依赖通信层实现。
+ */
+export interface PanelDataSource {
+  listProjects(): readonly PanelProjectInfo[]
+  getChannelStates(): ChannelStateSnapshot[]
+  onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void
+  /**
+   * 手动重连（运维例外，不属于业务控制面）。
+   * 未提供时前端隐藏按钮，接口返回 501。
+   */
+  reconnect?(projectId: string): Promise<void>
+  /** 读项目编辑视图（`appSecret` 已打码） */
+  readProject?(projectId: string): Promise<ProjectEditView>
+  /** 保存项目编辑（只写 `project.json`，需重启生效） */
+  saveProject?(projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView>
+  /** 删除项目配置目录（不动仓库） */
+  deleteProject?(projectId: string): Promise<void>
+  /** 新建项目表单需要的前置上下文（可选 provider / 模型） */
+  readProjectDefaults?(): Promise<ProjectCreateDefaults>
+  /** 新建项目配置（只写 `project.json`，需重启生效；不动仓库） */
+  createProject?(input: ProjectCreateInput): Promise<ProjectEditView>
+}
+
+/** 面板服务需要的通信层最小子集（结构化类型，`LarkPort` 天然满足） */
+export interface PanelChannelSource {
+  getChannelStates(): ChannelStateSnapshot[]
+  onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void
+  reconnectProject?(projectId: string): Promise<void>
+}

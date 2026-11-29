@@ -3,29 +3,14 @@
  * 设计见 docs/framework.md §4.5。
  *
  * 边界：只描述「会话连接」这一层，不含角色块、提示词拼装、业务判断。
- * 本文件不 import 任何 SDK 类型，保持纯类型 + 纯错误类，便于离线单元测试。
+ * 本文件不 import 任何 SDK 类型，保持纯类型，便于离线单元测试。
+ *
+ * 错误基类 `HarnessError` 与 `HarnessErrorCode` 已下沉到 `domain/errors.ts`
+ * （agents 等非 harness 层也要抛它，见 docs/framework.md §3），此处仅为兼容旧
+ * import 路径而重导出。报错文本仍由抛出方各自维护。
  */
 
-/** 错误分类码。 */
-export type HarnessErrorCode =
-  | 'auth'
-  | 'timeout'
-  | 'aborted'
-  | 'connection'
-  | 'model-not-found'
-  | 'invalid-options'
-  | 'unknown'
-
-/** 执行层统一错误。所有跨层抛出都以本类型为准。 */
-export class HarnessError extends Error {
-  readonly code: HarnessErrorCode
-
-  constructor(code: HarnessErrorCode, message: string, cause?: unknown) {
-    super(message, cause === undefined ? undefined : { cause })
-    this.name = 'HarnessError'
-    this.code = code
-  }
-}
+export { HarnessError, type HarnessErrorCode } from '../domain/errors.js'
 
 /**
  * 工具集结构类型：裸字符串数组，或任何带 `toArray()` 的工具集对象
@@ -34,6 +19,15 @@ export class HarnessError extends Error {
 export interface ToolArrayLike {
   toArray(): string[]
 }
+
+/**
+ * 客户端能力模式（SDK 客户端级选项，一个 client 一个 mode）。
+ *
+ * - `empty`：关闭全部可选能力。工具面必须由 `SessionSpec.availableTools` 显式给出
+ *   （包工头 / 记忆归纳走这条）。
+ * - `coding-agent`：施工形态，不传 `tools` 即全开（工人走这条）。
+ */
+export type SessionMode = 'empty' | 'coding-agent'
 
 /** 工具过滤声明：裸数组或工具集对象。 */
 export type ToolFilter = readonly string[] | ToolArrayLike
@@ -67,6 +61,12 @@ export interface ModelSpec {
   name?: string
   /** 线上模型名。 */
   wireModel?: string
+  /**
+   * 单轮输出 token 上限，映射到 SDK 的 `inference.models[].maxOutputTokens`。
+   *
+   * 不写 = 不声明，交给 SDK / provider 默认。
+   */
+  maxOutputTokens?: number
 }
 
 /** BYOK 推理配置。 */
@@ -103,20 +103,76 @@ export interface StructuredOutputSchema<T = unknown> {
   toJSONSchema(): Record<string, unknown>
 }
 
+/**
+ * 「不设时限」用的实际超时值（24 小时）。
+ *
+ * SDK 的 `sendAndWait` 不传超时时会退回内部默认 `?? 6e4`（60s），**无法表达无限**。
+ * 真实会话动辄几十分钟，60s 会每轮都被掐断，所以执行层对「未指定」一律换成这个值。
+ * SDK 内部用分片计时器，超过单次 timer 上限也能正确累计，所以给大数安全。
+ */
+export const NO_LIMIT_TIMEOUT_MS = 24 * 60 * 60 * 1000
+
+/**
+ * 单轮看门狗（docs/orchestration.md §9.2）。
+ *
+ * 超时改成不设时限后，这是唯一的慢轮止损：达到阈值时执行层**主动 `abort()`**，
+ * 并以 `nudged` 返回而不是判失败——上层可向同一会话续跑，或计入熔断。
+ */
+export interface TurnWatchdog {
+  /** 本轮最长耗时（毫秒）。不传则该维度不设阈值。 */
+  maxElapsedMs?: number
+  /** 本轮最多工具调用次数。不传则该维度不设阈值。 */
+  maxToolCalls?: number
+  /**
+   * 同一工具 + 同一参数连续调用上限。不传则该维度不设阈值。
+   *
+   * 比「同一工具名连续 N 次」安全得多：工人连读 5 个文件、连改 5 个文件都是正常行为，
+   * 病态的只有「同名 + 同参数原地重试」。
+   */
+  maxIdenticalToolCalls?: number
+}
+
+/** 看门狗触发维度；未触发时不上报。 */
+export type WatchdogReason = 'elapsed' | 'tool-calls' | 'identical-tool-calls'
+
 /** 单轮选项。 */
 export interface TurnOptions {
-  /** 等待超时（毫秒）。默认 60000。 */
+  /**
+   * 等待超时（毫秒）。**默认不设时限**（见 `NO_LIMIT_TIMEOUT_MS`）。
+   *
+   * 只有探针/短轮这类明确要求「到点就掐」的场景才显式传值。
+   * 它与 `watchdog` 的区别：超时 = 判失败（`timedOut`），看门狗 = 中止 + 续跑（`nudged`）。
+   */
   timeoutMs?: number
   /** 结构化响应 schema。提供时走结构化重载，结果压成 JSON 文本。 */
   responseSchema?: StructuredOutputSchema
+  /** 慢轮看门狗。不传则不中止。 */
+  watchdog?: TurnWatchdog
 }
 
 /** 单轮结果。 */
 export interface TurnResult {
-  /** 助手文本；无助手消息时为 undefined。 */
+  /** 助手文本；无助手消息时为 undefined。超时轮次为已生成的部分文本。 */
   text?: string
   /** 是否因超时结束。 */
   timedOut: boolean
+  /**
+   * 超时后是否已自动中止本轮（仅 `timedOut = true` 时出现）。
+   *
+   * `true` = `abort()` 成功，会话已不再后台运行；`false` = `abort()` 自身失败，
+   * **调用方必须视会话为仍在运行**（不要直接发下一轮）。
+   * 不出现表示未超时。
+   */
+  abortedOnTimeout?: boolean
+  /**
+   * 本轮被看门狗中止（仅看门狗触发时出现）。
+   *
+   * 与 `timedOut` 区别：**不是失败**。执行层已完成 `abort()`，`text` 是中止前的部分产出。
+   * 上层应决定「向同一会话续跑」或计入熔断，不得当成「工人交了空内容」。
+   */
+  nudged?: true
+  /** 看门狗触发的维度（`nudged = true` 时出现，供上层写日志） */
+  nudgeReason?: WatchdogReason
   /** 本轮耗时（毫秒）。 */
   elapsedMs: number
   /** 本轮内观测到的工具调用数。 */
@@ -161,10 +217,17 @@ export interface SessionSpec {
   model?: string
   /** 工作目录。 */
   workingDirectory?: string
-  /** 工具可见集。`mode: "empty"` 下必需（可为空数组）。 */
+  /** 工具可见集。`mode: "empty"` 的客户端下必需（可为空数组）；`coding-agent` 下可省略（省略 = 全开）。 */
   availableTools?: ToolFilter
   /** 工具排除集。与 `availableTools` 取交集。 */
   excludedTools?: ToolFilter
+  /**
+   * 是否从 home 自动发现配置（MCP / skills / hooks / 指令文件）。
+   *
+   * 包工头与记忆归纳需开启（MCP 全开、hooks 可生效），见 docs/harness-capabilities.md §3.5。
+   * 省略时不写该字段，由运行时取默认。
+   */
+  enableConfigDiscovery?: boolean
   /** 权限模式。 */
   permissionMode?: PermissionMode
   /** 系统消息配置。 */
@@ -360,6 +423,14 @@ export interface SessionHandle {
 export interface HarnessClientOptions {
   /** 隔离根目录，映射到 `COPILOT_HOME`。 */
   baseDirectory: string
+  /**
+   * 客户端能力模式。默认 `empty`。
+   *
+   * SDK 在客户端级要求显式给出该值，且**同一 client 内的全部会话共用**。
+   * 包工头（`empty`）与工人（`coding-agent`）需各自持有一个 client ——
+   * 这是 `harness/router.ts` 的职责，本层只透传。
+   */
+  mode?: SessionMode
   /** 运行时连接方式。默认 `in-process`。 */
   connection?: 'in-process' | 'stdio'
   /** 会话空闲超时（秒）。0 或省略 = 禁用。 */

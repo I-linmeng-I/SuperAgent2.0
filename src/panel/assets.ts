@@ -1,0 +1,1484 @@
+/**
+ * 面板静态资源（内联为 TS 字符串）。
+ *
+ * 理由：`tsconfig` 的 `rootDir` 是 `src`，`tsc` 不会把非 TS 资源复制到 `dist`。
+ * 内联后 `dist/panel/assets.js` 自带页面，无需额外构建步骤或打包器。
+ */
+
+export const PANEL_CSS = `
+:root {
+  --bg: #0d1117;
+  --bg-elev: #161b22;
+  --bg-elev-2: #1c2129;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --ok: #3fb950;
+  --degraded: #d29922;
+  --down: #f85149;
+  --unknown: #6e7681;
+  --accent: #58a6ff;
+  --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box; }
+/* [hidden] 的 UA 规则优先级最低，会被下面的 main{display:grid} / .chips{display:flex} 覆盖 */
+[hidden] { display: none !important; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 24px;
+}
+header { max-width: 1180px; margin: 0 auto 20px; }
+h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+.sub { color: var(--text-dim); font-size: 12px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot.live { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+.dot.poll { background: var(--degraded); }
+.dot.off { background: var(--down); }
+
+.chips { display: flex; gap: 10px; flex-wrap: wrap; margin: 16px 0 0; }
+.chip {
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 999px;
+  padding: 5px 14px; font-size: 12px; color: var(--text-dim);
+  display: flex; align-items: center; gap: 8px;
+}
+.chip b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
+
+main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+.card {
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px 18px; border-left: 3px solid var(--unknown);
+}
+.card.ok { border-left-color: var(--ok); }
+.card.degraded { border-left-color: var(--degraded); }
+.card.down { border-left-color: var(--down); }
+
+.card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.card-name { font-size: 15px; font-weight: 600; }
+.card-id { color: var(--text-dim); font-family: var(--mono); font-size: 12px; }
+.badge {
+  margin-left: auto; font-size: 11px; font-weight: 600; letter-spacing: .04em;
+  padding: 3px 10px; border-radius: 999px; text-transform: uppercase;
+  border: 1px solid currentColor;
+}
+.badge.ok { color: var(--ok); }
+.badge.degraded { color: var(--degraded); }
+.badge.down { color: var(--down); }
+.badge.unknown { color: var(--unknown); }
+
+.grid {
+  display: grid; gap: 2px 22px; margin-top: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+}
+.field { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed rgba(48,54,61,.55); }
+.field:last-child { border-bottom: none; }
+.k { color: var(--text-dim); font-size: 12px; }
+.v { font-family: var(--mono); font-size: 12px; color: var(--text); text-align: right; }
+.v.warn { color: var(--degraded); }
+.v.bad { color: var(--down); }
+.v.muted { color: var(--unknown); }
+
+.alert {
+  margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 12px;
+  background: rgba(248,81,73,.09); border: 1px solid rgba(248,81,73,.35); color: #ffa198;
+  font-family: var(--mono); word-break: break-word;
+}
+.scopes { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
+.scopes code { background: var(--bg-elev-2); padding: 1px 6px; border-radius: 4px; color: var(--degraded); font-family: var(--mono); }
+
+.btn {
+  margin-left: 8px; font: inherit; font-size: 12px; padding: 3px 12px; cursor: pointer;
+  color: var(--accent); background: rgba(88,166,255,.1);
+  border: 1px solid rgba(88,166,255,.45); border-radius: 6px;
+}
+.btn:hover:not(:disabled) { background: rgba(88,166,255,.18); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn-note { font-size: 11px; color: var(--text-dim); margin-left: 8px; }
+.btn-note.ok { color: var(--ok); }
+.btn-note.bad { color: var(--down); }
+.ops { margin-left: 6px; font-size: 10px; color: var(--unknown); letter-spacing: .04em; }
+
+.empty { text-align: center; color: var(--text-dim); padding: 60px 0; }
+
+.add-card {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; padding: 18px; font: inherit; font-size: 13px;
+  color: var(--text-dim); background: transparent; cursor: pointer;
+  border: 1px dashed var(--border); border-radius: 10px;
+}
+.add-card:hover { color: var(--text); border-color: var(--accent); background: rgba(88,166,255,.06); }
+.add-card .add-plus { font-size: 16px; line-height: 1; }
+
+/* ---------- 顶栏 ---------- */
+.header-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.gear {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  font-size: 12px; color: var(--text-dim); text-decoration: none;
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
+  background: var(--bg-elev);
+}
+.gear:hover { color: var(--text); border-color: var(--accent); }
+
+/* ---------- 设置页 ---------- */
+.settings-layout {
+  max-width: 1180px; margin: 0 auto;
+  display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 20px;
+  align-items: start;
+}
+@media (max-width: 780px) { .settings-layout { grid-template-columns: 1fr; } }
+.settings-nav {
+  position: sticky; top: 16px; display: flex; flex-direction: column; gap: 2px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 8px;
+}
+.settings-nav button {
+  font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+  color: var(--text-dim); background: transparent; border: 0; border-radius: 7px;
+  padding: 8px 12px;
+}
+.settings-nav button:hover { color: var(--text); background: rgba(88,166,255,.08); }
+.settings-nav button.active { color: var(--text); background: rgba(88,166,255,.16); font-weight: 600; }
+
+.settings-body { display: flex; flex-direction: column; gap: 14px; }
+.settings-panel {
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px;
+}
+.panel-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 6px; }
+.panel-head h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.panel-head .file { color: var(--text-dim); font-family: var(--mono); font-size: 11px; }
+.panel-head .reset { margin-left: auto; }
+.panel-head .reset .btn { margin-left: 0; }
+
+.srow {
+  display: grid; grid-template-columns: minmax(150px, 240px) minmax(140px, 300px) minmax(0, 1fr);
+  gap: 14px; align-items: center; padding: 10px 0;
+  border-bottom: 1px dashed rgba(48,54,61,.55);
+}
+.srow:last-child { border-bottom: none; }
+@media (max-width: 900px) {
+  .srow { grid-template-columns: 1fr; gap: 6px; }
+}
+.slabel { font-size: 13px; }
+.slabel .path { display: block; color: var(--unknown); font-family: var(--mono); font-size: 10px; }
+.smeta { color: var(--text-dim); font-size: 11px; line-height: 1.45; }
+.smeta .def { font-family: var(--mono); color: var(--degraded); }
+.smeta .unit { color: var(--text-dim); }
+.srow.changed { border-left: 2px solid var(--accent); padding-left: 10px; margin-left: -12px; }
+
+input[type="text"], input[type="number"], select, textarea {
+  font: inherit; font-size: 12px; color: var(--text);
+  background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 6px 9px; width: 100%;
+}
+input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
+
+.entity-head, .entity-row {
+  display: grid; gap: 10px; align-items: center;
+  grid-template-columns: 1.1fr 2fr 1fr 1.8fr auto;
+}
+.entity-head { padding: 2px 0 6px; color: var(--text-dim); font-size: 11px; }
+.entity-row { padding: 7px 0; border-top: 1px dashed rgba(48,54,61,.55); }
+.entity-row input, .entity-row select { min-width: 0; }
+.entity-row .col-actions { display: flex; justify-content: flex-end; }
+.model-row { grid-template-columns: 1.6fr 1.6fr 1.1fr 1fr auto; }
+.btn.danger { color: var(--down); background: rgba(248,81,73,.1); border-color: rgba(248,81,73,.45); }
+.btn.danger:hover:not(:disabled) { background: rgba(248,81,73,.2); }
+.empty-small { color: var(--text-dim); font-size: 12px; padding: 10px 0; }
+.provider-add { display: flex; gap: 8px; margin-top: 6px; }
+.provider-add input { flex: 1; }
+
+.savebar {
+  position: sticky; bottom: 0; z-index: 5;
+  max-width: 1180px; margin: 18px auto 0; padding: 12px 16px;
+  display: flex; align-items: center; gap: 12px;
+  background: rgba(22,27,34,.94); border: 1px solid var(--border); border-radius: 10px;
+  backdrop-filter: blur(6px);
+}
+.savebar .save-hint { font-size: 12px; color: var(--text-dim); }
+.savebar .save-hint.ok { color: var(--ok); }
+.savebar .save-hint.bad { color: var(--down); }
+.savebar .spacer { flex: 1; }
+.btn.primary { color: #fff; background: rgba(88,166,255,.28); border-color: var(--accent); }
+.btn.primary:hover:not(:disabled) { background: rgba(88,166,255,.4); }
+
+.notice {
+  margin: 0 0 14px; padding: 9px 12px; border-radius: 8px; font-size: 12px;
+  background: rgba(210,153,34,.1); border: 1px solid rgba(210,153,34,.4); color: #f0c674;
+}
+
+/* ---------- 项目编辑弹层 ---------- */
+.card-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
+.card-actions .btn { margin-left: 0; }
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center;
+  padding: 48px 16px; overflow: auto; background: rgba(1,4,9,.72);
+}
+.modal {
+  width: min(860px, 100%); background: var(--bg-elev); border: 1px solid var(--border);
+  border-radius: 12px; padding: 20px 22px; box-shadow: 0 18px 48px rgba(0,0,0,.55);
+}
+.modal-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.modal-head h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.modal-head .modal-id { color: var(--text-dim); font-family: var(--mono); font-size: 12px; }
+.modal-head .modal-close { margin-left: auto; }
+.modal-head .btn, .modal-foot .btn { margin-left: 0; }
+.form-row {
+  display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 14px; align-items: center;
+  padding: 9px 0; border-bottom: 1px dashed rgba(48,54,61,.55);
+}
+.form-row .flabel { font-size: 13px; }
+.form-row .flabel .path { display: block; color: var(--unknown); font-family: var(--mono); font-size: 10px; }
+.form-row .fhint { grid-column: 2; color: var(--text-dim); font-size: 11px; }
+.role-section { margin-top: 18px; }
+.role-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
+.role-row {
+  display: grid; grid-template-columns: 90px 1.1fr 1.6fr 1fr; gap: 10px; align-items: center;
+  padding: 7px 0; border-top: 1px dashed rgba(48,54,61,.55);
+}
+.role-row .role-name { font-family: var(--mono); font-size: 12px; color: var(--text); }
+.role-row .role-provider { font-family: var(--mono); font-size: 12px; color: var(--unknown); }
+.role-row.role-head { color: var(--text-dim); font-size: 11px; }
+.role-row.role-head .role-name { color: var(--text-dim); }
+.modal-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+.modal-foot .spacer { flex: 1; }
+.modal-error {
+  margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 12px;
+  background: rgba(248,81,73,.09); border: 1px solid rgba(248,81,73,.35); color: #ffa198;
+}
+.modal-warn {
+  margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 12px;
+  background: rgba(210,153,34,.1); border: 1px solid rgba(210,153,34,.4); color: #f0c674;
+}
+.modal-note { color: var(--text-dim); font-size: 11px; margin-top: 6px; }
+.modal-note.ok { color: var(--ok); }
+`;
+
+export const PANEL_JS = `
+const HEALTH_TEXT = { ok: '正常', degraded: '降级', down: '中断', unknown: '未上报' };
+const PROJECT_ROLES = ['router', 'planner', 'worker', 'memory'];
+const REASONING_OPTIONS = [
+  ['', '（未设）'],
+  ['minimal', 'minimal'],
+  ['low', 'low'],
+  ['medium', 'medium'],
+  ['high', 'high'],
+];
+
+let lastSnapshot = null;
+let capabilities = { reconnect: false, editProjects: false };
+const flash = new Map();
+
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+const fmtTime = (ts) => {
+  if (ts === undefined || ts === null) return '—';
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+};
+
+const fmtAge = (ms) => {
+  if (ms === undefined || ms === null) return '—';
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return s + ' 秒前';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' 分钟前';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' 小时前';
+  return Math.floor(h / 24) + ' 天前';
+};
+
+const field = (k, v, cls) => {
+  const row = el('div', 'field');
+  row.append(el('span', 'k', k), el('span', 'v' + (cls ? ' ' + cls : ''), v));
+  return row;
+};
+
+function renderSummary(summary, generatedAt) {
+  const box = document.getElementById('summary');
+  box.replaceChildren();
+  const items = [
+    ['项目', summary.projects],
+    ['正常', summary.ok],
+    ['降级', summary.degraded],
+    ['中断', summary.down],
+    ['待补发', summary.pendingOutbox],
+    ['权限告警', summary.permissionAlerts],
+  ];
+  for (const [label, value] of items) {
+    const chip = el('div', 'chip', label + ' ');
+    chip.append(el('b', null, String(value)));
+    box.append(chip);
+  }
+  document.getElementById('generated').textContent = '更新于 ' + fmtTime(generatedAt);
+}
+
+function reconnectControls(row) {
+  const btn = el('button', 'btn', '重连');
+  btn.title = '触发该项目的飞书长连接重连（运维操作，面板唯一写入口）';
+  const note = el('span', 'btn-note', '');
+
+  const previous = flash.get(row.id);
+  if (previous) {
+    note.className = 'btn-note ' + (previous.ok ? 'ok' : 'bad');
+    note.textContent = previous.text;
+  }
+
+  btn.addEventListener('click', () => {
+    btn.disabled = true;
+    note.className = 'btn-note';
+    note.textContent = '重连中…';
+    fetch('/api/channels/' + encodeURIComponent(row.id) + '/reconnect', { method: 'POST' })
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.message || body.error || ('HTTP ' + res.status));
+        return body;
+      })
+      .then(() => {
+        flash.set(row.id, { text: '已触发重连，等待状态更新', ok: true });
+        note.className = 'btn-note ok';
+        note.textContent = '已触发重连，等待状态更新';
+      })
+      .catch((err) => {
+        flash.set(row.id, { text: '失败：' + err.message, ok: false });
+        note.className = 'btn-note bad';
+        note.textContent = '失败：' + err.message;
+      })
+      .finally(() => {
+        btn.disabled = false;
+        setTimeout(() => {
+          flash.delete(row.id);
+          if (lastSnapshot) render(lastSnapshot);
+        }, 4000);
+      });
+  });
+
+  const wrap = el('span');
+  wrap.append(btn, note);
+  return wrap;
+}
+
+/* ---------- 项目编辑 / 删除 ---------- */
+
+async function refreshSnapshot() {
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (!res.ok) return;
+    render(await res.json());
+  } catch {
+    /* 忽略：下一次推送或轮询会补上 */
+  }
+}
+
+function openModal(title, idText) {
+  const backdrop = el('div', 'modal-backdrop');
+  const modal = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  head.append(el('h2', null, title));
+  if (idText) head.append(el('span', 'modal-id', idText));
+  const closeWrap = el('span', 'modal-close');
+  const close = el('button', 'btn', '关闭');
+  closeWrap.append(close);
+  head.append(closeWrap);
+  modal.append(head);
+  backdrop.append(modal);
+  document.body.append(backdrop);
+
+  const destroy = () => {
+    document.removeEventListener('keydown', onKey);
+    backdrop.remove();
+  };
+  const onKey = (evt) => {
+    if (evt.key === 'Escape') destroy();
+  };
+  close.addEventListener('click', destroy);
+  backdrop.addEventListener('click', (evt) => {
+    if (evt.target === backdrop) destroy();
+  });
+  document.addEventListener('keydown', onKey);
+
+  return { modal, destroy };
+}
+
+function textInput(value, placeholder) {
+  const input = el('input');
+  input.type = 'text';
+  input.value = value === undefined || value === null ? '' : String(value);
+  if (placeholder) input.placeholder = placeholder;
+  return input;
+}
+
+function formRow(label, path, control, hint) {
+  const row = el('div', 'form-row');
+  const lb = el('div', 'flabel', label);
+  if (path) lb.append(el('span', 'path', path));
+  const wrap = el('div');
+  wrap.append(control);
+  row.append(lb, wrap);
+  if (hint) row.append(el('div', 'fhint', hint));
+  return row;
+}
+
+async function fetchProjectView(projectId) {
+  const res = await fetch('/api/projects/' + encodeURIComponent(projectId), { cache: 'no-store' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function projectControls(row) {
+  const wrap = el('span', 'card-actions');
+
+  const edit = el('button', 'btn', '编辑');
+  edit.title = '编辑机器人 appId / appSecret 与各 agent 的模型、思考强度';
+  edit.addEventListener('click', () => void openProjectEditor(row));
+
+  const del = el('button', 'btn danger', '删除');
+  del.title = '删除该项目的配置目录（不删仓库）';
+  del.addEventListener('click', () => void openProjectDelete(row));
+
+  wrap.append(edit, del);
+  return wrap;
+}
+
+async function openProjectEditor(row) {
+  const handle = openModal('编辑项目', row.id);
+  const holder = el('div');
+  holder.append(el('div', 'modal-note', '加载中…'));
+  handle.modal.append(holder);
+
+  let view;
+  try {
+    view = await fetchProjectView(row.id);
+  } catch (err) {
+    holder.replaceChildren(el('div', 'modal-error', '读取失败：' + err.message));
+    return;
+  }
+
+  const nameInput = textInput(view.name, '项目名称');
+  const repoInput = textInput(view.repoPath, '仓库绝对路径');
+  const branchInput = textInput(view.baseBranch, 'main');
+  const appInput = textInput(view.appId, 'cli_xxx');
+  const secretInput = textInput(
+    '',
+    view.hasSecret ? '已设置（' + view.appSecret + '），留空不修改' : '未设置，填写后保存',
+  );
+  secretInput.autocomplete = 'off';
+
+  const form = el('div');
+  form.append(
+    formRow('项目名称', 'name', nameInput),
+    formRow('仓库路径', 'repoPath', repoInput, '只改配置，不动仓库内容'),
+    formRow('base 分支', 'baseBranch', branchInput),
+    formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
+    formRow('机器人 appSecret', 'appSecret', secretInput, '留空 = 保持原值'),
+  );
+
+  const roleSection = el('section', 'role-section');
+  roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
+  const roleHead = el('div', 'role-row role-head');
+  roleHead.append(
+    el('span', 'role-name', 'agent'),
+    el('span', null, 'provider（只读）'),
+    el('span', null, '模型'),
+    el('span', null, '思考强度'),
+  );
+  roleSection.append(roleHead);
+
+  const datalist = el('datalist');
+  datalist.id = 'model-options';
+  for (const modelId of view.availableModels || []) {
+    const opt = el('option');
+    opt.value = modelId;
+    datalist.append(opt);
+  }
+
+  const modelInputs = {};
+  const reasoningSelects = {};
+  for (const role of PROJECT_ROLES) {
+    const cfg = (view.models && view.models[role]) || { provider: '', model: '', reasoning: '' };
+    const roleRow = el('div', 'role-row');
+    roleRow.append(el('span', 'role-name', role), el('span', 'role-provider', cfg.provider || '—'));
+
+    const modelInput = textInput(cfg.model, 'model id');
+    modelInput.setAttribute('list', 'model-options');
+
+    const sel = el('select');
+    for (const pair of REASONING_OPTIONS) {
+      const opt = el('option', null, pair[1]);
+      opt.value = pair[0];
+      if (pair[0] === (cfg.reasoning || '')) opt.selected = true;
+      sel.append(opt);
+    }
+
+    modelInputs[role] = modelInput;
+    reasoningSelects[role] = sel;
+    roleRow.append(modelInput, sel);
+    roleSection.append(roleRow);
+  }
+  roleSection.append(datalist);
+  form.append(roleSection);
+
+  form.append(
+    el(
+      'div',
+      'modal-warn',
+      '保存后需重启进程才会生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
+    ),
+  );
+
+  const errorBox = el('div', 'modal-error');
+  errorBox.hidden = true;
+
+  const foot = el('div', 'modal-foot');
+  const note = el('span', 'modal-note', '');
+  const spacer = el('span', 'spacer');
+  const saveBtn = el('button', 'btn primary', '保存');
+  foot.append(note, spacer, saveBtn);
+
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    errorBox.hidden = true;
+    note.className = 'modal-note';
+    note.textContent = '保存中…';
+
+    const patch = {
+      name: nameInput.value,
+      repoPath: repoInput.value,
+      baseBranch: branchInput.value,
+      appId: appInput.value,
+      models: {},
+    };
+    const secret = secretInput.value.trim();
+    if (secret) patch.appSecret = secret;
+    for (const role of PROJECT_ROLES) {
+      patch.models[role] = {
+        model: modelInputs[role].value,
+        reasoning: reasoningSelects[role].value,
+      };
+    }
+
+    try {
+      const res = await fetch('/api/projects/' + encodeURIComponent(view.id), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      note.className = 'modal-note ok';
+      note.textContent = '已保存 · 需重启进程生效';
+      await refreshSnapshot();
+      setTimeout(handle.destroy, 900);
+    } catch (err) {
+      errorBox.hidden = false;
+      errorBox.textContent = '保存失败：' + err.message;
+      note.textContent = '';
+      saveBtn.disabled = false;
+    }
+  });
+
+  holder.replaceChildren(form, errorBox, foot);
+}
+
+async function openProjectDelete(row) {
+  const handle = openModal('删除项目', row.id);
+  const holder = el('div');
+  holder.append(el('div', 'modal-note', '加载中…'));
+  handle.modal.append(holder);
+
+  let view;
+  try {
+    view = await fetchProjectView(row.id);
+  } catch (err) {
+    holder.replaceChildren(el('div', 'modal-error', '读取失败：' + err.message));
+    return;
+  }
+
+  const box = el('div');
+  box.append(
+    el('div', 'modal-warn', '将删除配置目录 data/projects/' + view.id + ' 下的 project.json 等文件。'),
+    el('div', 'modal-note', '仓库目录 ' + (view.repoPath || '—') + ' 不会被删除。'),
+    el('div', 'modal-note', '当前正在运行的飞书连接需重启进程后才会断开。'),
+  );
+  if (view.isDefault) {
+    box.append(
+      el(
+        'div',
+        'modal-error',
+        '这是默认项目（defaultProjectId），不能删除。请先到设置页把默认项目改到别处。',
+      ),
+    );
+  }
+
+  const errorBox = el('div', 'modal-error');
+  errorBox.hidden = true;
+
+  const foot = el('div', 'modal-foot');
+  const note = el('span', 'modal-note', '');
+  const spacer = el('span', 'spacer');
+  const cancel = el('button', 'btn', '取消');
+  const confirmBtn = el('button', 'btn danger', '确认删除');
+  if (view.isDefault) confirmBtn.disabled = true;
+  foot.append(note, spacer, cancel, confirmBtn);
+
+  cancel.addEventListener('click', handle.destroy);
+  confirmBtn.addEventListener('click', async () => {
+    confirmBtn.disabled = true;
+    errorBox.hidden = true;
+    note.className = 'modal-note';
+    note.textContent = '删除中…';
+    try {
+      const res = await fetch('/api/projects/' + encodeURIComponent(view.id), { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      note.className = 'modal-note ok';
+      note.textContent = '已删除 · 重启进程后生效';
+      await refreshSnapshot();
+      setTimeout(handle.destroy, 900);
+    } catch (err) {
+      errorBox.hidden = false;
+      errorBox.textContent = '删除失败：' + err.message;
+      note.textContent = '';
+      confirmBtn.disabled = false;
+    }
+  });
+
+  holder.replaceChildren(box, errorBox, foot);
+}
+
+function renderCard(row) {
+  const channel = row.channel;
+  const health = channel ? (channel.health || 'unknown') : 'unknown';
+  const card = el('section', 'card ' + health);
+
+  const head = el('div', 'card-head');
+  head.append(el('span', 'card-name', row.name || row.id));
+  if (row.id) head.append(el('span', 'card-id', row.id));
+  head.append(el('span', 'badge ' + health, HEALTH_TEXT[health] || health));
+  if (capabilities.reconnect) head.append(reconnectControls(row));
+  if (capabilities.editProjects) head.append(projectControls(row));
+  card.append(head);
+
+  if (!channel) {
+    card.append(el('div', 'scopes', '通信层尚未上报该项目状态（未启动或启动中）。'));
+    return card;
+  }
+
+  const grid = el('div', 'grid');
+  grid.append(field('连接状态', channel.status));
+  grid.append(field('WS', channel.wsState || '—'));
+  grid.append(field('待补发', String(channel.pendingOutboxCount), channel.pendingOutboxCount > 0 ? 'warn' : ''));
+  grid.append(field('重连次数', String(channel.reconnectAttempts), channel.reconnectAttempts > 0 ? 'warn' : ''));
+  grid.append(field('上次连接', fmtAge(channel.connectedAgeMs)));
+  grid.append(field('上次入站', fmtAge(channel.inboundAgeMs)));
+  grid.append(field('下次重连', channel.nextReconnectAt ? fmtTime(channel.nextReconnectAt) : '—'));
+  grid.append(field('base 分支', row.baseBranch || '—'));
+  grid.append(field('仓库', row.repoPath || '—'));
+  grid.append(field('appId', channel.appId || '—'));
+  card.append(grid);
+
+  if (channel.lastError) {
+    const alert = el('div', 'alert');
+    alert.textContent = '[' + (channel.lastError.code || 'error') + '] ' + channel.lastError.message +
+      '  ·  ' + fmtTime(channel.lastError.at);
+    card.append(alert);
+  }
+
+  const perms = channel.permissions;
+  if (perms) {
+    if (perms.ok === false && perms.missingRequired.length > 0) {
+      const box = el('div', 'scopes', '缺少必需权限：');
+      for (const spec of perms.missingRequired) {
+        const code = el('code', null, spec.scope);
+        box.append(code, document.createTextNode(' ' + (spec.description || '') + '  '));
+      }
+      card.append(box);
+    } else if (perms.ok === true) {
+      card.append(el('div', 'scopes', '权限预检通过（' + perms.grantedScopes.length + ' 项已开通）'));
+    } else if (perms.error) {
+      card.append(el('div', 'scopes', '权限预检失败：' + perms.error));
+    }
+  }
+
+  return card;
+}
+
+function renderAddCard() {
+  const card = el('button', 'add-card');
+  card.type = 'button';
+  card.append(el('span', 'add-plus', '＋'), el('span', null, '添加仓库（新建项目配置）'));
+  card.addEventListener('click', () => void openProjectCreator());
+  return card;
+}
+
+async function openProjectCreator() {
+  const handle = openModal('添加仓库');
+  const holder = el('div');
+  holder.append(el('div', 'modal-note', '加载中…'));
+  handle.modal.append(holder);
+
+  let defaults;
+  try {
+    const res = await fetch('/api/project-defaults', { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+    defaults = data;
+  } catch (err) {
+    holder.replaceChildren(el('div', 'modal-error', '读取配置失败：' + err.message));
+    return;
+  }
+
+  const modelProviders = defaults.modelProviders || {};
+  const firstModel = (defaults.availableModels && defaults.availableModels[0]) || '';
+
+  const idInput = textInput('', '英文 / 数字 / . _ -，作为目录名');
+  const nameInput = textInput('', '项目名称');
+  const repoInput = textInput('', '仓库绝对路径，例如 D:/SourceCode/foo');
+  const branchInput = textInput('main', 'main');
+  const appInput = textInput('', 'cli_xxx');
+  const secretInput = textInput('', '飞书应用 appSecret');
+  secretInput.autocomplete = 'off';
+
+  const form = el('div');
+  form.append(
+    formRow('项目 id', 'id', idInput, '创建后不可改；决定 data/projects/<id> 目录名'),
+    formRow('项目名称', 'name', nameInput),
+    formRow('仓库路径', 'repoPath', repoInput, '已有的本地仓库；路径不存在只会被标为「尚未绑定仓库」，不阻断创建'),
+    formRow('base 分支', 'baseBranch', branchInput),
+    formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
+    formRow('机器人 appSecret', 'appSecret', secretInput, '启动时要能连上飞书；仅测试可填占位值'),
+  );
+
+  const roleSection = el('section', 'role-section');
+  roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
+  const roleHead = el('div', 'role-row role-head');
+  roleHead.append(
+    el('span', 'role-name', 'agent'),
+    el('span', null, 'provider（按模型解析）'),
+    el('span', null, '模型'),
+    el('span', null, '思考强度'),
+  );
+  roleSection.append(roleHead);
+
+  const datalist = el('datalist');
+  datalist.id = 'model-options';
+  for (const modelId of defaults.availableModels || []) {
+    const opt = el('option');
+    opt.value = modelId;
+    datalist.append(opt);
+  }
+
+  const modelInputs = {};
+  const reasoningSelects = {};
+  for (const role of PROJECT_ROLES) {
+    const roleRow = el('div', 'role-row');
+    const providerSpan = el('span', 'role-provider', modelProviders[firstModel] || '—');
+    roleRow.append(el('span', 'role-name', role), providerSpan);
+
+    const modelInput = textInput(firstModel, 'model id');
+    modelInput.setAttribute('list', 'model-options');
+    modelInput.addEventListener('input', () => {
+      providerSpan.textContent = modelProviders[modelInput.value.trim()] || '—';
+    });
+
+    const sel = el('select');
+    for (const pair of REASONING_OPTIONS) {
+      const opt = el('option', null, pair[1]);
+      opt.value = pair[0];
+      if (pair[0] === '') opt.selected = true;
+      sel.append(opt);
+    }
+
+    modelInputs[role] = modelInput;
+    reasoningSelects[role] = sel;
+    roleRow.append(modelInput, sel);
+    roleSection.append(roleRow);
+  }
+  roleSection.append(datalist);
+  form.append(roleSection);
+
+  form.append(el('div', 'modal-warn', '创建后需重启进程才会生效。仓库本身不会被改动。'));
+
+  const errorBox = el('div', 'modal-error');
+  errorBox.hidden = true;
+
+  const foot = el('div', 'modal-foot');
+  const note = el('span', 'modal-note', '');
+  const spacer = el('span', 'spacer');
+  const cancel = el('button', 'btn', '取消');
+  const saveBtn = el('button', 'btn primary', '创建');
+  foot.append(note, spacer, cancel, saveBtn);
+
+  cancel.addEventListener('click', handle.destroy);
+  saveBtn.addEventListener('click', async () => {
+    saveBtn.disabled = true;
+    errorBox.hidden = true;
+    note.className = 'modal-note';
+    note.textContent = '创建中…';
+
+    const payload = {
+      id: idInput.value.trim(),
+      name: nameInput.value.trim(),
+      repoPath: repoInput.value.trim(),
+      baseBranch: branchInput.value.trim(),
+      appId: appInput.value.trim(),
+      appSecret: secretInput.value.trim(),
+      models: {},
+    };
+    for (const role of PROJECT_ROLES) {
+      payload.models[role] = {
+        model: modelInputs[role].value.trim(),
+        reasoning: reasoningSelects[role].value,
+      };
+    }
+
+    try {
+      const res = await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      note.className = 'modal-note ok';
+      note.textContent = '已创建 · 需重启进程生效';
+      await refreshSnapshot();
+      setTimeout(handle.destroy, 900);
+    } catch (err) {
+      errorBox.hidden = false;
+      errorBox.textContent = '创建失败：' + err.message;
+      note.textContent = '';
+      saveBtn.disabled = false;
+    }
+  });
+
+  holder.replaceChildren(form, errorBox, foot);
+}
+
+function render(snapshot) {
+  lastSnapshot = snapshot;
+  capabilities = snapshot.capabilities || { reconnect: false, editProjects: false, createProject: false };
+  renderSummary(snapshot.summary, snapshot.generatedAt);
+  const main = document.getElementById('projects');
+  main.replaceChildren();
+  if (!snapshot.projects.length) {
+    main.append(el('div', 'empty', '没有加载到任何项目。'));
+  } else {
+    for (const row of snapshot.projects) main.append(renderCard(row));
+  }
+  if (capabilities.createProject) main.append(renderAddCard());
+}
+
+function setLink(state) {
+  const dot = document.getElementById('link-dot');
+  const text = document.getElementById('link-text');
+  dot.className = 'dot ' + state;
+  text.textContent = state === 'live' ? '实时推送' : state === 'poll' ? '轮询回退' : '离线';
+}
+
+let pollTimer;
+function startPolling() {
+  setLink('poll');
+  const tick = async () => {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      render(await res.json());
+    } catch {
+      setLink('off');
+    }
+  };
+  void tick();
+  pollTimer = setInterval(tick, 5000);
+}
+
+function connect() {
+  if (typeof EventSource === 'undefined') {
+    startPolling();
+    return;
+  }
+  const es = new EventSource('/api/events');
+  let opened = false;
+  es.addEventListener('snapshot', (evt) => {
+    opened = true;
+    setLink('live');
+    try { render(JSON.parse(evt.data)); } catch { /* 忽略坏帧，等下一帧 */ }
+  });
+  es.onerror = () => {
+    // 交给 EventSource 自动重连；长时间未恢复则退回轮询
+    setLink('off');
+    if (!opened) {
+      es.close();
+      startPolling();
+    }
+  };
+}
+
+/* ---------- 设置页 ---------- */
+
+const fileLabel = (file) => (file === 'config' ? 'data/config.json' : 'data/' + file + '.json');
+
+function fmtDefaultOf(field) {
+  const d = field.defaultValue;
+  if (d === undefined || d === null) return '（未设）';
+  return String(d);
+}
+
+function buildControl(field, value, onChange, projectOptions) {
+  if (field.kind === 'project') {
+    const projects = projectOptions || [];
+    const current = value === undefined || value === null ? '' : String(value);
+    // 还没有任何项目时退回手填，否则连默认项目都设不了
+    if (projects.length === 0) {
+      const input = el('input');
+      input.type = 'text';
+      input.value = current;
+      input.placeholder = 'data/projects 下暂无项目，可直接填 id';
+      input.addEventListener('input', () => onChange(input.value));
+      return input;
+    }
+    const sel = el('select');
+    if (!current) {
+      const o = el('option', null, '（未设）');
+      o.value = '';
+      o.disabled = true;
+      o.selected = true;
+      sel.append(o);
+    } else if (!projects.some((p) => p.id === current)) {
+      // 当前值对应的项目已不在 data/projects 里：保留可见，不改写配置
+      const o = el('option', null, current + '（未找到该项目）');
+      o.value = current;
+      o.selected = true;
+      sel.append(o);
+    }
+    for (const p of projects) {
+      const o = el('option', null, p.name === p.id ? p.id : p.name + '（' + p.id + '）');
+      o.value = p.id;
+      if (p.id === current) o.selected = true;
+      sel.append(o);
+    }
+    sel.addEventListener('change', () => onChange(sel.value));
+    return sel;
+  }
+  if (field.kind === 'enum') {
+    const sel = el('select');
+    for (const opt of field.options || []) {
+      const o = el('option', null, opt);
+      o.value = opt;
+      if (opt === value) o.selected = true;
+      sel.append(o);
+    }
+    sel.addEventListener('change', () => onChange(sel.value));
+    return sel;
+  }
+  if (field.kind === 'stringList') {
+    const ta = el('textarea');
+    ta.value = Array.isArray(value) ? value.join('\\n') : '';
+    ta.placeholder = '每行一个';
+    ta.addEventListener('input', () =>
+      onChange(ta.value.split('\\n').map((s) => s.trim()).filter(Boolean)),
+    );
+    return ta;
+  }
+  const input = el('input');
+  input.type = field.kind === 'int' ? 'number' : 'text';
+  if (field.kind === 'int') {
+    if (field.min !== undefined) input.min = String(field.min);
+    if (field.max !== undefined) input.max = String(field.max);
+  }
+  input.value = value === undefined || value === null ? '' : String(value);
+  if (field.hint) input.placeholder = field.hint;
+  input.addEventListener('input', () => {
+    if (field.kind === 'int') {
+      if (input.value === '') {
+        onChange(null);
+        return;
+      }
+      const n = Number(input.value);
+      onChange(Number.isNaN(n) ? input.value : n);
+    } else {
+      onChange(input.value);
+    }
+  });
+  return input;
+}
+
+function bootSettings() {
+  document.title = 'SuperAgent 设置';
+  const h1 = document.querySelector('header h1');
+  if (h1) h1.textContent = 'SuperAgent 设置';
+  const sub = document.querySelector('header .sub');
+  if (sub) sub.textContent = '写入 data/*.json · 保存后需重启进程生效';
+  const summary = document.getElementById('summary');
+  if (summary) summary.hidden = true;
+  const projects = document.getElementById('projects');
+  if (projects) projects.hidden = true;
+  const gear = document.getElementById('gear');
+  if (gear) {
+    gear.href = '/';
+    gear.textContent = '← 观察面';
+  }
+
+  const root = document.getElementById('settings-root');
+  root.hidden = false;
+
+  const nav = el('nav', 'settings-nav');
+  const body = el('div', 'settings-body');
+  const layout = el('div', 'settings-layout');
+  layout.append(nav, body);
+  const savebar = el('div', 'savebar');
+  root.append(layout, savebar);
+
+  const hint = el('span', 'save-hint', '加载中…');
+  const spacer = el('span', 'spacer');
+  const revertBtn = el('button', 'btn', '撤销更改');
+  const saveBtn = el('button', 'btn primary', '保存');
+  savebar.append(hint, spacer, revertBtn, saveBtn);
+
+  const dirty = new Map();
+  let providerDraft = [];
+  let modelDraft = [];
+  let entityTouched = false;
+  let view = null;
+  let active = 'global';
+
+  const setDirty = (sectionId, path, value) => {
+    const key = sectionId + '|' + path;
+    dirty.set(key, value);
+    const row = body.querySelector('[data-key="' + key + '"]');
+    if (row) row.classList.add('changed');
+    updateSavebar();
+  };
+
+  const resetDrafts = () => {
+    entityTouched = false;
+    providerDraft = (view.providers || []).map((p) => ({
+      originalName: p.name,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      type: p.type,
+      apiKey: p.apiKey,
+    }));
+    modelDraft = (view.models || []).map((m) => ({
+      id: m.id,
+      displayName: m.displayName,
+      provider: m.provider,
+      maxTokens: m.maxTokens === undefined ? '' : m.maxTokens,
+    }));
+  };
+
+  const updateSavebar = () => {
+    const n = dirty.size + (entityTouched ? 1 : 0);
+    saveBtn.disabled = n === 0;
+    revertBtn.disabled = n === 0;
+    if (n > 0) {
+      hint.className = 'save-hint';
+      hint.textContent = n + ' 项待保存';
+    } else if (hint.className === 'save-hint' && /项待保存/.test(hint.textContent)) {
+      hint.textContent = '';
+    }
+  };
+
+  const labelOf = (id) => {
+    if (id === 'providers') return '服务商';
+    const section = (view.sections || []).find((s) => s.id === id);
+    return section ? section.label : id;
+  };
+
+  const renderSectionPanel = (section) => {
+    const panel = el('section', 'settings-panel');
+    const head = el('div', 'panel-head');
+    head.append(el('h2', null, section.label), el('span', 'file', fileLabel(section.file)));
+    const resetWrap = el('span', 'reset');
+    const resetBtn = el('button', 'btn', '恢复默认');
+    resetBtn.title = '删除该组在文件中的显式值，回到代码默认';
+    resetBtn.addEventListener('click', () => {
+      for (const field of section.fields) dirty.set(section.id + '|' + field.path, null);
+      render();
+    });
+    resetWrap.append(resetBtn);
+    head.append(resetWrap);
+    panel.append(head);
+
+    for (const field of section.fields) {
+      const key = section.id + '|' + field.path;
+      const row = el('div', 'srow');
+      row.dataset.key = key;
+      if (dirty.has(key)) row.classList.add('changed');
+
+      const label = el('div', 'slabel');
+      label.append(document.createTextNode(field.label));
+      label.append(el('span', 'path', (section.prefix ? section.prefix + '.' : '') + field.path));
+
+      const ctlWrap = el('div');
+      const current = dirty.has(key) ? dirty.get(key) : field.value;
+      ctlWrap.append(
+        buildControl(field, current, (v) => setDirty(section.id, field.path, v), view.projects || []),
+      );
+
+      const meta = el('div', 'smeta');
+      meta.append(el('span', 'def', '默认 ' + fmtDefaultOf(field)));
+      if (field.unit) meta.append(document.createTextNode(' ' + field.unit));
+      if (field.hint) meta.append(document.createTextNode(' · ' + field.hint));
+
+      row.append(label, ctlWrap, meta);
+      panel.append(row);
+    }
+    return panel;
+  };
+
+  const entityHead = (labels, className) => {
+    const head = el('div', className ? 'entity-head ' + className : 'entity-head');
+    for (const label of labels) head.append(el('span', null, label));
+    head.append(el('span', null, '操作'));
+    return head;
+  };
+
+  const renderProviderRow = (index) => {
+    const draft = providerDraft[index];
+    const row = el('div', 'entity-row');
+
+    const nameInput = el('input');
+    nameInput.type = 'text';
+    nameInput.value = draft.name;
+    nameInput.placeholder = '服务商名称';
+    nameInput.addEventListener('input', () => {
+      draft.name = nameInput.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const urlInput = el('input');
+    urlInput.type = 'text';
+    urlInput.value = draft.baseUrl;
+    urlInput.placeholder = 'https://api.example.com/v1';
+    urlInput.addEventListener('input', () => {
+      draft.baseUrl = urlInput.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const typeSel = el('select');
+    for (const opt of ['openai', 'azure', 'anthropic', 'google']) {
+      const o = el('option', null, opt);
+      o.value = opt;
+      if (opt === draft.type) o.selected = true;
+      typeSel.append(o);
+    }
+    typeSel.addEventListener('change', () => {
+      draft.type = typeSel.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const keyInput = el('input');
+    keyInput.type = 'text';
+    keyInput.value = draft.apiKey;
+    keyInput.placeholder = 'API Key';
+    keyInput.addEventListener('input', () => {
+      draft.apiKey = keyInput.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const actions = el('div', 'col-actions');
+    const del = el('button', 'btn danger', '删除');
+    del.addEventListener('click', () => {
+      providerDraft.splice(index, 1);
+      entityTouched = true;
+      render();
+    });
+    actions.append(del);
+
+    row.append(nameInput, urlInput, typeSel, keyInput, actions);
+    return row;
+  };
+
+  const renderModelRow = (index) => {
+    const draft = modelDraft[index];
+    const row = el('div', 'entity-row model-row');
+
+    const idInput = el('input');
+    idInput.type = 'text';
+    idInput.value = draft.id;
+    idInput.placeholder = 'model-id';
+    idInput.addEventListener('input', () => {
+      draft.id = idInput.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const nameInput = el('input');
+    nameInput.type = 'text';
+    nameInput.value = draft.displayName;
+    nameInput.placeholder = '显示名称';
+    nameInput.addEventListener('input', () => {
+      draft.displayName = nameInput.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const providerSel = el('select');
+    const names = providerDraft.map((p) => p.name.trim()).filter(Boolean);
+    if (draft.provider && names.indexOf(draft.provider) === -1) names.unshift(draft.provider);
+    if (names.length === 0) {
+      const o = el('option', null, '（无服务商）');
+      o.value = '';
+      providerSel.append(o);
+    }
+    for (const name of names) {
+      const o = el('option', null, name);
+      o.value = name;
+      if (name === draft.provider) o.selected = true;
+      providerSel.append(o);
+    }
+    providerSel.addEventListener('change', () => {
+      draft.provider = providerSel.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const tokensInput = el('input');
+    tokensInput.type = 'number';
+    tokensInput.min = '0';
+    tokensInput.value = draft.maxTokens === '' ? '' : String(draft.maxTokens);
+    tokensInput.placeholder = '可选';
+    tokensInput.addEventListener('input', () => {
+      draft.maxTokens = tokensInput.value;
+      entityTouched = true;
+      updateSavebar();
+    });
+
+    const actions = el('div', 'col-actions');
+    const del = el('button', 'btn danger', '删除');
+    del.addEventListener('click', () => {
+      modelDraft.splice(index, 1);
+      entityTouched = true;
+      render();
+    });
+    actions.append(del);
+
+    row.append(idInput, nameInput, providerSel, tokensInput, actions);
+    return row;
+  };
+
+  const renderProvidersPanel = () => {
+    const panel = el('section', 'settings-panel');
+    const head = el('div', 'panel-head');
+    head.append(el('h2', null, '服务商'), el('span', 'file', 'data/config.json · providers'));
+    const addWrap = el('span', 'reset');
+    const addBtn = el('button', 'btn', '添加服务商');
+    addBtn.addEventListener('click', () => {
+      providerDraft.push({ originalName: '', name: '', baseUrl: '', type: 'openai', apiKey: '' });
+      entityTouched = true;
+      render();
+    });
+    addWrap.append(addBtn);
+    head.append(addWrap);
+    panel.append(head);
+    panel.append(entityHead(['名称', '接口地址', '协议类型', 'API Key'], null));
+    if (providerDraft.length === 0) {
+      panel.append(el('div', 'empty-small', '尚未配置服务商。'));
+    }
+    providerDraft.forEach((_, index) => panel.append(renderProviderRow(index)));
+    return panel;
+  };
+
+  const renderModelsPanel = () => {
+    const panel = el('section', 'settings-panel');
+    const head = el('div', 'panel-head');
+    head.append(el('h2', null, '模型'), el('span', 'file', 'data/config.json · models'));
+    const addWrap = el('span', 'reset');
+    const addBtn = el('button', 'btn', '添加模型');
+    addBtn.addEventListener('click', () => {
+      const first = providerDraft.find((p) => p.name.trim());
+      modelDraft.push({
+        id: '',
+        displayName: '',
+        provider: first ? first.name.trim() : '',
+        maxTokens: '',
+      });
+      entityTouched = true;
+      render();
+    });
+    addWrap.append(addBtn);
+    head.append(addWrap);
+    panel.append(head);
+    panel.append(entityHead(['模型 ID', '显示名称', '供应商', 'Max Tokens'], 'model-row'));
+    panel.append(
+      el('div', 'empty-small', 'Max Tokens = 单轮输出上限；留空则不声明，用服务商默认值。保存后重启进程生效。'),
+    );
+    if (modelDraft.length === 0) {
+      panel.append(el('div', 'empty-small', '尚未配置模型。'));
+    }
+    modelDraft.forEach((_, index) => panel.append(renderModelRow(index)));
+    return panel;
+  };
+
+  const render = () => {
+    nav.replaceChildren();
+    body.replaceChildren();
+
+    const ids = ['global', 'providers'].concat(
+      (view.sections || []).map((s) => s.id).filter((id) => id !== 'global'),
+    );
+    for (const id of ids) {
+      const btn = el('button', id === active ? 'active' : null, labelOf(id));
+      btn.addEventListener('click', () => {
+        active = id;
+        render();
+      });
+      nav.append(btn);
+    }
+
+    for (const id of ids) {
+      const panels =
+        id === 'providers'
+          ? [renderProvidersPanel(), renderModelsPanel()]
+          : [renderSectionPanel((view.sections || []).find((s) => s.id === id))];
+      for (const panel of panels) {
+        if (id !== active) panel.hidden = true;
+        body.append(panel);
+      }
+    }
+    updateSavebar();
+  };
+
+  const load = async () => {
+    hint.className = 'save-hint';
+    hint.textContent = '加载中…';
+    try {
+      const res = await fetch('/api/settings', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      view = await res.json();
+      dirty.clear();
+      resetDrafts();
+      render();
+      hint.textContent =
+        view.errors && view.errors.length ? '部分文件读取失败：' + view.errors.join('；') : '';
+    } catch (err) {
+      hint.className = 'save-hint bad';
+      hint.textContent = '加载失败：' + err.message;
+    }
+  };
+
+  const doSave = async () => {
+    // 服务商改名时让引用它的模型跟着走（否则后端会判「指向不存在的服务商」）
+    for (const p of providerDraft) {
+      const next = p.name.trim();
+      if (p.originalName && next && p.originalName !== next) {
+        for (const m of modelDraft) {
+          if (m.provider === p.originalName) m.provider = next;
+        }
+      }
+    }
+
+    const sections = {};
+    for (const [key, value] of dirty) {
+      const idx = key.indexOf('|');
+      const sid = key.slice(0, idx);
+      const path = key.slice(idx + 1);
+      (sections[sid] = sections[sid] || {})[path] = value;
+    }
+    const payload = {};
+    if (dirty.size) payload.sections = sections;
+    if (entityTouched) {
+      payload.providers = providerDraft.map((p) => ({
+        name: p.name,
+        originalName: p.originalName || p.name,
+        baseUrl: p.baseUrl,
+        type: p.type,
+        apiKey: p.apiKey,
+      }));
+      payload.models = modelDraft.map((m) => ({
+        id: m.id,
+        displayName: m.displayName,
+        provider: m.provider,
+        maxTokens: m.maxTokens === '' ? undefined : m.maxTokens,
+      }));
+    }
+    if (!payload.sections && !payload.providers) return;
+
+    saveBtn.disabled = true;
+    revertBtn.disabled = true;
+    hint.className = 'save-hint';
+    hint.textContent = '保存中…';
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || 'HTTP ' + res.status);
+      await load();
+      hint.className = 'save-hint ok';
+      hint.textContent = '已保存 · 需重启进程生效';
+    } catch (err) {
+      hint.className = 'save-hint bad';
+      hint.textContent = '保存失败：' + err.message;
+      updateSavebar();
+    }
+  };
+
+  revertBtn.addEventListener('click', () => {
+    dirty.clear();
+    resetDrafts();
+    render();
+    hint.className = 'save-hint';
+    hint.textContent = '已撤销未保存的更改';
+  });
+  saveBtn.addEventListener('click', () => void doSave());
+
+  void load();
+}
+
+const normalizedPath = location.pathname.replace(/\\/+$/, '');
+if (normalizedPath === '/settings') {
+  bootSettings();
+} else {
+  connect();
+}
+`;
+
+export const PANEL_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SuperAgent 观察面</title>
+<link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+<header>
+  <div class="header-bar">
+    <div>
+      <h1>SuperAgent 观察面</h1>
+      <div class="sub">
+        <span><span id="link-dot" class="dot off"></span> <span id="link-text">连接中</span></span>
+        <span id="generated">—</span>
+        <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 · 指令入口只有飞书</span>
+      </div>
+    </div>
+    <a class="gear" id="gear" href="/settings">⚙ 设置</a>
+  </div>
+  <div class="chips" id="summary"></div>
+</header>
+<main id="projects">
+  <div class="empty">加载中…</div>
+</main>
+<div id="settings-root" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
+`;
