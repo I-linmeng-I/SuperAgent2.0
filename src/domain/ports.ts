@@ -64,10 +64,15 @@ export interface MergeCardInput {
   taskId: string
   title: string
   summary?: string
-  /** PR 链接 */
-  prUrl?: string
   /** 预演冲突时的文件清单；干净合并时为空 */
   conflictFiles?: string[]
+  /**
+   * 工人自述的冲突处理说明（读自 worktree 的 `conflict-resolution.md`）。
+   *
+   * 用户批准前必须知道「为了能提交动了哪些地方」，否则无法及时发现工人
+   * 为了让冲突消失而乱改代码。
+   */
+  conflictNotes?: string
 }
 
 /** 开新任务并在原消息下建话题的输入 */

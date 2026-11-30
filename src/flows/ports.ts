@@ -56,12 +56,20 @@ export interface CommandPort {
 
 export type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: string[] }
 
+/**
+ * 原子合并的结果。冲突不抛错：并发下「预演时干净、提交时冲突」是正常竞态，
+ * 由上层把任务打回工人自行解决，而不是让整个卡片回调崩掉。
+ */
+export type MergeCommitResult =
+  | { status: 'merged' }
+  | { status: 'conflict'; files: string[] }
+
 export interface GitPort {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   /** 在 worktree 里提交本任务全部改动（预演合并前必须调，否则 task 分支为空） */
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
-  commitMerge(projectId: string, taskId: string): Promise<void>
+  commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
 }

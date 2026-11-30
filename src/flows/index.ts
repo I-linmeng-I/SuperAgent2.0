@@ -60,6 +60,8 @@ export interface FlowsOptions {
   extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
+  /** 合并被驳回时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachfile/` 全清） */
+  removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
   /** 任务话题的建/并入（生产实现接 `lark.openTaskTopic` / `relayUserMessageToTask`） */
   taskTopic: {
     open(input: {
@@ -221,6 +223,7 @@ export function createFlows(options: FlowsOptions): Flows {
           notify,
           maintenance,
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
+          ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),
           loadCharter: (projectId, taskId) => options.memory.readCharter(projectId, taskId),
           patchCharter: async (projectId, taskId, patch) => {
             const charter = await options.memory.readCharter(projectId, taskId)

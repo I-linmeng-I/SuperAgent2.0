@@ -623,11 +623,33 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           (action === 'approve' || action === 'reject' || action === 'rework') &&
           typeof value?.taskId === 'string'
         ) {
-          await flows.handleMergeDecision({
-            projectId: message.projectId,
-            taskId: value.taskId,
-            action,
-          })
+          try {
+            const decision = await flows.handleMergeDecision({
+              projectId: message.projectId,
+              taskId: value.taskId,
+              action,
+            })
+            // conflict 表示已打回工人自行解决（通知在 handleMergeDecision 内发出），
+            // 这里只留日志，便于排查「用户点了批准但任务没结单」。
+            console.log(
+              `[merge] project=${message.projectId} task=${value.taskId} action=${action} ` +
+                `outcome=${decision.outcome} closed=${String(decision.taskClosed)}` +
+                (decision.conflictFiles?.length ? ` conflicts=${decision.conflictFiles.join(',')}` : ''),
+            )
+          } catch (error) {
+            console.error('[merge] 合并决策处理失败', error)
+            log.write({
+              level: 'error',
+              source: 'merge',
+              message: 'handleMergeDecision 失败',
+              detail: {
+                projectId: message.projectId,
+                taskId: value.taskId,
+                action,
+                ...serializeError(error),
+              },
+            })
+          }
         }
         return
       }

@@ -14,11 +14,11 @@ import { createHash } from 'node:crypto'
 import { PANEL_CSS, PANEL_HTML, PANEL_JS } from './assets.js'
 import { COMMANDS_HELP_MARKER, renderCommandsHelp } from './help.js'
 import {
-  detectDirPicker as detectSystemDirPicker,
+  detectDirPicker,
   isLoopbackAddress,
-  pickDirectory as pickSystemDirectory,
-  type DirPickerStatus,
+  pickDirectory,
   type DirPickResult,
+  type DirPickerStatus,
 } from './pick-dir.js'
 import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
 import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
@@ -37,13 +37,10 @@ export interface PanelServerOptions {
   heartbeatMs?: number
   /** 状态变更到推送的最小间隔（毫秒），抑制事件风暴。缺省 120 */
   minPushIntervalMs?: number
-  /**
-   * 系统目录选择实现。缺省用 `pick-dir.ts` 的真对话框；
-   * 测试注入以免真的弹窗。
-   */
-  pickDirectory?: (options?: { initialDir?: string }) => Promise<DirPickResult>
-  /** 系统目录选择可用性探测。缺省用 `pick-dir.ts` 的平台探测；测试注入。 */
+  /** 目录选择能力探测。缺省走系统实现（`pick-dir.ts` 的 `detectDirPicker`） */
   detectDirPicker?: () => DirPickerStatus
+  /** 拉起系统目录选择窗口。缺省走系统实现（`pick-dir.ts` 的 `pickDirectory`） */
+  pickDirectory?: (options?: { initialDir?: string }) => Promise<DirPickResult>
 }
 
 export interface PanelServer {
@@ -155,16 +152,19 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
   const heartbeatMs = options.heartbeatMs ?? 25_000
   const minPushIntervalMs = options.minPushIntervalMs ?? 120
 
+  const detectPicker = options.detectDirPicker ?? ((): DirPickerStatus => detectDirPicker())
+  const pickDir =
+    options.pickDirectory ??
+    ((pickOptions: { initialDir?: string } = {}): Promise<DirPickResult> =>
+      pickDirectory(pickOptions))
+  /** 同时只允许一个原生窗口：两个窗口叠在一起时用户分不清哪个对应哪次请求 */
+  let picking = false
+
   const clients = new Set<ServerResponse>()
   let heartbeat: NodeJS.Timeout | undefined
   let pushTimer: NodeJS.Timeout | undefined
   let pushPending = false
   let closed = false
-
-  const detectDirPicker = options.detectDirPicker ?? (() => detectSystemDirPicker())
-  const pickDirectory = options.pickDirectory ?? ((opts?: { initialDir?: string }) => pickSystemDirectory(opts))
-  /** 同一时刻只允许一个对话框，避免连点叠出多个窗口 */
-  let picking = false
 
   const broadcast = (): void => {
     pushPending = false
@@ -195,68 +195,6 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? 'GET'
     const url = (req.url ?? '/').split('?')[0] ?? '/'
-
-    // 系统目录选择：只允许本机请求（否则会在运行面板那台机器上弹窗）。
-    // GET = 能力探测（前端据此决定是否显示「选择…」按钮），POST = 拉起对话框。
-    if (url === '/api/pick-dir') {
-      if (!isLoopbackAddress(req.socket.remoteAddress)) {
-        sendJson(res, 403, { ok: false, error: 'loopback_only', message: '仅允许本机访问' })
-        return
-      }
-      if (method === 'GET' || method === 'HEAD') {
-        sendJson(res, 200, { ok: true, ...detectDirPicker() })
-        return
-      }
-      if (method !== 'POST') {
-        sendJson(res, 405, { error: 'method_not_allowed' })
-        return
-      }
-      const status = detectDirPicker()
-      if (!status.available) {
-        sendJson(res, 501, {
-          ok: false,
-          error: 'dir_picker_unavailable',
-          message: status.reason ?? '系统目录选择不可用，请手动填写路径',
-        })
-        return
-      }
-      let body: unknown
-      try {
-        body = await readJsonBody(req)
-      } catch (error: unknown) {
-        sendJson(res, 400, {
-          ok: false,
-          error: 'invalid_body',
-          message: error instanceof Error ? error.message : String(error),
-        })
-        return
-      }
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
-        return
-      }
-      if (picking) {
-        sendJson(res, 409, { ok: false, error: 'picker_busy', message: '已有一个选择窗口打开' })
-        return
-      }
-      const rawInitial = (body as { initialDir?: unknown }).initialDir
-      const initialDir = typeof rawInitial === 'string' ? rawInitial.trim() || undefined : undefined
-      picking = true
-      try {
-        const result = await pickDirectory(initialDir ? { initialDir } : {})
-        if (result.ok) sendJson(res, 200, { ok: true, path: result.path })
-        else sendJson(res, 200, { ok: false, cancelled: true })
-      } catch (error: unknown) {
-        sendJson(res, 500, {
-          ok: false,
-          error: 'pick_failed',
-          message: error instanceof Error ? error.message : String(error),
-        })
-      } finally {
-        picking = false
-      }
-      return
-    }
 
     // 设置页读写（只碰配置文件，不下达业务动作）
     if (url === '/api/settings') {
@@ -291,6 +229,80 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       sendJson(res, 405, { error: 'method_not_allowed' })
+      return
+    }
+
+    // 系统目录选择：浏览器拿不到文件夹完整路径，由本机后台拉起原生对话框代选。
+    // GET 只做能力探测（无副作用，任何来源都放行）；POST 才弹窗，限本机回环。
+    if (url === '/api/pick-dir') {
+      if (method === 'GET' || method === 'HEAD') {
+        const status = detectPicker()
+        sendJson(res, 200, {
+          ok: true,
+          available: status.available,
+          platform: status.platform,
+          ...(status.reason ? { reason: status.reason } : {}),
+        })
+        return
+      }
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'loopback_only',
+          message: '目录选择只允许本机访问（远程会在服务所在机器上弹窗）',
+        })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      const status = detectPicker()
+      if (!status.available) {
+        sendJson(res, 501, {
+          ok: false,
+          error: 'dir_picker_unavailable',
+          message: status.reason ?? '系统目录选择不可用',
+        })
+        return
+      }
+      if (picking) {
+        sendJson(res, 409, {
+          ok: false,
+          error: 'picker_busy',
+          message: '已有一个目录选择窗口打开',
+        })
+        return
+      }
+      const rawInitial = (body as { initialDir?: unknown }).initialDir
+      const initialDir = typeof rawInitial === 'string' ? rawInitial.trim() : ''
+      picking = true
+      try {
+        sendJson(res, 200, await pickDir(initialDir ? { initialDir } : {}))
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'pick_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      } finally {
+        picking = false
+      }
       return
     }
 

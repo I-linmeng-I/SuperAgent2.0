@@ -129,12 +129,10 @@ describe('panel/data-source', () => {
       appId: 'cli_x',
       appSecret: 'SUPER_SECRET',
       baseBranch: 'main',
-      githubToken: 'ghp_token',
       models: {} as never,
     })
     expect(info).toEqual({ id: 'p1', name: 'P1', repoPath: '/repo', baseBranch: 'main' })
     expect(JSON.stringify(info)).not.toContain('SUPER_SECRET')
-    expect(JSON.stringify(info)).not.toContain('ghp_token')
   })
 
   it('delegates channel access to the source', () => {

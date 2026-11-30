@@ -284,7 +284,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     createWorktree: vi.fn(async () => worktree),
     commitWorktree: vi.fn(async () => true),
     probeMerge: vi.fn(async () => ({ status: 'clean' as const })),
-    commitMerge: vi.fn(async () => undefined),
+    commitMerge: vi.fn(async () => ({ status: 'merged' as const })),
     abortMerge: vi.fn(async () => undefined),
     removeWorktree: vi.fn(async () => undefined),
   }

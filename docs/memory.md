@@ -261,7 +261,7 @@ CREATE TABLE memory_watermarks (
 | 建立时机 | 初始化任务（`trigger_source = 'bootstrap'`）与用户对话后归纳；之后每次 handoff 由 `updateL1FromTask`（`calibration`）持续修正 |
 | 审计边界 | 定位**永不进入** `cited_fact_ids`。`REJECT` 只能引章程的 `F*` / `NG*`，不得因「与定位不符」打回 |
 
-为什么放在 `calibration` 而不是 `project.json`：定位会被反复微调（例如「先走 DSH」→「v0 走 Copilot」、「不做 push」→「提交 PR」），这与「以为 A，实际 B」是同一种修订语义，且 `calibration` 天然对三个角色注入、自带 `supersede` 历史与审计流水。放进静态配置则每次改都要改文件、重启、重连。
+为什么放在 `calibration` 而不是 `project.json`：定位会被反复微调（例如「先走 DSH」→「v0 走 Copilot」、「不做 push」→「本地合并」），这与「以为 A，实际 B」是同一种修订语义，且 `calibration` 天然对三个角色注入、自带 `supersede` 历史与审计流水。放进静态配置则每次改都要改文件、重启、重连。
 
 ### 6.2 任务原版会话库：`data/projects/<projectId>/<taskId>/raw_turn.db`
 
@@ -449,24 +449,29 @@ export interface MemoryOpBatch {
 | # | 事件 | 动作 | 分区 | 幂等依据 |
 | :- | :--- | :--- | :--- | :--- |
 | 1 | 每次 handoff 成功后 | `updateL1FromTask` × 3；`workflow` 那一路由 LLM 归纳（角色消失需模型给出 `invalidate`） | `calibration` / `collaboration-preferences` / `workflow` | L1 水位 = 最后归纳的 `turn_seq` |
-| 2 | 任务结单 | 代码原子 `invalidate` 该 `active-tasks` 条目 | `active-tasks` | 状态机，非 LLM |
+| 2 | 任务结单 | `closeTask` 原子 `invalidate` 该 `active-tasks` 条目，**紧接着硬删该桶失效条目**（invalidate → purge 同一次调用内完成） | `active-tasks` | 状态机，非 LLM；重复结单被 `apply.ts` 判 `accepted:false` 但不报错，purge 仍清残留 |
 | 3 | 任务结单（兜底） | 再做一次 #1，消费结单前最后几轮 | 同 #1 | 同 #1 |
 | 4 | 每次 `update` **之前** | 先 `rollupL1ToL2`，使本次归纳的 `globalEntries` 尽量非空 | L2 对应桶 | L2 水位 = 已见 L1 entry_id 集合 |
-| 5 | #1 返回后 | `active` 数 ≥ 软上限 30 → `dedupBucket` | 该桶 | 见 §7.4，dedup 本身不幂等 |
-| 6 | 打开项目（进程启动） | 扫全项目 × 全桶水位，补跑 #1 / #4，并跑 `reconcileL2Orphans` | 全量 | 同一套水位 |
+| 5 | #1 返回后 | `active` 数 ≥ 软上限 30 → `dedupBucket`；**L1 三个桶与 L2 三个桶都跑**（L2 批次不带 `project_id`） | 该桶 | 见 §7.4，dedup 本身不幂等 |
+| 6 | 打开项目（进程启动） | 扫全项目 × 全桶水位，补跑 #1 / #4，并跑 `reconcileL2Orphans` → 硬删三个 L1 桶的失效条目 | 全量 | 同一套水位；崩溃/断电残留只有这里能收 |
 | 7 | Web 面板 | `manual` | 任意 | 同 #1 |
 | 8 | 每次 `purgeInactive` 之前 | 先 `reconcileL2Orphans`，否则 L2 会保留「源已死但自身 active」的条目 | L2 | 纯代码判定 |
 | 9 | 新建项目、bot 被拉进群（`botAdded`） | 写 `project.json.larkChatId` → 建初始化任务（`trigger_source = 'bootstrap'`）；初始化任务期间同样每轮 handoff 跑 #1 | `calibration`（`project-position`）/ `workflow` / `collaboration-preferences` | 任务内轮次水位；重复事件由 `dedup` 拦住 |
 
 **#6 是「保证触发」的真正答案**：#3 是唯一不依赖重启的兜底，#6 保证即使 #3 漏了，重启后也会收敛。**#8 的次序不能颠倒** —— 先 reconcile 再 purge，否则 L2 条目会失去判定依据。
 
+**硬删覆盖的桶**（`L1_PURGE_BUCKETS`，`flows/memory-port.ts`）：`active-tasks` / `calibration` / `collaboration-preferences`。`workflow` **不在此列** —— 它整桶对账重建，失效条目由重建路径自行消化，且重建需要旧条目做对照，提前硬删会丢掉对照基准。
+
 **并发安全**：同一 `(scope, project, bucket, key)` 的并发提交由 `enqueueForBucket` 串行化 + pending 合并。
 
-**接线状态（2026-11-30 校正）**：上表 1–8 已有生产调用方 —— #1/#5 由 `flows/inbound.ts` 调 `maintenance.afterHandoff`，**四个出口都调**（`PASS + 有下一棒` / `UNCERTAIN` / 熔断触顶 / 停滞止损 / 转人工等待）；2026-11-30 之前只有第一条路调，其余裸 `return`，导致初始化任务每轮都判 `UNCERTAIN` 时 `project-position` 永远归纳不出来、项目卡死在初始化闸门里。#2/#3 由 `flows/merge-decision.ts` 在结单前调 `maintenance.onClose`（先补归纳再 `closeTask`），初始化任务的自动结单同样经 `onClose`；#4/#5/#8 在 `flows/memory-port.ts` 的 `maintainAfterHandoff` / `maintainOnClose` 内部固定顺序执行；#6 由 `flows/index.ts` 的 `startup()` 调 `maintenance.onStartup`。**#7（面板手动触发）仍无入口**。#9（初始化任务）已实现：由 `flows/inbound.ts` 的闸门在**第一条普通消息**上建单（`onBotAdded` 只回一句、不建任务），2026-11-29 已有离线用例（`tests/flows/bootstrap.test.ts`），**尚未真机验证**。
+**接线状态（2026-11-30 校正，2026-12-01 补齐硬删）**：上表 1–8 已有生产调用方 —— #1/#5 由 `flows/inbound.ts` 调 `maintenance.afterHandoff`，**四个出口都调**（`PASS + 有下一棒` / `UNCERTAIN` / 熔断触顶 / 停滞止损 / 转人工等待）；2026-11-30 之前只有第一条路调，其余裸 `return`，导致初始化任务每轮都判 `UNCERTAIN` 时 `project-position` 永远归纳不出来、项目卡死在初始化闸门里。#2/#3 由 `flows/merge-decision.ts` 在结单前调 `maintenance.onClose`（先补归纳再 `closeTask`），初始化任务的自动结单同样经 `onClose`；#4/#5/#8 在 `flows/memory-port.ts` 的 `maintainAfterHandoff` / `maintainOnClose` 内部固定顺序执行；#6 由 `flows/index.ts` 的 `startup()` 调 `maintenance.onStartup`。**#7（面板手动触发）仍无入口**。
+
+**2026-12-01 补齐的硬删接线**：`closeTask` 在 `invalidate` 之后立刻 `purgeInactive` 该桶（#2 的 purge 不再滞后一轮）；`maintainOnClose` 与 `maintainOnStartup` 都按 `L1_PURGE_BUCKETS` 硬删三个桶，不再只清 `active-tasks`；`maintainAfterHandoff` 对 L2 三个桶也跑 `dedupBucket`。此前 `calibration` / `collaboration-preferences` 的失效条目从不物理删除，与 §7.2「失效即硬删」的口径不符。#9（初始化任务）已实现：由 `flows/inbound.ts` 的闸门在**第一条普通消息**上建单（`onBotAdded` 只回一句、不建任务），2026-11-29 已有离线用例（`tests/flows/bootstrap.test.ts`），**尚未真机验证**。
 
 ### 7.2 硬删策略
 
-- `purgeInactive(scope, { projectId?, bucket?, vacuum? })`：物理 `DELETE` 所有非 `active` 条目，无时间窗。
+- `purgeInactive(scope, { projectId?, bucket?, vacuum? })`：物理 `DELETE` 所有非 `active` 条目，无时间窗。`VACUUM` 只在显式传 `vacuum: true` 且确实删到行时执行；db 不存在时返回 `{deleted: 0}` 不报错。
+- **调用点**（`flows/memory-port.ts`）：`closeTask`（`invalidate` 之后立刻 purge 该桶）、`maintainOnClose`（reconcile 之后按 `L1_PURGE_BUCKETS` 逐桶 purge）、`maintainOnStartup`（同上）。三处都先 `reconcileL2Orphans` 再 purge，次序不可颠倒。
 - 正文可还原：`memory_op_log.before_json` 存变更前条目完整快照（`add` 为 `null`）。
 - 代价（已接受）：`getEntryHistoryChain` 的演进链会断裂，追溯改走 `memory_op_log`；L2 的 `l1_entry` 证据指针可能指向已删条目 —— 这与「删项目目录」的既有后果同质。
 - 因此 `superseded_by` 由 id 外键改为 `superseded_by_key` 软引用；schema v1 → v2 自动迁移（`initializeMemoryDb` 内重建表）。
@@ -474,6 +479,15 @@ export interface MemoryOpBatch {
 ### 7.3 L1 → L2 的「减」通道
 
 `reconcileL2Orphans()`（纯代码、零 LLM）：一条 L2 条目的**全部** `l1_entry` 证据都不可解析或非 `active` 时，整条 `invalidate`；部分证据失效不动（保守）。补上了「rollup 只增不减」的缺口。
+
+**「不可解析」的两档口径（2026-12-01 补齐）**：
+
+| L1 证据查不到时 | 判定 | 理由 |
+| --- | --- | --- |
+| 该项目 `memory.db` **已不存在**（`hasProjectDb` 为假，项目被删） | **不可解析** → 可失效 | 源库整体消失，L2 条目已无任何依据，留着就是永久孤儿 |
+| 库还在，但该 `entry_id` 查不到（被 `purgeInactive` 物理删除） | **保守跳过** | 无法区分「提升后清理」（`PROMOTION_INVALIDATION_PREFIX`）与「真的消失了」，宁可漏杀不可错杀 |
+
+判定只查文件是否存在（`hasProjectDb`），**不创建目录、不建空库** —— 否则 `purgeInactive` 的「对不存在项目返回 `deleted: 0`」会被自己破坏。
 
 ### 7.4 提交隔离与预算
 
@@ -582,7 +596,7 @@ export interface MemoryOpBatch {
 **两项关键约束**：
 
 1. 只失效**本次送审且确实被 L2 引用了**的 L1 条目；判 `unrelated` / `momentary` 的不动。
-2. `reconcileL2Orphans` 把带该前缀的失效视为「活着」（它就是要保留的那份）；对**已物理删除**的 L1 引用保守跳过 —— 已无法区分「提升后清理」与「真的消失了」，宁可漏杀不可错杀。
+2. `reconcileL2Orphans` 把带该前缀的失效视为「活着」（它就是要保留的那份）；对**已物理删除**的 L1 引用保守跳过 —— 已无法区分「提升后清理」与「真的消失了」，宁可漏杀不可错杀。（项目 `memory.db` **整体被删**是另一档：此时 L2 条目无任何依据，判不可解析并失效，见 §7.3。）
 
 **实测**（6 个会话，`tests/live/memory-growth-probe.ts`）：
 

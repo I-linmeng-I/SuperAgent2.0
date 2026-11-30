@@ -50,6 +50,10 @@ import {
   type ArtifactsReadResult,
   type ResolvedArtifact,
 } from './artifacts-file.js'
+import {
+  readConflictResolutionFile,
+  removeConflictResolutionFile,
+} from './conflict-resolution.js'
 import { allocateWebPort } from './port-alloc.js'
 import { type GateResultSummary, type GateRunInput } from './gate.js'
 import { PROJECT_POSITION_ENTRY_KEY, type MemoryOp, type SourceRef } from '../memory/index.js'
@@ -235,7 +239,17 @@ async function closeBootstrapTask(
     return true
   }
 
-  await deps.git.commitMerge(msg.projectId, taskId)
+  // 探时干净 → 原子合并。并发下仍可能冲突（别人先合了），兜底同样退回卡片。
+  const merged = await deps.git.commitMerge(msg.projectId, taskId)
+  if (merged.status === 'conflict') {
+    await deps.notify.sendMergeCard({
+      projectId: msg.projectId,
+      taskId,
+      title: `初始化任务 ${taskId} 待合并（有冲突）`,
+      conflictFiles: merged.files,
+    })
+    return true
+  }
   await deps.git.removeWorktree(msg.projectId, taskId)
   // 先补归纳（读 transcript）再关任务：`project-position` 就是这一步写进去的
   await deps.maintenance.onClose(msg.projectId, taskId)
@@ -1417,12 +1431,15 @@ export async function continueTask(
 
         if (!audit.decision.to_agent) {
           const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
-          // 产物清单必须在提交前读出来：`artifacts.json` 自身不进任务分支
+          // 产物清单与冲突说明必须在提交前读出来：它们自身不进任务分支
           const artifacts = await readArtifactsFile(worktreePath)
+          const conflictNotes = await readConflictResolutionFile(worktreePath)
           // 先把工人改动落到 task/<tid> 分支，否则合并预演看不到任何内容
-          // 提议合并前删掉 gates.json / artifacts.json（零 LLM）：别让它们被 `git add -A` 带进任务分支
+          // 提议合并前删掉 gates.json / artifacts.json / conflict-resolution.md（零 LLM）：
+          // 别让它们被 `git add -A` 带进任务分支
           await removeGatesFile(worktreePath)
           await removeArtifactsFile(worktreePath)
+          await removeConflictResolutionFile(worktreePath)
           await deps.git.commitWorktree(
             msg.projectId,
             taskId,
@@ -1439,6 +1456,7 @@ export async function continueTask(
             taskId,
             title: `任务 ${taskId} 待合并`,
             ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
+            ...(conflictNotes ? { conflictNotes } : {}),
           })
           // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
           await deliverArtifacts(deps, msg.projectId, taskId, artifacts)

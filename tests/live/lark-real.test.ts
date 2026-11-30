@@ -468,7 +468,6 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
       taskId: taskA.taskId,
       title: `话题内合并审批卡片 (${runTag})`,
       summary: '批准 / 打回 / 驳回三按钮回调验证',
-      prUrl: 'https://github.com/example/repo/pull/2',
       conflictFiles: ['src/lark/index.ts'],
     })
     const cardRec = sentRecords[sentRecords.length - 1]!
@@ -483,7 +482,6 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
         taskId: taskA.taskId,
         title: `话题内合并审批卡片 [已原地更新 ✅] (${runTag})`,
         summary: '卡片已在真实任务话题内原地更新',
-        prUrl: 'https://github.com/example/repo/pull/2',
       }),
       updateMessageId: topicCardMessageId,
     })

@@ -320,29 +320,6 @@ describe('saveSettings', () => {
     expect(raw.defaultProjectId).toBe('')
   })
 
-  it('首次初始化：defaultProjectId 为空串也能保存服务商与模型', async () => {
-    await fs.writeFile(
-      path.join(dataDir, 'config.json'),
-      JSON.stringify({ web: { port: 4321 }, defaultProjectId: '' }),
-      'utf8',
-    )
-    await saveSettings(dataDir, {
-      providers: [{ ...baseProvider, apiKey: 'sk-new-key-123456' }],
-      models: [{ id: 'm1', provider: 'teamorouter' }],
-    })
-    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
-    expect(raw.providers.teamorouter.apiKey).toBe('sk-new-key-123456')
-    expect(raw.models).toEqual([{ id: 'm1', displayName: 'm1', provider: 'teamorouter' }])
-    expect(raw.defaultProjectId).toBe('')
-  })
-
-  it('config.json 缺 defaultProjectId 时补空串而非报错', async () => {
-    await fs.writeFile(path.join(dataDir, 'config.json'), JSON.stringify({ web: { port: 4321 } }), 'utf8')
-    await saveSettings(dataDir, { providers: [baseProvider] })
-    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
-    expect(raw.defaultProjectId).toBe('')
-  })
-
   it('web.openBrowser 只接受白名单值', async () => {
     await saveSettings(dataDir, { sections: { global: { 'web.openBrowser': 'always' } } })
     const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>

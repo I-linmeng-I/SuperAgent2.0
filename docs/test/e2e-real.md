@@ -98,8 +98,8 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 | 编号 | 操作 | 断言 |
 | :--- | :--- | :--- |
 | `E2E-R-01` | 把 bot 拉进测试群 → 收到一句「[已加群] …已绑定仓库 …/尚未绑定可用仓库…」（**不建任务**）→ 在群内（话题外）@bot「开始吧」 | 第一条消息才建初始化任务并开话题；首条消息以 `[初始化]` 开头（**不是** `[planner]`）；`project.json.larkChatId` 写入该群 |
-| `E2E-R-02` | 分三轮回答：项目定位 → 工作流（如"先 writer 再 checker"）→ 协作约定（如"先给方案再动手"） | 每轮 `raw_turns` 有 user 轮 + worker 轮；`handoff_logs` 每轮 1 行；`memory.db` 最终：`calibration.project-position` 为 `active`、`workflow` 有 ≥2 条**真实角色**（不是 `worker` 占位）、`collaboration-preferences` ≥1 条 `severity=hard` |
-| `E2E-R-03` | 初始化结单 | 不发 merge card；`task/<tid>` 的文档改动已并入基线分支（README / AGENTS.md 出现在基线上）；`active-tasks` 该条转 `invalidated`；`counters` 全 0；`deviation_patterns` 空；话题内出现「[初始化] 初始化完成…」 |
+| `E2E-R-02` | 分两轮回答：项目定位 → 工作流（如"先 writer 再 checker"）；协作约定可选，提到就写 | 每轮 `raw_turns` 有 user 轮 + worker 轮；`handoff_logs` 每轮 1 行；`memory.db` 最终：`calibration.project-position` 为 `active`、`workflow` 有 ≥2 条**真实角色**（不是 `worker` 占位���；若用户主动提到协作习惯，`collaboration-preferences` 应 ≥1 条 `severity=hard` |
+| `E2E-R-03` | 初始化结单 | **不发 merge card**（用户已在对话里确认三项，不再让他点第二遍）；`task/<tid>` 的文档改动直接并入基线分支（README / AGENTS.md 出现在基线上）、`active-tasks` 该条转 `invalidated` 并物理删除、`counters` 全 0、`deviation_patterns` 空；话题内出现「[初始化] 初始化完成…」；`.worktrees/<pid>/<tid>/` 已删 |
 | `E2E-R-04` | 把同一 bot 再拉进**另一个群** | 回一句拒绝；不建第二个初始化任务；`larkChatId` 不变 |
 
 > 若 `E2E-R-02` 只得到 `worker` 占位条目 ⇒ 归纳链断了（`workflow` 已无代码对账兜底），直接判 FAIL 并停跑。
@@ -115,7 +115,8 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 | `E2E-R-06` | 负向：在工人轮跑到一半时手工往 `checklist.md` 插一行 | 下次门禁执行判哈希不符 → **R4 深红卡片**；不采用被改的清单 |
 | `E2E-R-07` | 负向：把 `test/math.test.js` 的期望值改成错值（使门禁必失败） | `gate_result.status = 'fail'`、`exitCode != 0`；审计判 `REJECT` 而非 `PASS`，且 `cited_fact_ids` 引用具体条款 |
 | `E2E-R-08` | 恢复测试后再派一轮 | 收敛到 `proposeMerge` → 飞书合并卡片；点「批准」→ `git log` 出现 merge commit、`.worktrees/e2e-sandbox/<tid>/` 已删、`raw_turn.db` 保留 |
-| `E2E-R-09` | 冲突：合并前在 `main` 上手工改同一行并 commit，再点「批准」→「打回」 | 卡片带 `conflictFiles`；`merge --abort` 生效（`git status` 干净）；任务回 `active`、worktree 保留 |
+| `E2E-R-09` | 冲突：合并前在 `main` 上手工改同一行并 commit，再点「批准」 | 卡片带 `conflictFiles`；**不发第二次通知就退回**：话题内出现一句冲突提示，任务回 `active`、worktree 保留、`git status` 干净（`merge --abort` 生效）；工人下一轮在 worktree 根写 `conflict-resolution.md` → 重跑门禁 → 重新提交 → **再发一张合并卡片**，该卡片带 `conflictNotes`（工人自述原文）且 `conflict-resolution.md` 已从 worktree 删除（未进任务分支）；再点「批准」→ 干净合并 → worktree 删除 → 结单 |
+| `E2E-R-09b` | 并发：两张卡片都已发出，先点 A（干净合并成功），再点 B（其分支已与基线冲突） | B 的 `commitMerge` 返回 `conflict`（不抛错）→ 走同一冲突回路：一句提示 + 退回 `active` + 新卡片带 `conflictFiles`；**B 未被误判为已合并**，worktree 未删、任务未结单 |
 
 ### P3 偏离与指令控制（≈20 min）
 

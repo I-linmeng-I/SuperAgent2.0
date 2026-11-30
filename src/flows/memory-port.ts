@@ -5,6 +5,7 @@
  */
 
 import {
+  L2_BUCKETS,
   renderMemoryForRole,
   type ActiveTaskExtra,
   type CandidateFact,
@@ -36,6 +37,18 @@ const L1_MAINTAIN_BUCKETS: readonly L1Bucket[] = [
   'calibration',
   'collaboration-preferences',
   'workflow',
+]
+
+/**
+ * 结单 / 启动时做硬删的 L1 桶。
+ *
+ * `workflow` 不在此列 —— 它整桶对账重建，失效条目由重建路径自行消化，
+ * 且重建需要旧条目做对照，提前硬删会丢掉对照基准。
+ */
+const L1_PURGE_BUCKETS: readonly L1Bucket[] = [
+  'active-tasks',
+  'calibration',
+  'collaboration-preferences',
 ]
 
 /**
@@ -155,6 +168,11 @@ export class FileMemoryPort implements MemoryPort {
         },
       ],
     })
+    // 顺序：先 invalidate（上面那批），再硬删（memory.md §7.2）。
+    //
+    // `apply.ts` 对非 active 条目的 `invalidate` 返回 accepted:false 而非抛错，
+    // 所以重复结单（幂等重试）不会失败，这一行 purge 仍然会把残留条目清掉。
+    this.options.store.purgeInactive('L1', { projectId: p.projectId, bucket: 'active-tasks' })
   }
 
   async maintainAfterHandoff(
@@ -163,7 +181,8 @@ export class FileMemoryPort implements MemoryPort {
     opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
   ): Promise<void> {
     // 顺序固定（orchestration.md §11.4）：
-    // rollup → update(calibration) → update(collaboration-preferences) → update(workflow) → dedup
+    // rollup → update(calibration) → update(collaboration-preferences) → update(workflow)
+    // → dedup(L1) → dedup(L2) → prune(calibration)
     for (const rollup of L2_ROLLUPS) {
       await this.options.pipeline.rollupL1ToL2({
         projectId,
@@ -184,6 +203,14 @@ export class FileMemoryPort implements MemoryPort {
       const active = this.options.store.listActiveEntries('L1', projectId, bucket)
       if (active.length >= softLimit) {
         await this.options.pipeline.dedupBucket({ scope: 'L1', projectId, bucket })
+      }
+    }
+    // L2 同样要瘦身：`dedupBucket` 本就与 scope 无关，此前只喂了 L1 是接线缺口。
+    // L2 没有 project 归属（`projectId` 必须缺省，否则 planMemoryBatch 会整批拒绝）。
+    for (const bucket of L2_BUCKETS) {
+      const active = this.options.store.listActiveEntries('L2', undefined, bucket)
+      if (active.length >= softLimit) {
+        await this.options.pipeline.dedupBucket({ scope: 'L2', bucket })
       }
     }
     // calibration 额外走一次单条有效性仲裁（memory.md §7.5）：dedup 只管「是不是同一件事」，
@@ -215,6 +242,12 @@ export class FileMemoryPort implements MemoryPort {
     // 先补最后几轮，再 reconcile（顺序不可颠倒，memory.md §7 #8）
     await this.maintainAfterHandoff(projectId, taskId)
     this.options.pipeline.reconcileL2Orphans()
+    // 失效条目的物理删除：只置 invalidate 会让条目随任务数无限增长（memory.md §7.2）。
+    // 覆盖 active-tasks / calibration / collaboration-preferences 三个桶；
+    // `workflow` 不在此列 —— 它整桶对账重建，不存在「失效」语义。
+    for (const bucket of L1_PURGE_BUCKETS) {
+      this.options.store.purgeInactive('L1', { projectId, bucket })
+    }
   }
 
   async maintainOnStartup(projectId: string): Promise<void> {
@@ -235,6 +268,11 @@ export class FileMemoryPort implements MemoryPort {
           triggerSource: 'task_lifecycle',
         })
       }
+    }
+    // 崩溃残留的失效条目只有这里能收：`maintainOnClose` 只在正常结单时跑，
+    // 进程被杀 / 断电时它根本没机会执行（memory.md §7.1 #6）。
+    for (const bucket of L1_PURGE_BUCKETS) {
+      this.options.store.purgeInactive('L1', { projectId, bucket })
     }
   }
 }

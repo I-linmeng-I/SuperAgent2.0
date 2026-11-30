@@ -10,8 +10,12 @@
  * 5. 初始化任务结单选合并卡片 → 用户要确认两遍，且文档不并入基线分支。
  */
 
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
+import { CONFLICT_RESOLUTION_FILE_NAME } from '../../src/domain/conflict-resolution.js'
 import type { InboundMessage } from '../../src/domain/message.js'
 import { continueTask } from '../../src/flows/inbound.js'
 import {
@@ -125,7 +129,7 @@ describe('CLOSE 阶段恢复', () => {
 })
 
 describe('CLOSE 初始化任务结单', () => {
-  it('CLOSE-06 不开合并卡片，直接并入基线并关任务', async () => {
+  it('CLOSE-06 无冲突直接并入基线并结单，不发合并卡片', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ verdict: 'PASS', action: '结单', to_agent: null })],
       charter: { bootstrap: true },
@@ -134,16 +138,39 @@ describe('CLOSE 初始化任务结单', () => {
 
     await continueTask(h.deps, msg(), TASK, '三项都确认了')
 
-    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
-    expect(h.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK)
+    // 初始化产出（README / AGENTS.md）必须真的进基线分支，否则下一个任务看不到
+    expect(h.git.commitMerge).toHaveBeenCalledTimes(1)
+    expect(h.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
     expect(h.maintenance.onClose).toHaveBeenCalledWith(PROJECT, TASK)
     expect(h.closeTask).toHaveBeenCalledTimes(1)
-    expect(h.closeTask.mock.calls[0]?.[0]).toMatchObject({ projectId: PROJECT, taskId: TASK })
-    const text = String((h.notify.sendText.mock.calls[0]?.[0] as { text: string }).text)
-    expect(text).toContain('初始化完成')
+    // 用户已在对话里确认三项，不该再让他点一次卡片
+    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
+    expect(h.notify.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: `bootstrap-close:${TASK}` }),
+    )
   })
 
-  it('CLOSE-07 初始化任务合并冲突时退回卡片，不结单', async () => {
+  it('CLOSE-06b 探时干净但原子合并撞上并发冲突 → 退回卡片，不结单', async () => {
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ verdict: 'PASS', action: '结单', to_agent: null })],
+      charter: { bootstrap: true },
+      entries: { calibration: [memEntry('calibration', 'project-position')] },
+    })
+    // 预演干净，真合并时发现别人已经合了同一段
+    h.git.commitMerge.mockResolvedValueOnce({ status: 'conflict', files: ['AGENTS.md'] })
+
+    await continueTask(h.deps, msg(), TASK, '三项都确认了')
+
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(h.notify.sendMergeCard.mock.calls[0]?.[0]).toMatchObject({
+      conflictFiles: ['AGENTS.md'],
+    })
+    expect(h.git.removeWorktree).not.toHaveBeenCalled()
+    expect(h.maintenance.onClose).not.toHaveBeenCalled()
+    expect(h.closeTask).not.toHaveBeenCalled()
+  })
+
+  it('CLOSE-07 初始化任务合并冲突时退回卡片（带冲突文件），不结单', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ verdict: 'PASS', to_agent: null })],
       charter: { bootstrap: true },
@@ -153,6 +180,10 @@ describe('CLOSE 初始化任务结单', () => {
     await continueTask(h.deps, msg(), TASK, '确认')
 
     expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(h.notify.sendMergeCard.mock.calls[0]?.[0]).toMatchObject({
+      conflictFiles: ['AGENTS.md'],
+    })
+    expect(h.git.commitMerge).not.toHaveBeenCalled()
     expect(h.closeTask).not.toHaveBeenCalled()
   })
 
@@ -210,5 +241,40 @@ describe('CLOSE 章程提炼接线', () => {
     await continueTask(h.deps, msg(), TASK, '开始')
 
     expect(extractCharter).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('CLOSE 冲突说明接线', () => {
+  it('CLOSE-11 worktree 内的 conflict-resolution.md 原文进合并卡片，且提交前删掉', async () => {
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ verdict: 'PASS', to_agent: null })],
+    })
+    const notesFile = join(h.worktree, CONFLICT_RESOLUTION_FILE_NAME)
+    writeFileSync(notesFile, '  AGENTS.md 里两段都保留了，第 12 行合并成一句。  \n', 'utf8')
+    h.git.probeMerge.mockResolvedValueOnce({ status: 'conflict', files: ['AGENTS.md'] })
+
+    await continueTask(h.deps, msg(), TASK, '做完了')
+
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    const card = h.notify.sendMergeCard.mock.calls[0]?.[0] as {
+      conflictFiles?: string[]
+      conflictNotes?: string
+    }
+    expect(card.conflictFiles).toEqual(['AGENTS.md'])
+    // 只交原文（去首尾空白），不加评价
+    expect(card.conflictNotes).toBe('AGENTS.md 里两段都保留了，第 12 行合并成一句。')
+    // 该文件不随任务分支走
+    expect(existsSync(notesFile)).toBe(false)
+  })
+
+  it('CLOSE-12 工人没写冲突说明时卡片不带 conflictNotes 键', async () => {
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ verdict: 'PASS', to_agent: null })],
+    })
+
+    await continueTask(h.deps, msg(), TASK, '做完了')
+
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(h.notify.sendMergeCard.mock.calls[0]?.[0]).not.toHaveProperty('conflictNotes')
   })
 })

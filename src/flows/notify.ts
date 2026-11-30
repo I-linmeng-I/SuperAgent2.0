@@ -36,6 +36,7 @@ export interface NotifyLarkPort {
     summary?: string
     prUrl?: string
     conflictFiles?: string[]
+    conflictNotes?: string
   }): Promise<void>
 }
 
@@ -340,6 +341,7 @@ export class Notifier {
     title: string
     summary?: string
     conflictFiles?: string[]
+    conflictNotes?: string
   }): Promise<void> {
     await this.deps.lark.sendMergeCard({
       projectId: input.projectId,
@@ -347,6 +349,7 @@ export class Notifier {
       title: input.title,
       ...(input.summary ? { summary: input.summary } : {}),
       ...(input.conflictFiles ? { conflictFiles: input.conflictFiles } : {}),
+      ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
     })
   }
 }

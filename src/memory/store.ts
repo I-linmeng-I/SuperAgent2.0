@@ -265,6 +265,19 @@ export class SqliteMemoryStore {
   }
 
   /**
+   * 项目 L1 库是否真实存在（只查文件，不创建目录、不建空库）。
+   *
+   * 供 `reconcileL2Orphans` 区分两种「L1 条目找不到」：
+   * - 库已不存在 → 项目被删除，引用确定是死的，可以失效；
+   * - 库还在但条目没了 → 被 `purgeInactive` 物理删除，无法区分「提升后清理」
+   *   与「真的消失」，保守跳过。
+   */
+  hasProjectDb(projectId: string): boolean {
+    assertSafeProjectId(projectId)
+    return existsSync(join(this.dataDir, 'projects', projectId, 'memory.db'))
+  }
+
+  /**
    * 关闭指定项目的 L1 连接（例如删除项目目录前释放 Windows 文件句柄）。
    */
   closeProjectDb(projectId: string): void {

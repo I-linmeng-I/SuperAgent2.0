@@ -10,7 +10,7 @@ import type {
 import type { OutboundMessage } from '../domain/message.js'
 
 /**
- * 构造 CardKit 2.0 合并审批卡片（批准 / 打回 / 驳回，附 PR 网址与冲突文件清单）。
+ * 构造 CardKit 2.0 合并审批卡片（批准 / 打回 / 驳回，附冲突文件清单）。
  */
 export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
   const elements: Record<string, unknown>[] = [
@@ -27,17 +27,18 @@ export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
     })
   }
 
-  if (input.prUrl) {
-    elements.push({
-      tag: 'markdown',
-      content: `**PR 链接**：[查看 Pull Request](${input.prUrl})`,
-    })
-  }
-
   if (input.conflictFiles && input.conflictFiles.length > 0) {
     elements.push({
       tag: 'markdown',
-      content: `**⚠️ 存在冲突（需人工在 GitHub 解决）**：\n${input.conflictFiles.map((f) => `- \`${f}\``).join('\n')}`,
+      content: `**⚠️ 存在冲突（需在 worktree 内解决）**：\n${input.conflictFiles.map((f) => `- \`${f}\``).join('\n')}`,
+    })
+  }
+
+  // 工人自述的冲突处理说明：用户要靠它判断工人是不是为了能提交而乱改
+  if (input.conflictNotes && input.conflictNotes.trim()) {
+    elements.push({
+      tag: 'markdown',
+      content: `**为了能提交，做了这些修改**：\n${input.conflictNotes.trim()}`,
     })
   }
 

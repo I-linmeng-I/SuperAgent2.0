@@ -95,6 +95,9 @@
 | `MEM-PRG-05` | update 预算（D7） | 超 `maxLlmCalls` 返回 `partial` 且水位停在已消费批次；下次调用续跑到底 | 已验证 |
 | `MEM-PRG-06` | schema v1 → v2 迁移 | `superseded_by` → `superseded_by_key`（旧 id 解析为 entry_key）、`op_log` 补 `before_json`、版本号升到 2 | 已验证 |
 | `MEM-PRG-07` | schema v3 → v4 迁移 | `op_log` 重建后旧的 `manual` 流水保留；新 CHECK 接受 `bootstrap` | 已验证 |
+| `MEM-PRG-08` | `hasProjectDb` | 项目库存在返回 `true`、已删除返回 `false`；判定只查文件、不创建目录或空库 | 已验证 |
+| `MEM-PRG-09` | 项目目录被删后的 L2 孤儿 | `hasProjectDb` 为假时该项目的 L2 条目证据视为**不可解析** → 整条 `invalidate`（不再永久保留） | 已验证 |
+| `MEM-PRG-10` | 库在但 L1 条目被物理删除 | `hasProjectDb` 为真 → 保守跳过（无法区分「提升后清理」与「真消失」），宁可漏杀不可错杀 | 已验证 |
 
 ### 3.3 预算 / 来源 / 上界 / pruning（`tests/memory/maintenance-policy.test.ts`）
 

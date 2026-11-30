@@ -674,9 +674,14 @@ export class MemoryMaintenancePipeline {
           if (ref.kind !== 'l1_entry') continue
           const l1 = this.store.getEntryById('L1', ref.entry_id, ref.project_id)
           if (!l1) {
-            // 已被物理删除：无法判定，保守视为「不能证明已死」
-            resolvable = false
-            break
+            if (this.store.hasProjectDb(ref.project_id)) {
+              // 库还在但条目没了 = 被 purgeInactive 物理删除：无法区分「提升后清理」
+              // 与「真的消失」，保守视为「不能证明已死」
+              resolvable = false
+              break
+            }
+            // 库已不存在 = 项目被删除，引用确定是死的，继续看其余引用
+            continue
           }
           const alive =
             l1.status === 'active' ||

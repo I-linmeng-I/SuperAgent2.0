@@ -145,7 +145,6 @@ async function main() {
         taskId: activeTaskId,
         title: `测试 PR 合并 (${activeTaskId})`,
         summary: '这是一张在真实任务话题内发出的合并审批测试卡片，点击按钮将回传 topicId 与 taskId',
-        prUrl: 'https://github.com/example/repo/pull/1',
         conflictFiles: ['package.json'],
       })
       return

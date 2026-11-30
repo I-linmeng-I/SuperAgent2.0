@@ -1,7 +1,7 @@
 /**
  * git 层：任务分支、worktree、合并预演（docs/framework.md §4.6、orchestration.md §10.4）。
  *
- * 不做本地 `merge` 到远端（那是 GitHub PR 的事）；这里只处理**任务 worktree 与预演合并**。
+ * 合并一律在本地完成（不走 PR）；这里只处理**任务 worktree 与预演合并**。
  * 所有外部命令经注入的 `GitRunner`，便于测试在临时仓库里真跑。
  */
 
@@ -131,7 +131,9 @@ export type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: stri
 /**
  * 预演合并：`merge --no-ff --no-commit`。
  *
- * 干净 → 暂存区留着等审批；冲突 → 收集冲突文件后 `--abort`，不留半成品。
+ * 无论干净还是冲突都 `--abort` 收尾：干净也不留暂存区，否则 `MERGE_HEAD` 残留会让
+ * 后续 `commitMerge` 把「预演」当成「已完成的合并」，且再探一次会直接失败。
+ * 真正的合并由 `commitMerge` 自己原子完成。
  */
 export async function probeMerge(
   runner: GitRunner,
@@ -140,7 +142,10 @@ export async function probeMerge(
   const merged = await runner(['merge', '--no-ff', '--no-commit', input.branch], {
     cwd: input.repoPath,
   })
-  if (merged.code === 0) return { status: 'clean' }
+  if (merged.code === 0) {
+    await runner(['merge', '--abort'], { cwd: input.repoPath })
+    return { status: 'clean' }
+  }
 
   const conflicts = await runner(['diff', '--name-only', '--diff-filter=U'], {
     cwd: input.repoPath,
@@ -153,16 +158,34 @@ export async function probeMerge(
   return { status: 'conflict', files }
 }
 
+export type MergeCommitResult =
+  | { status: 'merged' }
+  | { status: 'conflict'; files: string[] }
+
+/**
+ * 原子合并：`git merge --no-ff -m <message> <branch>`。
+ *
+ * 不再依赖 `probeMerge` 留下的暂存区（预演已 abort），自己完成整笔合并。
+ * 冲突不抛错 —— 并发下「预演时干净、提交时冲突」是正常竞态，交给上层打回工人。
+ */
 export async function commitMerge(
   runner: GitRunner,
-  input: { repoPath: string; message: string },
-): Promise<void> {
-  const result = await runner(['commit', '--no-edit', '-m', input.message], {
+  input: { repoPath: string; branch: string; message: string },
+): Promise<MergeCommitResult> {
+  const result = await runner(['merge', '--no-ff', '-m', input.message, input.branch], {
     cwd: input.repoPath,
   })
-  if (result.code !== 0) {
-    throw new HarnessError('runtime', `git commit failed: ${result.stderr.trim()}`)
-  }
+  if (result.code === 0) return { status: 'merged' }
+
+  const conflicts = await runner(['diff', '--name-only', '--diff-filter=U'], {
+    cwd: input.repoPath,
+  })
+  const files = conflicts.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  await runner(['merge', '--abort'], { cwd: input.repoPath })
+  return { status: 'conflict', files }
 }
 
 export async function abortMerge(runner: GitRunner, input: { repoPath: string }): Promise<void> {
@@ -190,7 +213,7 @@ export interface GitPortLike {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
-  commitMerge(projectId: string, taskId: string): Promise<void>
+  commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
 }
@@ -228,6 +251,7 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
     commitMerge(projectId, taskId) {
       return commitMerge(runner, {
         repoPath: options.repoPathFor(projectId),
+        branch: taskBranch(taskId),
         message: `Merge ${taskBranch(taskId)}`,
       })
     },

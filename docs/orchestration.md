@@ -686,8 +686,30 @@ interface TranscriptPort {
 | `active` | 建任务 / 打回 / `/reset` | `reviewing` / `waiting_user` / `blocked` |
 | `reviewing` | `proposeMerge` + 试合并 | `merged` / `rejected` / `active` |
 | `waiting_user` | `UNCERTAIN` / 熔断 / `/stop` | `active`（用户答） |
-| `blocked` | 预演冲突 / 环境失败 | `waiting_user` |
+| `blocked` | 环境失败（门禁不可用 / git 报错） | `waiting_user` |
 | `merged` / `rejected` | 用户裁决 | 终态（保留 `raw_turn.db`） |
+
+#### 7.1.1 批准后撞冲突的重试回路（2026-12-01 定）
+
+目标形态：**合并永远在本地原子完成，冲突绝不甩给用户手动解。**
+
+```
+用户点「批准」
+  ├─ 无冲突 → commitMerge（必然干净）→ 删 worktree → 结单
+  └─ 有冲突 → 通知一句（不弹卡片）→ 退回 active
+                → 工人自己解冲突 → 重跑门禁 → 再提交
+                → 重新试合并
+                     ├─ 干净 → 再发一张合并卡片（正常批准流程）
+                     └─ 仍有冲突 → 回到「通知 + 退回 active」
+```
+
+三条硬约束：
+
+1. **`commitMerge` 是原子的**（`merge --no-ff -m`），不再「先 probe 再 merge」两段式；`probeMerge` 无论干净还是冲突**都** `merge --abort`，不留暂存区。
+2. **并发下仍可能撞冲突**：用户先点了卡片 A 再点 B，B 的 `commitMerge` 会失败。因此 `commitMerge` 返回 `{status:'conflict', files}` 而不是抛错，走同一条冲突回路（卡片重发，不结单、不删 worktree）。
+3. **工人必须自述改了什么**：解冲突后工人在 worktree 根写 `conflict-resolution.md`，代码读取原文后**先删文件再提交**（不进任务分支），原文随下一张卡片以 `conflictNotes` 展示。用户看得见「为了能提交动了哪些地方」，才能及时打回。
+
+`conflict-resolution.md` 的读取/删除在 `flows/conflict-resolution.ts`（零 LLM，只读不判），上限 `CONFLICT_RESOLUTION_MAX_CHARS = 2000`，超长截断；文件不存在或为空 → 卡片不带该字段，**不报错、不阻断结单**。
 
 ### 7.2 偏离处置（沿用 `architecture.md` §6.3.1）
 
@@ -892,7 +914,7 @@ gates:
 | R2 | 模型输出非法 JSON（重试后） | 灰色「判定无法解析」 | 重试判定 / 转人工 |
 | R3 | 门禁命令失败 / 超时 / spawn 失败 | 红色「门禁未通过」，附 cmd、退出码、输出尾部 | 重试门禁 / 转人工 |
 | R4 | `checklist.md` 哈希不符（篡改） | **深红「清单被改动」**，附 diff | 恢复清单 / 转人工 |
-| R5 | 合并预演冲突 | 现有 `sendMergeCard`（`conflictFiles`） | 批准 / 驳回 / 打回 |
+| R5 | 合并预演 / 原子合并撞冲突 | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 驳回 / 打回 |
 | R6 | worktree 创建失败 / 磁盘满 | 橙色「环境不可用」 | 重试 / 转人工 |
 | R7 | 记忆写入失败 | **不发卡片**，任务继续，审计行尾附 `（记忆降级）` | — |
 | R8 | 熔断触顶 | 橙色「自动化已暂停」，附工人原文 + 审计理由 | 重试 / 转人工 / `/reset` |

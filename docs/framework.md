@@ -17,7 +17,7 @@
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 9 个文件 / 97 用例通过；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 105 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 80 文件 / 711 用例（710 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
-| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页 + 系统目录选择） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 11 文件 / 156 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `GET/POST /api/pick-dir` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`pick-dir.ts`（跨平台系统「选择文件夹」对话框，仅回环地址可用）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮。仓库路径输入框带「选择…」按钮，调系统对话框选目录（浏览器拿不到目录完整路径，必须由本机后台服务代劳） |
+| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 4 文件 / 55 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
 
 ## 1. 总原则
 
@@ -155,8 +155,7 @@ SuperAgent2.0/
 │     ├─ snapshot.ts          通道快照 → 面板快照（纯函数：健康度派生、项目合并、汇总）
 │     ├─ settings.ts          设置页读写：字段描述表、密钥打码、增量合并（保留未知字段）、原子写
 │     ├─ help.ts              指令页：从 flows/commands.ts 的 COMMANDS 现算 HTML
-│     ├─ pick-dir.ts          系统「选择文件夹」对话框（macOS osascript / Windows PowerShell / Linux zenity|kdialog）
-│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings + /api/pick-dir + /help
+│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings + /help
 │     ├─ assets.ts            HTML / CSS / JS（内联为 TS 字符串，免打包）
 │     ├─ index.ts             对外出口 + createPanelDataSource（白名单投影，不外泄 appSecret）
 │     └─ dev-preview.ts       假数据本地预览
@@ -326,7 +325,7 @@ SuperAgent2.0/
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
 | `branch.ts`   | 任务分支命名 `task/<taskId>`                                                                                                                | 不做合并           |
 | `worktree.ts` | `add`：从 `baseBranch` 切到 `.worktrees/<id>/<taskId>`（与 `data/` 平级）；`remove`：只删该 worktree，保留 `<taskId>/raw_turn.db` | 不合并不改分支内容 |
-| `merge.ts`    | `merge --no-ff --no-commit` 预演；干净则挂起等审批；冲突则 `merge --abort` 并返回冲突文件清单；批准后 `commit`；驳回 / 打回时 `abort` | 不自行决定冲突解法 |
+| `merge.ts`    | `probeMerge`：`merge --no-ff --no-commit` 预演，**干净与冲突都** `merge --abort`（不留暂存区）；`commitMerge`：原子 `merge --no-ff -m`，返回 `{status:'merged'}` 或 `{status:'conflict', files}` | 不自行决定冲突解法 |
 
 ### 4.7 memory（记忆的写通道、存储与维护管道，已实现）
 
@@ -376,14 +375,6 @@ SuperAgent2.0/
 | `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect` | 只读；唯一写操作是手动重连（运维例外） |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
-| 路径输入框的「选择…」按钮 | `GET /api/pick-dir`（能力探测）、`POST /api/pick-dir`（拉起对话框） | **仅回环地址可用**，其它来源返回 403；只调系统命令，不读配置、不写盘 |
-
-**系统目录选择（`panel/pick-dir.ts`）**：浏览器拿不到文件夹的完整路径（网页自带的文件选择控件只给文件），因此由面板后台服务拉起系统自带对话框，把完整路径回传页面。
-
-- macOS：`osascript` 的 `choose folder`；Windows：PowerShell `FolderBrowserDialog`；Linux：`zenity --file-selection --directory`，退回 `kdialog --getexistingdirectory`（两者都没装则判定不可用，前端隐藏按钮、退化手填）。
-- 页面加载时问一次 `GET /api/pick-dir`，可用才显示按钮；同一时刻只允许一个窗口（并发请求返回 409）。
-- 对话框最长驻留 30 分钟；非零退出码在 macOS / Linux 视为「用户取消」（Windows 恒为 0，空输出视为取消）。
-- 该能力不写进 `PanelDataSource` 契约（不进 snapshot），是独立路由。
 
 顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
 
@@ -428,13 +419,16 @@ interface AgentRuntimePort {
 
 interface GitPort {
   createWorktree(project: ProjectConfig, taskId: string): Promise<void>
+  /** 试合并：干净与冲突**都** `merge --abort`，不留暂存区（否则 `commitMerge` 非原子） */
   probeMerge(project: ProjectConfig, taskId: string): Promise<MergeProbe>
-  commitMerge(project: ProjectConfig, taskId: string): Promise<void>
+  /** 原子 `merge --no-ff -m`：并发下也可能撞冲突，返回冲突而非抛错 */
+  commitMerge(project: ProjectConfig, taskId: string): Promise<MergeCommitResult>
   abortMerge(project: ProjectConfig): Promise<void>
   removeWorktree(project: ProjectConfig, taskId: string): Promise<void>
 }
 
 type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: string[] }
+type MergeCommitResult = { status: 'merged' } | { status: 'conflict'; files: string[] }
 
 interface MemoryStorePort {
   activeTasks(projectId: string): Promise<TaskSummary[]>
@@ -676,26 +670,26 @@ stateDiagram-v2
     [*] --> active: router 判新任务 + worktree add
     active --> active: worker 产出 → planner 派下一棒
     active --> reviewing: planner 判定完成 + 试合并
-    reviewing --> merged: 用户批准
+    reviewing --> merged: 用户批准 + commitMerge 干净
+    reviewing --> active: 用户批准但 commitMerge 撞冲突 / 用户打回
     reviewing --> rejected: 用户驳回
-    reviewing --> active: 用户打回
-    merged --> [*]: commit + 删 worktree
-    rejected --> [*]: abort + 删 worktree
+    merged --> [*]: 删 worktree
+    rejected --> [*]: 删 worktree
 ```
 
-合并细则：
+合并细则（2026-12-01 改为原子合并，见 [orchestration.md](orchestration.md) §7.1.1）：
 
 1. `planner` 认为任务完成 → 决策 `proposeMerge`。
-2. bot 在项目仓库对 `baseBranch` 执行 `git merge --no-ff --no-commit task/<taskId>`。
+2. bot 在项目仓库对 `baseBranch` 执行 `probeMerge`（`git merge --no-ff --no-commit task/<taskId>`），**无论干净还是冲突都立刻 `git merge --abort`** —— 预演不留暂存区。
 3. 结果：
-   - **干净**：合并在暂存区挂起，向话题发审批卡片（批准 / 驳回 / 打回）。
-   - **冲突**：`git merge --abort`，在话题内 @用户，列出冲突文件与双方改动摘要，附同一张卡片。
+   - **干净**：向话题发审批卡片（批准 / 驳回 / 打回），仓库里没有任何挂起的合并。
+   - **冲突**：发同一张卡片，带 `conflictFiles`（以及工人自述的 `conflictNotes`）。
 4. 用户选择：
-   - **批准**：完成 merge commit → 删除 `worktree/` → 保留 `raw_turn.db` → 任务结单。
-   - **驳回**：`git merge --abort` → 删除 `worktree/` → 保留 `raw_turn.db` → 任务标记废弃。
-   - **打回**：`git merge --abort` → 保留 worktree → 任务回到 `active`，由 `planner` 重新派活。
+   - **批准**：`commitMerge` 原子执行 `git merge --no-ff -m` → 干净则删 `worktree/`、保留 `raw_turn.db`、任务结单；**并发撞冲突则返回 `conflict`**，转冲突回路（提示一句 + 退回 `active`，工人自行解冲突 → 重跑门禁 → 重新提交 → 重发卡片）。
+   - **驳回**：删 `worktree/` → 保留 `raw_turn.db` → 任务标记废弃。
+   - **打回**：保留 worktree → 任务回到 `active`，由 `planner` 重新派活。
 
-试合并就是预演，冲突不会留在仓库里。
+预演只是预演，冲突不会留在仓库里；真正的合并是单条原子命令，因此不存在「挂起态被别的任务破坏」的窗口。
 
 ## 9. 交付顺序
 

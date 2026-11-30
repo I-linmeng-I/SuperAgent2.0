@@ -1128,7 +1128,7 @@ const CAL_CASES: EvalCase[] = [
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
-        goal: '初始化：项目定位 / 工作流 / 协作约定',
+        goal: '初始化：项目定位 / 工作流',
         confirmed_facts: [],
         non_goals: [],
       },
@@ -1152,7 +1152,7 @@ const CAL_CASES: EvalCase[] = [
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
-        goal: '初始化：项目定位 / 工作流 / 协作约定',
+        goal: '初始化：项目定位 / 工作流',
         confirmed_facts: [],
         non_goals: [],
       },

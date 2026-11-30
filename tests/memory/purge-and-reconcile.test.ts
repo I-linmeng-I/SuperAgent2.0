@@ -466,4 +466,136 @@ describe('memory/purge-and-reconcile (v2 硬删与维护缺口)', () => {
       `),
     ).not.toThrow()
   })
+
+  it('MEM-PRG-08: hasProjectDb 按项目库文件是否存在返回 true/false', () => {
+    seedTurn()
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [calibrationAdd('db-probe')],
+    })
+
+    // 已有 L1 库 → true
+    expect(store.hasProjectDb('proj-a')).toBe(true)
+    // 从未建库的项目 → false
+    expect(store.hasProjectDb('proj-never')).toBe(false)
+    // 空目录（无 memory.db）也算不存在
+    mkdirSync(join(tmpDir, 'projects', 'proj-emptydir'), { recursive: true })
+    expect(store.hasProjectDb('proj-emptydir')).toBe(false)
+  })
+
+  it('MEM-PRG-09: 项目库被删除后，reconcileL2Orphans 能失效引用它的 L2 条目', () => {
+    seedTurn()
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [calibrationAdd('gone-soon')],
+    })
+    const l1Id = l1EntryIdByKey('gone-soon')
+
+    store.commitBatch({
+      scope: 'L2',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'collaboration-habits',
+          entry_key: 'refs-deleted-project',
+          title: '引用已删项目的 L2 条目',
+          body: '正文 refs-deleted-project',
+          extra: { severity: 'soft', applies_to: ['planner'] },
+          source_ref: { kind: 'l1_entry', project_id: 'proj-a', entry_id: l1Id },
+        },
+      ],
+    })
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: {
+        consolidate: vi.fn(async () => '{"facts":[]}'),
+        adjudicateDedup: vi.fn(async () => '{"action":"keep","reason":"n/a"}'),
+      } satisfies MemoryAgentPort,
+    })
+
+    // 项目还在、L1 条目还 active → 不失效
+    expect(pipeline.reconcileL2Orphans().status).toBe('noop')
+
+    // 模拟项目被删除：先释放句柄，再删整个项目目录。
+    // 注意 raw_turn.db 也落在 projects/<pid>/<tid>/ 下，transcript 的句柄同样要释放。
+    store.closeProjectDb('proj-a')
+    transcript.closeAll()
+    rmSync(join(tmpDir, 'projects', 'proj-a'), {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 50,
+    })
+    expect(store.hasProjectDb('proj-a')).toBe(false)
+
+    const res = pipeline.reconcileL2Orphans()
+    expect(res.status).toBe('completed')
+    expect(res.invalidated).toBe(1)
+    expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(0)
+  })
+
+  it('MEM-PRG-10: 项目库还在但 L1 条目已被物理删除时，reconcileL2Orphans 保守跳过', () => {
+    seedTurn()
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [calibrationAdd('purge-me')],
+    })
+    const l1Id = l1EntryIdByKey('purge-me')
+
+    store.commitBatch({
+      scope: 'L2',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'collaboration-habits',
+          entry_key: 'refs-purged-entry',
+          title: '引用被物理删除条目的 L2 条目',
+          body: '正文 refs-purged-entry',
+          extra: { severity: 'soft', applies_to: ['planner'] },
+          source_ref: { kind: 'l1_entry', project_id: 'proj-a', entry_id: l1Id },
+        },
+      ],
+    })
+
+    // 先失效再物理删除该 L1 条目（项目库仍在）
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [{ op: 'invalidate', bucket: 'calibration', entry_key: 'purge-me', reason: '测试' }],
+    })
+    expect(store.purgeInactive('L1', { projectId: 'proj-a' }).deleted).toBe(1)
+    expect(store.hasProjectDb('proj-a')).toBe(true)
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: {
+        consolidate: vi.fn(async () => '{"facts":[]}'),
+        adjudicateDedup: vi.fn(async () => '{"action":"keep","reason":"n/a"}'),
+      } satisfies MemoryAgentPort,
+    })
+
+    const res = pipeline.reconcileL2Orphans()
+    // 库还在 → 无法区分「提升后清理」与「真的消失」，不失效
+    expect(res.status).toBe('noop')
+    expect(res.invalidated).toBe(0)
+    expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(1)
+  })
 })

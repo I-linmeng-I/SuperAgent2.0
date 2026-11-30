@@ -850,12 +850,9 @@ export async function saveSettings(dataDir = 'data', patch: SettingsPatch): Prom
       }
     }
 
-    // 空串 = 还没建项目（首次初始化），允许保存：否则新装环境连服务商都存不进去
     const defaultId = getPath(merged, 'defaultProjectId')
-    if (defaultId === undefined || defaultId === null) {
-      setPath(merged, 'defaultProjectId', '')
-    } else if (typeof defaultId !== 'string') {
-      throw new Error('defaultProjectId 必须是字符串')
+    if (typeof defaultId !== 'string' || !defaultId.trim()) {
+      throw new Error('config.json 缺少 defaultProjectId')
     }
     if (existingPlanned) existingPlanned.value = merged
     else planned.push({ filePath, value: merged })

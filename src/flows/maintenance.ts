@@ -13,13 +13,13 @@ export interface MaintenanceDeps {
 }
 
 export interface MaintenanceScheduler {
-  /** 每轮 handoff 之后：rollup → calibration → collaboration → workflow */
+  /** 每轮 handoff 之后：rollup → update(三个 L1 桶) → dedup(L1) → dedup(L2) → prune(calibration) */
   afterHandoff(
     projectId: string,
     taskId: string,
     opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
   ): Promise<boolean>
-  /** 结单：先补一轮，再关任务 */
+  /** 结单：先补一轮 + reconcile + 硬删失效条目，再由调用方关任务 */
   onClose(projectId: string, taskId: string): Promise<boolean>
   /** 进程启动：扫描补跑 */
   onStartup(projectId: string): Promise<boolean>
@@ -35,7 +35,8 @@ export function createMaintenanceScheduler(deps: MaintenanceDeps): MaintenanceSc
     async afterHandoff(projectId, taskId, opts) {
       try {
         // 顺序由 MemoryPort 实现（maintenance pipeline）内部固定：
-        // reconcile → rollup → update(calibration) → update(collaboration-preferences) → update(workflow) → dedup
+        // rollup → update(calibration) → update(collaboration-preferences) → update(workflow)
+        // → dedup(L1) → dedup(L2) → prune(calibration)
         await deps.memory.maintainAfterHandoff(projectId, taskId, opts ?? {})
         return true
       } catch (error) {
