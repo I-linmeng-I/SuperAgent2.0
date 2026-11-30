@@ -11,13 +11,13 @@
 | 层 | 状态 | 证据 |
 | --- | --- | --- |
 | `src/lark/` 通信层 | 已完成、已验证 | 单测 14 文件 / 71 用例（含 `bot-added` 单群绑定）；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
-| `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 5 用例 |
-| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`coordinates.ts`、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
+| `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 5 用例 + `tests/config/scaffold.test.ts` 12 用例（首次启动 bootstrap 判定、脚手架不覆盖） |
+| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`coordinates.ts`、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 9 个文件 / 97 用例通过；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 105 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 57 文件 / 475 用例全绿。已建：`flows/{ports,spec,effect-key,charter,deviation,commands,circuit,handoff,gate,gates-file,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose`、结单前记忆兜底维护、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、`detail: full|compact` 播报；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
-| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 4 文件 / 55 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
+| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 80 文件 / 711 用例（710 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
+| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 4 文件 / 55 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
 
 ## 1. 总原则
 
@@ -48,9 +48,11 @@ SuperAgent2.0/
 ├─ package.json
 ├─ tsconfig.json
 ├─ src/
-│  ├─ index.ts                进程入口，装配依赖，订阅飞书事件
+│  ├─ index.ts                进程入口，装配依赖，订阅飞书事件；配置未就绪时转 bootstrap 模式
+│  ├─ cli/                    进程级小工具：按平台打开浏览器（已实现）
 │  ├─ config/                 两份配置的解析（已实现）
 │  │  ├─ global.ts            data/config.json → GlobalConfig
+│  │  ├─ scaffold.ts          首次启动：建 data/ + 最小 config.json（已实现）
 │  │  ├─ project.ts           data/projects/<id>/project.json → ProjectConfig
 │  │  └─ resolve.ts           角色选型解析：provider + model → 可调用目标（已实现）
 │  │
@@ -137,6 +139,8 @@ SuperAgent2.0/
 │  │  ├─ handoff.ts           交接包拼装（纯函数）+ 角色块
 │  │  ├─ gate.ts              checklist 锁定、解析与执行
 │  │  ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出）
+│  │  ├─ artifacts-file.ts   `artifacts.json` 读写 + 机械校验（产物由工人声明）
+│  │  ├─ port-alloc.ts       网页类任务本地端口分配（池 4400–4499，排除已占）
 │  │  ├─ task-state.ts       任务阶段词表与转移断言
 │  │  ├─ exec.ts              CommandPort 实现（spawn / 超时 / 白名单）
 │  │  ├─ circuit.ts           熔断计数器与三情况分流（纯函数）
@@ -146,11 +150,12 @@ SuperAgent2.0/
 │  │  ├─ notify.ts            用户可见文案与卡片的唯一出口
 │  │  └─ maintenance.ts       记忆维护触发调度
 │  │
-│  └─ panel/                  Web 面板（观察面 + 设置页，已实现）
+│  └─ panel/                  Web 面板（观察面 + 设置页 + 指令页，已实现）
 │     ├─ types.ts             PanelDataSource / PanelSnapshot 契约（自持，不依赖 ports.ts）
 │     ├─ snapshot.ts          通道快照 → 面板快照（纯函数：健康度派生、项目合并、汇总）
 │     ├─ settings.ts          设置页读写：字段描述表、密钥打码、增量合并（保留未知字段）、原子写
-│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings
+│     ├─ help.ts              指令页：从 flows/commands.ts 的 COMMANDS 现算 HTML
+│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings + /help
 │     ├─ assets.ts            HTML / CSS / JS（内联为 TS 字符串，免打包）
 │     ├─ index.ts             对外出口 + createPanelDataSource（白名单投影，不外泄 appSecret）
 │     └─ dev-preview.ts       假数据本地预览
@@ -174,7 +179,7 @@ SuperAgent2.0/
    ├─ memory.json             记忆运行参数（软上限 / 注入上限 / 批量 / 截断），缺省走代码默认
    ├─ orchestration.json      熔断上限 / 看门狗 / 续跑 / 轮数 / 门禁超时 / 输出保留
    ├─ lark.json               重连退避 / 去重表 / 附件下载
-   ├─ harness.json            单轮超时 / 会话空闲超时（均可选，缺省 = 不限）
+   ├─ harness.json            单轮超时 / 会话空闲超时 / 全局统一禁用的 MCP server（均可选，缺省 = 不干预）
    ├─ harness-homes/          **v0 不使用**（方案改为单一全局 home，见 §7.3）
    └─ projects/<projectId>/
       ├─ project.json         项目设置
@@ -216,8 +221,9 @@ SuperAgent2.0/
 
 | 文件                  | 实现内容                                                                                               | 边界（不做）             |
 | --------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------ |
-| `index.ts`          | 读两份配置 → 实例化 lark / harness / git / memory / session → 注入端口 → 订阅 bot 事件 → 转 `flows/` | 不写业务判断、不认识任务 |
-| `config/global.ts`  | 解析 `data/config.json`：强校验 `defaultProjectId`（必须指向合法项目），确定 `web.port`（缺省 4321）；`providers` 原样透传不校验 | 不碰项目配置             |
+| `index.ts`          | 读两份配置 → 实例化 lark / harness / git / memory / session → 注入端口 → 订阅 bot 事件 → 转 `flows/`。启动前先 `ensureDataScaffold`；捕获 `ConfigNotInitializedError` 后中转 bootstrap 模式（只起面板、不连飞书，等用户配完重启） | 不写业务判断、不认识任务 |
+| `config/global.ts`  | 解析 `data/config.json`：强校验 `defaultProjectId`（必须指向合法项目），确定 `web.port`（缺省 4321）与 `web.openBrowser`（缺省 `bootstrap`）；`providers` 原样透传不校验。**「缺失 / 空 defaultProjectId / 指向不存在的项目」抛 `ConfigNotInitializedError`（供入口转 bootstrap），JSON 语法错等真问题仍抛普通 `Error`** | 不碰项目配置 |
+| `config/scaffold.ts` | `ensureDataScaffold`：建 `data/` + `data/projects/`，`config.json` 缺失时写一份最小骨架（`defaultProjectId` 空串），已存在不覆盖（`flag: 'wx'`）；`readBootstrapWebOptions` 宽松读 `web` 段（坏 JSON / 非法值回默认，保证 bootstrap 能起来） | 不校验、不修配置（读取仍归 `global.ts`） |
 | `config/project.ts` | 解析 `data/projects/<id>/project.json`：强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四角色；`githubToken` / `larkChatId` 可缺省；`saveProjectLarkChatId` 在 `botAdded` 首次绑定时只写该字段、保留其余内容 | 不碰全局配置             |
 | `config/resolve.ts` | 角色名 → `{provider, model, reasoningEffort, maxTokens}`；provider 不存在时报错退出                 | 不调 DSH、不调飞书       |
 | `config/defaults.ts` | 四个模块配置的**契约与默认值**（零依赖、零 IO）。业务层的 `export const` 常量全部从这里派生，防两处数值漂移 | 不读盘、不校验 |
@@ -277,6 +283,10 @@ SuperAgent2.0/
 | 状态推送 | `onChannelStateChange(listener)`，事件类型 `status_changed` / `outbox_changed` / `permission_alert`，可直接做 SSE / WebSocket 数据源 |
 
 **飞书平台约束（实测）：** 同一 App 只能保有一条长连接，第二个进程会顶掉第一个。禁止同时运行两个同 App 的探针或 Bot 实例。
+
+#### 面板静态资源版本（已实现）
+
+进程重启后面板 JS 会换，但**已经打开的标签页还在跑旧脚本**，界面上看不出任何差异（「下拉里少一项」这种最难发现，2026-11-29 实测踩过）。做法：`/` 返回的 HTML 里给 `/app.js`、`/app.css` 拼上 `?v=<sha1(PANEL_JS+PANEL_CSS) 前 10 位>`；页面每 15 s 取一次首页 HTML 比对自身 `?v=`，不一致就在底部弹「面板已更新，点击刷新」。`no-store` 只能防浏览器缓存，防不住已加载的文档，所以这条自检必须留在页面上。
 
 ### 4.4 agents（四个智能体）
 
@@ -356,14 +366,17 @@ SuperAgent2.0/
   - 运维诊断（`project`）：如 `/help`、`/perms`、`/outbox`
   - 飞书客户端斜杠指令菜单（`application:app_slash_command:write`）仅作前端补全，底层仍走同一套解析入口。
 
-### 4.9 panel（Web 观察面与设置页）
+### 4.9 panel（Web 观察面 / 设置页 / 指令页）
 
-两个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）：
+三个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）：
 
 | 入口 | 接口 | 边界 |
 | --- | --- | --- |
 | `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect` | 只读；唯一写操作是手动重连（运维例外） |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
+| `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
+
+顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
 
 设置页布局：左列竖排分组（全局 / 服务商 / 记忆 / 编排熔断 / 飞书通信 / 执行层），右列行式条目（标签 · 控件 · 默认值与单位）。项目级设置不进设置页，留在观察面的项目卡片上。
 
@@ -470,12 +483,12 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 | `memory.json` · `orchestration.json` · `lark.json` · `harness.json` | 各模块运行参数 | 面板设置页、手改 |
 | `projects/<id>/project.json` | 项目选型与凭据 | 手工 |
 
-以上文件都可缺失：缺失时用 `src/config/defaults.ts` 的默认值，不报错。本文档里的 key 全是占位符，真实密钥不进文档。
+以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户在面板里按「服务商 → 模型 → 新建项目 → 默认项目」顺序配完后重启即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
 
 ```jsonc
-// data/config.json —— 全局：端口 / 默认项目 / 服务商 / 模型登记
+// data/config.json —— 全局：端口 / 打开面板策略 / 默认项目 / 服务商 / 模型登记
 {
-  "web": { "port": 4321 },
+  "web": { "port": 4321, "openBrowser": "bootstrap" },
   "defaultProjectId": "<无 @ 时接管消息的项目>",
   "providers": {
     "teamorouter": {
@@ -492,6 +505,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
+- `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
 - `models` 是顶层登记表：面板展示、`maxTokens` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
 - **`maxTokens` 真实生效**，映射到 SDK 的 `inference.models[].maxOutputTokens`（`buildInference`）。两级来源，角色级覆盖模型级：
   1. `config.json` 顶层 `models[].maxTokens` —— 模型级默认；
@@ -531,11 +545,11 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 - `providers` 全局定义一次，项目按名字引用。`type` 目前只有 `openai`（OpenAI 兼容协议）。
 - `larkChatId`：本项目绑定的唯一飞书群。首次由 bot 被拉进群时经 `botAdded` 事件写入（`saveProjectLarkChatId`）；已有值时其他群一律拒绝。缺省时表示尚未绑定。
 - `models.<role>.harness` 决定走哪个执行层；换 harness 不改项目结构。
-- `reasoning`：Copilot CLI 支持 7 档（`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，实际可用档位取决于模型），映射到 `--reasoning-effort`。`project.json` 默认只开放 `minimal` / `low` / `medium`。
+- `reasoning`：Copilot CLI 支持 7 档（`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，实际可用档位取决于模型）。本项目走 BYOK，映射到 SDK 的 `inference.reasoningEffort`（**不是** CLI 的 `--reasoning-effort`）；`project.json` 与面板白名单当前开放 `none` / `minimal` / `low` / `medium` / `high`，`none` = 不思考。不写该字段 = 不发送，交给 provider 默认（**不等于**不思考）。
 - `capabilities`：per harness × per role 的**全 allow-list**（未列出 = 禁用，`["*"]` 才全放，角色缺省 fail closed）。各 harness 能否兑现、不支持时如何降级，见 [harness-capabilities.md](harness-capabilities.md)。
 - `memory` 角色**有工具**，与其它三个角色一致；差别只是它必须产出 op。
 
-> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `maxTokens` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
+> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `maxTokens` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`reasoning` 经 `config/resolve.ts` → `ModelSpec.reasoningEffort` → `harness/copilot/options.ts` 写进会话选项，同时在模型级声明 `capabilities.supports.reasoningEffort = true`（BYOK 模型不声明的话 SDK 会丢掉这个值）。链路已实测（`none` / `minimal` / `high` 均被 provider 接受，且**不**是单轮耗时主因，冷启动才是 —— 见 [test/harness-byok.md](test/harness-byok.md)）。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
 
 另有一个已落地的可选块：
 

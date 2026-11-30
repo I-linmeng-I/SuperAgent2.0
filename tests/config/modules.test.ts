@@ -21,6 +21,7 @@ import {
 import {
   loadModuleConfig,
   loadModuleConfigs,
+  normalizeHarnessConfig,
   normalizeLarkConfig,
   normalizeMemoryConfig,
   normalizeOrchestrationConfig,
@@ -149,5 +150,22 @@ describe('校验', () => {
     expect(config.circuit.autoRestart).toBe(3)
     expect(config.worker.nudgeLimit).toBe(5)
     expect(config.inbound.maxRounds).toBe(DEFAULT_ORCHESTRATION_CONFIG.inbound.maxRounds)
+  })
+
+  it('harness.disabledMcpServers：去空白、丢空串；未设时不写该字段', () => {
+    expect(normalizeHarnessConfig({ disabledMcpServers: ['unity', ' playwright ', ''] })).toEqual({
+      disabledMcpServers: ['unity', 'playwright'],
+    })
+    expect(normalizeHarnessConfig({ workerMcpServers: [] })).toEqual({})
+    expect(normalizeHarnessConfig({})).toEqual({})
+  })
+
+  it('harness.disabledMcpServers 不是字符串数组 → 报错', () => {
+    expect(() => normalizeHarnessConfig({ disabledMcpServers: ['unity', 1] })).toThrow(
+      /"disabledMcpServers"/,
+    )
+    expect(() => normalizeHarnessConfig({ disabledMcpServers: 'unity' })).toThrow(
+      /"disabledMcpServers"/,
+    )
   })
 })

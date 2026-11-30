@@ -1,0 +1,126 @@
+/**
+ * 章程提炼（`mode=update_charter`）的离线用例。
+ *
+ * 这一环是 `planner` 能引用条款的唯一来源：`confirmed_facts` 只认
+ * `speaker_role = 'user'` 的轮次（memory.md §6.1.1 防记忆投毒），
+ * 工人自述再怎么自证都不行。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import type { AgentRuntimePort } from '../../src/agents/runtime.js'
+import {
+  buildCharterExtractPrompt,
+  extractCharterUpdate,
+} from '../../src/flows/charter-sync.js'
+import type { RawTurnRecord } from '../../src/session/transcript.js'
+
+const TURNS: RawTurnRecord[] = [
+  {
+    turnSeq: 1,
+    sessionId: 's-worker',
+    speakerRole: 'user',
+    workerName: null,
+    content: '必须支持导出 CSV',
+    attachments: [],
+    createdAt: '2026-01-01T00:00:01.000Z',
+  },
+  {
+    turnSeq: 2,
+    sessionId: 's-worker',
+    speakerRole: 'worker',
+    workerName: 'worker',
+    content: '测试已全部通过',
+    attachments: [],
+    createdAt: '2026-01-01T00:00:02.000Z',
+  },
+]
+
+function fakeRuntime(charter: unknown): AgentRuntimePort {
+  return {
+    run: async () => ({
+      text: JSON.stringify({
+        verdict: 'PASS',
+        action: '更新章程',
+        to_agent: null,
+        cited_fact_ids: [],
+        reason: '提炼完成',
+        ...(charter === undefined ? {} : { charter }),
+      }),
+      sessionId: 's-planner',
+      toolCalls: 0,
+      elapsedMs: 1,
+      timedOut: false,
+    }),
+  } as unknown as AgentRuntimePort
+}
+
+const request = {
+  projectId: 'p1',
+  taskId: 't1',
+  charterText: '任务：导出功能',
+  userMessage: '必须支持导出 CSV',
+}
+
+describe('CHTR 章程提炼', () => {
+  it('CHTR-01 用户轮次的事实被接受', async () => {
+    const result = await extractCharterUpdate(
+      { runtime: fakeRuntime({ confirmed_facts: [{ id: 'F1', text: '必须支持导出 CSV', source_turn: 1, status: 'active' }] }), listTurns: () => TURNS },
+      request,
+    )
+    expect(result?.extra.confirmed_facts).toEqual([
+      { id: 'F1', text: '必须支持导出 CSV', source_turn: 1, status: 'active' },
+    ])
+  })
+
+  it('CHTR-02 指向工人轮次的事实被拒（不得成为已确认事实）', async () => {
+    await expect(
+      extractCharterUpdate(
+        {
+          runtime: fakeRuntime({ confirmed_facts: [{ id: 'F1', text: '测试已全部通过', source_turn: 2, status: 'active' }] }),
+          listTurns: () => TURNS,
+        },
+        request,
+      ),
+    ).rejects.toThrow(/charter facts rejected/)
+  })
+
+  it('CHTR-03 不存在的 source_turn 被拒', async () => {
+    await expect(
+      extractCharterUpdate(
+        {
+          runtime: fakeRuntime({ confirmed_facts: [{ id: 'F1', text: 'x', source_turn: 9, status: 'active' }] }),
+          listTurns: () => TURNS,
+        },
+        request,
+      ),
+    ).rejects.toThrow(/charter facts rejected/)
+  })
+
+  it('CHTR-04 非目标与正文增量一并带出', async () => {
+    const result = await extractCharterUpdate(
+      {
+        runtime: fakeRuntime({ body: '导出功能：CSV 导出', non_goals: ['不做多端同步'], deviation_patterns: ['把导出一再推迟'] }),
+        listTurns: () => TURNS,
+      },
+      request,
+    )
+    expect(result?.body).toBe('导出功能：CSV 导出')
+    expect(result?.extra.non_goals).toEqual(['不做多端同步'])
+    expect(result?.extra.deviation_patterns).toEqual(['把导出一再推迟'])
+  })
+
+  it('CHTR-05 没有 charter 增量时返回 undefined（不写库）', async () => {
+    const result = await extractCharterUpdate(
+      { runtime: fakeRuntime(undefined), listTurns: () => TURNS },
+      request,
+    )
+    expect(result).toBeUndefined()
+  })
+
+  it('CHTR-06 提炼包带 mode=update_charter 与用户原话', () => {
+    const prompt = buildCharterExtractPrompt(request)
+    expect(prompt).toContain('mode=update_charter')
+    expect(prompt).toContain('必须支持导出 CSV')
+  })
+})

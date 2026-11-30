@@ -18,3 +18,6 @@ Thumbs.db
 !.vscode/tasks.json
 !.vscode/settings.json
 .idea/
+
+# 私人学习用架构草图（不进仓库）
+docs/private/

@@ -67,6 +67,14 @@ export interface ModelSpec {
    * 不写 = 不声明，交给 SDK / provider 默认。
    */
   maxOutputTokens?: number
+  /**
+   * 思考强度（`reasoning_effort`），映射到 SDK 的 `inference.reasoningEffort`。
+   *
+   * 不写 = 不发送该字段，交给 provider 默认（**不是**「不思考」，要「不思考」得显式写 `none`）。
+   * 声明了该字段的模型会同时把 `capabilities.supports.reasoningEffort` 置为 true，
+   * 否则 BYOK 模型会被 SDK 当成不支持而丢掉这个值。
+   */
+  reasoningEffort?: string
 }
 
 /** BYOK 推理配置。 */
@@ -228,6 +236,13 @@ export interface SessionSpec {
    * 省略时不写该字段，由运行时取默认。
    */
   enableConfigDiscovery?: boolean
+  /**
+   * 本会话禁用的 MCP server 名（`~/.copilot/mcp-config.json` 里的键）。
+   *
+   * 对齐 SDK `SessionMcpOptions.disabledServers`。注意：`mcp.servers = {}` **不能**
+   * 关掉发现来的 server（实测仍会尝试握手），只有这个字段真的能跳过一个卡住的 server。
+   */
+  disabledMcpServers?: readonly string[]
   /** 权限模式。 */
   permissionMode?: PermissionMode
   /** 系统消息配置。 */
@@ -437,6 +452,18 @@ export interface HarnessClientOptions {
   sessionIdleTimeoutSeconds?: number
 }
 
+/** MCP server 清单条目（只取面板与禁用决策用到的字段）。 */
+export interface McpServerInfo {
+  /** 配置键（`~/.copilot/mcp-config.json` 里的名字） */
+  name: string
+  /** 配置来源：user / workspace / plugin / builtin / managed */
+  source?: string
+  /** 传输类型：stdio / http / sse / memory */
+  type?: string
+  /** 是否已启用（不在运行的禁用列表里） */
+  enabled?: boolean
+}
+
 /** 客户端句柄。 */
 export interface HarnessClient {
   /** 创建会话。 */
@@ -449,6 +476,13 @@ export interface HarnessClient {
   ): Promise<SessionHandle>
   /** 永久删除会话及其磁盘数据。 */
   deleteSession(sessionId: string): Promise<void>
+  /**
+   * 列出可发现的 MCP server（用户 + workspace + 插件 + 内建）。
+   *
+   * 不建会话、不启动 server、无副作用（SDK `rpc.mcp.discover`）。
+   * 面板打开编辑界面时拉一次，编排层启动时也拉一次。
+   */
+  listMcpServers(options?: { workingDirectory?: string }): Promise<McpServerInfo[]>
   /** 关闭全部会话与运行时，返回清理错误数组（空数组 = 全部成功）。 */
   stop(): Promise<Error[]>
 }

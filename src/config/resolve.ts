@@ -117,6 +117,8 @@ export function buildInference(
   const used = new Map<string, Set<string>>()
   /** `${provider}/${model}` → 角色级 maxTokens 覆盖（冲突时取更小的，宁可少给） */
   const roleMaxTokens = new Map<string, number>()
+  /** `${provider}/${model}` → 角色级思考强度（冲突时取先出现的） */
+  const roleReasoning = new Map<string, string>()
 
   for (const role of roles) {
     const config = project.models[role]
@@ -125,13 +127,16 @@ export function buildInference(
     models.add(config.model)
     used.set(config.provider, models)
 
+    const key = `${config.provider}/${config.model}`
     if (config.maxTokens !== undefined) {
-      const key = `${config.provider}/${config.model}`
       const existing = roleMaxTokens.get(key)
       roleMaxTokens.set(
         key,
         existing === undefined ? config.maxTokens : Math.min(existing, config.maxTokens),
       )
+    }
+    if (config.reasoning !== undefined && !roleReasoning.has(key)) {
+      roleReasoning.set(key, config.reasoning)
     }
   }
 
@@ -146,11 +151,13 @@ export function buildInference(
     for (const model of models) {
       const registryEntry = registry.get(`${name}/${model}`)
       const maxOutputTokens = roleMaxTokens.get(`${name}/${model}`) ?? registryEntry?.maxTokens
+      const reasoningEffort = roleReasoning.get(`${name}/${model}`)
       modelSpecs.push({
         id: model,
         provider: name,
         ...(registryEntry?.name === undefined ? {} : { name: registryEntry.name }),
         ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       })
     }
   }

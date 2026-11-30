@@ -178,6 +178,26 @@ describe('saveProjectEdit', () => {
       code: 'invalid',
     })
   })
+
+  it('workerMcpServers：数组写入并去空白，null 删键，非法值拒绝', async () => {
+    const saved = await saveProjectEdit(dataDir, 'p2', {
+      workerMcpServers: [' github ', 'playwright', ''],
+    })
+    expect(saved.workerMcpServers).toEqual(['github', 'playwright'])
+    expect((await readRaw('p2')).workerMcpServers).toEqual(['github', 'playwright'])
+
+    // 空数组是显式值（= 本项目工人全禁），必须落盘
+    const empty = await saveProjectEdit(dataDir, 'p2', { workerMcpServers: [] })
+    expect(empty.workerMcpServers).toEqual([])
+
+    const cleared = await saveProjectEdit(dataDir, 'p2', { workerMcpServers: null })
+    expect(cleared.workerMcpServers).toBeUndefined()
+    expect('workerMcpServers' in (await readRaw('p2'))).toBe(false)
+
+    await expect(
+      saveProjectEdit(dataDir, 'p2', { workerMcpServers: ['ok', 1] as never }),
+    ).rejects.toMatchObject({ code: 'invalid' })
+  })
 })
 
 describe('createProjectConfig', () => {

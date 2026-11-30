@@ -400,8 +400,7 @@ export interface MemoryOpBatch {
    - `scope = 'L2'`：**禁止携带 `project_id`**（违者整批拒绝，不再静默忽略）；`source_ref.kind` 必须为 `'l1_entry'`，写入时校验 `data/projects/<project_id>/memory.db` 中存在该 `id`、状态为 `active` 且属于允许来源桶（分库无跨库外键，后续删项目目录不影响 L2 已落盘条目）。`dedupBucket` 在 L2 上运行时也必须遵守这条——它内部向 `commitBatch` 传递的 `project_id` 固定为 `undefined`。
 3. **防格式污染、防膨胀与三方分权**：
    - `title <= 40 字`、`body <= 200 字`（按 Unicode 码点计数），禁止换行标题（`^#+ `）、三反引号代码块（`` ``` ``）、非法换行符（`\n`/`\r`/`\u2028`/`\u2029` 等）与原型污染键（`__proto__`/`constructor`/`prototype`）。
-   - 归一化正文防重（NFKC + 剥离零宽字符 + 空白折叠 + 小写）覆盖 `add` / `merge` / `supersede` 全写操作；比较时**排除同批内即将被 `invalidate` 的槽位**（否则 dedup 的 `merge(left) + invalidate(right)` 会因合并结果与 right 当前正文相同而被整批误拒）。
-   - `maintenance` 瘦身批次禁用 `add`，且 `dedupBucket` 禁止对 `active-tasks` 执行并受 `maxLlmCalls` 预算上限保护；`dedupBucket` 的提交被拒时必须返回 `failed + reason`，不得伪装成 `noop`。
+   - 归一化正文防重（NFKC + 剥离零宽字符 + 空白折叠 + 小写）覆盖 `add` / `merge` / `supersede` 全写操作；比较时**排除同批内即将被 `invalidate` 的槽位**（否则 dedup 的 `merge(left) + invalidate(right)` 会因合并结果与 right 当前正文相同而被整批误拒）。- **例外：`active-tasks` 与 `workflow` 不参与正文防重**（`KEY_IDENTITY_BUCKETS`）。它们的身份是显式键（`taskId` / 角色名）而不是正文：用户把同一句话再发一次会开两个任务，多个角色的占位说明正文也天然相同。2026-11-29 曾因这条误拦导致章程写入被拒，而 `flows/` 当时忽略了 `accepted: false`，最终报出与真实原因无关的 `task "..." has no charter`；现在 `commitOps` 遇到拒绝会直接抛出带 `reason` 的错误。   - `maintenance` 瘦身批次禁用 `add`，且 `dedupBucket` 禁止对 `active-tasks` 执行并受 `maxLlmCalls` 预算上限保护；`dedupBucket` 的提交被拒时必须返回 `failed + reason`，不得伪装成 `noop`。
    - `updateL1FromTask` 入口直接拒绝 `bucket = 'active-tasks'`（该分区由 `flows/` 独占维护）。否则 LLM 有输出时整批被拒、下次重试再烧一次调用；LLM 无输出时空 `ops` 分支会把未归纳的轮次错误标为已消费。
    - 调用方显式声明 `caller`（缺省 `'memory_agent'`）：`memory_agent` 禁止修改 `active-tasks`；`planner` 仅可维护非独占字段（嵌套对象键序无关深比较）；`flow` / `manual` 独占路由坐标、`phase`、`current_agent`、`checklist_path`、`counters` 及建单/结单。
 4. **两阶段分离与事务执行顺序**：
@@ -463,7 +462,7 @@ export interface MemoryOpBatch {
 
 **并发安全**：同一 `(scope, project, bucket, key)` 的并发提交由 `enqueueForBucket` 串行化 + pending 合并。
 
-**接线状态（2026-11-28 校正）**：上表 1–8 已有生产调用方 —— #1/#5 由 `flows/inbound.ts` 的 PASS 分支调 `maintenance.afterHandoff`；#2/#3 由 `flows/merge-decision.ts` 在结单前调 `maintenance.onClose`（先补归纳再 `closeTask`）；#4/#5/#8 在 `flows/memory-port.ts` 的 `maintainAfterHandoff` / `maintainOnClose` 内部固定顺序执行；#6 由 `flows/index.ts` 的 `startup()` 调 `maintenance.onStartup`。**#7（面板手动触发）仍无入口**。#9（初始化任务）已实现：由 `flows/inbound.ts` 的闸门在**第一条普通消息**上建单（`onBotAdded` 只回一句、不建任务），2026-11-29 已有离线用例（`tests/flows/bootstrap.test.ts`），**尚未真机验证**。
+**接线状态（2026-11-30 校正）**：上表 1–8 已有生产调用方 —— #1/#5 由 `flows/inbound.ts` 调 `maintenance.afterHandoff`，**四个出口都调**（`PASS + 有下一棒` / `UNCERTAIN` / 熔断触顶 / 停滞止损 / 转人工等待）；2026-11-30 之前只有第一条路调，其余裸 `return`，导致初始化任务每轮都判 `UNCERTAIN` 时 `project-position` 永远归纳不出来、项目卡死在初始化闸门里。#2/#3 由 `flows/merge-decision.ts` 在结单前调 `maintenance.onClose`（先补归纳再 `closeTask`），初始化任务的自动结单同样经 `onClose`；#4/#5/#8 在 `flows/memory-port.ts` 的 `maintainAfterHandoff` / `maintainOnClose` 内部固定顺序执行；#6 由 `flows/index.ts` 的 `startup()` 调 `maintenance.onStartup`。**#7（面板手动触发）仍无入口**。#9（初始化任务）已实现：由 `flows/inbound.ts` 的闸门在**第一条普通消息**上建单（`onBotAdded` 只回一句、不建任务），2026-11-29 已有离线用例（`tests/flows/bootstrap.test.ts`），**尚未真机验证**。
 
 ### 7.2 硬删策略
 

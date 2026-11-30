@@ -10,7 +10,13 @@ import {
   buildHandoffPrompt,
   truncateMiddle,
 } from '../../src/flows/handoff.js'
-import { formatHandoffMessage, formatWorkerLine, formatAuditLine } from '../../src/flows/notify.js'
+import {
+  formatHandoffMessage,
+  formatWorkerBlock,
+  formatWorkerLine,
+  formatAuditLine,
+  Notifier,
+} from '../../src/flows/notify.js'
 
 const decision = (over: Partial<TaskDecision> = {}): TaskDecision => ({
   verdict: 'PASS',
@@ -144,5 +150,103 @@ describe('合并播报（§5）', () => {
     })
     expect([...line].length).toBeLessThan(90)
     expect(line).toContain('…')
+  })
+})
+
+describe('转人工播报：@ 合并进同一条消息', () => {
+  it('formatHandoffMessage 用工人原文替代 60 字摘要', () => {
+    const text = formatHandoffMessage({
+      workerLine: '[worker] 我完成了：摘要，交给 用户。',
+      workerBlock: formatWorkerBlock({
+        agent: 'worker',
+        text: '这个项目是什么、给谁用，请确认',
+      }),
+      decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待确认' }),
+    })
+
+    expect(text.startsWith('**[worker]**')).toBe(true)
+    expect(text).toContain('这个项目是什么、给谁用，请确认')
+    expect(text).not.toContain('我完成了')
+    expect(text).toContain('[planner] 判定 UNCERTAIN · 需你确认：待确认')
+  })
+
+  it('sendHandoff 带 mention 时走 @ 通道，同一 handoffSeq 不重发', async () => {
+    const sent: string[] = []
+    const applied = new Set<string>()
+    const notifier = new Notifier({
+      lark: {
+        sendToTask: async () => {
+          sent.push('sendToTask')
+        },
+        askUser: async (input) => {
+          sent.push(`askUser:${input.userId}:${input.text}`)
+        },
+        sendMergeCard: async () => {
+          sent.push('sendMergeCard')
+        },
+      },
+      transcript: {
+        recordEffect: (_projectId: string, _taskId: string, e: { effectKey: string }) => {
+          if (applied.has(e.effectKey)) return 'duplicate' as const
+          applied.add(e.effectKey)
+          return 'applied' as const
+        },
+      },
+    })
+
+    const input = {
+      projectId: 'p1',
+      taskId: 't1',
+      handoffSeq: 1,
+      text: '正文\n---\n[planner] 判定 UNCERTAIN · 需你确认：x',
+      mention: { userId: 'u1' },
+    }
+
+    expect(await notifier.sendHandoff(input)).toBe('sent')
+    expect(await notifier.sendHandoff(input)).toBe('duplicate')
+
+    // 只投递一次，且走 @ 用户通道（不用 sendToTask）
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.startsWith('askUser:u1:')).toBe(true)
+  })
+
+  it('播报一律走 markdown 通道（粗体 / 列表 / 代码块才能渲染）', async () => {
+    const formats: string[] = []
+    const notifier = new Notifier({
+      lark: {
+        sendToTask: async (input) => {
+          formats.push(`sendToTask:${input.format}`)
+        },
+        askUser: async (input) => {
+          formats.push(`askUser:${input.format ?? 'text'}`)
+        },
+        sendMergeCard: async () => undefined,
+      },
+      transcript: {
+        recordEffect: () => 'applied' as const,
+      },
+    })
+
+    await notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 1, text: 'x' })
+    await notifier.sendHandoff({
+      projectId: 'p1',
+      taskId: 't1',
+      handoffSeq: 2,
+      text: 'y',
+      mention: { userId: 'u1' },
+    })
+
+    expect(formats).toEqual(['sendToTask:markdown', 'askUser:markdown'])
+  })
+
+  it('工人原文块：保留换行与 Markdown，空值不炸', () => {
+    const block = formatWorkerBlock({
+      agent: 'worker',
+      text: '还差 **三项** 没确认：\n\n1. 项目定位\n2. 工作流\n3. 协作约定',
+    })
+
+    expect(block.startsWith('**[worker]**')).toBe(true)
+    expect(block).toContain('**三项**')
+    expect(block).toContain('1. 项目定位')
   })
 })

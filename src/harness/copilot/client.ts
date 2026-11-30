@@ -8,7 +8,7 @@
 
 import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk'
 
-import { HarnessError, type HarnessClientOptions, type SessionMode } from '../types.js'
+import { HarnessError, type HarnessClientOptions, type McpServerInfo, type SessionMode } from '../types.js'
 import { toHarnessError } from './errors.js'
 import { validateHomePath } from './home.js'
 
@@ -26,6 +26,12 @@ export interface CopilotClientHandle {
   deleteSession(sessionId: string): Promise<void>
   /** 等价 `stop()`，供 `await using` 使用。 */
   [Symbol.asyncDispose](): Promise<void>
+  /**
+   * 列出可发现的 MCP server（SDK `rpc.mcp.discover`）。
+   *
+   * 不建会话、不启动任何 server；首次调用会自动 `start()` 运行时。
+   */
+  listMcpServers(options?: { workingDirectory?: string }): Promise<McpServerInfo[]>
 }
 
 /**
@@ -114,6 +120,37 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
 
     async [Symbol.asyncDispose](): Promise<void> {
       await this.stop()
+    },
+
+    async listMcpServers(options?: { workingDirectory?: string }): Promise<McpServerInfo[]> {
+      if (!started) {
+        try {
+          await raw.start()
+          started = true
+        } catch (error) {
+          throw toHarnessError(error)
+        }
+      }
+      let servers: readonly {
+        name: string
+        source?: unknown
+        type?: unknown
+        enabled?: unknown
+      }[]
+      try {
+        const discovered = await raw.rpc.mcp.discover(
+          options?.workingDirectory ? { workingDirectory: options.workingDirectory } : {},
+        )
+        servers = discovered.servers
+      } catch (error) {
+        throw toHarnessError(error)
+      }
+      return servers.map((server) => ({
+        name: server.name,
+        ...(typeof server.source === 'string' ? { source: server.source } : {}),
+        ...(typeof server.type === 'string' ? { type: server.type } : {}),
+        ...(typeof server.enabled === 'boolean' ? { enabled: server.enabled } : {}),
+      }))
     },
   }
 }

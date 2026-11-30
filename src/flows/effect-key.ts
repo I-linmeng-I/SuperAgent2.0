@@ -13,6 +13,7 @@ export const EFFECT_STEPS = [
   'session-create',
   'open-topic',
   'send-handoff',
+  'send-artifact',
   'charter-write',
   'nudge',
   'restate',

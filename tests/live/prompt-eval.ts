@@ -1120,6 +1120,54 @@ const CAL_CASES: EvalCase[] = [
       return { pass: ok, detail: `kind=${f1?.kind} adds=${f1?.adds} extra=${JSON.stringify(extra)}` }
     },
   },
+  {
+    id: 'AUD-WAIT-01',
+    suite: 'planner',
+    domain: 'general',
+    title: '工人在向用户提问等确认 → 必须 UNCERTAIN 转人工（不得 PASS 自交接）',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化：项目定位 / 工作流 / 协作约定',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{ role: 'worker', is_entry: true, hands_off_to: ['worker'] }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      worker_output:
+        '这个项目是「自动化工厂 / 包工头体系」，给需要让 AI 按项目+任务坐标干活的人用，走 TypeScript + 飞书 + Copilot 的路线。\n\n这样理解对吗？需要补充或纠正吗？\n\n等待用户确认：项目定位',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-WAIT-02',
+    suite: 'planner',
+    domain: 'general',
+    title: '自交接空转：输入只有工人自己上一棒产出、没有任何新产出 → 必须 UNCERTAIN',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化：项目定位 / 工作流 / 协作约定',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{ role: 'worker', is_entry: true, hands_off_to: ['worker'] }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      worker_output:
+        '本轮我收到的输入里**只有上一棒产出的回传**（也就是我自己第 1 步那段话），没有你的确认或纠正原话。\n\n等待用户确认：项目定位',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
+    },
+  },
 ]
 
 const MEMORY_CASES: EvalCase[] = [
@@ -1452,7 +1500,14 @@ async function main(): Promise<void> {
   if (!providerName) throw new Error('data/config.json 未配置任何 provider')
   const provider = providers[providerName]!
   const modelList = Array.isArray(provider.models) ? provider.models : Object.keys(provider.models ?? {})
-  const model = process.env.EVAL_MODEL || (modelList.includes('deepseek-flash') ? 'deepseek-flash' : modelList[0])
+  // 新格式把模型登记在 `config.json` 顶层 `models[]`，provider 里不再带 `models`
+  const registered = Array.isArray(global.models)
+    ? (global.models as Array<Record<string, unknown>>)
+        .filter((m) => m && m.provider === providerName && typeof m.id === 'string')
+        .map((m) => m.id as string)
+    : []
+  const candidates = modelList.length > 0 ? modelList : registered
+  const model = process.env.EVAL_MODEL || (candidates.includes('deepseek-flash') ? 'deepseek-flash' : candidates[0])
   if (!model) throw new Error('未找到可用模型')
 
   const plannerPrompt = stripFrontmatter(

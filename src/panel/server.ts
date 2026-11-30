@@ -10,7 +10,9 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createHash } from 'node:crypto'
 import { PANEL_CSS, PANEL_HTML, PANEL_JS } from './assets.js'
+import { COMMANDS_HELP_MARKER, renderCommandsHelp } from './help.js'
 import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
 import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
@@ -38,10 +40,32 @@ export interface PanelServer {
   close(): Promise<void>
 }
 
+/**
+ * 静态资源内容指纹。
+ *
+ * 同样是「进程重启后旧标签页还在跑旧 JS」，`no-store` 只能防浏览器缓存，
+ * 防不住已经加载的文档。把指纹拼进 URL，页面就能自检「我是不是旧版」（`assets.ts`
+ * 的 `watchAssetVersion`）。
+ */
+const ASSET_VERSION = createHash('sha1')
+  .update(PANEL_JS)
+  .update(PANEL_CSS)
+  .digest('hex')
+  .slice(0, 10)
+
+const VERSIONED_HTML = PANEL_HTML.replace('/app.css"', `/app.css?v=${ASSET_VERSION}"`).replace(
+  '/app.js"',
+  `/app.js?v=${ASSET_VERSION}"`,
+)
+
+/** 指令页：占位处换成注册表现算的表格（不手抄第二份清单） */
+const VERSIONED_HELP_HTML = VERSIONED_HTML.replace(COMMANDS_HELP_MARKER, renderCommandsHelp())
+
 const STATIC: Record<string, { type: string; body: string }> = {
-  '/': { type: 'text/html; charset=utf-8', body: PANEL_HTML },
-  '/index.html': { type: 'text/html; charset=utf-8', body: PANEL_HTML },
-  '/settings': { type: 'text/html; charset=utf-8', body: PANEL_HTML },
+  '/': { type: 'text/html; charset=utf-8', body: VERSIONED_HTML },
+  '/index.html': { type: 'text/html; charset=utf-8', body: VERSIONED_HTML },
+  '/settings': { type: 'text/html; charset=utf-8', body: VERSIONED_HTML },
+  '/help': { type: 'text/html; charset=utf-8', body: VERSIONED_HELP_HTML },
   '/app.css': { type: 'text/css; charset=utf-8', body: PANEL_CSS },
   '/app.js': { type: 'text/javascript; charset=utf-8', body: PANEL_JS },
 }
@@ -189,9 +213,33 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       return
     }
 
-    // 新建项目表单的前置上下文（可选 provider / 模型），只读配置文件。
-    if (url === '/api/project-defaults') {
+    // MCP server 清单：直接问 harness（设置页打开时拉一次）。
+    // 未注入数据源时返回 501，前端退化手填。
+    if (url === '/api/mcp-servers') {
       if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const readMcp = source.readMcpServers
+      if (typeof readMcp !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'mcp_list_not_supported', servers: [] })
+        return
+      }
+      try {
+        sendJson(res, 200, { ok: true, servers: await readMcp.call(source) })
+      } catch (error: unknown) {
+        sendJson(res, 502, {
+          ok: false,
+          error: 'mcp_list_failed',
+          message: error instanceof Error ? error.message : String(error),
+          servers: [],
+        })
+      }
+      return
+    }
+
+    // 新建项目表单的前置上下文（可选 provider / 模型），只读配置文件。
+    if (url === '/api/project-defaults') {      if (method !== 'GET' && method !== 'HEAD') {
         sendJson(res, 405, { error: 'method_not_allowed' })
         return
       }

@@ -419,6 +419,71 @@ describe('memory/apply (T1 纯函数硬校验)', () => {
     }
   })
 
+  it('MEM-APL-07: 键即身份的分区不按正文判重（同一句话开第二个任务 / 多角色同一说明）', () => {
+    const secondTask = planMemoryBatch([EXISTING_TASK], {
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'task_lifecycle',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'active-tasks',
+          entry_key: 't-02',
+          title: '实现记忆层',
+          // 与 t-01 逐字相同：用户把同一句话又发了一次，这是两个任务
+          body: EXISTING_TASK.body,
+          extra: { ...VALID_ACTIVE_TASK_EXTRA, task_id: 't-02' },
+          source_ref: { ...REF_T2, task_id: 't-02' },
+        },
+      ],
+    })
+    expect(secondTask.accepted).toBe(true)
+
+    const secondRole = planMemoryBatch(
+      [
+        {
+          ...EXISTING_TASK,
+          bucket: 'workflow',
+          entryKey: 'worker',
+          title: '初始化流程（临时定义）',
+          body: '初始化占位',
+          extra: {
+            role: 'worker',
+            is_entry: true,
+            expected_output: 'x',
+            hands_off_to: ['worker'],
+            max_reject_rounds: 0,
+          },
+        },
+      ],
+      {
+        scope: 'L1',
+        project_id: 'proj-a',
+        trigger_source: 'task_lifecycle',
+        caller: 'flow',
+        ops: [
+          {
+            op: 'add',
+            bucket: 'workflow',
+            entry_key: 'reviewer',
+            title: '初始化流程（临时定义）',
+            body: '初始化占位',
+            extra: {
+              role: 'reviewer',
+              is_entry: false,
+              expected_output: 'x',
+              hands_off_to: [],
+              max_reject_rounds: 0,
+            },
+            source_ref: REF_T2,
+          },
+        ],
+      },
+    )
+    expect(secondRole.accepted).toBe(true)
+  })
+
   it('MEM-APL-07: maintenance 禁用 add，且非 flow 调用方不可改 active-tasks 代码独占字段', () => {
     const maintAdd = planMemoryBatch([], {
       scope: 'L1',

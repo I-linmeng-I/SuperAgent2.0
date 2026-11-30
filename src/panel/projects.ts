@@ -27,7 +27,7 @@ export const ROLE_LABELS: Record<PanelRole, string> = {
 }
 
 /** 思考强度白名单（与 `config/project.ts` 的 `RoleConfig.reasoning` 一致） */
-export const REASONING_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
+export const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high'] as const
 export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
 
 /** 错误分类，服务端据此映射 HTTP 状态码 */
@@ -68,6 +68,11 @@ export interface ProjectEditView {
   hasSecret: boolean
   larkChatId?: string
   models: Record<PanelRole, ProjectRoleEditView>
+  /**
+   * 本项目工人的 MCP 白名单；`undefined` = 未设（不限制，除全局统一禁用外全开）。
+   * 空数组是显式值（本项目工人不用任何 MCP）。
+   */
+  workerMcpServers?: string[]
   /** 是否 `defaultProjectId` 指向它（该项目的配置不可删除） */
   isDefault: boolean
   /** 可选 provider（来自 `data/config.json` 的 `providers` 键） */
@@ -83,6 +88,8 @@ export interface ProjectEditPatch {
   appId?: string
   /** 空串或打码回显 = 不改 */
   appSecret?: string
+  /** `null` = 删除该项（回到「不限制」）；数组 = 显式白名单（空数组 = 全禁） */
+  workerMcpServers?: string[] | null
   models?: Partial<Record<PanelRole, ProjectRolePatch>>
 }
 
@@ -251,6 +258,9 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
       ? { larkChatId: raw.larkChatId.trim() }
       : {}),
     models,
+    ...(readWorkerMcpServers(raw.workerMcpServers) === undefined
+      ? {}
+      : { workerMcpServers: readWorkerMcpServers(raw.workerMcpServers)! }),
     isDefault: context.defaultProjectId === id,
     availableProviders: context.availableProviders,
     availableModels: context.availableModels,
@@ -269,6 +279,13 @@ function isMaskedEcho(submitted: unknown, current: unknown): boolean {
     current.length > 0 &&
     submitted === maskSecret(current)
   )
+}
+
+/** 读 `workerMcpServers`：未设（含非法值）返回 `undefined`，空数组原样保留 */
+function readWorkerMcpServers(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  if (raw.some((item) => typeof item !== 'string')) return undefined
+  return (raw as string[]).map((item) => item.trim()).filter(Boolean)
 }
 
 function normalizeReasoning(value: unknown): ReasoningLevel | null {
@@ -311,6 +328,20 @@ export async function saveProjectEdit(
     // 空串 = 不改（不删密钥，避免误清空导致重启后连不上）
     if (submitted && !isMaskedEcho(submitted, current)) {
       raw.appSecret = submitted
+    }
+  }
+
+  if (patch.workerMcpServers !== undefined) {
+    if (patch.workerMcpServers === null) {
+      delete raw.workerMcpServers
+    } else if (!Array.isArray(patch.workerMcpServers)) {
+      throw new ProjectEditError('invalid', 'workerMcpServers 必须是字符串数组或 null')
+    } else if (patch.workerMcpServers.some((item) => typeof item !== 'string')) {
+      throw new ProjectEditError('invalid', 'workerMcpServers 必须是字符串数组或 null')
+    } else {
+      raw.workerMcpServers = (patch.workerMcpServers as string[])
+        .map((item) => item.trim())
+        .filter(Boolean)
     }
   }
 
@@ -365,6 +396,8 @@ export interface ProjectCreateInput {
   baseBranch: string
   appId: string
   appSecret: string
+  /** 工人 MCP 白名单；未设 = 不限制，`[]` = 全禁 */
+  workerMcpServers?: string[]
   models?: Partial<Record<PanelRole, ProjectRoleCreateInput>>
 }
 
@@ -472,7 +505,23 @@ export async function createProjectConfig(
     models[role] = roleConfig
   }
 
-  await writeJsonAtomic(filePath, { id, name, repoPath, baseBranch, appId, appSecret, models })
+  await writeJsonAtomic(filePath, {
+    id,
+    name,
+    repoPath,
+    baseBranch,
+    appId,
+    appSecret,
+    ...(Array.isArray(input.workerMcpServers)
+      ? {
+          workerMcpServers: input.workerMcpServers
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter(Boolean),
+        }
+      : {}),
+    models,
+  })
   return readProjectEditView(dataDir, id)
 }
 

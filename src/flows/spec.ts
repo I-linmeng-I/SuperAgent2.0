@@ -35,6 +35,14 @@ export interface CompileSessionSpecInput {
   sessionId?: string
   /** 工人复述短轮：工具面收窄为只读 */
   restate?: boolean
+  /**
+   * 本会话禁用的 MCP server（由 `harness/mcp.ts` 的 `disabledServersFor` 算好）。
+   *
+   * 政策：`router` / `planner` / `memory` 全禁；`worker` 按 `harness.json` 的
+   * `workerMcpServers` 白名单。卡住的 stdio server 会让每次建会话多等约 60 秒
+   * （实测见 `docs/test/harness-byok.md`）。
+   */
+  disabledMcpServers?: readonly string[]
 }
 
 function requirePath(value: string | undefined, field: keyof SessionCwd, role: Role): string {
@@ -72,7 +80,14 @@ export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec 
       // `/stop` 的 conversation-and-files 依赖它，且必须从首轮开启
       trackFileChanges: true,
       enableConfigDiscovery: true,
-      permissionMode: 'assisted',
+      // 工人必须能落盘：`assisted` 的「自动批准可接受请求」需要**客户端**裁决，
+      // 而我们是 headless 会话（没有审批人），SDK 一律当拒绝 —— 2026-11-30 实测：
+      // 工人在 initialization 里写 README / gates.json 全被拒，任务永远产不出东西。
+      // 边界不靠审批模式，靠 `availableTools` 白名单 + worktree 隔离 + 门禁（git_diff）。
+      permissionMode: 'allow-all',
+      ...(input.disabledMcpServers && input.disabledMcpServers.length > 0
+        ? { disabledMcpServers: [...input.disabledMcpServers] }
+        : {}),
       ...(availableTools ? { availableTools } : {}),
     }
   }
@@ -89,7 +104,11 @@ export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec 
     skipCustomInstructions: true,
     trackFileChanges: false,
     enableConfigDiscovery: true,
-    permissionMode: 'assisted',
+    // headless：没有审批人，`assisted` 下所有请求一律被拒（见 worker 分支说明）
+    permissionMode: 'allow-all',
+    ...(input.disabledMcpServers && input.disabledMcpServers.length > 0
+      ? { disabledMcpServers: [...input.disabledMcpServers] }
+      : {}),
     // 包工头零工具是刻意的：输入全由交接包注入。要放开就在 project.json 里显式填。
     availableTools: [...(input.tools ?? [])],
   }

@@ -14,10 +14,13 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 
 import {
+  BROWSER_OPEN_MODES,
+  DEFAULT_BROWSER_OPEN_MODE,
   DEFAULT_HARNESS_CONFIG,
   DEFAULT_LARK_CONFIG,
   DEFAULT_MEMORY_CONFIG,
   DEFAULT_ORCHESTRATION_CONFIG,
+  DEFAULT_WEB_PORT,
   MODULE_CONFIG_FILES,
   type ModuleConfigName,
 } from '../config/defaults.js'
@@ -39,7 +42,7 @@ export interface SettingsFieldDef {
    * `project` = 下拉选择 `data/projects` 下的项目 id，选项由 `readSettings` 的
    * `projects` 字段给出（前端不写死）。
    */
-  kind: 'int' | 'string' | 'secret' | 'enum' | 'stringList' | 'project'
+  kind: 'int' | 'string' | 'secret' | 'enum' | 'stringList' | 'project' | 'mcpServers'
   min?: number
   max?: number
   options?: readonly string[]
@@ -89,6 +92,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
     fields: [
       { path: 'web.port', label: '面板端口', kind: 'int', min: 1, max: 65535 },
       { path: 'defaultProjectId', label: '默认项目 id', kind: 'project' },
+      {
+        path: 'web.openBrowser',
+        label: '启动时打开面板',
+        kind: 'enum',
+        options: BROWSER_OPEN_MODES,
+        hint: 'bootstrap = 仅首次初始化时打开；always = 每次启动都打开；never = 只打印 URL',
+      },
     ],
   },
   {
@@ -262,6 +272,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         unit: '秒',
         hint: '留空 = 交给 SDK 默认',
       },
+      {
+        path: 'disabledMcpServers',
+        label: '所有会话统一禁用',
+        kind: 'stringList',
+        hint: '每行一个 server 名，对所有项目生效。握手卡住的 server（如 Unity relay）会让每次建会话多等约 60 秒。工人用哪些 MCP 在「项目 → 编辑」里按项目勾选',
+      },
     ],
   },
 ]
@@ -414,8 +430,10 @@ function fileFor(dataDir: string, file: SettingsFile): string {
 
 function defaultFor(file: SettingsFile, prefix: string, fieldPath: string): unknown {
   if (file === 'config') {
-    // `config.json` 的默认值来自 `config/global.ts` 的兜底
-    return fieldPath === 'web.port' ? 4321 : undefined
+    // `config.json` 的默认值来自 `config/defaults.ts` 的单一来源
+    if (fieldPath === 'web.port') return DEFAULT_WEB_PORT
+    if (fieldPath === 'web.openBrowser') return DEFAULT_BROWSER_OPEN_MODE
+    return undefined
   }
   return getPath(DEFAULTS[file], prefix ? `${prefix}.${fieldPath}` : fieldPath)
 }
@@ -660,9 +678,14 @@ function validateSection(
     if (port !== undefined && (!Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535)) {
       throw new Error('web.port 必须是 1–65535 之间的整数')
     }
+    // 空串 = 还没建项目（首次初始化），允许保存；非空必须是字符串
     const id = getPath(merged, 'defaultProjectId')
-    if (typeof id !== 'string' || !id.trim()) {
-      throw new Error('defaultProjectId 不能为空')
+    if (id !== undefined && id !== null && typeof id !== 'string') {
+      throw new Error('defaultProjectId 必须是字符串')
+    }
+    const openBrowser = getPath(merged, 'web.openBrowser')
+    if (openBrowser !== undefined && !(BROWSER_OPEN_MODES as readonly string[]).includes(String(openBrowser))) {
+      throw new Error(`web.openBrowser 只能是 ${BROWSER_OPEN_MODES.join(' / ')}`)
     }
     return
   }

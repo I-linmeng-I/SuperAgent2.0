@@ -56,6 +56,20 @@ describe('ORC-CMD 指令解析', () => {
     expect(parseCommand('')).toBeUndefined()
     expect(resolveCommand('普通消息', { hasTask: true })).toBeUndefined()
   })
+
+  it('CMD-08 /default 保留指令后的原文（内部空格不折叠）', () => {
+    const parsed = parseCommand('/default 请算   1 + 1')
+    expect(parsed?.name).toBe('default')
+    expect(parsed?.rest).toBe('请算   1 + 1')
+    expect(parsed?.args).toEqual(['请算', '1', '+', '1'])
+  })
+
+  it('CMD-09 /default 可带 @ 后缀，话题内外都能用', () => {
+    const parsed = parseCommand('/default@mybot 你好')
+    expect(parsed?.name).toBe('default')
+    expect(parsed?.rest).toBe('你好')
+    expect(resolveCommand('/default 你好', { hasTask: false })?.kind).toBe('ok')
+  })
 })
 
 describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {

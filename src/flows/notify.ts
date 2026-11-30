@@ -6,6 +6,7 @@
  */
 
 import type { TaskDecision } from '../agents/decision.js'
+import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import type { GateResultSummary } from './gate.js'
 import type { CommandPort, GitPort, MemoryPort, TranscriptPort } from './ports.js'
@@ -16,8 +17,8 @@ export interface NotifyLarkPort {
   sendToTask(input: {
     projectId: string
     taskId: string
-    format: 'text'
-    content: string
+    format: OutboundFormat
+    content: string | object | OutboundFileContent | OutboundImageContent
   }): Promise<void>
   askUser(input: {
     projectId: string
@@ -25,6 +26,8 @@ export interface NotifyLarkPort {
     userId: string
     userName?: string
     text: string
+    /** 缺省 `text`；`markdown` 走飞书富文本（保留粗体 / 列表 / 代码块） */
+    format?: 'text' | 'markdown'
   }): Promise<void>
   sendMergeCard(input: {
     projectId: string
@@ -36,7 +39,15 @@ export interface NotifyLarkPort {
   }): Promise<void>
 }
 
-const WORKER_SUMMARY_MAX = 60
+/** 工人摘要（`compact` 档一行）的字数上限 */
+export const WORKER_SUMMARY_MAX = 60
+
+/**
+ * 工人原文在播报里的上限。
+ *
+ * 用户要靠它判断 `PASS` 对不对，所以远大于 60 字摘要；上限只防单条撑爆消息。
+ */
+export const WORKER_BLOCK_MAX = 4000
 
 export function clip(text: string, max: number): string {
   const chars = [...text.trim()]
@@ -59,6 +70,26 @@ export function formatWorkerLine(input: {
     ? input.summary.trim()
     : `我完成了：${input.summary.trim()}`
   return `[${input.agent}] ${clip(body, WORKER_SUMMARY_MAX)}，交给 ${input.nextAgent}。`
+}
+
+/**
+ * 工人原文块：保留换行与 Markdown，只把角色名放到首行。
+ *
+ * 与 `formatWorkerLine` 的分工：那个是 `compact` 档的一行摘要，这个是 `full` 档的原文。
+ * 用户要靠原文判断审计判得对不对 —— 一句 60 字摘要做不到这件事。
+ */
+export function formatWorkerBlock(input: {
+  agent: string
+  text: string
+  max?: number
+}): string {
+  const max = input.max ?? WORKER_BLOCK_MAX
+  const chars = [...input.text.trim()]
+  const body =
+    chars.length <= max
+      ? chars.join('')
+      : `${chars.slice(0, max).join('')}\n\n[…已截断，完整原文见 raw_turn.db]`
+  return `**[${input.agent}]**\n\n${body}`
 }
 
 export function formatGateSummary(gate?: GateResultSummary): string {
@@ -102,7 +133,10 @@ export function formatAuditLine(input: {
 }
 
 /**
- * 一次 handoff 的合并消息：工人行 + `---` + 审计行，**一条**，不拆两条（§5）。
+ * 一次 handoff 的合并消息：工人块/行 + 分隔线 + 审计行，**一条**，不拆两条（§5）。
+ *
+ * `workerBlock` / `workerText` 提供时用**工人原文**代替 60 字摘要：
+ * 用户要靠原文判断审计结论对不对，摘要只用于 `compact` 档。
  */
 export function formatHandoffMessage(input: {
   workerLine: string
@@ -110,8 +144,13 @@ export function formatHandoffMessage(input: {
   entryAgent?: string
   gate?: GateResultSummary
   detail?: AnnounceDetail
+  /** 工人原文块（`formatWorkerBlock` 的产物）；提供时优先于 `workerLine` */
+  workerBlock?: string
+  /** 工人原文（未包装，可自带 `[角色]` 前缀）；与 `workerBlock` 二选一 */
+  workerText?: string
 }): string {
-  return `${input.workerLine}\n---\n${formatAuditLine(input)}`
+  const head = input.workerBlock ?? input.workerText ?? input.workerLine
+  return `${head}\n---\n${formatAuditLine(input)}`
 }
 
 /** 章程变更的播报句子（单独一条，不与 handoff 合并） */
@@ -148,12 +187,18 @@ export type SendOutcome = 'sent' | 'duplicate'
 export class Notifier {
   constructor(private readonly deps: NotifyDeps) {}
 
-  /** 合并播报（工人行 + 审计行），按 `handoff_seq` 去重 */
+  /**
+   * 合并播报（工人行 + 审计行），按 `handoff_seq` 去重。
+   *
+   * `mention` 提供时改用 `@用户` 通道投递**同一条**文本：串行时（转人工、熔断）
+   * 调用方**不再**额外发一条「需你确认：…」—— 那会和这条重复。
+   */
   async sendHandoff(input: {
     projectId: string
     taskId: string
     handoffSeq: number
     text: string
+    mention?: { userId: string; userName?: string }
   }): Promise<SendOutcome> {
     const effectKey = computeEffectKey({
       projectId: input.projectId,
@@ -169,10 +214,23 @@ export class Notifier {
     })
     if (outcome === 'duplicate') return 'duplicate'
 
+    if (input.mention) {
+      await this.deps.lark.askUser({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        userId: input.mention.userId,
+        ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
+        text: input.text,
+        format: 'markdown',
+      })
+      return 'sent'
+    }
+
     await this.deps.lark.sendToTask({
       projectId: input.projectId,
       taskId: input.taskId,
-      format: 'text',
+      // 播报正文含粗体 / 列表 / 代码块，必须走富文本；纯 text 会把 Markdown 原样显示
+      format: 'markdown',
       content: input.text,
     })
     return 'sent'
@@ -204,9 +262,57 @@ export class Notifier {
     await this.deps.lark.sendToTask({
       projectId: input.projectId,
       taskId: input.taskId,
-      format: 'text',
+      format: 'markdown',
       content: input.text,
     })
+    return 'sent'
+  }
+
+  /**
+   * 产物回传：审计放行后由编排层调用，把工人声明的文件发到任务话题。
+   *
+   * `kind = 'image'` 走飞书图片通道（内联预览），其余走文件通道。
+   * 幂等键按「同一来源 + 序号」去重，崩溃续跑不会重复发。
+   */
+  async sendArtifact(input: {
+    projectId: string
+    taskId: string
+    sourceId: string
+    ordinal?: number
+    filePath: string
+    fileName: string
+    kind: 'file' | 'image'
+  }): Promise<SendOutcome> {
+    const ordinal = input.ordinal ?? 0
+    const effectKey = computeEffectKey({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      step: 'send-artifact',
+      sourceId: input.sourceId,
+      ordinal,
+    })
+    const outcome = this.deps.transcript.recordEffect(input.projectId, input.taskId, {
+      effectKey,
+      kind: 'send',
+      payload: { sourceId: input.sourceId, ordinal, fileName: input.fileName },
+    })
+    if (outcome === 'duplicate') return 'duplicate'
+
+    if (input.kind === 'image') {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'image',
+        content: { filePath: input.filePath },
+      })
+    } else {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'file',
+        content: { filePath: input.filePath, fileName: input.fileName },
+      })
+    }
     return 'sent'
   }
 
@@ -216,6 +322,7 @@ export class Notifier {
     userId: string
     userName?: string
     text: string
+    format?: 'text' | 'markdown'
   }): Promise<void> {
     await this.deps.lark.askUser({
       projectId: input.projectId,
@@ -223,6 +330,7 @@ export class Notifier {
       userId: input.userId,
       ...(input.userName ? { userName: input.userName } : {}),
       text: input.text,
+      ...(input.format === undefined ? {} : { format: input.format }),
     })
   }
 

@@ -281,8 +281,21 @@ interface TranscriptPort {
 - **位置在指令短路之后**：`/help` `/reset` `/reinit` 等始终可用，用户不会被初始化卡死。
 - **判定零 LLM**：`calibration` 里存在 active 的 `project-position` 即已初始化；否则一律走初始化任务，不调 `router`、不猜归属。
 - **剧本固定、原话照常落盘**：用户说什么都不改变本棒产出要求（剧本在 `expected_output` 里），原话只作为 `<user_message>` 数据投递；但**必须**写进 `raw_turn.db` —— 否则 `memory-agent` 拿不到 `speaker_role = "user"` 的轮次，`project-position` 永远归纳不出来。
+  - **2026-11-30 修正**：这条原先只在建单时写一条，后续回话**全部没落盘**（`continueTask` 没有写入点）。现在 `continueTask` 每条用户消息都 `appendTurn({ speakerRole: 'user' })`，建单那条传 `recordUserTurn: false` 避免重复写。`/stop` 因此改用 `lastWorkerTurn` 取本棒起点（用 `lastTurn` 会取到用户轮，rewind 键算错）。
 
 **一个项目只服务一个群。** 已绑定 `larkChatId` 时再次收到其他群的 `botAdded`，直接回一句拒绝，不切换、不迁就、不在业务侧做多群抽象。
+
+**未初始化期间只允许一个初始化任务（2026-11-30）**：`active-tasks` 条目带 `extra.bootstrap = true` 标记（代码写入，`FLOW_OWNED_ACTIVE_TASK_FIELDS` 之一），`findBootstrapTask` 取最新一条。闸门行为：
+
+| 消息落点 | 行为 |
+| :--- | :--- |
+| 就是初始化任务的话题 | 正常推进 |
+| 群里（无 taskId）+ 已有初始化任务 | **只回一句**，不落盘、不推进、不新建任务/话题 |
+| 别的任务话题 + 已有初始化任务 | **只回一句到该话题**，同样不落盘、不推进 |
+| 话题内 + 项目还没有初始化任务 | 回一句「请在本话题外发一条消息开始初始化」，不落盘 |
+| 话题外 + 还没有初始化任务 | 新建初始化任务（这是触发初始化的那条消息） |
+
+「只回一句」包含**不写 `raw_turns`**：未初始化期间这些文本在本地不留任何记录，避免业务请求被后续归纳误当成项目事实。回执明确写出「没有被处理，也没有记录」，否则用户会以为原文进了记忆。
 
 **`project.json.larkChatId` 是唯一存放点**（不是 L1、不是单独文件）：它和 `appId` 同属「这个项目连哪个飞书」，读配置时天然一起加载，也省掉一次数据库查询。
 
@@ -290,9 +303,9 @@ interface TranscriptPort {
 | :--- | :--- | :--- |
 | `workflow` | 已存在 | **默认条目**（见下） |
 | `gate_types` | 按需 `git_diff` / `command_pass` | `[]`，`gate_result.status = "none"` |
-| 结单 | 提议合并，发 merge card | 同常规流程（当前实现未区分；本文早期设计的「不发卡片」**未实现**） |
+| 结单 | 提议合并，发 merge card | **不发 merge card**：`planner` 判 `PASS + to_agent = null` 后直接 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-11-30 落地；冲突时退回卡片，不硬合） |
 | `trigger_source` | `task_lifecycle` | **`bootstrap`** |
-| 产出 | 业务结果 | `project-position` → `workflow` → `collaboration-preferences` |
+| 产出 | 业务结果 | 仓库文档（定位 / 分工 / 协作约定）+ `project-position` → `workflow` → `collaboration-preferences` |
 
 **默认 workflow**（由 `flows/lifecycle.ts` 的 `buildCreateTaskOps({ bootstrap: true })` 产出，未经用户确认的临时定义）：
 
@@ -311,7 +324,27 @@ interface TranscriptPort {
 - `hands_off_to` **自指**：空数组在 §6 步骤 6 的语义是「结单」，初始化尚未结束，不能空；自指同时保留 `to_agent = null` 的结单出口。自指只表示下一轮仍是同一角色，**不改变审计隔离**——审计始终在 `planner` 的另一条会话里。
 - `max_reject_rounds = 0`：没有第二个工人可打回。
 
-**分工**：初始化对话的工人是 `coding-agent` 全开的工人会话（cwd 就是被接管仓库，读 `.github/agents/*.md` / `AGENTS.md` / DSH profile 都是它自己的事，编排层不扫描、不注入文件）；`planner` 仍只做接线与审计，不产出业务内容。用户中途要求干活时，planner 先让工人给出最小 workflow（≥1 个 worker）再派。
+**分工**：初始化对话的工人是 `coding-agent` 全开的工人会话（cwd 就是被接管仓库，读 `.github/agents/*.md` / `AGENTS.md` / DSH profile 都是它自己的事，编排层不扫描、不注入文件）；`planner` 仍只做接线与审计，不产出业务内容。
+
+**严格三步、每轮只做一步**（`BOOTSTRAP_SCRIPT`）：第 1 步项目定位 → 第 2 步工作流 → 第 3 步协作约定，每步都以「把问题抛给用户并停下」结束。
+
+**初始化期间用户的业务请求一律搁置（2026-11-30 修正）**：用户在触发初始化的那条消息里常常顺带提出具体活（「顺便建个 hello.txt」）。旧剧本要求工人回一句「还差 <哪一项> 没确认，确认完就开工」—— 结果工人把业务请求复述一遍，用户看到「为什么它知道我要建 hello.txt」。现行剧本改为：**不执行、不提及、不复述、不评价、也不承诺「确认完就做」**，只说还差哪一项、下一步问什么。
+
+> 为什么不做「文本截断」：同一条消息里的定位表述（「这个仓库改为做网页版 X」）正是第 1 步需要的输入，截断会让用户重说一遍；而且后续轮次的用户回答本身就是业务语境。所以控制点放在剧本约束上，文本照常作为数据投递、照常落 `raw_turn.db`。
+
+**2026-11-30 修正二：第一轮干脆不投递用户原话。** 用户要求业务请求文本**完全不出现**在工人 prompt 里（代价是首条消息里的定位要重说一遍，用户接受）。由此：
+
+- 初始化任务第一轮投递固定输入 `BOOTSTRAP_FIRST_INPUT`（「开始初始化。本轮只做第 1 步：项目定位。」），用户原话不进 `userMessage`；
+- 章程 `body` 固定为 `BOOTSTRAP_TASK_BODY`，否则它经 `renderCharterText` 的「目标：」进入审计提示词；
+- 用户原话仍逐字落 `raw_turn.db`，记忆归纳照常能读到；
+- **后续轮次**仍然投递用户原话 —— 它们是用户对第 1/2/3 步问题的回答，不投递就没法确认。
+
+**文档是初始化的正式产出（2026-11-30 修正）**。旧剧本写的是「文档只是辅助，只有用户明确要求才写文件」，结果是初始化全程纯口头问答，仓库里留不下任何东西，下一个任务仍要重新猜项目定位。现行剧本改为：
+
+- 现有文档（README / AGENTS.md / CLAUDE.md / `.github/agents/*.md`）是**基线**：先读，保留有用内容，补充缺失、修正错误；**不推倒重来、不删既有事实**。
+- 每一步用户确认后**立即落盘**：第 1 步补 README 项目简介（或新建定位说明），第 2 步写 AGENTS.md 的分工段，第 3 步写同一份 AGENTS.md 的协作约定段（不另起文档）。
+- 用户已经明确交代的结论（如「这个仓库改为做网页版 X」）直接采用，不再让用户重复。
+- 「不产出业务内容」仍然有效 —— 它约束的是业务代码与功能，写文档不算。
 
 **产出如何落地（关键，别漏接）**：初始化任务不写任何新接口，走的是与正式任务完全相同的那条记忆链 —— 每轮 handoff 结束后 `updateL1FromTask × 3`（`calibration` / `workflow` / `collaboration-preferences`），`trigger_source = 'bootstrap'`，由 `memory-agent` 把用户的自然语言归纳成条目：
 
@@ -330,7 +363,7 @@ interface TranscriptPort {
 
 **开场消息**由业务侧拼装，不在通信层写死：
 
-> `[初始化] 这是初始化任务：没有门禁，先定三件事 —— 项目定位 → 工作流 → 协作约定。确认完成前不产出业务内容。`
+> `[初始化] 这是初始化任务：没有门禁，先定三件事 —— 项目定位 → 工作流 → 协作约定。每确认一项就落盘成文档；确认完成前不产出业务功能。`
 
 前缀固定为 `[初始化]`，**不借用 `[planner]`**：它不是审计判决，只是任务开场；用 `[planner]` 会让用户把开场误读成一次 `PASS`。
 
@@ -366,13 +399,16 @@ interface TranscriptPort {
 | `/stop` | `task` | 否 | 见 §4.1 |
 | `/reset [hard\|all]` | `task` | 否 | 见 §4.2 |
 | `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3） |
-| `/status` | `project` / `task` | 否 | 阶段、当前棒、计数器、未结事项 |
-| `/help` | 任意 | 否 | 指令清单 |
+| `/status` | `task` | 否 | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默） |
+| `/help` | 任意 | 否 | 指令清单（面板 `/help` 页同一份注册表） |
 | `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」） |
 | `/outbox` | `project` | 否 | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`） |
 | `/verbose on\|off` | `task` | 否 | 临时覆盖播报控制项，不写配置（见 §5.1）。**未实现**：发指令会如实回「尚未接入」，不再静默 |
+| `/default [文字]` | 任意 | 否 | 本任务回归默认单角色工作流，见 §4.3 |
 
 作用域违规（如话题外发 `/stop`）直接回一行提示，不猜目标任务。
+
+指令的**唯一来源**是 `flows/commands.ts` 的 `COMMANDS`：`/help`（飞书）与面板 `/help` 页都由它现算，不维护第二份清单。
 
 ### 4.1 `/stop`：双会话回退 + 等用户
 
@@ -438,32 +474,64 @@ interface TranscriptPort {
 
 `/reset` 不受熔断计数器限制——它是用户对审计器本身的否决权（`architecture.md` §6.3.2 Override 的加强形态）。
 
+### 4.3 `/default`：本任务回归默认单角色工作流
+
+存在理由：项目定义的真实工作流（如 `writer → checker`）是为产出项目交付物设计的，但「顺手问一句」「帮我查项目相关资料」这类任务不需要经过它。硬套会让每一棒都拿错的 `expected_output` 去判，连续打回或判偏离。
+
+语义：
+
+| 发送方式 | 行为 |
+| --- | --- |
+| 话题内 `/default <文字>` | 当前任务写 `active-tasks.extra.workflow_override = 'default'`，本轮用 `<文字>` 起一棒 |
+| 话题内 `/default` | 只切换工作流，下一条消息按默认流程处理 |
+| 话题外 `/default <文字>` | 新建一个带覆盖的任务（`buildCreateTaskOps.workflowOverride`），不写 `workflow` 桶条目 |
+| 话题外 `/default` | 只回用法，不建任务 |
+
+设计边界：
+
+- **任务级、不是项目级**：项目 `workflow` 桶原样保留，同项目其他任务不受影响。
+- **生效点只有 `loadSnapshot`**（`src/index.ts`）：读章程后 `applyWorkflowOverride` 换成 `UNIVERSAL_DEFAULT_WORKFLOW`（`flows/workflow-resolve.ts`），并且渲染 planner 记忆时带 `omitBuckets: ['workflow']` —— 否则模型会看到项目角色定义，交接给 `writer` 会 `validateTaskDecision` 失败、整任务抛错。
+- **不换 worker 会话**：角色定义变了，但这个任务做过什么仍然有效；要重来用 `/reset`。
+- **`planner` 改不了**：`workflow_override` 在 `FLOW_OWNED_ACTIVE_TASK_FIELDS` 内（`memory/types.ts`）。
+- **命令后的文字逐字投递**：`ParsedCommand.rest` 保留内部空格与换行（`parseCommand` 不再重新拼 `args`）。
+
+测试：`tests/flows/default-workflow.test.ts`、`tests/flows/workflow-resolve.test.ts`（`WF-OVERRIDE`）。
+
 ---
 
 ## 5. 可见性：任务会话必须发言
 
 **问题**：只发 `[writer] 我完成了，交给 checker。`，用户看不到谁判的、依据是什么、有没有转人工，也就无法发现「planner 的理解本身偏了」。
 
-**规则：每次 handoff 发一条合并消息，工人行与审计行用分隔线隔开，不拆成两条。**
+**规则：每次 handoff 发一条合并消息，工人块与审计行用分隔线隔开，不拆成两条。**
 
-```text
-[writer] 我完成了：改完 outbox 重连后重排，单测 12/12 绿，交给 checker。
+```markdown
+**[worker]**
+
+还差 **项目定位 / 工作流 / 协作约定** 三项没确认，本轮只做第 1 步：
+
+1. 项目定位：这个项目是什么、给谁用、走什么路线 …… 这样理解对吗？
+
 ---
-[planner] 判定 PASS · 依据 F1、F3 · 交给 checker · 门禁 command_pass exit 0
+
+[planner] 判定 PASS · 依据 无 · 交给 worker · 门禁 none
 ```
 
 格式规范（`flows/notify.ts` 确定性拼装，零自由改写）：
 
 | 部位 | 规则 |
 | --- | --- |
-| 工人行 | `[{agent}] {summary}，交给 {nextAgent}。`；`summary` 以「我完成了：」开头，≤ 60 字，超长加 `…` |
-| 分隔线 | 固定 `---`（单独一行，前后各一个换行） |
+| 工人块（`full`） | `**[{agent}]**` + 工人原文（保留换行与 Markdown，上限 `WORKER_BLOCK_MAX = 4000` 字）；用户要靠原文判断审计判得对不对 |
+| 工人行（`compact`） | `[{agent}] {summary}，交给 {nextAgent}。`；`summary` 以「我完成了：」开头，≤ 60 字，超长加 `…` |
+| 分隔线 | 固定 `---`（单独一行，前后各一个空行） |
 | 审计行 | `[planner] 判定 {verdict} · 依据 {F*} · {去向} · {门禁摘要}` |
-| 整体 | 一条飞书文本消息，不分条发送 |
+| 整体 | 一条飞书消息，不分条发送 |
+
+**必须走富文本发送**：整条经 `sendToTask({ format: 'markdown' })` 或 `askUser({ format: 'markdown' })` 投递，飞书侧编成 `post` + `md` 元素。用纯 `text` 会把 `**粗体**` / `### 标题` / 列表符号原样当成字符喷出来——2026-11-30 实测，用户无法阅读工人产出，也就无法判断 `PASS` 对不对。
 
 `[...]` 前缀只取三种：`[{工人角色名}]`、`[planner]`、`[初始化]`（仅初始化任务开场，见 §3.3）。除这三种以外不新造前缀，也不把非审计文案写成 `[planner]`。
 
-工人行与已有实现 `OutboundHandler.sendWorkerReport` 的模板完全一致（`src/lark/outbound.ts`：`` `[${agent}] ${summary}，交给 ${nextAgent}。` ``），编排层不另造一套。
+工人行（`compact` 档）与已有实现 `OutboundHandler.sendWorkerReport` 的模板完全一致（`src/lark/outbound.ts`：`` `[${agent}] ${summary}，交给 ${nextAgent}。` ``），编排层不另造一套。
 
 四种 `verdict` 的审计行模板（`PASS` / `REJECT` / `UNCERTAIN` 是审计三态；`RESTART` 属偏离处置，与三态并列记在 `handoff_logs.verdict` 里，见 [architecture.md](architecture.md) §6.3）：
 
@@ -471,7 +539,7 @@ interface TranscriptPort {
 | --- | --- |
 | `PASS` | `[planner] 判定 PASS · 依据 {F1,F3} · 交给 {agent}` / 末棒 `判定 PASS · 依据 {…} · 提议合并` |
 | `REJECT` | `[planner] 判定 REJECT · 违背 {F1,NG2} · 打回 {agent} · {reason}` |
-| `UNCERTAIN` | `[planner] 判定 UNCERTAIN · 需你确认：{reason}` + `@用户` |
+| `UNCERTAIN` | `[planner] 判定 UNCERTAIN · 需你确认：{reason}`；**`@用户` 打在同一条消息上**，不再另发一条重复提示 |
 | `RESTART` | `[planner] 判定 RESTART · 偏离：{deviation_pattern} · 重开回 {entryAgent}` |
 
 **章程变更单独一条**（不与 handoff 合并，因为它是「理解是否偏了」的主要信号，混进交接行会被忽略）：
@@ -557,7 +625,7 @@ interface TranscriptPort {
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
 11. `charter` + `handoff_logs` + `flow_effects` 单事务落盘。
-12. `notify` 发一条合并消息（工人行 + `---` + 审计行，`effectKey` 去重）。
+12. `notify` 发一条合并消息（工人块 + `---` + 审计行，`effectKey` 去重；`format: 'markdown'`）。
 13. `maintenance` 异步触发，释放锁。
 
 ### 6.1 结构化输出（`responseSchema`）—— 已实测生效，作为第一道防线
@@ -596,7 +664,7 @@ interface TranscriptPort {
 | `availableTools` | `project.json models.router.tools` | 同 `planner` | 空或含 `*` → **省略**；否则传该清单 | §2.3 语义相反 |
 | `enableConfigDiscovery` | `true` | `true` | `true` | MCP 全开、hooks 可生效 |
 | `skipCustomInstructions` | **`true`（显式）** | **`true`（显式）** | `false` | §1.3 硬约束 |
-| `permissionMode` | `assisted` | `assisted` | `assisted` | §10.2 |
+| `permissionMode` | **`allow-all`** | **`allow-all`** | **`allow-all`** | §10.2（四个角色都是 headless） |
 | `trackFileChanges` | `false` | `false` | **`true`** | `/stop` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
 | `sessionId` | `flow_effects` | `flow_effects` | `active-tasks` + `flow_effects` | §3.4 |
 | `systemMessage` | 不设 | 不设 | 不设 | 角色块进当轮 user 末尾（§3.2） |
@@ -740,6 +808,30 @@ gates:
 
 `flows/exec.ts` 实现 `CommandPort`：`spawn(cmd, args, { cwd, timeout })`，无 shell，输出截断到末尾 4 KB，超时杀进程树。`flows` 只取 `exitCode`，不看工人自述的任何"测试通过"。
 
+### 8.3 产物回传与网页端口（定案 2026-11-30，单人场景）
+
+飞书不是产物查看器，也不该是。按「用户能不能在飞书里直接判定」分两类，**不做**反向隧道、不做预览路由、不解决远程访问（行业通病）。
+
+| 产物类型 | 交付方式 | 落点 |
+| --- | --- | --- |
+| 纯文本 / 图片 / 文档 / PDF | 审计放行后**发飞书** | 工人写 `artifacts.json` → 代码校验 → `Notifier.sendArtifact` |
+| 网页 | 发**网址** | 建单时分配 `web_port` 写进章程 → 注入本棒产出要求 → 工人监听 `127.0.0.1:<port>` |
+| 程序 / 游戏 / Unity | 发**目录路径** | 工人直接在产出正文里写路径 |
+
+`artifacts.json`（`src/domain/artifacts.ts` + `src/flows/artifacts-file.ts`，与 `gates.json` 同一套分工）：
+
+- 工人**只声明**，不自己发消息（`worker.md` §五）。
+- 校验：worktree 内相对路径（禁止 `..` / 绝对路径）、文件存在、单文件 ≤ 30MB、最多 8 条；单条不合法只丢那一条并记问题，不影响结单。
+- 发送时机：`PASS` 且 `to_agent = null`（结单）后，先提交 worktree，再发产物；**发送失败不阻断结单**。
+- 幂等：`effect-key` 的 `send-artifact` step，崩溃续跑不重复发。
+- `artifacts.json` 与 `gates.json` 一样在提交前删除，且不参与 `git_diff` 判定。
+
+端口分配（`src/flows/port-alloc.ts`）：
+
+- 池子 `TASK_WEB_PORT_START..TASK_WEB_PORT_END`（4400–4499，避开面板 4321）。
+- 排除其他活跃任务章程里的 `web_port` + 真在监听的端口（`net.connect` 探测）；池满返回 `undefined`，**不阻断建单**，只是不注入端口行。
+- **不做进程回收**：残留 dev server 会让下次分配自然跳过该端口，比杀错进程安全。
+
 ---
 
 ## 9. 熔断、死循环与报错卡片
@@ -754,6 +846,17 @@ gates:
 | LLM 解析失败 | 重试 1 次 | 再失败 → `UNCERTAIN` |
 | `restate_round` | 1 | 复述失败直接 `@用户`，不进执行轮 |
 | `nudge_count`（每棒） | 2 | 停止 nudge，转 `UNCERTAIN` |
+
+### 9.1.1 自交接空转护栏（2026-11-30 加，零 LLM）
+
+`planner` 会漏判：工人明明在问用户「这样理解对吗」，它仍判 `PASS + to_agent = 本角色`。此时下一棒的输入就是工人自己的上一次输出，可以无限自我复述。实测（初始化任务）：连转两棒，第二棒工人自己说「我收到的只有上一棒产出的回传，没有你的确认」，planner 又一次 `PASS`。
+
+两条**机械**护栏（`flows/inbound.ts` 的 PASS 分支），都不判断产出的语义质量，因此不是门禁：
+
+1. **机器标记**：工人产出里出现 `等待用户确认`（`worker.md` §四 的约定标记）→ 直接转 `waiting_user` 并 `@用户`。
+2. **交接拓扑**：同一 inbound 内自交接（`to_agent === 本角色`）达 `MAX_SELF_HANDOFF = 1` 次 → 转 `waiting_user` 并 `@用户`。保留一次是为了让「单角色把活分两棒做完」仍可用；换角色交接完全不受此限。
+
+两者都落一条 `handoff_logs`（`verdict = UNCERTAIN`、`action = '占用待用户确认'`）。单测 `tests/flows/self-loop.test.ts`；提示词侧规则见 `planner.md` 的 UNCERTAIN 第 5、6 条，真实模型评测 `AUD-WAIT-01` / `AUD-WAIT-02`（2/2 PASS，2026-11-30）。
 
 ### 9.2 长轮次 / 疑似死循环 → 静默 nudge（用户 2026-11-27 定）
 
@@ -825,10 +928,14 @@ gates:
 | 项 | 取值 | 理由 |
 | --- | --- | --- |
 | `tools.availableTools` | 按角色白名单（§1.3 / `capability.ts`） | **唯一经过实测的边界**，可见集即执行集 |
-| `permissions.mode` | **`assisted`**（不用 `allow-all`） | 全自动批准等于放弃一切审批痕迹；`assisted` 保留 LLM 安全建议 |
+| `permissions.mode` | **四个角色一律 `allow-all`** | 见下方修正 |
 | `execution.autopilot` | **不设**（默认不启用续跑） | 交接点不可观测，与「一轮一交接、每轮审计」冲突 |
 
-`PermissionMode` 三值语义（`session-events.d.ts:361ff`）：`manual` = 走常规审批；`assisted` = 附 LLM 安全建议，客户端可自动批准"可接受"的；`allow-all` = 工具 / 路径 / URL 一律自动批准。
+`PermissionMode` 三值语义（`session-events.d.ts:361ff`）：`manual` = 走常规审批；`assisted` = 附 LLM 安全建议，**客户端**可自动批准"可接受"的；`allow-all` = 工具 / 路径 / URL 一律自动批准。
+
+**2026-11-30 修正：四个角色统一 `allow-all`。** 原先写的是 `assisted`，前提是「客户端会自动批准可接受的请求」—— 但我们没实现那个审批客户端，而所有会话都是 headless 的，于是每个请求都无人批准、一律被拒。实测现象：初始化任务里工人想写 `README` / `gates.json`，两次都被拒；工人需要跑命令时同样会卡住。
+
+安全边界不靠审批模式，靠三件事：`availableTools` 白名单（可见集即执行集）、worktree 隔离（写不到主仓）、门禁 `git_diff`（改出范围被机械判失败）。包工头的工具面本来为零或按 `project.json` 白名单收窄。
 
 **autopilot 能否开：能，但 v0 不开。** 接口是 `execution: { autopilot: { continuationEnabled, maxContinues } }` + 消息级 `agentMode: 'autopilot'`（`types.d.ts:3534-3549`、`MessageOptions.agentMode`）。§9.2 的 nudge 是有界的、可记账的手工替代。
 
@@ -918,7 +1025,7 @@ CREATE TABLE flow_effects (
 5. `workflow`：只有 `updateL1FromTask('workflow')`（LLM 归纳）。代码层对账 `planWorkflowRebuild` 已废弃，**不存在先后问题**（§14.3-5）。
 6. `dedupBucket(bucket)` —— 仅当该桶 `active` 数 ≥ 软上限 30（#5）。
 
-**`updateL1FromTask` 对 `active-tasks` 一定返回 `failed`**（`maintenance.ts:355` 显式拒绝）。别当异常重试：`active-tasks` 由 `planner` 的 `update_charter` 经 `flows/charter.ts` → `commitBatch` 维护。
+**`updateL1FromTask` 对 `active-tasks` 一定返回 `failed`**（`maintenance.ts:355` 显式拒绝）。别当异常重试：`active-tasks` 由 `planner` 的 `update_charter` 经 `flows/charter-sync.ts`（组包 + `validateConfirmedFacts`）→ `commitBatch` 维护。
 
 ---
 
@@ -1078,10 +1185,16 @@ CREATE TABLE flow_effects (
 | `ORC-BOOT-06` | 已绑定 `larkChatId` 时第二个群 `botAdded` → 拒绝、不建第二个初始化任务 |
 | `ORC-BOOT-07` | `/reinit` 把 `project-position` 置为 `invalidated`（带 task_turn 溯源指针）；下一条普通消息重新命中闸门 |
 | `ORC-BOOT-08` | 闸门在**指令短路之后**：未初始化时 `/help` `/reinit` 仍可执行，不被吞掉 |
+| `ORC-CLOSE-01` | 审计包在本棒输入来自用户时**同时**含 `<user_message>` 与 `<worker_output>`；续棒不含 `<user_message>`（`tests/flows/task-closure.test.ts` CLOSE-01/02） |
+| `ORC-CLOSE-02` | `UNCERTAIN` / 熔断 / 停滞 / 等待用户四个出口都调 `maintenance.afterHandoff`（各出口原先是裸 `return`，`project-position` 因此永远归纳不出来，项目卡在初始化闸门） |
+| `ORC-CLOSE-03` | 用户回话把 `waiting_user` / `blocked` / `reviewing` 拉回 `active`，不靠 `/reset` |
+| `ORC-CLOSE-04` | 初始化任务 `PASS + to_agent = null` → 不发 merge card，`commitMerge` → `removeWorktree` → `onClose` → `closeTask`；冲突退回卡片 |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 
 > **状态（2026-11-29）：已落地（离线 fake 闭环）。** `ORC-CHARTER-01/02`、`ORC-DEV-01..03`、`ORC-CMD-01..06`、`ORC-CIRCUIT-01..06`、`ORC-HANDOFF-01..05`、`IDM-01..03` 已有单测；`ORC-BOOT-01..08` 已有离线用例（`tests/flows/bootstrap.test.ts`）；`ORC-IN-*` / `ORC-LOOP-*` 的端到端断言需真实模型 + 飞书，仍**未验证**（见 [test/e2e-real.md](test/e2e-real.md)）。
+>
+> **2026-11-30 补：`ORC-CLOSE-01..04` 已落地**（`tests/flows/task-closure.test.ts` 10 例），修的是「任务永远结不了单」：审计包不带用户原话 + 章程 `confirmed_facts` 永不落盘 + 非 PASS 出口不跑记忆维护 + 用户回话不重置 `phase` + 初始化结单也走合并卡片。
 
 ### S3 git 与门禁（真实 git 临时仓库）
 

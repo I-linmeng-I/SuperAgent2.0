@@ -136,6 +136,9 @@ export function buildSessionOptions(
     throw new HarnessError('invalid-options', 'inference.models 至少需要一个模型')
   }
 
+  // 思考强度是**会话级**字段，取所选模型声明的值（`config/resolve.ts` 按角色写入）。
+  const reasoningEffort = inference.models.find((entry) => entry.id === model)?.reasoningEffort
+
   // 两个字段共用 SDK 的 `filesystem` 块，必须合并写，否则后写的会覆盖前写的。
   const filesystem =
     spec.additionalDirectories === undefined && spec.trackFileChanges === undefined
@@ -170,6 +173,9 @@ export function buildSessionOptions(
     ...(spec.enableConfigDiscovery === undefined
       ? {}
       : { enableConfigDiscovery: spec.enableConfigDiscovery }),
+    ...(spec.disabledMcpServers === undefined || spec.disabledMcpServers.length === 0
+      ? {}
+      : { mcp: { disabledServers: [...spec.disabledMcpServers] } }),
     ...(tools === undefined ? {} : { tools }),
     inference: {
       providers: inference.providers.map((provider) => ({
@@ -179,16 +185,21 @@ export function buildSessionOptions(
         ...(provider.apiKey === undefined ? {} : { apiKey: provider.apiKey }),
         ...(provider.headers === undefined ? {} : { headers: provider.headers }),
       })),
-      models: inference.models.map((model) => ({
-        id: model.id,
-        provider: model.provider,
-        ...(model.name === undefined ? {} : { name: model.name }),
-        ...(model.wireModel === undefined ? {} : { wireModel: model.wireModel }),
-        ...(model.maxOutputTokens === undefined
+      models: inference.models.map((entry) => ({
+        id: entry.id,
+        provider: entry.provider,
+        ...(entry.name === undefined ? {} : { name: entry.name }),
+        ...(entry.wireModel === undefined ? {} : { wireModel: entry.wireModel }),
+        ...(entry.maxOutputTokens === undefined
           ? {}
-          : { maxOutputTokens: model.maxOutputTokens }),
+          : { maxOutputTokens: entry.maxOutputTokens }),
+        // BYOK 模型默认不支持推理力度：不声明的话 SDK 会把这个值当无效丢掉。
+        ...(entry.reasoningEffort === undefined
+          ? {}
+          : { capabilities: { supports: { reasoningEffort: true } } }),
       })),
       defaultProvider: inference.defaultProvider,
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     },
     instructions: {
       skipCustomInstructions: spec.skipCustomInstructions ?? true,

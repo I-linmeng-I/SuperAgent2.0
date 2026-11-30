@@ -108,6 +108,16 @@ const source: PanelDataSource = {
     })
     return previewView(input.id)
   },
+  // 假 MCP 清单：只证明「设置页打开即向 harness 要一次」这条通路与多选 UI
+  readMcpServers: async () => [
+    { name: 'blender', source: 'user', type: 'stdio', enabled: true },
+    { name: 'comfy', source: 'user', type: 'stdio', enabled: true },
+    { name: 'github', source: 'user', type: 'http', enabled: true },
+    { name: 'microsoft/markitdown', source: 'user', type: 'stdio', enabled: true },
+    { name: 'playwright', source: 'user', type: 'stdio', enabled: true },
+    { name: 'unity', source: 'user', type: 'stdio', enabled: true },
+    { name: 'hindsight', source: 'user', type: 'stdio', enabled: true },
+  ],
 }
 
 const previewModels = () => ({
@@ -134,6 +144,8 @@ function previewView(projectId: string): ProjectEditView {
     appSecret: 'iEzW…5pvY',
     hasSecret: true,
     models: previewModels(),
+    // 其中一个项目已设白名单（演示「按项目不同」）
+    ...(projectId === 'html-tools' ? { workerMcpServers: ['github', 'playwright'] } : {}),
     isDefault: projectId === 'default-assistant',
     availableProviders: ['teamorouter'],
     availableModels: ['deepseek-flash', 'deepseek-pro'],
@@ -158,6 +170,8 @@ function applyPreviewPatch(projectId: string, patch: ProjectEditPatch): ProjectE
     if (rolePatch.model !== undefined) view.models[role].model = rolePatch.model
     if (rolePatch.reasoning !== undefined) view.models[role].reasoning = rolePatch.reasoning || ''
   }
+  if (patch.workerMcpServers === null) delete view.workerMcpServers
+  else if (Array.isArray(patch.workerMcpServers)) view.workerMcpServers = [...patch.workerMcpServers]
   console.log(`[dev-preview] 保存项目：${projectId}`, patch)
   return view
 }

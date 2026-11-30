@@ -99,7 +99,7 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 | :--- | :--- | :--- |
 | `E2E-R-01` | 把 bot 拉进测试群 → 收到一句「[已加群] …已绑定仓库 …/尚未绑定可用仓库…」（**不建任务**）→ 在群内（话题外）@bot「开始吧」 | 第一条消息才建初始化任务并开话题；首条消息以 `[初始化]` 开头（**不是** `[planner]`）；`project.json.larkChatId` 写入该群 |
 | `E2E-R-02` | 分三轮回答：项目定位 → 工作流（如"先 writer 再 checker"）→ 协作约定（如"先给方案再动手"） | 每轮 `raw_turns` 有 user 轮 + worker 轮；`handoff_logs` 每轮 1 行；`memory.db` 最终：`calibration.project-position` 为 `active`、`workflow` 有 ≥2 条**真实角色**（不是 `worker` 占位）、`collaboration-preferences` ≥1 条 `severity=hard` |
-| `E2E-R-03` | 初始化结单 | 不发 merge card；`active-tasks` 该条转 `invalidated`；`counters` 全 0；`deviation_patterns` 空 |
+| `E2E-R-03` | 初始化结单 | 不发 merge card；`task/<tid>` 的文档改动已并入基线分支（README / AGENTS.md 出现在基线上）；`active-tasks` 该条转 `invalidated`；`counters` 全 0；`deviation_patterns` 空；话题内出现「[初始化] 初始化完成…」 |
 | `E2E-R-04` | 把同一 bot 再拉进**另一个群** | 回一句拒绝；不建第二个初始化任务；`larkChatId` 不变 |
 
 > 若 `E2E-R-02` 只得到 `worker` 占位条目 ⇒ 归纳链断了（`workflow` 已无代码对账兜底），直接判 FAIL 并停跑。

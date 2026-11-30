@@ -375,6 +375,24 @@ export class TaskTranscriptStore implements TranscriptReadPort {
     return row ? toRawTurnRecord(row) : undefined
   }
 
+  /**
+   * 最新一条**工人**轮次。
+   *
+   * 为什么不能用 `lastTurn`：用户回话现在也会落 `raw_turns`，`/stop` 要拿本棒起点的
+   * `turn_seq` 重算 `rewind-point` 的 effectKey，取到用户轮就会算错、回退失效。
+   */
+  lastWorkerTurn(projectId: string, taskId: string): RawTurnRecord | undefined {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return undefined
+    const row = db
+      .prepare(
+        `SELECT turn_seq, session_id, speaker_role, worker_name, content, attachments_json, created_at
+         FROM raw_turns WHERE speaker_role = 'worker' ORDER BY turn_seq DESC LIMIT 1`,
+      )
+      .get() as RawTurnRow | undefined
+    return row ? toRawTurnRecord(row) : undefined
+  }
+
   /** 交给 `flows/` 的端口名；与 `appendHandoffLog` 同一实现 */
   appendHandoff(
     projectId: string,
@@ -448,6 +466,24 @@ export class TaskTranscriptStore implements TranscriptReadPort {
       )
       .all(minSeq, maxSeq) as unknown as RawTurnRow[]
     return rows.map(toRawTurnRecord)
+  }
+
+  /**
+   * 最新一条交接流水（`/status` 用：判断「有 handoff 无播报」的断点）。
+   *
+   * 与 `lastTurn` 同口径：库不存在返回 undefined，不建库。
+   */
+  lastHandoff(projectId: string, taskId: string): HandoffLogRecord | undefined {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return undefined
+    const row = db
+      .prepare(
+        `SELECT handoff_seq, session_id, from_agent, to_agent, verdict, action, reason,
+                deviation_pattern, gate_result_json, source_turn_seq, created_at
+         FROM handoff_logs ORDER BY handoff_seq DESC LIMIT 1`,
+      )
+      .get() as HandoffLogRow | undefined
+    return row ? toHandoffLogRecord(row) : undefined
   }
 
   listHandoffLogs(projectId: string, taskId: string): HandoffLogRecord[] {

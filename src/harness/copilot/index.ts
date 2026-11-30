@@ -42,6 +42,10 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       return client.deleteSession(sessionId)
     },
 
+    listMcpServers(options?: { workingDirectory?: string }) {
+      return client.listMcpServers(options)
+    },
+
     stop(): Promise<Error[]> {
       return client.stop()
     },

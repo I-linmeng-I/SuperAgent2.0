@@ -104,6 +104,48 @@ describe('buildInference maxOutputTokens', () => {
   })
 })
 
+describe('buildInference reasoningEffort', () => {
+  const roleWith = (reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high') => ({
+    provider: 'teamorouter',
+    model: 'deepseek-flash',
+    ...(reasoning === undefined ? {} : { reasoning }),
+  })
+
+  it('角色 reasoning 写进模型规格', () => {
+    const base = project()
+    const withReasoning: ProjectConfig = {
+      ...base,
+      models: {
+        router: roleWith('none'),
+        planner: roleWith('low'),
+        worker: roleWith('medium'),
+        memory: roleWith('minimal'),
+      },
+    }
+
+    const none = buildInference(globalConfig([]), withReasoning, ['router'])
+    expect(none.models[0]!.reasoningEffort).toBe('none')
+
+    const medium = buildInference(globalConfig([]), withReasoning, ['worker'])
+    expect(medium.models[0]!.reasoningEffort).toBe('medium')
+  })
+
+  it('未设 reasoning 时不写该字段（≠ 不思考，交给 provider 默认）', () => {
+    const base = project()
+    const noReasoning: ProjectConfig = {
+      ...base,
+      models: {
+        router: roleWith(),
+        planner: roleWith(),
+        worker: roleWith(),
+        memory: roleWith(),
+      },
+    }
+    const inference = buildInference(globalConfig([]), noReasoning, ['worker'])
+    expect(inference.models[0]!.reasoningEffort).toBeUndefined()
+  })
+})
+
 describe('listUnregisteredModels', () => {
   it('顶层登记表优先', () => {
     const missing = listUnregisteredModels(

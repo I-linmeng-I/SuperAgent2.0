@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ChannelStateSnapshot, ChannelStatusEvent } from '../../src/domain/channel-status.js'
 import { startPanelServer, type PanelServer } from '../../src/panel/server.js'
-import type { PanelDataSource } from '../../src/panel/types.js'
+import type { PanelDataSource, PanelMcpServer } from '../../src/panel/types.js'
 
 const NOW = 1_700_000_000_000
 
@@ -17,7 +17,12 @@ function state(patch: Partial<ChannelStateSnapshot> & { projectId: string }): Ch
   }
 }
 
-function harness(options: { reconnect?: (projectId: string) => Promise<void> } = {}) {
+function harness(
+  options: {
+    reconnect?: (projectId: string) => Promise<void>
+    readMcpServers?: () => Promise<PanelMcpServer[]>
+  } = {},
+) {
   const listeners = new Set<(event: ChannelStatusEvent) => void>()
   let states = [state({ projectId: 'p1' })]
 
@@ -31,6 +36,7 @@ function harness(options: { reconnect?: (projectId: string) => Promise<void> } =
       }
     },
     ...(options.reconnect ? { reconnect: options.reconnect } : {}),
+    ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
   }
 
   return {
@@ -69,6 +75,47 @@ describe('panel/server', () => {
     const js = await fetch(`${server.url}/app.js`)
     expect(js.status).toBe(200)
     expect(await js.text()).toContain('EventSource')
+  })
+
+  it('/help 由指令注册表现算，观察面页保持只读', async () => {
+    const h = harness()
+    server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0 })
+
+    const help = await fetch(`${server.url}/help`)
+    expect(help.status).toBe(200)
+    expect(help.headers.get('content-type')).toContain('text/html')
+    const helpHtml = await help.text()
+    for (const name of ['/stop', '/reset', '/reinit', '/status', '/help', '/perms', '/outbox', '/verbose', '/default']) {
+      expect(helpHtml).toContain(name)
+    }
+    expect(helpHtml).toContain('id="help"')
+
+    const home = await (await fetch(`${server.url}/`)).text()
+    expect(home).toContain('<!--COMMANDS_HELP-->')
+  })
+
+  it('页面给静态资源打内容版本号，且与 /app.js 实际内容一致', async () => {
+    const h = harness()
+    server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })
+
+    const html = await (await fetch(`${server.url}/`)).text()
+    const matched = /app\.js\?v=([0-9a-z]+)"/
+    const version = matched.exec(html)?.[1]
+    expect(version).toBeTruthy()
+    expect(html).toContain(`/app.css?v=${version}`)
+
+    // 带 query 的静态资源仍能取到（路由按 pathname 匹配）
+    const js = await fetch(`${server.url}/app.js?v=${version}`)
+    expect(js.status).toBe(200)
+    expect(await js.text()).toContain('watchAssetVersion')
+  })
+
+  it('思考强度下拉包含「不思考」（none）', async () => {
+    const h = harness()
+    server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })
+
+    const js = await (await fetch(`${server.url}/app.js`)).text()
+    expect(js).toContain("['none', 'none（不思考）']")
   })
 
   it('returns a snapshot from /api/state', async () => {

@@ -61,10 +61,20 @@ export class FileMemoryPort implements MemoryPort {
 
   async renderFor(
     role: ConsumerRole,
-    q: { projectId: string; taskId?: string; checklistMarkdown?: string },
+    q: {
+      projectId: string
+      taskId?: string
+      checklistMarkdown?: string
+      omitBuckets?: readonly MemoryBucket[]
+    },
   ): Promise<string> {
-    const l1 = this.options.store.listActiveEntries('L1', q.projectId)
-    const l2 = this.options.store.listActiveEntries('L2', undefined)
+    const omit = q.omitBuckets ? new Set<string>(q.omitBuckets) : undefined
+    const l1 = this.options.store
+      .listActiveEntries('L1', q.projectId)
+      .filter((entry) => !omit || !omit.has(entry.bucket))
+    const l2 = this.options.store
+      .listActiveEntries('L2', undefined)
+      .filter((entry) => !omit || !omit.has(entry.bucket))
     return renderMemoryForRole({
       role,
       l1Entries: l1,

@@ -12,7 +12,7 @@
  */
 
 import type { MemoryEntry, MemoryOp, SourceRef } from '../memory/index.js'
-import { BOOTSTRAP_SCRIPT } from './bootstrap.js'
+import { BOOTSTRAP_SCRIPT, BOOTSTRAP_WORKFLOW_TITLE } from './bootstrap.js'
 import { DEFAULT_WORKER_ROLE, type WorkflowRole } from './lifecycle.js'
 
 /** 降级原因（代码可判定，不靠模型） */
@@ -42,6 +42,31 @@ export const UNIVERSAL_DEFAULT_WORKFLOW: WorkflowRole = {
     '按用户要求完成本任务；本轮做完就在结论中说明改了哪些文件、如何验证，需要继续时说明下一步',
   handsOffTo: [DEFAULT_WORKER_ROLE],
   maxRejectRounds: 2,
+}
+
+/** 任务级「回归默认工作流」的标记值（存 `active-tasks.extra.workflow_override`） */
+export const WORKFLOW_OVERRIDE_DEFAULT = 'default'
+
+/** 通用默认 workflow 的可变副本（每次现算，避免调用方改到常量里的数组） */
+export function cloneUniversalDefaultWorkflow(): WorkflowRole {
+  return {
+    ...UNIVERSAL_DEFAULT_WORKFLOW,
+    handsOffTo: [...UNIVERSAL_DEFAULT_WORKFLOW.handsOffTo],
+  }
+}
+
+/**
+ * 任务级覆盖：`/default` 之后该任务一律用通用默认 workflow。
+ *
+ * 为什么是**任务级**而不是改项目 `workflow` 桶：桶是项目共享的，直接 supersede
+ * 会把同项目其他任务的工作流一起改掉。覆盖值由 `/default` 写入章程，
+ * 只有 `loadSnapshot` 读取它。
+ */
+export function applyWorkflowOverride(
+  workflow: readonly WorkflowRole[],
+  override: unknown,
+): WorkflowRole[] {
+  return override === WORKFLOW_OVERRIDE_DEFAULT ? [cloneUniversalDefaultWorkflow()] : [...workflow]
 }
 
 export interface ResolveWorkflowInput {
@@ -104,23 +129,50 @@ export function resolveWorkflow(input: ResolveWorkflowInput): ResolveWorkflowRes
   }
 
   if (reasons.length === 0) return { workflow: [...roles], reasons }
-  return { workflow: [cloneDefault()], reasons }
-}
-
-function cloneDefault(): WorkflowRole {
-  return { ...UNIVERSAL_DEFAULT_WORKFLOW, handsOffTo: [...UNIVERSAL_DEFAULT_WORKFLOW.handsOffTo] }
+  return { workflow: [cloneUniversalDefaultWorkflow()], reasons }
 }
 
 /**
- * 该条目是否是初始化占位（`expected_output` 就是固定剧本）。
+ * 该条目是否是初始化占位。
  *
- * 初始化任务结单后，占位条目会留在 `workflow` 桶里；若继续沿用，后续普通任务
- * 的「本棒产出要求」会一直是「先做初始化」的剧本，审计也会照着剧本判。
+ * 识别优先用稳定标记（`extra.bootstrap === true`，2026-11-29 起写入），
+ * 其次是固定标题，最后才回退到「`expected_output` 等于当前剧本」——
+ * 剧本改了之后旧库里存着的条目只能靠前两个认出来。
  */
 export function isBootstrapPlaceholderWorkflow(
-  entry: Pick<MemoryEntry, 'extra'>,
+  entry: Pick<MemoryEntry, 'extra'> & { title?: string | null },
 ): boolean {
+  if (entry.extra['bootstrap'] === true) return true
+  if (entry.title === BOOTSTRAP_WORKFLOW_TITLE) return true
   return entry.extra['expected_output'] === BOOTSTRAP_SCRIPT
+}
+
+/**
+ * 用**当前**剧本重写初始化占位（`supersede` 同 key，历史留档）。
+ *
+ * 剧本变过之后，旧任务里存着的旧剧本必须跟上，否则新开的初始化任务会继续跑旧流程。
+ */
+export function buildBootstrapWorkflowOp(input: {
+  entryKey: string
+  sourceRef: SourceRef
+}): MemoryOp {
+  return {
+    op: 'supersede',
+    bucket: 'workflow',
+    entry_key: input.entryKey,
+    title: BOOTSTRAP_WORKFLOW_TITLE,
+    body: '初始化任务期间使用的占位角色，待用户确认后由归纳替换',
+    extra: {
+      role: input.entryKey,
+      is_entry: true,
+      bootstrap: true,
+      expected_output: BOOTSTRAP_SCRIPT,
+      hands_off_to: [input.entryKey],
+      max_reject_rounds: 0,
+    },
+    reason: '初始化剧本已更新，占位条目随当前剧本重写',
+    source_ref: input.sourceRef,
+  }
 }
 
 /**
@@ -132,7 +184,7 @@ export function buildUniversalDefaultWorkflowOp(input: {
   entryKey: string
   sourceRef: SourceRef
 }): MemoryOp {
-  const def = cloneDefault()
+  const def = cloneUniversalDefaultWorkflow()
   return {
     op: 'supersede',
     bucket: 'workflow',

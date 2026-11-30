@@ -40,14 +40,14 @@ describe('ORC-PORT-04 availableTools 在两种 mode 下语义相反', () => {
   })
 })
 
-describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {
-  it('router：projectRoot cwd + 显式跳过自定义指令 + 不开文件捕获', () => {
+describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {  it('router：projectRoot cwd + 显式跳过自定义指令 + 不开文件捕获', () => {
     const spec = compileSessionSpec({ role: 'router', cwd, sessionId: 'sess_r' })
     expect(spec.workingDirectory).toBe(cwd.projectRoot)
     expect(spec.skipCustomInstructions).toBe(true)
     expect(spec.trackFileChanges).toBe(false)
     expect(spec.enableConfigDiscovery).toBe(true)
-    expect(spec.permissionMode).toBe('assisted')
+    // headless：没有审批人，assisted 下请求一律被拒（2026-11-30）
+    expect(spec.permissionMode).toBe('allow-all')
     expect(spec.sessionId).toBe('sess_r')
   })
 
@@ -68,6 +68,8 @@ describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {
     expect(spec.workingDirectory).toBe(cwd.worktreeRoot)
     expect(spec.skipCustomInstructions).toBe(false)
     expect(spec.trackFileChanges).toBe(true)
+    // headless 会话没有审批人：assisted 下写盘一律被拒（2026-11-30 实测）
+    expect(spec.permissionMode).toBe('allow-all')
   })
 
   it('复述短轮把工人工具面收窄为只读', () => {
@@ -81,6 +83,22 @@ describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {
     )
     expect(() => compileSessionSpec({ role: 'planner', cwd: { projectRoot: 'p' } })).toThrow(
       HarnessError,
+    )
+  })
+})
+
+describe('禁用的 MCP server 透传', () => {
+  it('四个角色都带上 disabledMcpServers', () => {
+    for (const role of ['router', 'planner', 'worker', 'memory'] as const) {
+      const spec = compileSessionSpec({ role, cwd, disabledMcpServers: ['unity'] })
+      expect(spec.disabledMcpServers).toEqual(['unity'])
+    }
+  })
+
+  it('未设 / 空数组 → 不写该字段（不干预发现）', () => {
+    expect('disabledMcpServers' in compileSessionSpec({ role: 'worker', cwd })).toBe(false)
+    expect('disabledMcpServers' in compileSessionSpec({ role: 'worker', cwd, disabledMcpServers: [] })).toBe(
+      false,
     )
   })
 })

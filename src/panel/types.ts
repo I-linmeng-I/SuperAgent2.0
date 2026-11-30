@@ -82,6 +82,25 @@ export interface PanelDataSource {
   readProjectDefaults?(): Promise<ProjectCreateDefaults>
   /** 新建项目配置（只写 `project.json`，需重启生效；不动仓库） */
   createProject?(input: ProjectCreateInput): Promise<ProjectEditView>
+  /**
+   * 列出可发现的 MCP server（设置页打开时拉一次）。
+   *
+   * 直接问 harness，不读配置文件：`~/.copilot/mcp-config.json` 只是其中一种来源，
+   * 插件与内建 server 不在那个文件里。未提供时接口返回 501，前端退化手填。
+   */
+  readMcpServers?(): Promise<PanelMcpServer[]>
+}
+
+/** 面板展示的一个 MCP server */
+export interface PanelMcpServer {
+  /** 配置键（`~/.copilot/mcp-config.json` 里的名字） */
+  name: string
+  /** 配置来源：user / workspace / plugin / builtin / managed */
+  source?: string
+  /** 传输类型：stdio / http / sse / memory */
+  type?: string
+  /** harness 侧的启用状态 */
+  enabled?: boolean
 }
 
 /** 面板服务需要的通信层最小子集（结构化类型，`LarkPort` 天然满足） */

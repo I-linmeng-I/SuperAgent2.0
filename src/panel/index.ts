@@ -24,6 +24,7 @@ import {
 import type {
   PanelChannelSource,
   PanelDataSource,
+  PanelMcpServer,
   PanelProjectInfo,
 } from './types.js'
 
@@ -57,6 +58,7 @@ export type {
   PanelChannelSource,
   PanelChannelView,
   PanelDataSource,
+  PanelMcpServer,
   PanelProjectInfo,
   PanelSnapshot,
   PanelSummary,
@@ -81,7 +83,7 @@ export function toPanelProjectInfo(project: ProjectConfig): PanelProjectInfo {
 export function createPanelDataSource(
   channels: PanelChannelSource,
   projects: readonly ProjectConfig[] | readonly PanelProjectInfo[],
-  options: { dataDir?: string } = {},
+  options: { dataDir?: string; readMcpServers?: () => Promise<PanelMcpServer[]> } = {},
 ): PanelDataSource {
   const infos: PanelProjectInfo[] = projects.map((project) =>
     'appSecret' in project
@@ -139,5 +141,7 @@ export function createPanelDataSource(
       })
       return view
     },
+    // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
+    ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
   }
 }

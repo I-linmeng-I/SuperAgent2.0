@@ -8,7 +8,12 @@ export type { AnnounceDetail }
 export interface RoleConfig {
   provider: string
   model: string
-  reasoning?: 'minimal' | 'low' | 'medium' | 'high'
+  /**
+   * 思考强度，映射到 SDK 的 `inference.reasoningEffort`。
+   *
+   * `none` = 不思考（最快）；不写 = 不发送该字段，交给 provider 默认。
+   */
+  reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high'
   maxTokens?: number
   tools?: string[]
 }
@@ -35,6 +40,16 @@ export interface ProjectConfig {
   larkChatId?: string
   /** 播报配置；缺省 `full` */
   orchestration?: { detail?: AnnounceDetail }
+  /**
+   * 本项目**工人会话**允许使用的 MCP server 名。
+   *
+   * - `undefined` = 不限制（除 `data/harness.json` 的 `disabledMcpServers` 统一禁用外全开）
+   * - `[]` = 本项目工人不用任何 MCP
+   * - 名单内的才启用
+   *
+   * 包工头（`router` / `planner`）与记忆归纳（`memory`）的 MCP **恒为全禁**，与此无关。
+   */
+  workerMcpServers?: string[]
   models: {
     router: RoleConfig
     planner: RoleConfig
@@ -72,6 +87,23 @@ function parseOrchestrationDetail(raw: unknown, configPath: string): AnnounceDet
     )
   }
   return detail
+}
+
+/**
+ * 校验 `workerMcpServers`。
+ *
+ * 未设返回 `undefined`（= 不限制）；空数组是显式值（= 全禁），必须保留。
+ * 不做「名字是否真实存在」的校验：server 由 harness 发现，`project.json` 不该依赖它。
+ */
+function parseWorkerMcpServers(
+  raw: unknown,
+  configPath: string,
+): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
+    throw new Error(`"workerMcpServers" must be an array of strings in ${configPath}`)
+  }
+  return (raw as string[]).map((item) => item.trim()).filter(Boolean)
 }
 
 export async function loadProjectConfig(
@@ -116,6 +148,7 @@ export async function loadProjectConfig(
   }
 
   const detail = parseOrchestrationDetail(parsed.orchestration, configPath)
+  const workerMcpServers = parseWorkerMcpServers(parsed.workerMcpServers, configPath)
   return {
     id,
     name,
@@ -126,6 +159,7 @@ export async function loadProjectConfig(
     ...(parsed.githubToken ? { githubToken: parsed.githubToken } : {}),
     ...(larkChatId ? { larkChatId } : {}),
     ...(detail ? { orchestration: { detail } } : {}),
+    ...(workerMcpServers === undefined ? {} : { workerMcpServers }),
     models: parsed.models,
   }
 }

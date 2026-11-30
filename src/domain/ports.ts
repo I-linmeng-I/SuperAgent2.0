@@ -49,6 +49,13 @@ export interface AskUserInput {
   userId: string
   userName?: string
   text: string
+  /**
+   * 正文格式，缺省 `text`。
+   *
+   * `markdown` 走飞书富文本（`post` + `md` 元素），保留粗体 / 列表 / 代码块；
+   * `text` 会把 Markdown 原样显示成符号。
+   */
+  format?: 'text' | 'markdown'
 }
 
 export interface MergeCardInput {

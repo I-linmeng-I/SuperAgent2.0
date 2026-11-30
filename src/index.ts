@@ -13,7 +13,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { buildRoleBlock } from './agents/role-block.js'
 import { createMemoryAgent } from './agents/memory-agent.js'
 import type { AgentRuntimePort, Role } from './agents/runtime.js'
-import { loadWorkspaceConfig, type LoadedWorkspaceConfig } from './config/global.js'
+import { openBrowser, shouldOpenBrowser } from './cli/browser.js'
+import {
+  ConfigNotInitializedError,
+  loadWorkspaceConfig,
+  type LoadedWorkspaceConfig,
+} from './config/global.js'
+import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from './config/scaffold.js'
 import { loadModuleConfigs } from './config/modules.js'
 import type { ProjectConfig } from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
@@ -22,22 +28,35 @@ import { createFlows, type Flows } from './flows/index.js'
 import { createCommandPort } from './flows/exec.js'
 import { FileMemoryPort } from './flows/memory-port.js'
 import { parseWorkflow } from './flows/lifecycle.js'
-import { resolveWorkflow } from './flows/workflow-resolve.js'
+import {
+  WORKFLOW_OVERRIDE_DEFAULT,
+  applyWorkflowOverride,
+  resolveWorkflow,
+} from './flows/workflow-resolve.js'
 import { buildBotAddedMessage } from './flows/bootstrap.js'
 import { compileSessionSpec } from './flows/spec.js'
 import type { TaskSnapshot } from './flows/worker-report.js'
 import { createHarnessClient } from './harness/copilot/index.js'
+import { disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
+import type { McpServerInfo } from './harness/types.js'
 import { parseChecklist } from './flows/gate.js'
 import { resetGatesFile } from './flows/gates-file.js'
+import { extractCharterUpdate } from './flows/charter-sync.js'
 import type { GitPort, MemoryPort } from './flows/ports.js'
 import { LarkCommLayer } from './lark/index.js'
-import { createPanelDataSource, startPanelServer, type PanelServer } from './panel/index.js'
+import {
+  createPanelDataSource,
+  startPanelServer,
+  type PanelChannelSource,
+  type PanelServer,
+} from './panel/index.js'
 import { MemoryMaintenancePipeline } from './memory/maintenance.js'
 import { SqliteMemoryStore } from './memory/store.js'
 import { ProjectSessionRegistry } from './session/session-registry.js'
 import { TaskTranscriptStore } from './session/transcript.js'
 import { createGitPort, createGitRunner, listChangedFiles } from './git/index.js'
+import { getProcessLog, serializeError, type LogEntry, type LogSink } from './log/index.js'
 
 const DATA_DIR = 'data'
 const AGENTS_DIR = join('src', 'agents', 'prompts', '.github', 'agents')
@@ -71,16 +90,103 @@ interface ProjectRuntime {
   runtime: RuntimeRouter
 }
 
-export async function start(dataDirInput: string = DATA_DIR): Promise<{
-  flows: Flows
-  lark: LarkCommLayer
-  panel?: PanelServer
-  shutdown: () => Promise<void>
-}> {
+/**
+ * 启动结果两态：
+ * - `ready`：配置齐备，飞书通道与编排层都起来了；
+ * - `bootstrap`：配置未就绪（首次启动），只起面板等用户在面板里完成配置。
+ */
+export type StartResult =
+  | {
+      mode: 'ready'
+      flows: Flows
+      lark: LarkCommLayer
+      panel?: PanelServer
+      shutdown: () => Promise<void>
+    }
+  | {
+      mode: 'bootstrap'
+      panel: PanelServer
+      url: string
+      shutdown: () => Promise<void>
+    }
+
+/** bootstrap 模式下没有通信层：空快照 + 永不触发的订阅 */
+const EMPTY_CHANNEL_SOURCE: PanelChannelSource = {
+  getChannelStates: () => [],
+  onChannelStateChange: () => () => {},
+}
+
+/**
+ * 首次启动：只起面板，等用户按顺序配完再重启。
+ *
+ * 顺序不能倒：`createProjectConfig` 要求 `config.json` 的 `models[]` 已登记，
+ * 所以指引固定为「服务商 → 模型 → 项目 → 默认项目 → 重启」。
+ */
+async function startBootstrapMode(
+  scaffold: ScaffoldResult,
+  reason: ConfigNotInitializedError,
+): Promise<StartResult> {
+  const web = await readBootstrapWebOptions(scaffold.dataDir)
+  const panel = await startPanelServer({
+    source: createPanelDataSource(EMPTY_CHANNEL_SOURCE, [], { dataDir: scaffold.dataDir }),
+    port: web.port,
+    dataDir: scaffold.dataDir,
+  })
+
+  console.log(
+    [
+      '',
+      '='.repeat(64),
+      '[superagent] 配置尚未就绪，已进入首次启动模式（只起面板，不连飞书）',
+      `[superagent] 原因：${reason.message}`,
+      `[superagent] 数据目录：${scaffold.dataDir}`,
+      `[superagent] 面板：${panel.url}`,
+      `[superagent] 设置：${panel.url}/settings`,
+      '[superagent] 请在面板里按顺序完成：',
+      '  1. 设置页 → 服务商：填接口地址与 API Key',
+      '  2. 设置页 → 模型：登记至少一个模型',
+      '  3. 观察面 → 添加仓库（新建项目配置）',
+      '  4. 设置页 → 全局 → 默认项目 id：选刚建的项目',
+      '  5. 重启进程（npm start）',
+      '='.repeat(64),
+      '',
+    ].join('\n'),
+  )
+
+  if (shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(panel.url))) {
+    console.warn(`[superagent] 无法自动打开浏览器，请手动访问 ${panel.url}`)
+  }
+
+  return {
+    mode: 'bootstrap',
+    panel,
+    url: panel.url,
+    shutdown: async () => {
+      await panel.close()
+    },
+  }
+}
+
+export async function start(dataDirInput: string = DATA_DIR): Promise<StartResult> {
+  // 先保证 data/ 与 data/projects/ 存在、config.json 有骨架：缺失不再是致命错误
+  const scaffold = await ensureDataScaffold(dataDirInput)
+  // 诊断日志早于一切业务构造：首次启动模式（配置未就绪）也要能留证据
+  processLog = getProcessLog(scaffold.dataDir)
+  const log = processLog
+
+  let config: LoadedWorkspaceConfig
+  try {
+    config = await loadWorkspaceConfig(dataDirInput)
+  } catch (error) {
+    if (error instanceof ConfigNotInitializedError) {
+      return startBootstrapMode(scaffold, error)
+    }
+    throw error
+  }
+
   // 必须绝对：`SessionSpec.workingDirectory` 不接受相对路径（SDK 构造会话前就拒绝），
   // 且 `.worktrees` 与 repoPath 的相对拼接会落到错误位置。
   const dataDir = resolve(dataDirInput)
-  const config: LoadedWorkspaceConfig = await loadWorkspaceConfig(dataDirInput)
   const modules = await loadModuleConfigs(dataDir)
   const transcript = new TaskTranscriptStore(dataDir)
   const registry = new ProjectSessionRegistry(dataDir)
@@ -91,6 +197,40 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
   for (const agent of ['router', 'planner', 'worker']) {
     const markdown = await readPrompt(agent)
     if (markdown) roleBlocks.set(agent, buildRoleBlock(markdown, { name: agent }))
+  }
+
+  /**
+   * MCP server 清单缓存。
+   *
+   * 为什么要缓存：包工头的 MCP 是**全禁**，而「全禁」得先把名字列全（名单不全只能禁掉
+   * 已知的那些）。启动时问一次 harness；面板打开设置页时问同一个函数，顺手刷新缓存 ——
+   * 用户新装了 server 不必重启进程。
+   *
+   * 注意 `mcp.servers = {}` 拦不住发现来的 server，只有 `disabledServers` 有效
+   * （`docs/test/harness-byok.md`）。
+   */
+  const mcpCatalog: {
+    names: string[]
+    servers: McpServerInfo[]
+    at: number
+    error?: string
+  } = { names: [], servers: [], at: 0 }
+
+  const refreshMcpCatalog = async (
+    client: ReturnType<typeof createHarnessClient>,
+  ): Promise<McpServerInfo[]> => {
+    try {
+      const servers = await client.listMcpServers()
+      mcpCatalog.servers = servers
+      mcpCatalog.names = servers.map((server) => server.name)
+      mcpCatalog.at = Date.now()
+      delete mcpCatalog.error
+      return servers
+    } catch (error) {
+      mcpCatalog.error = error instanceof Error ? error.message : String(error)
+      console.warn(`[mcp] 清单获取失败，包工头的 MCP 无法全禁：${mcpCatalog.error}`)
+      throw error
+    }
   }
 
   const runtimes = new Map<string, ProjectRuntime>()
@@ -120,6 +260,16 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
           ? join(dataDir, '..', '.worktrees', project.id, taskId)
           : undefined
         const taskRoot = taskId ? join(dataDir, 'projects', project.id, taskId) : undefined
+        // 包工头与记忆归纳全禁 MCP；工人按**本项目** project.json 的 workerMcpServers
+        // （未设 = 只叠全局禁用）
+        const disabledMcpServers = disabledServersFor({
+          role: req.role,
+          all: mcpCatalog.names,
+          ...(project.workerMcpServers ? { workerEnabled: project.workerMcpServers } : {}),
+          ...(modules.harness.disabledMcpServers
+            ? { globallyDisabled: modules.harness.disabledMcpServers }
+            : {}),
+        })
         return compileSessionSpec({
           role: req.role,
           cwd: {
@@ -129,6 +279,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
           },
           ...(req.tools ? { tools: req.tools } : {}),
           ...(sessionId ? { sessionId } : {}),
+          ...(disabledMcpServers.length > 0 ? { disabledMcpServers } : {}),
         })
       },
       onSessionLost: (req, previous) => {
@@ -161,6 +312,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
 
   const primary = runtimes.get(config.defaultProject.id) ?? [...runtimes.values()][0]
   if (!primary) throw new Error('no project configured')
+
+  // 启动即问一次 MCP 清单：包工头的 MCP 全禁依赖它。失败只告警（不阻塞启动）。
+  await refreshMcpCatalog(primary.worker).catch(() => undefined)
 
   /**
    * 按 `projectId` 分发到各自项目的端口。
@@ -253,18 +407,25 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
         ? { hasAgentDoc: (role: string) => existsSync(join(agentsDir, `${role}.md`)) }
         : {}),
     })
+    // 任务级覆盖（`/default`）：本任务用通用默认单角色流程，且不再向模型
+    // 注入项目 workflow（否则它会按 writer/checker 交接，被校验判非法）。
+    const overridden = charter.workflow_override === WORKFLOW_OVERRIDE_DEFAULT
+    const workflow = applyWorkflowOverride(resolved.workflow, charter.workflow_override)
     const checklistMarkdown = await readChecklist(projectId, taskId)
     const memoryText = await rt.memory.renderFor('planner', {
       projectId,
       taskId,
       ...(checklistMarkdown ? { checklistMarkdown } : {}),
+      ...(overridden ? { omitBuckets: ['workflow' as const] } : {}),
     })
     return {
       charter,
       taskTitle: entry?.title ?? '',
       taskBody: entry?.body ?? '',
-      workflow: resolved.workflow,
-      ...(resolved.reasons.length > 0 ? { workflowFallback: resolved.reasons } : {}),
+      workflow,
+      ...(!overridden && resolved.reasons.length > 0
+        ? { workflowFallback: resolved.reasons }
+        : {}),
       memoryText,
       ...(checklistMarkdown
         ? { checklistMarkdown, checklist: parseChecklist(checklistMarkdown) }
@@ -290,6 +451,29 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
     },
     attachmentConcurrency: modules.lark.attachments.downloadConcurrency,
     attachmentTimeoutMs: modules.lark.attachments.downloadTimeoutMs,
+    onDiagnostic: (event) => {
+      // 这两类静默就等于「用户发了消息但机器人没反应」，必须落盘
+      if (event.kind === 'inbound-error') {
+        log.write({
+          level: 'error',
+          source: 'lark',
+          message: `inbound ${event.inboundKind} 处理失败`,
+          detail: {
+            projectId: event.projectId,
+            ...(event.messageId ? { messageId: event.messageId } : {}),
+            ...(event.chatId ? { chatId: event.chatId } : {}),
+            ...serializeError(event.error),
+          },
+        })
+        return
+      }
+      log.write({
+        level: 'warn',
+        source: 'lark',
+        message: '出站队列坏行被隔离',
+        detail: { projectId: event.projectId, count: event.count, filePath: event.filePath },
+      })
+    },
   })
 
   const flows = createFlows({
@@ -332,6 +516,31 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
     },
     setTaskVerbose: (projectId, taskId, on) =>
       writeTaskVerbose(dataDir, projectId, taskId, { full: on }),
+    /*
+     * 章程提炼（`mode=update_charter`）：把用户轮次里确认的事实写进任务章程。
+     *
+     * 不接这一环，`confirmed_facts` 永远为空 —— planner 引不出条款，`REJECT` 不成立，
+     * 只剩 `PASS` / `UNCERTAIN`，任务会一直判「需你确认」（2026-11-30 实测）。
+     * 提炼失败只降级（章程保持原样），任务照常推进（R7）。
+     */
+    extractCharter: async (request) => {
+      try {
+        return await extractCharterUpdate(
+          {
+            runtime: multiRuntime,
+            listTurns: (projectId, taskId) => transcript.listTurns(projectId, taskId),
+          },
+          request,
+        )
+      } catch (error) {
+        console.warn(
+          `[charter] 提炼失败（章程保持原样）project=${request.projectId} task=${request.taskId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return undefined
+      }
+    },
     // 合并被打回：重建空 gates.json，让工人重写门禁
     resetGatesFile: (projectId, taskId) =>
       resetGatesFile(join(dataDir, '..', '.worktrees', projectId, taskId)),
@@ -380,13 +589,24 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
   })
 
   const panel = await startPanelServer({
-    source: createPanelDataSource(lark, config.projects, { dataDir }),
+    source: createPanelDataSource(lark, config.projects, {
+      dataDir,
+      // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
+      readMcpServers: () => refreshMcpCatalog(primary.worker),
+    }),
     port: config.global.web.port,
     dataDir,
   }).catch((error: unknown) => {
     console.warn('[panel] 启动失败（继续运行）：', error)
     return undefined
   })
+
+  if (panel) {
+    console.log(`[panel] 面板已启动：${panel.url}`)
+    if (shouldOpenBrowser(config.global.web.openBrowser, false) && !(await openBrowser(panel.url))) {
+      console.warn(`[panel] 无法自动打开浏览器，请手动访问 ${panel.url}`)
+    }
+  }
 
   await lark.start(
     async (message) => {
@@ -416,6 +636,18 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
         console.log(`[inbound] 处理结果 ${outcome.kind}${outcome.taskId ? ` task=${outcome.taskId}` : ''}`)
       } catch (error) {
         console.error('[inbound] 处理失败', error)
+        log.write({
+          level: 'error',
+          source: 'inbound',
+          message: 'handleInbound 失败',
+          detail: {
+            projectId: message.projectId,
+            ...(message.taskId ? { taskId: message.taskId } : {}),
+            messageId: message.messageId,
+            text: message.text.slice(0, 200),
+            ...serializeError(error),
+          },
+        })
         throw error
       }
     },
@@ -451,6 +683,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
   await flows.startup(config.projects.map((project) => project.id))
 
   return {
+    mode: 'ready',
     flows,
     lark,
     ...(panel ? { panel } : {}),
@@ -468,6 +701,42 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<{
     },
   }
 }
+
+/**
+ * 进程级日志 sink。
+ *
+ * `start()` 里用实际 `dataDir` 赋值；全局 handler 在它之前触发时用默认 `data/`，
+ * 两处写同一个文件（`getProcessLog` 按 dataDir 缓存）。
+ */
+let processLog: LogSink | undefined
+
+function writeProcessLog(entry: LogEntry): void {
+  processLog ??= getProcessLog(DATA_DIR)
+  processLog.write(entry)
+}
+
+// 未捕获异常与未处理的 Promise rejection：控制台一滚就没了，必须落盘。
+// 两个 handler 都**只记录、不退出**（用户 2026-11-30 明确要求）：无人机值守场景下
+// 宁可留着进程继续服务别的项目，也不要因为一次未捕获异常整机停摆。
+process.on('unhandledRejection', (reason) => {
+  writeProcessLog({
+    level: 'error',
+    source: 'process',
+    message: 'unhandledRejection',
+    detail: serializeError(reason),
+  })
+  console.error('[process] unhandledRejection', reason)
+})
+
+process.on('uncaughtException', (error) => {
+  writeProcessLog({
+    level: 'error',
+    source: 'process',
+    message: 'uncaughtException',
+    detail: serializeError(error),
+  })
+  console.error('[process] uncaughtException', error)
+})
 
 void start().catch((error: unknown) => {
   console.error('[superagent] 启动失败', error)

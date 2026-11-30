@@ -11,25 +11,46 @@ import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
 import { callPlanner } from '../agents/planner.js'
 import { buildRestartPrompt } from './deviation.js'
-import { buildCreateTaskOps } from './lifecycle.js'
+import { buildCreateTaskOps, DEFAULT_WORKER_ROLE } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
 import { evaluateCircuit, type CircuitLimits } from './circuit.js'
 import { computeEffectKey } from './effect-key.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
-import { auditRound, runWorkerRound, type TaskSnapshot } from './worker-report.js'
 import {
+  auditRound,
+  renderCharterText,
+  runWorkerRound,
+  type TaskSnapshot,
+} from './worker-report.js'
+import type { CharterExtractRequest, CharterExtractResult } from './charter-sync.js'
+import {
+  buildBootstrapWorkflowOp,
   buildUniversalDefaultWorkflowOp,
   describeWorkflowFallback,
   isBootstrapPlaceholderWorkflow,
   type WorkflowFallbackReason,
 } from './workflow-resolve.js'
 import {
+  BOOTSTRAP_FIRST_INPUT,
   BOOTSTRAP_OPENING,
+  BOOTSTRAP_SCRIPT,
+  BOOTSTRAP_START_OUTSIDE_NOTICE,
+  BOOTSTRAP_TASK_BODY,
   BOOTSTRAP_TASK_TITLE,
+  bootstrapBusyNotice,
+  findBootstrapTask,
   isProjectInitialized,
 } from './bootstrap.js'
 import { removeGatesFile, syncGatesFromWorktree, writeEmptyGatesFile } from './gates-file.js'
+import {
+  readArtifactsFile,
+  removeArtifactsFile,
+  writeEmptyArtifactsFile,
+  type ArtifactsReadResult,
+  type ResolvedArtifact,
+} from './artifacts-file.js'
+import { allocateWebPort } from './port-alloc.js'
 import { type GateResultSummary, type GateRunInput } from './gate.js'
 import { PROJECT_POSITION_ENTRY_KEY, type MemoryOp, type SourceRef } from '../memory/index.js'
 import type { AnnounceDetail } from '../domain/gates.js'
@@ -55,6 +76,14 @@ export interface InboundDeps {
   checkpointPath: (projectId: string, taskId: string) => string
   worktreePathFor: (projectId: string, taskId: string) => string
   commitOps: (projectId: string, taskId: string, ops: MemoryOp[]) => Promise<void>
+  /**
+   * 用户轮次的章程提炼入口（`update_charter` 模式，`flows/charter-sync.ts`）。
+   *
+   * **缺省 = 不提炼**：章程 `confirmed_facts` 保持原样。生产必须接上 ——
+   * 否则 planner 引不出可引用条款，`REJECT` 永远不成立，只剩 `PASS` / `UNCERTAIN`
+   * 两条路（2026-11-30 初始化任务因此无法结单）。
+   */
+  extractCharter?: (request: CharterExtractRequest) => Promise<CharterExtractResult | undefined>
   runGate?: (input: GateRunInput) => Promise<{ summary: GateResultSummary; tampered: boolean }>
   /** 任务话题的建/并入（`lark.openTaskTopic` / `relayUserMessageToTask`） */
   taskTopic: {
@@ -88,6 +117,23 @@ export interface InboundDeps {
   }
   newTaskId: () => string
   now: () => string
+  /**
+   * 网页端口分配（缺省 `flows/port-alloc.ts` 的真实探测）。
+   *
+   * 单独给出注入点：真实探测会 `net.connect` 本机端口，离线测试不能依赖机器状态。
+   */
+  allocatePort?: (taken: readonly number[]) => Promise<number | undefined>
+  /**
+   * 产物回传（审计放行、结单时调用）。
+   *
+   * **缺省 = 不回传**：离线测试与未接通信层的场合不发送任何附件。
+   * 生产由 `flows/index.ts` 接到 `Notifier.sendArtifact`。
+   */
+  deliverArtifacts?: (input: {
+    projectId: string
+    taskId: string
+    artifacts: readonly ResolvedArtifact[]
+  }) => Promise<void>
   /** 单次入口最多允许自动推进几棒（防死循环） */
   maxRounds?: number
   /** 编排运行参数（来自 `data/orchestration.json`）；缺省全用代码默认 */
@@ -139,11 +185,87 @@ function guardPhase(
 }
 
 /**
+ * 非 `PASS + 有下一棒` 出口处的记忆维护（`UNCERTAIN` / 熔断 / 停滞 / 等待用户）。
+ *
+ * 原先只在那一条路上调 `maintenance.afterHandoff`，其余出口全部直接 `return` ——
+ * 而 `UNCERTAIN` 恰恰最常发生、也最需要归纳（初始化任务每轮都判它）：
+ * `calibration.project-position` 归纳不出来 → `isProjectInitialized` 恒假 →
+ * 初始化闸门把之后**所有**消息挡成「只回一句」，项目彻底卡死。
+ *
+ * 维护本身幂等（水位驱动）且失败只降级（`maintenance.ts` 内部已记日志），这里不抛。
+ */
+async function maintainQuietly(
+  deps: Pick<InboundDeps, 'maintenance'>,
+  projectId: string,
+  taskId: string,
+): Promise<void> {
+  try {
+    await deps.maintenance.afterHandoff(projectId, taskId)
+  } catch {
+    // 记忆降级不该中断任务（R7）
+  }
+}
+
+
+/**
+ * 初始化任务结单（**不发合并卡片**，docs/test/e2e-real.md `E2E-R-03`）。
+ *
+ * 与常规任务的两处差别：
+ * 1. 用户已经在对话里确认了三项结论，再点一次卡片等于让同一个人确认两遍；
+ * 2. 但文档**必须**真的并进基线分支 —— 初始化的产出就是 `README` / `AGENTS.md`，
+ *    留在 `task/<tid>` 分支上等于下一个任务的 worktree 里看不到它，初始化白跑。
+ *
+ * 合并冲突时不硬合：退回合并卡片（带冲突文件清单）交人工处理。
+ *
+ * 返回 `true` = 已经处理完（调用方 `return`）；不会返回 `false`。
+ */
+async function closeBootstrapTask(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+): Promise<true> {
+  const probe = await deps.git.probeMerge(msg.projectId, taskId)
+  if (probe.status === 'conflict') {
+    await deps.notify.sendMergeCard({
+      projectId: msg.projectId,
+      taskId,
+      title: `初始化任务 ${taskId} 待合并（有冲突）`,
+      conflictFiles: probe.files,
+    })
+    return true
+  }
+
+  await deps.git.commitMerge(msg.projectId, taskId)
+  await deps.git.removeWorktree(msg.projectId, taskId)
+  // 先补归纳（读 transcript）再关任务：`project-position` 就是这一步写进去的
+  await deps.maintenance.onClose(msg.projectId, taskId)
+  await deps.memory.closeTask({
+    projectId: msg.projectId,
+    taskId,
+    reason: '初始化完成（项目定位 / 工作流 / 协作约定已确认并落盘）',
+  })
+
+  // 关完再核一次闸门判据：记忆归纳失败时 `project-position` 仍会缺，
+  // 那样下一条消息会重新进初始化 —— 用户有权知道这是记忆降级，不是他做错了。
+  const initialized = isProjectInitialized(
+    await deps.memory.listActive('L1', msg.projectId, 'calibration'),
+  )
+  await deps.notify.sendText({
+    projectId: msg.projectId,
+    taskId,
+    sourceId: `bootstrap-close:${taskId}`,
+    text: initialized
+      ? '[初始化] 初始化完成：三项结论已确认并落盘，文档已并入基线分支，本任务结单。下一条消息按正式任务处理。'
+      : '[初始化] 三项结论已确认并落盘，文档已并入基线分支，本任务结单。注意：项目定位还没归纳进记忆（记忆归纳降级了），下一条消息可能会再要求初始化一次。',
+  })
+  return true
+}
+
+/**
  * 入口处理。
  *
  * 指令一律短路；`card_action` 不在这里处理（走 `merge-decision`）。
- */
-export async function handleInbound(
+ */export async function handleInbound(
   deps: InboundDeps,
   msg: InboundMessage,
 ): Promise<InboundOutcome> {
@@ -164,13 +286,33 @@ export async function handleInbound(
     await deps.memory.listActive('L1', msg.projectId, 'calibration'),
   )
   if (!initialized) {
-    if (msg.taskId) {
-      const taskId = msg.taskId
+    // 项目未初始化期间只允许**一个**初始化任务：找到就沿用它，找不到才新建。
+    const bootstrapTask = findBootstrapTask(
+      await deps.memory.listActive('L1', msg.projectId, 'active-tasks'),
+    )
+
+    if (bootstrapTask && msg.taskId === bootstrapTask.entryKey) {
+      const taskId = bootstrapTask.entryKey
       await deps.director.run(taskId, () => continueTask(deps, msg, taskId, msg.text))
       return { kind: 'attached', taskId }
     }
-    const taskId = await createTask(deps, msg, BOOTSTRAP_TASK_TITLE, { bootstrap: true })
-    return { kind: 'created', taskId }
+
+    // 还没有初始化任务、消息也落在话题外：这就是「触发初始化」的那条，新建它
+    if (!bootstrapTask && !msg.taskId) {
+      const taskId = await createTask(deps, msg, BOOTSTRAP_TASK_TITLE, { bootstrap: true })
+      return { kind: 'created', taskId }
+    }
+
+    // 落到别处（群里 / 别的任务话题）：**只回一句**，不落盘、不推进、不新建任务或话题。
+    // 用户 2026-11-30 明确要求：未初始化期间这些文本本地不留任何记录。
+    await deps.notify.askUser({
+      projectId: msg.projectId,
+      ...(msg.taskId ? { taskId: msg.taskId } : {}),
+      userId: msg.userId,
+      ...(msg.senderName ? { userName: msg.senderName } : {}),
+      text: bootstrapTask ? bootstrapBusyNotice(bootstrapTask) : BOOTSTRAP_START_OUTSIDE_NOTICE,
+    })
+    return { kind: 'ignored' }
   }
 
   if (msg.taskId) {
@@ -272,17 +414,36 @@ async function handleCommand(
     return
   }
 
+  // `/default`：本任务回归通用默认单角色工作流。后面的文字就是本轮输入。
+  // 位置在 `!taskId` 早退之前：话题外也必须能用（开新任务）。
+  if (command.cmd.name === 'default') {
+    const rest = command.cmd.rest
+    if (taskId) {
+      const switched = await switchTaskToDefaultWorkflow(deps, msg, taskId, rest)
+      if (switched && rest) await continueTask(deps, msg, taskId, rest)
+      return
+    }
+    if (!rest) {
+      await deps.notify.askUser({
+        projectId: msg.projectId,
+        userId: msg.userId,
+        text: '用法：/default <这一轮要做的事>。话题内发 = 当前任务改用默认工作流；话题外发 = 新建一个用默认工作流的任务。',
+      })
+      return
+    }
+    await createTask(deps, msg, rest, { workflowOverride: 'default', userText: rest })
+    return
+  }
+
   if (!taskId) return
 
   if (command.cmd.name === 'status') {
-    const charter = await deps.memory.readCharter(msg.projectId, taskId)
+    const text = await describeStatus(deps, msg.projectId, taskId)
     await deps.notify.sendText({
       projectId: msg.projectId,
       taskId,
       sourceId: `status:${msg.messageId}`,
-      text: charter
-        ? `[planner] 阶段 ${charter.phase} · 当前 ${charter.current_agent || '-'} · 计数器 restart ${charter.counters.auto_restart} / reject ${charter.counters.reject_streak} / gate ${charter.counters.gate_fail_streak}`
-        : '[planner] 该任务还没有章程。',
+      text,
     })
     return
   }
@@ -330,7 +491,8 @@ async function handleCommand(
     await deps.runtime.abort(`worker:${msg.projectId}/${taskId}`).catch(() => undefined)
 
     // §4.1 步骤 2：回退到本棒开始前。事件 id 只从 `flow_effects` 取回，不猜。
-    const lastTurn = deps.transcript.lastTurn(msg.projectId, taskId)
+    // 必须取**工人**轮次：用户回话也落 `raw_turns`，拿用户轮算出的键找不到本棒起点。
+    const lastTurn = deps.transcript.lastWorkerTurn(msg.projectId, taskId)
     const rewind = await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
 
     await deps.notify.sendText({
@@ -493,6 +655,79 @@ export function describeOutbox(
   return `通道 ${status.status} · 待补发 ${status.pendingOutboxCount} 条 · 连续重连 ${status.reconnectAttempts} 次${lastError}`
 }
 
+function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return rest === 0 ? `${minutes}m` : `${minutes}m${rest}s`
+}
+
+/**
+ * `/status`：章程 + **运行时**（harness 侧到底在不在跑）+ 最近一轮 + 最近交接是否已播报。
+ *
+ * 后三项是 2026-11-30 补的：当时用户问「任务卡在这不动了」，只看章程（阶段/计数器）
+ * 完全看不出「工人正在跑」「跑完了但播报被去重吞掉」这两种截然不同的情况。
+ *
+ * 全部只读，零 LLM。
+ */
+export async function describeStatus(
+  deps: Pick<InboundDeps, 'memory' | 'transcript' | 'runtime'>,
+  projectId: string,
+  taskId: string,
+): Promise<string> {
+  const lines: string[] = []
+  const charter = await deps.memory.readCharter(projectId, taskId)
+  lines.push(
+    charter
+      ? `[planner] 阶段 ${charter.phase} · 当前 ${charter.current_agent || '-'} · 计数器 restart ${charter.counters.auto_restart} / reject ${charter.counters.reject_streak} / gate ${charter.counters.gate_fail_streak}`
+      : '[planner] 该任务还没有章程。',
+  )
+
+  const workerProgress = deps.runtime.progress(`worker:${projectId}/${taskId}`)
+  const reviewProgress = deps.runtime.progress(`review:${projectId}/${taskId}`)
+  if (workerProgress) {
+    lines.push(
+      `运行：工人进行中（${formatElapsed(workerProgress.elapsedMs)}，工具调用 ${workerProgress.toolCalls} 次）`,
+    )
+  } else if (reviewProgress) {
+    lines.push(
+      `运行：审计进行中（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）`,
+    )
+  } else {
+    lines.push('运行：空闲（没有在跑的会话）')
+  }
+
+  const lastTurn = deps.transcript.lastTurn(projectId, taskId)
+  if (lastTurn) {
+    const who = lastTurn.workerName ? `${lastTurn.speakerRole}(${lastTurn.workerName})` : lastTurn.speakerRole
+    lines.push(`最近一轮：#${lastTurn.turnSeq} ${who} · ${lastTurn.createdAt}`)
+  }
+
+  const lastHandoff = deps.transcript.lastHandoff(projectId, taskId)
+  if (lastHandoff) {
+    // 播报去重键只用落库的 handoff_seq，与 `Notifier.sendHandoff` 同口径
+    const sent = deps.transcript.getEffect(
+      projectId,
+      taskId,
+      computeEffectKey({
+        projectId,
+        taskId,
+        step: 'send-handoff',
+        sourceId: String(lastHandoff.handoffSeq),
+        ordinal: 0,
+      }),
+    )
+    lines.push(
+      `最近交接：#${lastHandoff.handoffSeq} ${lastHandoff.verdict} / ${lastHandoff.action} — ` +
+        (sent ? '已播报' : '**未播报**（交接已落库但没发出去，链路断了）'),
+    )
+  }
+
+  if (charter?.next_step) lines.push(`下一步：${charter.next_step}`)
+  return lines.join('\n')
+}
+
 /**
  * `/stop` 的会话回退（§4.1 步骤 2）。
  *
@@ -585,13 +820,83 @@ async function syncGatesForRound(
   return { gateTypes: result.gateTypes }
 }
 
+/**
+ * 把当前任务切到通用默认工作流（`/default`）。
+ *
+ * 只写**任务级**覆盖（`active-tasks.extra.workflow_override`），不动项目 `workflow` 桶：
+ * 桶是项目共享的，改了会连带其他任务。覆盖后 `loadSnapshot` 用默认单角色流程、
+ * 且不再向 planner 渲染项目工作流（避免「记忆里写着 writer/checker、校验只认 worker」）。
+ *
+ * 不换 worker 会话：角色定义变了，但历史上下文（这个任务做过什么）仍然有效，
+ * 换了等于白丢一轮上下文。需要重来用 `/reset`。
+ *
+ * 返回 `false` = 章程缺失，什么都没做（调用方不要再跑一轮）。
+ */
+async function switchTaskToDefaultWorkflow(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  rest: string,
+): Promise<boolean> {
+  const charter = await deps.memory.readCharter(msg.projectId, taskId)
+  if (!charter) {
+    await deps.notify.askUser({
+      projectId: msg.projectId,
+      taskId,
+      userId: msg.userId,
+      text: '这个任务没有章程（建单时写入失败），改不了工作流。请在话题之外重新发一条消息开新任务。',
+    })
+    return false
+  }
+
+  const userTurn = deps.transcript.appendTurn(msg.projectId, taskId, {
+    sessionId: charter.worker_session_id,
+    speakerRole: 'user',
+    content: rest ? `/default ${rest}` : '/default',
+  })
+
+  await deps.commitOps(msg.projectId, taskId, [
+    {
+      op: 'merge',
+      bucket: 'active-tasks',
+      entry_key: taskId,
+      body: '（用户 /default 回归默认工作流）',
+      extra: {
+        ...charter,
+        workflow_override: 'default',
+        phase: guardPhase(deps, {
+          projectId: msg.projectId,
+          taskId,
+          sessionId: charter.worker_session_id,
+          from: charter.phase,
+          to: 'active',
+        }),
+        current_agent: DEFAULT_WORKER_ROLE,
+        next_step: '',
+      },
+      source_ref: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
+    },
+  ])
+
+  await deps.notify.sendText({
+    projectId: msg.projectId,
+    taskId,
+    sourceId: `default:${msg.messageId}`,
+    text: rest
+      ? '已切到默认单角色工作流（worker，可多轮继续也可直接结单）。本轮用你这句输入开始。'
+      : '已切到默认单角色工作流（worker）。下一条消息按默认流程处理。',
+  })
+  return true
+}
+
 async function createTask(
   deps: InboundDeps,
   msg: InboundMessage,
   title: string,
-  options: { bootstrap?: boolean } = {},
+  options: { bootstrap?: boolean; workflowOverride?: 'default'; userText?: string } = {},
 ): Promise<string> {
   const bootstrap = options.bootstrap === true
+  const userText = options.userText ?? msg.text
   const taskId = deps.newTaskId()
   // 先建话题：后续所有 handoff 都靠 (projectId, taskId) 定位话题（sendToTask）
   const topic = await deps.taskTopic.open({
@@ -599,19 +904,36 @@ async function createTask(
     taskId,
     chatId: msg.chatId,
     triggerMessageId: msg.messageId,
-    initialText: bootstrap ? BOOTSTRAP_OPENING : '[planner] 收到，开始拆解这条任务。',
+    initialText: bootstrap
+      ? BOOTSTRAP_OPENING
+      : options.workflowOverride
+        ? '[planner] 收到，这条任务用默认单角色流程处理。'
+        : '[planner] 收到，开始拆解这条任务。',
     title: title.slice(0, 40),
   })
   await deps.git.createWorktree(msg.projectId, taskId, deps.baseBranchFor(msg.projectId))
   // 空 gates.json 由代码写入（零 LLM）：工人有东西可覆盖，「空」也是显式语义（= 无门禁）
   await writeEmptyGatesFile(deps.worktreePathFor(msg.projectId, taskId))
+  // 空 artifacts.json 同理：工人有东西可覆盖，「空」= 本任务不回传产物
+  await writeEmptyArtifactsFile(deps.worktreePathFor(msg.projectId, taskId))
+
+  // 网页端口在建单时分配（零 LLM）：排除其他活跃任务已登记的端口与真在监听的端口，
+  // 工人按它监听，用户在飞书里点 127.0.0.1:<port>。池子满了就不注入，任务照常跑。
+  const activeTasks = await deps.memory.listActive('L1', msg.projectId, 'active-tasks')
+  const takenPorts = activeTasks
+    .map((entry) => entry.extra['web_port'])
+    .filter((port): port is number => typeof port === 'number')
+  const webPort = deps.allocatePort
+    ? await deps.allocatePort(takenPorts).catch(() => undefined)
+    : await allocateWebPort({ taken: takenPorts }).catch(() => undefined)
+
   await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`).catch(() => undefined)
 
   const existingWorkflow = await deps.memory.listActive('L1', msg.projectId, 'workflow')
   const userTurn = deps.transcript.appendTurn(msg.projectId, taskId, {
     sessionId: `pending-${taskId}`,
     speakerRole: 'user',
-    content: msg.text,
+    content: userText,
   })
 
   const createOps = buildCreateTaskOps({
@@ -622,21 +944,42 @@ async function createTask(
     rootMessageId: topic.rootMessageId,
     workerSessionId: `pending-${taskId}`,
     title,
-    body: msg.text.slice(0, 200),
+    // 初始化任务的目标固定：用户原话里的业务请求不得经章程渗进审计提示词
+    body: bootstrap ? BOOTSTRAP_TASK_BODY : userText.slice(0, 200),
     checklistPath: deps.checkpointPath(msg.projectId, taskId),
     gateTypes: [],
     sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
     hasWorkflow: existingWorkflow.length > 0,
     ...(bootstrap ? { bootstrap: true } : {}),
+    ...(options.workflowOverride ? { workflowOverride: options.workflowOverride } : {}),
+    ...(webPort !== undefined ? { webPort } : {}),
   })
 
   // 初始化占位不能带进普通任务：否则「本棒产出要求」会一直是初始化剧本，
   // 审计也照剧本判。同 key `supersede`，历史留档。
-  if (!bootstrap) {
+  // 覆盖任务（`/default`）不碰项目 workflow 桶：它本来就不读那个桶。
+  if (!bootstrap && !options.workflowOverride) {
     for (const entry of existingWorkflow) {
       if (entry.status === 'active' && isBootstrapPlaceholderWorkflow(entry)) {
         createOps.push(
           buildUniversalDefaultWorkflowOp({
+            entryKey: entry.entryKey,
+            sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
+          }),
+        )
+      }
+    }
+  } else {
+    // 剧本本身改过时，旧库里存着的旧剧本要跟上 —— 否则新开的初始化任务继续跑旧流程。
+    // 只在内容确实不一致时重写，避免每次开新任务都堆一条版本。
+    for (const entry of existingWorkflow) {
+      if (
+        entry.status === 'active' &&
+        isBootstrapPlaceholderWorkflow(entry) &&
+        entry.extra['expected_output'] !== BOOTSTRAP_SCRIPT
+      ) {
+        createOps.push(
+          buildBootstrapWorkflowOp({
             entryKey: entry.entryKey,
             sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
           }),
@@ -649,7 +992,11 @@ async function createTask(
 
   // 门禁不在建单时设定：由工人每轮在 `gates.json` 里提出、代码机械校验（`syncGatesForRound`）。
   // 初始化任务天然没有门禁（`gates.json` 是空的），无需特殊分支。
-  await continueTask(deps, msg, taskId, msg.text)
+  // 初始化第一轮**不投递用户原话**：那句话里夹的业务请求不得出现在工人 prompt 里。
+  // 用户原话已在上面（`createOps` 前）逐字落成 `user` 轮次，这里不再重复记。
+  await continueTask(deps, msg, taskId, bootstrap ? BOOTSTRAP_FIRST_INPUT : userText, {
+    recordUserTurn: false,
+  })
   return taskId
 }
 
@@ -679,21 +1026,146 @@ async function announceWorkflowFallback(
   }
 }
 
+/**
+ * 审计放行后回传工人声明的产物（`artifacts.json`）。
+ *
+ * 单人项目的取舍：纯文本 / 图片 / 文档直接发飞书，用户不用去翻文件管理器；
+ * 网页发网址、程序发目录路径，由工人在产出正文里写（端口已在建单时分配）。
+ *
+ * 失败**不阻断**结单：产物只是便利，改动已在任务分支上，用户可以自己看。
+ */
+async function deliverArtifacts(
+  deps: Pick<InboundDeps, 'deliverArtifacts'>,
+  projectId: string,
+  taskId: string,
+  read: ArtifactsReadResult,
+): Promise<void> {
+  if (!deps.deliverArtifacts || read.artifacts.length === 0) return
+  try {
+    await deps.deliverArtifacts({ projectId, taskId, artifacts: read.artifacts })
+  } catch {
+    // 产物回传是附加能力：失败只影响这一条通知，不影响任务状态
+  }
+}
+
+/**
+ * 工人声明「本棒在等用户回答」的机器标记（`worker.md` §四）。
+ *
+ * 这是**约定标记**而不是语义判定：工人只在真的等用户回话时才写它。
+ * 审计员看到它就该转人工；万一它漏判了 `PASS`，这里兜住。
+ */
+export const WAITING_USER_MARKER = '等待用户确认'
+/**
+ * 同一 inbound 内允许的连续自交接次数上限（`to_agent` 指向本棒自己）。
+ *
+ * 单角色多轮（工人把活分两次做完）是合法形态，所以要给一次机会；
+ * 但「允许无限自交接」等于允许空转：输入永远是工人自己的上一次输出。
+ */
+export const MAX_SELF_HANDOFF = 1
+
+/** 工人产出是否声明在等用户回答 */
+export function declaresWaitingUser(text: string): boolean {
+  return text.includes(WAITING_USER_MARKER)
+}
+
+/**
+ * 读快照；**任务章程缺失**时给用户一条可执行的说明并结束本轮，其余错误照常抛。
+ *
+ * 章程缺失只会来自「建单时记忆写入失败」这种半成品任务：话题已建、轮次已落盘，
+ * 但没有章程。若直接把原始错误抛给用户，他会在那个话题里反复重试，每次都以同一条
+ * 看不懂的报错结束（2026-11-29 实测）。真正的写入失败原因由 `commitOps` 抛在更早的位置。
+ */
+async function loadSnapshotOrExplain(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+): Promise<TaskSnapshot | undefined> {
+  try {
+    return await deps.loadSnapshot(msg.projectId, taskId)
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('has no charter')) throw error
+    await deps.notify.askUser({
+      projectId: msg.projectId,
+      taskId,
+      userId: msg.userId,
+      text: '这个任务没建成（建单时任务章程写入失败），在本话题里继续发消息也没用。请**在这个话题之外**重新发一条消息，我会开一个新任务。',
+    })
+    return undefined
+  }
+}
+
 /** 用户回话后驱动若干棒，直到结单/转人工/熔断 */
 export async function continueTask(
   deps: InboundDeps,
   msg: InboundMessage,
   taskId: string,
   text: string,
+  options: {
+    /**
+     * 是否先把这句话落成 `user` 轮次（缺省 true）。
+     *
+     * 建单时传 false：`createTask` 已经用**原文**落过一条用户轮次，初始化任务还会
+     * 用固定输入替代原文投递，重复写会多出一条并不存在的用户发言。
+     */
+    recordUserTurn?: boolean
+  } = {},
 ): Promise<void> {
   const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS
+  const charterBefore = await deps.memory
+    .readCharter(msg.projectId, taskId)
+    .catch(() => undefined)
+  // 用户原话必须落 `raw_turns`：`memory-agent` 归纳 `project-position` / 协作约定时
+  // 读的就是 `speaker_role = 'user'` 的轮次。原先只在建单时写过一条，后续回话全丢。
+  if (options.recordUserTurn !== false) {
+    deps.transcript.appendTurn(msg.projectId, taskId, {
+      sessionId: charterBefore?.worker_session_id ?? `pending-${taskId}`,
+      speakerRole: 'user',
+      content: text,
+    })
+  }
+
+  // 用户回话 = 等待结束：把阶段从 `waiting_user` / `blocked` / `reviewing` 拉回 `active`。
+  //
+  // 原先只有 `/reset` `/default` `/reinit` 会把 phase 改成 active，普通的用户回复不改 ——
+  // 于是 phase 一旦被置成 `waiting_user`（每次 `UNCERTAIN`）就永久停在等待态，
+  // `/status` 与面板一直显示「等用户」，而用户其实已经在推进任务了。
+  if (charterBefore && charterBefore.phase !== 'active') {
+    const resumeTurn = deps.transcript.lastTurn(msg.projectId, taskId)
+    if (resumeTurn) {
+      const entries = await deps.memory.listActive('L1', msg.projectId, 'active-tasks')
+      const entryBody = entries.find((entry) => entry.entryKey === taskId)?.body
+      await deps.commitOps(msg.projectId, taskId, [
+        {
+          op: 'merge',
+          bucket: 'active-tasks',
+          entry_key: taskId,
+          // 条目正文是任务目标，这里只动 phase，正文原样带回（缺省空串，不猜）
+          body: entryBody ?? '',
+          extra: {
+            ...charterBefore,
+            phase: guardPhase(deps, {
+              projectId: msg.projectId,
+              taskId,
+              sessionId: charterBefore.worker_session_id,
+              from: charterBefore.phase,
+              to: 'active',
+            }),
+          },
+          source_ref: sourceRef(msg.projectId, taskId, resumeTurn.turnSeq, resumeTurn.createdAt),
+        },
+      ])
+    }
+  }
   // 一次读到位：本棒的播报详细度不随棒变化（/verbose 只在棒与棒之间改）
   const detail = (await deps.detailFor?.(msg.projectId, taskId)) ?? 'full'
   let input: 'user' | 'worker' = 'user'
   let payload = text
+  /** 本 inbound 内连续自交接（`to_agent` 指向本棒自己）的次数，见 `MAX_SELF_HANDOFF` */
+  let selfHandoffs = 0
 
   for (let round = 1; round <= maxRounds; round += 1) {
-    const snapshot = await deps.loadSnapshot(msg.projectId, taskId)
+    const snapshot = await loadSnapshotOrExplain(deps, msg, taskId)
+    if (!snapshot) return
     if (snapshot.workflowFallback && snapshot.workflowFallback.length > 0) {
       await announceWorkflowFallback(
         deps,
@@ -706,8 +1178,15 @@ export async function continueTask(
       snapshot.charter.current_agent ||
       snapshot.workflow.find((role) => role.isEntry)?.role ||
       'assistant'
-    const expectedOutput =
+    const baseOutput =
       snapshot.workflow.find((role) => role.role === current)?.expectedOutput ?? '完成本棒'
+    // 网页类任务：端口已在建单时分配好（避开其他任务），这里注入给工人，
+    // 它照着监听并把网址写进产出，用户在飞书里点即可。
+    const webPort = snapshot.charter.web_port
+    const expectedOutput =
+      webPort !== undefined
+        ? `${baseOutput}\n本任务已分配本地端口 ${webPort}：若本棒产出是网页，请监听 127.0.0.1:${webPort}，并在产出里写出该网址。`
+        : baseOutput
 
     const run = await runWorkerRound(
       { runtime: deps.runtime, transcript: deps.transcript },
@@ -757,6 +1236,7 @@ export async function continueTask(
           source_ref: sourceRef(msg.projectId, taskId, run.turnSeq, run.createdAt),
         },
       ])
+      await maintainQuietly(deps, msg.projectId, taskId)
       await deps.notify.askUser({
         projectId: msg.projectId,
         taskId,
@@ -788,21 +1268,52 @@ export async function continueTask(
         fromAgent: current,
         toAgent: current,
         workerOutput: run.text,
-        handoffSeq: round,
+        // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
+        // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
+        ...(input === 'user' ? { userMessage: payload } : {}),
         detail,
+        // 转人エ时把 `@` 合并进交接消息（同一条），不再另发重复提示
+        askUser: {
+          userId: msg.userId,
+          ...(msg.senderName ? { userName: msg.senderName } : {}),
+        },
         ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
         ...(deps.toolsFor('planner') ? { tools: deps.toolsFor('planner') } : {}),
       },
     )
+
+    /*
+     * 章程提炼（`mode=update_charter`）：只在本棒输入是用户原话时做。
+     *
+     * 只有 `speaker_role = 'user'` 的轮次能成为已确认事实（memory.md §6.1.1），
+     * 所以续棒（输入是工人产出）不必提炼，也省一次 LLM 调用。
+     * 失败只降级：章程保持原样、任务照常推进（R7），不在这里抛。
+     */
+    const extracted =
+      input === 'user' && deps.extractCharter
+        ? await deps
+            .extractCharter({
+              projectId: msg.projectId,
+              taskId,
+              charterText: renderCharterText(snapshot),
+              userMessage: payload,
+              ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+              ...(deps.toolsFor('planner') ? { tools: deps.toolsFor('planner') } : {}),
+            })
+            .catch(() => undefined)
+        : undefined
 
     await deps.commitOps(msg.projectId, taskId, [
       {
         op: 'merge',
         bucket: 'active-tasks',
         entry_key: taskId,
-        body: snapshot.taskBody,
+        // 章程正文只由提炼结果改（缺省保持任务目标原文）
+        body: extracted?.body ?? snapshot.taskBody,
         extra: {
           ...snapshot.charter,
+          // 提炼出的可维护字段（事实 / 非目标 / 偏离模式）先落，再被 flow 独占字段覆盖
+          ...(extracted?.extra ?? {}),
           counters: audit.counters,
           // 门禁类型由**实际解析出的门禁**反推（planner 不产出它也判不了它）
           gate_types: gateSync.gateTypes,
@@ -834,6 +1345,7 @@ export async function continueTask(
       deps.limits?.circuit,
     )
     if (halted.halt) {
+      await maintainQuietly(deps, msg.projectId, taskId)
       await deps.notify.askUser({
         projectId: msg.projectId,
         taskId,
@@ -845,15 +1357,82 @@ export async function continueTask(
 
     switch (audit.decision.verdict) {
       case 'PASS': {
+        /*
+         * 机械护栏（零 LLM、零语义猜测），两条都是「下一棒的输入必须由用户先给出」：
+         * 1. 工人自己在产出里声明在等用户回答（`worker.md` §四 的约定标记）；
+         * 2. 连续自交接达上限 —— 输入就只剩工人自己的上一次输出，再转也是自我复述。
+         *
+         * 不在这里拦，planner 一旦漏判 `PASS` 就会空转：2026-11-30 初始化任务实测，
+         * 工人在问「项目定位对不对」，planner 连判两次 `PASS + to_agent=worker`，
+         * 第二轮工人明确说「我收到的只有上一棒的回传，没有你的确认」，仍在自转。
+         * 这不是门禁，也不判断内容质量，只认机器标记与交接拓扑。
+         */
+        const waiting = declaresWaitingUser(run.text)
+        // 「自交接」= 下一棒还是本角色（与输入来自用户还是工人无关）
+        const selfHandoff = audit.decision.to_agent === current
+        const stuckSelfLoop = selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF
+        if (waiting || stuckSelfLoop) {
+          const reason = waiting
+            ? '工人在等你的回答，本轮没有可继续的产出'
+            : `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一棒只会拿到工人自己的上一次产出`
+          deps.transcript.appendHandoff(msg.projectId, taskId, {
+            sessionId: snapshot.charter.worker_session_id,
+            fromAgent: current,
+            toAgent: null,
+            verdict: 'UNCERTAIN',
+            action: '占用待用户确认',
+            reason,
+            sourceTurnSeq: run.turnSeq,
+          })
+          await deps.commitOps(msg.projectId, taskId, [
+            {
+              op: 'merge',
+              bucket: 'active-tasks',
+              entry_key: taskId,
+              body: snapshot.taskBody,
+              extra: {
+                ...snapshot.charter,
+                phase: guardPhase(deps, {
+                  projectId: msg.projectId,
+                  taskId,
+                  sessionId: snapshot.charter.worker_session_id,
+                  from: snapshot.charter.phase,
+                  to: 'waiting_user',
+                }),
+                next_step: '等待用户回答',
+              },
+              source_ref: sourceRef(msg.projectId, taskId, run.turnSeq, run.createdAt),
+            },
+          ])
+          await maintainQuietly(deps, msg.projectId, taskId)
+          await deps.notify.askUser({
+            projectId: msg.projectId,
+            taskId,
+            userId: msg.userId,
+            ...(msg.senderName ? { userName: msg.senderName } : {}),
+            text: `需你确认：${reason}`,
+          })
+          return
+        }
+
         if (!audit.decision.to_agent) {
+          const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
+          // 产物清单必须在提交前读出来：`artifacts.json` 自身不进任务分支
+          const artifacts = await readArtifactsFile(worktreePath)
           // 先把工人改动落到 task/<tid> 分支，否则合并预演看不到任何内容
-          // 提议合并前删掉 gates.json（零 LLM）：别让它被 `git add -A` 带进任务分支
-          await removeGatesFile(deps.worktreePathFor(msg.projectId, taskId))
+          // 提议合并前删掉 gates.json / artifacts.json（零 LLM）：别让它们被 `git add -A` 带进任务分支
+          await removeGatesFile(worktreePath)
+          await removeArtifactsFile(worktreePath)
           await deps.git.commitWorktree(
             msg.projectId,
             taskId,
             `task(${taskId}): ${audit.decision.action}`,
           )
+          // 初始化任务不走卡片：用户已经在对话里确认过结论，直接并入基线并结单
+          if (snapshot.charter.bootstrap === true) {
+            await closeBootstrapTask(deps, msg, taskId)
+            return
+          }
           const probe = await deps.git.probeMerge(msg.projectId, taskId)
           await deps.notify.sendMergeCard({
             projectId: msg.projectId,
@@ -861,8 +1440,11 @@ export async function continueTask(
             title: `任务 ${taskId} 待合并`,
             ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
           })
+          // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
+          await deliverArtifacts(deps, msg.projectId, taskId, artifacts)
           return
         }
+        if (selfHandoff) selfHandoffs += 1
         await deps.maintenance.afterHandoff(msg.projectId, taskId)
         input = 'worker'
         payload = run.text
@@ -874,12 +1456,10 @@ export async function continueTask(
         continue
       }
       case 'UNCERTAIN': {
-        await deps.notify.askUser({
-          projectId: msg.projectId,
-          taskId,
-          userId: msg.userId,
-          text: `需你确认：${audit.decision.reason}`,
-        })
+        // `@用户` 已随交接消息一起投递（`auditRound` 的 `askUser`），此处不再重复发一条。
+        // 记忆维护必须照跑：`UNCERTAIN` 是最常发生的出口，初始化任务每轮都判它，
+        // 不跑就永远归纳不出 `project-position`，项目将卡在「未初始化」闸门里。
+        await maintainQuietly(deps, msg.projectId, taskId)
         return
       }
       case 'RESTART': {

@@ -101,10 +101,24 @@ export interface HarnessOptions {
   entries?: Partial<Record<string, MemoryEntry[]>>
   /** 快照里的 workflow（默认通用默认单角色） */
   workflow?: TaskSnapshot['workflow']
+  /** 工人依次返回的文本（用完取最后一条）；缺省为「第 N 棒完成」 */
+  workerReplies?: string[]
+  /** 章程字段覆盖（`readCharter` 与快照同时生效） */
+  charter?: Partial<ActiveTaskExtra>
+  /** 提供时 `transcript.lastTurn` 返回这条（阶段恢复等用例需要） */
+  lastTurn?: { turnSeq: number; createdAt: string }
+  /** 章程提炼入口（`mode=update_charter`）；缺省不提炼 */
+  extractCharter?: InboundDeps['extractCharter']
+  /** 网页端口分配；缺省 `createTask` 用真实探测（测试建议注入固定值） */
+  allocatePort?: InboundDeps['allocatePort']
+  /** 产物回传入口；缺省不回传 */
+  deliverArtifacts?: InboundDeps['deliverArtifacts']
 }
 
 export interface InboundHarness {
   deps: InboundDeps
+  /** 真实临时 worktree 目录（`createTask` 往里写空 gates.json / artifacts.json） */
+  worktree: string
   workerPrompts: string[]
   plannerPrompts: string[]
   routerPrompts: string[]
@@ -116,16 +130,30 @@ export interface InboundHarness {
   }
   commitOps: ReturnType<typeof vi.fn>
   writeChecklist: ReturnType<typeof vi.fn>
+  /** 结单（初始化任务直接关任务时用） */
+  closeTask: ReturnType<typeof vi.fn>
+  /** 记忆维护调度（非 PASS 出口也要调它） */
+  maintenance: {
+    afterHandoff: ReturnType<typeof vi.fn>
+    onClose: ReturnType<typeof vi.fn>
+    onStartup: ReturnType<typeof vi.fn>
+    pruneBucket: ReturnType<typeof vi.fn>
+  }
   openedTopics: Array<{ taskId: string; initialText: string; title?: string }>
   relayed: string[]
   git: {
     createWorktree: ReturnType<typeof vi.fn>
     commitWorktree: ReturnType<typeof vi.fn>
     probeMerge: ReturnType<typeof vi.fn>
+    commitMerge: ReturnType<typeof vi.fn>
+    abortMerge: ReturnType<typeof vi.fn>
+    removeWorktree: ReturnType<typeof vi.fn>
   }
   runtimeRestart: ReturnType<typeof vi.fn>
   /** 所有提交过的 op（按批次展开） */
   ops: MemoryOp[]
+  /** 已落盘的轮次（`appendTurn` 调用记录） */
+  turns: Array<{ speakerRole: string; content: string }>
 }
 
 export function makeInboundHarness(options: HarnessOptions): InboundHarness {
@@ -163,8 +191,11 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         }
       }
       workerPrompts.push(req.prompt)
+      const reply = options.workerReplies
+        ? options.workerReplies[Math.min(workerPrompts.length - 1, options.workerReplies.length - 1)]!
+        : `第 ${workerPrompts.length} 棒完成`
       return {
-        text: `第 ${workerPrompts.length} 棒完成`,
+        text: reply,
         sessionId: 's-worker',
         toolCalls: 0,
         elapsedMs: 1,
@@ -178,6 +209,8 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
 
   const effects = new Map<string, unknown>()
   let turnSeq = 0
+  let handoffSeq = 0
+  const turns: InboundHarness['turns'] = []
   const transcript = {
     appendTurn: (
       _p: string,
@@ -185,6 +218,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
       e: { sessionId: string; speakerRole: string; content: string },
     ) => {
       turnSeq += 1
+      turns.push({ speakerRole: e.speakerRole, content: e.content })
       return {
         turnSeq,
         sessionId: e.sessionId,
@@ -195,11 +229,27 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, turnSeq)).toISOString(),
       }
     },
-    appendHandoff: (_p: string, _t: string, e: Record<string, unknown>) => ({
-      handoffSeq: 1,
-      ...e,
-    }),
-    lastTurn: () => undefined,
+    appendHandoff: (_p: string, _t: string, e: Record<string, unknown>) => {
+      handoffSeq += 1
+      return {
+        handoffSeq,
+        ...e,
+      }
+    },
+    lastHandoff: () => undefined,
+    lastTurn: () =>
+      options.lastTurn
+        ? {
+            turnSeq: options.lastTurn.turnSeq,
+            sessionId: 's-worker',
+            speakerRole: 'user',
+            workerName: null,
+            content: '',
+            attachments: [],
+            createdAt: options.lastTurn.createdAt,
+          }
+        : undefined,
+    lastWorkerTurn: () => undefined,
     recordEffect: (_p: string, _t: string, e: { effectKey: string }) => {
       if (effects.has(e.effectKey)) return 'duplicate'
       effects.set(e.effectKey, e)
@@ -243,6 +293,14 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
   const workflow = options.workflow ?? [
     { ...UNIVERSAL_DEFAULT_WORKFLOW, handsOffTo: [...UNIVERSAL_DEFAULT_WORKFLOW.handsOffTo] },
   ]
+  const charterValue = charterFixture(options.charter)
+  const closeTask = vi.fn(async () => undefined)
+  const maintenance = {
+    afterHandoff: vi.fn(async () => true),
+    onClose: vi.fn(async () => true),
+    onStartup: vi.fn(async () => true),
+    pruneBucket: vi.fn(async () => undefined),
+  }
 
   const deps = {
     runtime,
@@ -252,22 +310,21 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         _projectId: string | undefined,
         bucket?: string,
       ): Promise<MemoryEntry[]> => entries[bucket ?? ''] ?? [],
-      readCharter: async (): Promise<ActiveTaskExtra> => charterFixture(),
+      readCharter: async (): Promise<ActiveTaskExtra> => charterValue,
       renderFor: async () => '',
       commitBatch: commitOps,
+      closeTask,
     },
     transcript,
     git,
     notify,
     director: { run: async (_id: string, fn: () => Promise<void>) => fn() },
-    maintenance: {
-      afterHandoff: vi.fn(async () => undefined),
-      onClose: vi.fn(async () => undefined),
-      onStartup: vi.fn(async () => undefined),
-      pruneBucket: vi.fn(async () => undefined),
-    },
+    maintenance,
+    ...(options.extractCharter ? { extractCharter: options.extractCharter } : {}),
+    ...(options.allocatePort ? { allocatePort: options.allocatePort } : {}),
+    ...(options.deliverArtifacts ? { deliverArtifacts: options.deliverArtifacts } : {}),
     loadSnapshot: async (): Promise<TaskSnapshot> => ({
-      charter: charterFixture(),
+      charter: charterValue,
       taskTitle: '任务',
       taskBody: '任务',
       workflow,
@@ -308,16 +365,20 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
 
   return {
     deps,
+    worktree,
     workerPrompts,
     plannerPrompts,
     routerPrompts,
     notify,
     commitOps,
     writeChecklist,
+    closeTask,
+    maintenance,
     openedTopics,
     relayed,
     git,
     runtimeRestart,
     ops,
+    turns,
   }
 }

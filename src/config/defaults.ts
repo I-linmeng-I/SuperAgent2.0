@@ -93,6 +93,17 @@ export interface HarnessConfig {
   turnTimeoutMs?: number
   /** 会话空闲超时（秒）；`undefined` = 交给 SDK 默认 */
   sessionIdleTimeoutSeconds?: number
+  /**
+   * **所有会话**统一禁用的 MCP server 名（`~/.copilot/mcp-config.json` 里的键）。
+   *
+   * 为什么需要：任何一个**握手卡住**的 stdio server（典型：Unity relay 在编辑器
+   * 没开时不自报 ready）会让**每次建会话**多等约 60 秒，与 `enableConfigDiscovery`
+   * 无关，也不是模型/思考强度的问题。实测见 `docs/test/harness-byok.md`。
+   *
+   * 注意：`mcp.servers = {}` 拦不住发现来的 server，只有 `disabledServers` 有效。
+   * 空/未设 = 不额外禁用。
+   */
+  disabledMcpServers?: string[]
 }
 
 export interface ModuleConfigs {
@@ -147,6 +158,33 @@ export const DEFAULT_LARK_CONFIG: LarkConfig = {
 
 export const DEFAULT_HARNESS_CONFIG: HarnessConfig = {}
 
+/**
+ * 诊断日志（`data/logs/`）的运行参数。
+ *
+ * 只承载「错误 / 未捕获异常」这类事后排查必需的信息，不是访问日志：
+ * 正常流程不写，所以量很小。上限由轮转保证 —— 总占用 ≤ `maxFileBytes × maxFiles`。
+ *
+ * 不并入 `ModuleConfigs`：它不影响任何业务流程，也不进面板设置页；
+ * 覆盖入口是 `data/logs.json`（可选，缺省用本文件默认值）。
+ */
+export interface LogConfig {
+  /** 相对 `data/` 的子目录 */
+  dir: string
+  /** 单个文件的大小上限（字节），超过即轮转 */
+  maxFileBytes: number
+  /** 保留的文件数（含当前文件）；1 = 永不轮转、每次清空重写 */
+  maxFiles: number
+}
+
+export const DEFAULT_LOG_CONFIG: LogConfig = {
+  dir: 'logs',
+  maxFileBytes: 1024 * 1024,
+  maxFiles: 5,
+}
+
+export const LOG_CONFIG_FILE = 'logs.json'
+
+
 export const MODULE_CONFIG_FILES = {
   memory: 'memory.json',
   orchestration: 'orchestration.json',
@@ -155,3 +193,41 @@ export const MODULE_CONFIG_FILES = {
 } as const
 
 export type ModuleConfigName = keyof typeof MODULE_CONFIG_FILES
+
+// ---------------------------------------------------------------------------
+// 全局配置（`data/config.json`）的默认值
+// ---------------------------------------------------------------------------
+
+/** 面板默认端口（`web.port` 缺失时） */
+export const DEFAULT_WEB_PORT = 4321
+
+/**
+ * 网页类任务分配端口的起始值（含）。
+ *
+ * 从 4400 起、避开面板端口：多任务并行时每个任务拿一个独立端口写进章程，
+ * 工人照着监听，用户在飞书里点 `http://127.0.0.1:<port>`。
+ * 池子满（100 个）就退回「不注入端口」，任务照常跑。
+ */
+export const TASK_WEB_PORT_START = 4400
+
+/** 网页类任务分配端口的结束值（含） */
+export const TASK_WEB_PORT_END = 4499
+
+/**
+ * 启动时是否自动打开面板：
+ * - `bootstrap`：仅首次初始化（配置未就绪）时打开
+ * - `always`：每次启动都打开
+ * - `never`：都不打开，只打印 URL
+ */
+export const BROWSER_OPEN_MODES = ['bootstrap', 'always', 'never'] as const
+export type BrowserOpenMode = (typeof BROWSER_OPEN_MODES)[number]
+
+/** 默认：仅首次初始化时自动打开 */
+export const DEFAULT_BROWSER_OPEN_MODE: BrowserOpenMode = 'bootstrap'
+
+/** 非法值一律退回默认：`config.json` 是手改入口，不因为它启动失败 */
+export function normalizeBrowserOpenMode(value: unknown): BrowserOpenMode {
+  return typeof value === 'string' && (BROWSER_OPEN_MODES as readonly string[]).includes(value)
+    ? (value as BrowserOpenMode)
+    : DEFAULT_BROWSER_OPEN_MODE
+}

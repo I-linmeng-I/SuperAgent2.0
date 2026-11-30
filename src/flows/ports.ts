@@ -13,6 +13,7 @@ import type {
   CandidateFact,
   CommitBatchResult,
   ConsumerRole,
+  MemoryBucket,
   MemoryEntry,
   MemoryOpBatch,
   PruneResult,
@@ -66,10 +67,20 @@ export interface GitPort {
 }
 
 export interface MemoryPort {
-  /** 按 `ROLE_VISIBLE_BUCKETS` 渲染注入文本（memory/render.ts） */
+  /**
+   * 按 `ROLE_VISIBLE_BUCKETS` 渲染注入文本（memory/render.ts）。
+   *
+   * `omitBuckets` 用于任务级覆盖：`/default` 后不再向模型展示项目 `workflow` 桶，
+   * 否则「记忆里写着 writer/checker，校验只认 worker」会互相矛盾。
+   */
   renderFor(
     role: ConsumerRole,
-    q: { projectId: string; taskId?: string; checklistMarkdown?: string },
+    q: {
+      projectId: string
+      taskId?: string
+      checklistMarkdown?: string
+      omitBuckets?: readonly MemoryBucket[]
+    },
   ): Promise<string>
   /** 读当前任务章程（`active-tasks` 中 `entryKey === taskId` 的 `extra`） */
   readCharter(projectId: string, taskId: string): Promise<ActiveTaskExtra | undefined>
@@ -123,6 +134,10 @@ export interface TranscriptPort {
   appendHandoff(projectId: string, taskId: string, e: AppendHandoffLogInput): HandoffLogRecord
   /** 最新一轮（构造 L1 `sourceRef` 时必须用它，不得自己拼时间戳） */
   lastTurn(projectId: string, taskId: string): RawTurnRecord | undefined
+  /** 最新一条**工人**轮次（`/stop` 重算 rewind-point 键时必须用它） */
+  lastWorkerTurn(projectId: string, taskId: string): RawTurnRecord | undefined
+  /** 最新一条交接（`/status` 判断「有 handoff 无播报」用）；没有返回 undefined */
+  lastHandoff(projectId: string, taskId: string): HandoffLogRecord | undefined
   /** 幂等副作用登记：同一 `effectKey` 第二次返回 `duplicate` */
   recordEffect(projectId: string, taskId: string, e: EffectEntry): 'applied' | 'duplicate'
   /** 读一条副作用（`/stop` 靠它取本棒起点事件 id；不存在返回 undefined） */

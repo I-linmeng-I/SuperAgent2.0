@@ -8,7 +8,7 @@
  * | `data/memory.json`        | L1/L2 记忆上限与批量          |
  * | `data/orchestration.json` | 熔断上限、看门狗、续跑、执行  |
  * | `data/lark.json`          | 重连退避、去重、附件下载      |
- * | `data/harness.json`       | 单轮超时、会话空闲超时        |
+ * | `data/harness.json`       | 单轮超时、会话空闲超时、MCP 启用清单 |
  *
  * 契约与默认值在 `defaults.ts`（零 IO），本文件只负责读盘与校验。
  * 边界：只读；不写盘（写盘在 `panel/settings.ts`）。
@@ -88,6 +88,20 @@ function readOptionalInt(
     throw invalid(source, `${prefix}${key}`, `an integer in [${min}, ${max}]`, raw)
   }
   return raw
+}
+
+/** 字符串数组（去空、不重排）；未设返回 `undefined`，空数组返回 `[]`。 */
+function readOptionalStringList(
+  input: Record<string, unknown>,
+  key: string,
+  source: string,
+): string[] | undefined {
+  const raw = input[key]
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
+    throw invalid(source, key, 'an array of strings', raw)
+  }
+  return (raw as string[]).map((item) => item.trim()).filter(Boolean)
 }
 
 /** 未知字段不报错、原样忽略（便于手工加注释性字段与向后兼容） */
@@ -209,9 +223,11 @@ export function normalizeHarnessConfig(raw: unknown, source: string = MODULE_CON
   const root = readObject(raw, '<root>', source)
   const turnTimeoutMs = readOptionalInt(root, 'turnTimeoutMs', 1_000, 86_400_000, source)
   const sessionIdleTimeoutSeconds = readOptionalInt(root, 'sessionIdleTimeoutSeconds', 0, 86_400, source)
+  const disabledMcpServers = readOptionalStringList(root, 'disabledMcpServers', source)
   return {
     ...(turnTimeoutMs === undefined ? {} : { turnTimeoutMs }),
     ...(sessionIdleTimeoutSeconds === undefined ? {} : { sessionIdleTimeoutSeconds }),
+    ...(disabledMcpServers === undefined ? {} : { disabledMcpServers }),
   }
 }
 

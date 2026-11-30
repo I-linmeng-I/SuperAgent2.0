@@ -97,6 +97,16 @@ describe('readSettings', () => {
     expect(field.value).toBe('demo')
   })
 
+  it('启动时打开面板：未设置时默认 bootstrap', async () => {
+    const view = await readSettings(dataDir)
+    const global = view.sections.find((s) => s.id === 'global')!
+    const field = global.fields.find((f) => f.path === 'web.openBrowser')!
+    expect(field.kind).toBe('enum')
+    expect(field.value).toBe('bootstrap')
+    expect(field.defaultValue).toBe('bootstrap')
+    expect(field.options).toEqual(['bootstrap', 'always', 'never'])
+  })
+
   it('项目列表按目录 id 排序，缺 project.json 的目录不进列表', async () => {
     const write = async (id: string, name: string): Promise<void> => {
       const dir = path.join(dataDir, 'projects', id)
@@ -297,6 +307,28 @@ describe('saveSettings', () => {
     const entries = await fs.readdir(dataDir)
     expect(entries.some((name) => name.endsWith('.tmp'))).toBe(false)
   })
+
+  it('首次初始化：defaultProjectId 为空串也能保存其他全局项', async () => {
+    await fs.writeFile(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({ web: { port: 4321 }, defaultProjectId: '' }),
+      'utf8',
+    )
+    await saveSettings(dataDir, { sections: { global: { 'web.port': 4400 } } })
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
+    expect(raw.web.port).toBe(4400)
+    expect(raw.defaultProjectId).toBe('')
+  })
+
+  it('web.openBrowser 只接受白名单值', async () => {
+    await saveSettings(dataDir, { sections: { global: { 'web.openBrowser': 'always' } } })
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
+    expect(raw.web.openBrowser).toBe('always')
+
+    await expect(
+      saveSettings(dataDir, { sections: { global: { 'web.openBrowser': 'sometimes' } } }),
+    ).rejects.toThrow(/openBrowser/)
+  })
 })
 
 describe('路径工具', () => {
@@ -309,5 +341,30 @@ describe('路径工具', () => {
     const root: Record<string, unknown> = {}
     setPath(root, 'a.b.c', 3)
     expect(root).toEqual({ a: { b: { c: 3 } } })
+  })
+})
+
+describe('harness 的 MCP 字段', () => {
+  it('只有「所有会话统一禁用」，没有按项目的白名单（那个在项目编辑里）', async () => {
+    const view = await readSettings(dataDir)
+    const harness = view.sections.find((s) => s.id === 'harness')!
+
+    const global = harness.fields.find((f) => f.path === 'disabledMcpServers')!
+    expect(global.kind).toBe('stringList')
+    expect(harness.fields.some((f) => f.path === 'workerMcpServers')).toBe(false)
+  })
+
+  it('统一禁用名单写进 harness.json，空数组保留为显式值', async () => {
+    await saveSettings(dataDir, { sections: { harness: { disabledMcpServers: ['unity'] } } })
+    const raw = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'harness.json'), 'utf8'),
+    ) as Record<string, unknown>
+    expect(raw.disabledMcpServers).toEqual(['unity'])
+
+    await saveSettings(dataDir, { sections: { harness: { disabledMcpServers: [] } } })
+    const empty = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'harness.json'), 'utf8'),
+    ) as Record<string, unknown>
+    expect(empty.disabledMcpServers).toEqual([])
   })
 })

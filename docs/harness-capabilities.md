@@ -171,7 +171,7 @@ summarizeForHandoff
 
 由实测得出、可直接用于设计的结论：
 
-1. **MCP 配置总是从 `baseDirectory` 读**，`mode:"empty"` 也一样（`mcp.listConfigured()` 返回 7 个）。所以「全局 MCP」不需要隔离也不需要 `coding-agent`。
+1. **MCP 配置总是从 `baseDirectory` 读**，`mode:"empty"` 也一样（`mcp.listConfigured()` 返回 7 个）。所以「全局 MCP」不需要隔离也不需要 `coding-agent`。**启不启动由 `mcp.disabledServers` 决定**（§4）。
 2. **MCP 工具是否进模型上下文，完全由 `availableTools` 决定**（G1 = 0 tok，G1b = 25,459 tok）。`addBuiltIn` 与 `addMcp` 独立生效（G8），所以可以「内建按需 + MCP 全开」。
 3. **MCP 工具名不支持通配前缀**。`addMcp('github-*')` 直接抛 `Invalid mcp tool name`；合法值是 `*` 或精确 wire name（`^[a-zA-Z0-9_-]+$`）。⇒ 按 server 收窄必须逐条枚举。
 4. **hooks 需要 `enableConfigDiscovery: true`（或 `hooks.directories`）** 才加载；三类入口 `sessionStart` / `userPromptTransformed` / `agentStop` 均已验证真实触发（`canary=sessionStart,userPromptTransformed,agentStop`）。
@@ -184,14 +184,19 @@ summarizeForHandoff
 
 **不做 `COPILOT_HOME` 隔离。** 所有角色共用用户真实 `~/.copilot`（`baseDirectory` 不覆盖），能力面靠工具白名单控制：
 
-| 角色 | `mode` | `enableConfigDiscovery` | `tools` | 结果 |
-| --- | --- | --- | --- | --- |
-| 项目包工头 | `empty` | `true` | `addBuiltIn(按需内建) + addMcp('*')` | 内建按需，**MCP 全开**（验收用网页/blender/unity） |
-| 任务包工头 | `empty` | `true` | 同上 | 同上 |
-| 记忆归纳 | `empty` | `true` | 同上 | 同上 |
-| 工人 | `coding-agent` | 不传（默认即开） | **不传 `tools`**（全开） | 与源项目施工条件一致 |
+| 角色 | `mode` | `enableConfigDiscovery` | `tools` | MCP server | 结果 |
+| --- | --- | --- | --- | --- | --- |
+| 项目包工头 | `empty` | `true` | `addBuiltIn(按需内建)` | **全禁** | 内建按需，无 MCP |
+| 任务包工头 | `empty` | `true` | 同上 | **全禁** | 同上 |
+| 记忆归纳 | `empty` | `true` | 同上 | **全禁** | 同上 |
+| 工人 | `coding-agent` | 不传（默认即开） | **不传 `tools`**（全开） | 按本项目 `project.json` 的 `workerMcpServers` | 与源项目施工条件一致 |
 
-> `availableTools` 是同一个列表：`addBuiltIn` 管内建工具，`addMcp` 管 MCP 工具，两者独立。所以「内建按需 + MCP 全开」只能靠两者组合表达。
+> `availableTools` 是同一个列表：`addBuiltIn` 管内建工具，`addMcp` 管 MCP 工具，两者独立。
+>
+> **MCP server 的启动是另一层开关**（2026-11-30 加）：`mcp.disabledServers` 决定**启不启动** server，
+> 与工具白名单无关。`mcp.servers = {}` **拦不住**发现来的 server（实测仍 61.9 s），只有 `disabledServers` 有效。
+> 包工头/记忆全禁、工人按白名单，由 `src/harness/mcp.ts` 的 `disabledServersFor` 计算；
+> 动机是握手卡住的 stdio server 会让每次建会话多等约 60 s（实测见 [test/harness-byok.md](test/harness-byok.md)）。
 
 附带结论：
 

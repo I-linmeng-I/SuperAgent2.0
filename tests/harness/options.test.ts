@@ -169,3 +169,56 @@ describe('OPT 客户端 mode（工人构造路径）', () => {
     expect(coding.mode).toBe('coding-agent')
   })
 })
+
+describe('OPT 思考强度（reasoningEffort）', () => {
+  interface InferenceShape {
+    reasoningEffort?: string
+    models: Array<{ capabilities?: unknown }>
+  }
+
+  it('模型声明 reasoningEffort → 写会话级字段并声明模型能力', () => {
+    const withReasoning: InferenceSpec = {
+      ...inference,
+      models: [{ id: 'deepseek-flash', provider: 'deepseek', reasoningEffort: 'none' }],
+    }
+    const options = buildSessionOptions(
+      { model: 'deepseek-flash', availableTools: [] },
+      withReasoning,
+    )
+    const spec = options.inference as unknown as InferenceShape
+
+    expect(spec.reasoningEffort).toBe('none')
+    // 不声明支持的话 SDK 会把 BYOK 模型上的这个值当无效丢掉
+    expect(spec.models[0]!.capabilities).toEqual({ supports: { reasoningEffort: true } })
+  })
+
+  it('未声明 → 两者都不写（交给 provider 默认，不等于「不思考」）', () => {
+    const options = buildSessionOptions({ model: 'deepseek-flash', availableTools: [] }, inference)
+    const spec = options.inference as unknown as InferenceShape
+
+    expect(spec.reasoningEffort).toBeUndefined()
+    expect(spec.models[0]!.capabilities).toBeUndefined()
+  })
+})
+
+describe('OPT 禁用的 MCP server', () => {
+  interface McpShape {
+    mcp?: { disabledServers?: string[] }
+  }
+
+  it('disabledMcpServers → mcp.disabledServers（拷贝，不共享入参数组）', () => {
+    const list = ['unity']
+    const options = buildSessionOptions({ availableTools: [], disabledMcpServers: list }, inference)
+    const mcp = (options as unknown as McpShape).mcp
+
+    expect(mcp).toEqual({ disabledServers: ['unity'] })
+    expect(mcp!.disabledServers).not.toBe(list)
+  })
+
+  it('未设 / 空数组 → 不写 mcp 字段', () => {
+    expect('mcp' in buildSessionOptions({ availableTools: [] }, inference)).toBe(false)
+    expect(
+      'mcp' in buildSessionOptions({ availableTools: [], disabledMcpServers: [] }, inference),
+    ).toBe(false)
+  })
+})

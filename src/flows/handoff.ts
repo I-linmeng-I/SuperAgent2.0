@@ -50,7 +50,13 @@ export interface HandoffInput {
   memoryText: string
   /** 本棒产出要求（workflow 的 `expected_output`） */
   expectedOutput: string
+  /**
+   * 工人本棒产出。与 `userMessage` **可同时提供**：审计要同时看到两段。
+   */
   workerOutput?: string
+  /**
+   * 用户本棒原话。提供时进 `<user_message>` 段；与 `workerOutput` 并存时两段都放。
+   */
   userMessage?: string
   /** `restart` 时只放偏离模式；此处即 `buildRestartPrompt` 的产物 */
   restartContext?: string
@@ -94,25 +100,34 @@ export function buildHandoffPrompt(input: HandoffInput): string {
   if (input.action === 'restart') {
     sections.push('[重开上下文]')
     sections.push(input.restartContext?.trim() || '(无偏离模式)')
-  } else if (input.action === 'user' || input.userMessage !== undefined) {
-    sections.push('[本棒输入 <user_message>]')
-    sections.push(
-      truncateMiddle(
-        input.userMessage ?? '',
-        HANDOFF_LIMITS.userMessage - 200,
-        200,
-        '[…已截断，完整原文见 raw_turn.db]',
-      ),
-    )
   } else {
-    sections.push('[本棒输入 <worker_output>]')
-    sections.push(
-      truncateMiddle(
-        input.workerOutput ?? '',
-        HANDOFF_LIMITS.workerHead,
-        HANDOFF_LIMITS.workerTail,
-      ),
-    )
+    // 两段可**同时**出现：审计必须同时看到「用户说了什么」与「工人回了什么」。
+    // 只放工人产出时，用户说「这就算完成了」它看不见，只能把工人的复述判成空转
+    // —— 2026-11-30 实测：初始化任务因此永远结不了单。
+    const hasUserMessage = input.userMessage !== undefined
+    const hasWorkerOutput = input.workerOutput !== undefined
+    if (hasUserMessage) {
+      sections.push('[本棒输入 <user_message>]')
+      sections.push(
+        truncateMiddle(
+          input.userMessage ?? '',
+          HANDOFF_LIMITS.userMessage - 200,
+          200,
+          '[…已截断，完整原文见 raw_turn.db]',
+        ),
+      )
+      if (hasWorkerOutput) sections.push('')
+    }
+    if (hasWorkerOutput || !hasUserMessage) {
+      sections.push('[本棒输入 <worker_output>]')
+      sections.push(
+        truncateMiddle(
+          input.workerOutput ?? '',
+          HANDOFF_LIMITS.workerHead,
+          HANDOFF_LIMITS.workerTail,
+        ),
+      )
+    }
   }
 
   let prompt = sections.join('\n')

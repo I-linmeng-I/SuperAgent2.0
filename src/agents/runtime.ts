@@ -25,7 +25,8 @@ export interface AgentModelRef {
   provider: string
   model: string
   maxTokens?: number
-  reasoning?: 'minimal' | 'low' | 'medium' | 'high'
+  /** 思考强度；`none` = 不思考。见 `config/project.ts` 的 `RoleConfig.reasoning` */
+  reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high'
 }
 
 export interface AgentRunRequest {

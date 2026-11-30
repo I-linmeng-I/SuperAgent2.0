@@ -21,6 +21,18 @@ export const PANEL_CSS = `
   --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
 }
 * { box-sizing: border-box; }
+
+/* ---------- 滚动条（全站统一：深色细条，不加白底） ---------- */
+* { scrollbar-width: thin; scrollbar-color: #3d444d transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #3d444d; border-radius: 8px;
+  border: 2px solid transparent; background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: #545d68; background-clip: content-box; }
+::-webkit-scrollbar-thumb:active { background: #6e7681; background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
 /* [hidden] 的 UA 规则优先级最低，会被下面的 main{display:grid} / .chips{display:flex} 覆盖 */
 [hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; }
@@ -115,6 +127,7 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 
 /* ---------- 顶栏 ---------- */
 .header-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.header-actions { display: flex; gap: 8px; flex: none; }
 .gear {
   display: inline-flex; align-items: center; gap: 6px; flex: none;
   font-size: 12px; color: var(--text-dim); text-decoration: none;
@@ -122,6 +135,28 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
   background: var(--bg-elev);
 }
 .gear:hover { color: var(--text); border-color: var(--accent); }
+
+/* ---------- 指令页（/help） ---------- */
+.help-panel {
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px;
+  padding: 18px 20px; max-width: 1180px; margin: 0 auto;
+}
+.help-intro, .help-foot { color: var(--text-dim); font-size: 12px; margin: 0 0 14px; line-height: 1.6; }
+.help-foot { margin: 14px 0 0; }
+.help-intro code, .help-foot code, .help-table code {
+  font-family: var(--mono); font-size: 12px; background: var(--bg-elev-2);
+  padding: 1px 6px; border-radius: 4px; color: var(--accent);
+}
+.help-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.help-table th {
+  text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .04em;
+  color: var(--text-dim); padding: 6px 10px; border-bottom: 1px solid var(--border);
+}
+.help-table td { padding: 9px 10px; border-bottom: 1px dashed rgba(48,54,61,.55); vertical-align: top; }
+.help-table tr:last-child td { border-bottom: none; }
+.help-table td:first-child { white-space: nowrap; }
+.help-scope { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
+.help-note { display: block; margin-top: 4px; color: var(--degraded); font-size: 11px; }
 
 /* ---------- 设置页 ---------- */
 .settings-layout {
@@ -168,6 +203,16 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 .smeta .unit { color: var(--text-dim); }
 .srow.changed { border-left: 2px solid var(--accent); padding-left: 10px; margin-left: -12px; }
 
+/* 进程重启后旧标签页仍在跑旧 JS：界面上完全看不出差异，只能主动提醒 */
+.stale-bar {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 50;
+  display: flex; align-items: center; gap: 12px;
+  padding: 9px 14px; border-radius: 10px; font-size: 12px;
+  background: rgba(210,153,34,.12); border: 1px solid rgba(210,153,34,.45); color: #f0c674;
+  box-shadow: 0 6px 20px rgba(0,0,0,.35);
+}
+.stale-bar .btn { margin: 0; }
+
 input[type="text"], input[type="number"], select, textarea {
   font: inherit; font-size: 12px; color: var(--text);
   background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: 6px;
@@ -188,6 +233,27 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 .btn.danger { color: var(--down); background: rgba(248,81,73,.1); border-color: rgba(248,81,73,.45); }
 .btn.danger:hover:not(:disabled) { background: rgba(248,81,73,.2); }
 .empty-small { color: var(--text-dim); font-size: 12px; padding: 10px 0; }
+
+/* MCP 多选清单 */
+.mcp-picker { display: flex; flex-direction: column; gap: 8px; }
+.mcp-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.mcp-status { font-size: 11px; color: var(--text-dim); }
+.mcp-status.bad { color: var(--down); }
+.mcp-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 18px; max-height: 320px; overflow-y: auto; overflow-x: hidden;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev-2);
+  overscroll-behavior: contain;
+}
+@media (max-width: 780px) { .mcp-grid { grid-template-columns: 1fr; } }
+.mcp-item { display: flex; align-items: baseline; gap: 7px; font-size: 12px; cursor: pointer; min-width: 0; }
+.mcp-item input { margin: 0; flex: none; }
+.mcp-name { font-weight: 500; font-family: var(--mono); overflow-wrap: anywhere; }
+.mcp-meta { font-size: 11px; color: var(--text-dim); flex: none; }
+.mcp-section { margin-top: 18px; }
+.mcp-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
+.mcp-section .sec-hint { color: var(--text-dim); font-size: 11px; margin-bottom: 8px; }
+.btn.tiny { padding: 2px 9px; font-size: 11px; }
 .provider-add { display: flex; gap: 8px; margin-top: 6px; }
 .provider-add input { flex: 1; }
 
@@ -262,6 +328,7 @@ const HEALTH_TEXT = { ok: '正常', degraded: '降级', down: '中断', unknown:
 const PROJECT_ROLES = ['router', 'planner', 'worker', 'memory'];
 const REASONING_OPTIONS = [
   ['', '（未设）'],
+  ['none', 'none（不思考）'],
   ['minimal', 'minimal'],
   ['low', 'low'],
   ['medium', 'medium'],
@@ -528,6 +595,24 @@ async function openProjectEditor(row) {
   roleSection.append(datalist);
   form.append(roleSection);
 
+  // 工人 MCP 工具：按项目配置（unity 项目不需要 blender，C++ 项目可能全都不要）
+  const mcpSection = el('section', 'mcp-section');
+  mcpSection.append(el('h3', null, '工人可用的 MCP 工具'));
+  mcpSection.append(
+    el(
+      'div',
+      'sec-hint',
+      '只影响本项目的工人会话；包工头与记忆归纳恒为全禁。清单来自 harness，与其它项目共用同一份 server 配置。',
+    ),
+  );
+  let mcpValue = Array.isArray(view.workerMcpServers) ? [...view.workerMcpServers] : null;
+  mcpSection.append(
+    buildMcpControl({}, mcpValue, (next) => {
+      mcpValue = next;
+    }),
+  );
+  form.append(mcpSection);
+
   form.append(
     el(
       'div',
@@ -556,6 +641,7 @@ async function openProjectEditor(row) {
       repoPath: repoInput.value,
       baseBranch: branchInput.value,
       appId: appInput.value,
+      workerMcpServers: mcpValue,
       models: {},
     };
     const secret = secretInput.value.trim();
@@ -807,6 +893,20 @@ async function openProjectCreator() {
   roleSection.append(datalist);
   form.append(roleSection);
 
+  // 工人 MCP 工具：按项目配置，新建时默认「全部」（= 不限制）
+  const mcpSection = el('section', 'mcp-section');
+  mcpSection.append(el('h3', null, '工人可用的 MCP 工具'));
+  mcpSection.append(
+    el('div', 'sec-hint', '只影响本项目的工人会话；包工头与记忆归纳恒为全禁。'),
+  );
+  let mcpValue = null;
+  mcpSection.append(
+    buildMcpControl({}, null, (next) => {
+      mcpValue = next;
+    }),
+  );
+  form.append(mcpSection);
+
   form.append(el('div', 'modal-warn', '创建后需重启进程才会生效。仓库本身不会被改动。'));
 
   const errorBox = el('div', 'modal-error');
@@ -833,6 +933,7 @@ async function openProjectCreator() {
       baseBranch: branchInput.value.trim(),
       appId: appInput.value.trim(),
       appSecret: secretInput.value.trim(),
+      ...(mcpValue === null ? {} : { workerMcpServers: mcpValue }),
       models: {},
     };
     for (const role of PROJECT_ROLES) {
@@ -924,6 +1025,46 @@ function connect() {
   };
 }
 
+/* ---------- 资源版本自检 ----------
+ *
+ * 进程重启后面板 JS 换了，但已经打开的标签页还在跑旧脚本：界面上看不出任何差异
+ * （「下拉里少一项」这种最难发现）。所以拿自身 script 的 ?v= 与首页当前的 ?v= 比对，
+ * 不一致就提示刷新。不带 ?v= 的旧服务端直接跳过，不报错。
+ */
+const ownAssetVersion = (() => {
+  const script = [...document.querySelectorAll('script[src]')]
+    .map((node) => node.getAttribute('src') || '')
+    .find((src) => src.indexOf('/app.js') === 0);
+  const matched = script ? /[?&]v=([0-9a-z]+)/.exec(script) : null;
+  return matched ? matched[1] : '';
+})();
+
+let staleBarShown = false;
+function showStaleBar() {
+  if (staleBarShown) return;
+  staleBarShown = true;
+  const bar = el('div', 'stale-bar');
+  bar.append(el('span', null, '面板已更新（后台进程重启过），当前页面仍是旧版。'));
+  const reload = el('button', 'btn primary', '刷新');
+  reload.addEventListener('click', () => location.reload());
+  bar.append(reload);
+  document.body.append(bar);
+}
+
+function watchAssetVersion() {
+  if (!ownAssetVersion) return;
+  const check = async () => {
+    try {
+      const res = await fetch('/', { cache: 'no-store' });
+      if (!res.ok) return;
+      const matched = /app\.js\?v=([0-9a-z]+)/.exec(await res.text());
+      if (matched && matched[1] !== ownAssetVersion) showStaleBar();
+    } catch { /* 离线时静默，不刷提示 */ }
+  };
+  void check();
+  setInterval(check, 15000);
+}
+
 /* ---------- 设置页 ---------- */
 
 const fileLabel = (file) => (file === 'config' ? 'data/config.json' : 'data/' + file + '.json');
@@ -934,7 +1075,93 @@ function fmtDefaultOf(field) {
   return String(d);
 }
 
+/*
+ * MCP server 多选清单。
+ *
+ * 打开设置页就向 harness 要一次清单（GET /api/mcp-servers → rpc.mcp.discover）：
+ * ~/.copilot/mcp-config.json 只是来源之一，插件与内建 server 不在那个文件里。
+ *
+ * 语义：「全部」= 删掉配置键（回到默认全开，onChange(null)）；「无」= 显式空数组（全禁）。
+ */
+function buildMcpControl(field, value, onChange) {
+  const wrap = el('div', 'mcp-picker');
+  const toolbar = el('div', 'mcp-toolbar');
+  const allBtn = el('button', 'btn tiny', '全部');
+  const noneBtn = el('button', 'btn tiny', '无');
+  const reloadBtn = el('button', 'btn tiny', '刷新清单');
+  const status = el('span', 'mcp-status', '加载中…');
+  toolbar.append(allBtn, noneBtn, reloadBtn, status);
+  const grid = el('div', 'mcp-grid');
+  wrap.append(toolbar, grid);
+
+  let servers = [];
+  let selected = Array.isArray(value) ? new Set(value) : null;
+
+  const chosen = () => (selected === null ? new Set(servers.map((s) => s.name)) : selected);
+
+  const paint = () => {
+    grid.replaceChildren();
+    if (servers.length === 0) {
+      grid.append(el('div', 'empty-small', '没有可用的 MCP server。'));
+      return;
+    }
+    const picked = chosen();
+    for (const server of servers) {
+      const row = el('label', 'mcp-item');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = picked.has(server.name);
+      box.addEventListener('change', () => {
+        const next = chosen();
+        if (box.checked) next.add(server.name);
+        else next.delete(server.name);
+        selected = next;
+        onChange([...next].sort());
+      });
+      row.append(box, el('span', 'mcp-name', server.name));
+      const meta = [server.type, server.source].filter(Boolean).join(' · ');
+      if (meta) row.append(el('span', 'mcp-meta', meta));
+      grid.append(row);
+    }
+  };
+
+  const load = async () => {
+    status.className = 'mcp-status';
+    status.textContent = '加载中…';
+    try {
+      const res = await fetch('/api/mcp-servers', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || 'HTTP ' + res.status);
+      servers = data.servers || [];
+      status.textContent = servers.length ? '共 ' + servers.length + ' 个' : '没有可用的 server';
+    } catch (err) {
+      servers = [];
+      status.className = 'mcp-status bad';
+      status.textContent = '清单读取失败：' + err.message;
+    }
+    paint();
+  };
+
+  allBtn.addEventListener('click', () => {
+    selected = null;
+    onChange(null);
+    paint();
+  });
+  noneBtn.addEventListener('click', () => {
+    selected = new Set();
+    onChange([]);
+    paint();
+  });
+  reloadBtn.addEventListener('click', () => void load());
+
+  void load();
+  return wrap;
+}
+
 function buildControl(field, value, onChange, projectOptions) {
+  if (field.kind === 'mcpServers') {
+    return buildMcpControl(field, value, onChange);
+  }
   if (field.kind === 'project') {
     const projects = projectOptions || [];
     const current = value === undefined || value === null ? '' : String(value);
@@ -1127,7 +1354,11 @@ function bootSettings() {
       );
 
       const meta = el('div', 'smeta');
-      meta.append(el('span', 'def', '默认 ' + fmtDefaultOf(field)));
+      if (field.kind === 'mcpServers') {
+        meta.append(el('span', 'def', '默认 全部启用'));
+      } else {
+        meta.append(el('span', 'def', '默认 ' + fmtDefaultOf(field)));
+      }
       if (field.unit) meta.append(document.createTextNode(' ' + field.unit));
       if (field.hint) meta.append(document.createTextNode(' · ' + field.hint));
 
@@ -1443,12 +1674,32 @@ function bootSettings() {
   void load();
 }
 
+function bootHelp() {
+  document.title = 'SuperAgent 指令';
+  const h1 = document.querySelector('header h1');
+  if (h1) h1.textContent = 'SuperAgent 指令';
+  const sub = document.querySelector('header .sub');
+  if (sub) sub.textContent = '指令入口只有飞书 · 本页由 src/flows/commands.ts 现算';
+  const summary = document.getElementById('summary');
+  if (summary) summary.hidden = true;
+  const loader = document.querySelector('#projects > .empty');
+  if (loader) loader.remove();
+  const helpLink = document.getElementById('help');
+  if (helpLink) {
+    helpLink.href = '/';
+    helpLink.textContent = '← 观察面';
+  }
+}
+
 const normalizedPath = location.pathname.replace(/\\/+$/, '');
 if (normalizedPath === '/settings') {
   bootSettings();
+} else if (normalizedPath === '/help') {
+  bootHelp();
 } else {
   connect();
 }
+watchAssetVersion();
 `;
 
 export const PANEL_HTML = `<!doctype html>
@@ -1470,11 +1721,15 @@ export const PANEL_HTML = `<!doctype html>
         <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 · 指令入口只有飞书</span>
       </div>
     </div>
-    <a class="gear" id="gear" href="/settings">⚙ 设置</a>
+    <div class="header-actions">
+      <a class="gear" id="help" href="/help">? 指令</a>
+      <a class="gear" id="gear" href="/settings">⚙ 设置</a>
+    </div>
   </div>
   <div class="chips" id="summary"></div>
 </header>
 <main id="projects">
+  <!--COMMANDS_HELP-->
   <div class="empty">加载中…</div>
 </main>
 <div id="settings-root" hidden></div>

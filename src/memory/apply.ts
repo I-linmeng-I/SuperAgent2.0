@@ -108,6 +108,16 @@ const SEVERITY_BEARING_BUCKETS = new Set<MemoryBucket>([
   'collaboration-preferences',
 ])
 
+/**
+ * 身份是**显式键**、不靠正文区分的桶：不参与正文防重。
+ *
+ * - `active-tasks`：`entry_key` 就是 `taskId`。用户把同一句话发两次会开两个任务，
+ *   正文逐字相同是正常的 —— 曾经这里被拒后 `commitOps` 又静默吞掉，任务落库失败，
+ *   下游报出与真实原因无关的 `task "..." has no charter`（2026-11-29 实测）。
+ * - `workflow`：`entry_key` 是角色名。多个角色的占位说明正文本来就一样。
+ */
+const KEY_IDENTITY_BUCKETS = new Set<MemoryBucket>(['active-tasks', 'workflow'])
+
 function charLen(str: string): number {
   return [...str].length
 }
@@ -528,6 +538,8 @@ export function planMemoryBatch(
     body: string,
     excludeEntryKey?: string,
   ): MemoryEntry | undefined => {
+    // 键即身份的分区（任务槽 / 角色）不按正文判重，见 KEY_IDENTITY_BUCKETS
+    if (KEY_IDENTITY_BUCKETS.has(bucket)) return undefined
     const normBody = normalizeMemoryText(body)
     for (const activeEntry of workingActive.values()) {
       if (

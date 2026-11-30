@@ -51,6 +51,13 @@ export interface FlowsOptions {
   detailFor?: (projectId: string, taskId: string) => Promise<AnnounceDetail>
   /** `/verbose on|off` 的写入口 */
   setTaskVerbose?: (projectId: string, taskId: string, on: boolean) => Promise<void>
+  /**
+   * 用户轮次的章程提炼入口（`update_charter`，见 `flows/charter-sync.ts`）。
+   *
+   * 缺省 = 不提炼；**生产必须接上**，否则章程 `confirmed_facts` 永远为空，
+   * planner 的 `REJECT` 无从引用条款，只剩 `PASS` / `UNCERTAIN` 两条路。
+   */
+  extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
   /** 任务话题的建/并入（生产实现接 `lark.openTaskTopic` / `relayUserMessageToTask`） */
@@ -148,6 +155,21 @@ export function createFlows(options: FlowsOptions): Flows {
     notify,
     director,
     maintenance,
+    // 审计放行后回传工人声明的产物（`artifacts.json`）：发送统一走 Notifier，
+    // 带幂等键，崩溃续跑不会重复发。
+    deliverArtifacts: async (input) => {
+      for (const [index, artifact] of input.artifacts.entries()) {
+        await notify.sendArtifact({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          sourceId: `final:${artifact.relativePath}`,
+          ordinal: index,
+          filePath: artifact.absolutePath,
+          fileName: artifact.fileName,
+          kind: artifact.kind,
+        })
+      }
+    },
     loadSnapshot: options.loadSnapshot,
     readChecklist: options.readChecklist,
     writeChecklist: options.writeChecklist,
@@ -155,15 +177,24 @@ export function createFlows(options: FlowsOptions): Flows {
     checkpointPath: options.checkpointPath,
     worktreePathFor: options.worktreePathFor,
     commitOps: async (_projectId, _taskId, ops) => {
-      await options.memory.commitBatch({
+      const result = await options.memory.commitBatch({
         scope: 'L1',
         project_id: _projectId,
         trigger_source: 'task_lifecycle',
         caller: 'flow',
         ops,
       })
+      // 记忆层校验失败会返回 `accepted: false` 而不是抛错。
+      // 这里必须抛：否则写入被拒后流程继续跑，下游只会报出与真实原因无关的
+      // `task "..." has no charter`（2026-11-29 实测）。
+      if (!result.accepted) {
+        throw new Error(
+          `记忆写入被拒（project=${_projectId} task=${_taskId}）：${result.reason}`,
+        )
+      }
     },
     ...(runGate ? { runGate } : {}),
+    ...(options.extractCharter ? { extractCharter: options.extractCharter } : {}),
     taskTopic: options.taskTopic,
     baseBranchFor: options.baseBranchFor,
     toolsFor: options.toolsFor,

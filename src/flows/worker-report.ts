@@ -26,8 +26,11 @@ import type { AnnounceDetail } from '../domain/gates.js'
 import { buildHandoffPrompt } from './handoff.js'
 import { nextCounters, evaluateCircuit, type CircuitState } from './circuit.js'
 import {
+  clip,
   formatHandoffMessage,
+  formatWorkerBlock,
   formatWorkerLine,
+  WORKER_SUMMARY_MAX,
   type Notifier,
 } from './notify.js'
 import { parseChecklist, type GateResultSummary, type GateRunInput, type Checklist } from './gate.js'
@@ -208,13 +211,26 @@ export interface AuditRoundInput {
   toAgent: string
   workerOutput?: string
   userMessage?: string
-  /** 交接序号（播报去重用）；缺省时由调用方按 `handoff_logs` 计数传入 */
-  handoffSeq: number
+  /**
+   * 兼容字段（仅测试/旧调用方用）。
+   *
+   * **不再用于播报去重**：去重键必须来自 `handoff_logs` 自增主键，
+   * 否则同一 inbound 内的第 N 棒与下一条消息的第 N 棒会算成同一个键、
+   * 第二条播报被静默吞掉（2026-11-30 实测）。
+   */
+  handoffSeq?: number
   roleBlock?: string
   tools?: readonly string[]
   timeoutMs?: number
   /** 播报详细度：`compact` 只发工人行 + 判定词（仍每棒都发） */
   detail?: AnnounceDetail
+  /**
+   * 转人工（`UNCERTAIN`）时要 `@` 的用户。
+   *
+   * 提供时把 `@` 合并进交接消息本身，**不再**另发一条「需你确认：…」——
+   * 两条内容重复，且用户会被连续 @ 两次。
+   */
+  askUser?: { userId: string; userName?: string }
 }
 
 export interface AuditRoundDeps {
@@ -287,7 +303,7 @@ export async function auditRound(
       cited_fact_ids: [],
       reason: 'checklist.md 哈希不符，已停在当前状态',
     }
-    await deps.transcript.appendHandoff(input.projectId, input.taskId, {
+    const tamperedHandoff = await deps.transcript.appendHandoff(input.projectId, input.taskId, {
       sessionId: snapshot.charter.worker_session_id,
       fromAgent: input.fromAgent ?? null,
       toAgent: null,
@@ -301,7 +317,7 @@ export async function auditRound(
       decision,
       summary: gate,
       halted: true,
-      handoffSeq: input.handoffSeq,
+      handoffSeq: tamperedHandoff.handoffSeq,
       counters: snapshot.charter.counters,
     }
   }
@@ -313,9 +329,10 @@ export async function auditRound(
     charterText,
     memoryText: snapshot.memoryText,
     expectedOutput: snapshot.workflow.find((role) => role.role === input.toAgent)?.expectedOutput ?? '',
-    ...(input.action === 'user'
-      ? { userMessage: input.userMessage ?? '' }
-      : { workerOutput: input.workerOutput ?? '' }),
+    // 两段**都**传（可并存）：审计必须同时看到用户原话与工人产出。
+    // 只传工人产出时，用户说「这就算完成了」planner 看不见，只能判「空转 → UNCERTAIN」。
+    ...(input.userMessage !== undefined ? { userMessage: input.userMessage } : {}),
+    ...(input.workerOutput !== undefined ? { workerOutput: input.workerOutput } : {}),
     instruction: `mode=audit_worker${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
@@ -372,7 +389,9 @@ export async function auditRound(
     restateRound: 0,
   })
 
-  await deps.transcript.appendHandoff(input.projectId, input.taskId, {
+  // 播报去重键**必须**用落库返回的自增序号：用 inbound 内的循环计数会让
+  // 「上一条消息的第 1 棒」与「这一条消息的第 1 棒」算成同一个 key，第二条被吞。
+  const handoff = await deps.transcript.appendHandoff(input.projectId, input.taskId, {
     sessionId: snapshot.charter.worker_session_id,
     fromAgent: input.fromAgent ?? null,
     toAgent: decision.to_agent,
@@ -390,26 +409,40 @@ export async function auditRound(
     summary: input.workerOutput ? clipSummary(input.workerOutput) : '已处理你的回复',
   })
 
+  // `full` 档必须发工人原文：用户要靠它判断审计判得对不对，一句 60 字摘要做不到；
+  // `compact` 档才退回一行摘要。转人工（`UNCERTAIN`）时 `@` 也合进这一条，不另发。
+  const workerBlock =
+    input.workerOutput
+      ? formatWorkerBlock({
+          agent: input.fromAgent ?? input.toAgent,
+          text: input.workerOutput,
+          ...(input.detail === 'compact' ? { max: WORKER_SUMMARY_MAX } : {}),
+        })
+      : undefined
+
   await deps.notify.sendHandoff({
     projectId: input.projectId,
     taskId: input.taskId,
-    handoffSeq: input.handoffSeq,
+    handoffSeq: handoff.handoffSeq,
     text: formatHandoffMessage({
       workerLine,
       decision,
       entryAgent: entryAgentOf(snapshot.workflow),
       gate,
       ...(input.detail === undefined ? {} : { detail: input.detail }),
+      ...(workerBlock === undefined ? {} : { workerBlock }),
     }),
+    ...(decision.verdict === 'UNCERTAIN' && input.askUser ? { mention: input.askUser } : {}),
   })
 
-  return { decision, summary: gate, halted: circuit.halt, handoffSeq: input.handoffSeq, counters }
+  return { decision, summary: gate, halted: circuit.halt, handoffSeq: handoff.handoffSeq, counters }
 }
 
 function clipSummary(text: string): string {
   const firstLine = text.split('\n').find((line) => line.trim()) ?? text
   return firstLine.trim()
 }
+
 
 /** 审计结论 → 章程补丁（由调用方提交，`caller: 'flow'`） */
 export function charterPatchForAudit(input: {

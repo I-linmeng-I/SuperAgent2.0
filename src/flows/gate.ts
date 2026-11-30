@@ -13,6 +13,7 @@ import { join } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
 import { GATES_FILE_NAME } from '../domain/gates.js'
+import { ARTIFACTS_FILE_NAME } from '../domain/artifacts.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import type { CommandPort } from './ports.js'
 
@@ -267,8 +268,11 @@ export async function runGates(
       }
       case 'git_diff': {
         const changed = (await deps.listChangedFiles(input.worktreePath)).filter(
-          // `gates.json` 是本编排层自己的中间文件，不算「改动范围」
-          (file) => file.replace(/\\/g, '/') !== GATES_FILE_NAME,
+          // `gates.json` / `artifacts.json` 是本编排层自己的中间文件，不算「改动范围」
+          (file) => {
+            const normalized = file.replace(/\\/g, '/')
+            return normalized !== GATES_FILE_NAME && normalized !== ARTIFACTS_FILE_NAME
+          },
         )
         const bad = changed.filter((file) => {
           const denied = (gate.deny ?? []).some((pattern) => matchPattern(pattern, file))

@@ -197,7 +197,8 @@ export class OutboundHandler {
       ...(target.threadId ? { topicId: target.threadId } : {}),
       replyToMessageId: target.messageId,
       replyInThread: Boolean(target.threadId),
-      format: 'text',
+      // `markdown` 走飞书富文本（post + md 元素）；`text` 会把粗体 / 列表原样显示成符号
+      format: input.format ?? 'text',
       content: text,
     })
   }

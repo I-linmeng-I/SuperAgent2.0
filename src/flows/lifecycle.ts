@@ -13,7 +13,7 @@ import {
   type MemoryOp,
   type SourceRef,
 } from '../memory/index.js'
-import { BOOTSTRAP_SCRIPT } from './bootstrap.js'
+import { BOOTSTRAP_SCRIPT, BOOTSTRAP_WORKFLOW_TITLE } from './bootstrap.js'
 
 /** 普通任务在没有 workflow 时的默认工位名（与角色块 `worker` 不同：它是业务角色名） */
 export const DEFAULT_WORKER_ROLE = 'worker'
@@ -81,6 +81,10 @@ export interface CreateTaskInput {
   bootstrap?: boolean
   /** 已有真实 workflow 时传 true，不再写默认条目 */
   hasWorkflow: boolean
+  /** `/default` 建单：本任务忽略项目 workflow，直接用通用默认（不写 workflow 桶） */
+  workflowOverride?: 'default'
+  /** 建单时分配的本地网页端口（代码分配，见 `flows/port-alloc.ts`）；缺省不注入 */
+  webPort?: number
 }
 
 /** 建单：`active-tasks` 一条 + （首次）workflow 默认条目一条 */
@@ -100,6 +104,10 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
     checklist_path: input.checklistPath,
     counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
     deviation_patterns: [],
+    ...(input.workflowOverride ? { workflow_override: input.workflowOverride } : {}),
+    ...(input.webPort !== undefined ? { web_port: input.webPort } : {}),
+    // 初始化标记：项目未初始化期间靠它找出「唯一那个初始化任务」
+    ...(input.bootstrap ? { bootstrap: true } : {}),
   }
 
   const ops: MemoryOp[] = [
@@ -114,7 +122,8 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
     },
   ]
 
-  if (!input.hasWorkflow) {
+  // 覆盖任务不写 workflow 桶条目：项目真实工作流原样保留，供其他任务使用。
+  if (!input.hasWorkflow && !input.workflowOverride) {
     if (input.bootstrap) {
       // 初始化任务：占位定义，真实角色等 memory-agent 从对话里归纳。
       // 角色名取 `worker` 而不是自定义名：它是四个运行时角色之一，**不需要 `.md` 角色块**
@@ -124,11 +133,13 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
         op: 'add',
         bucket: 'workflow',
         entry_key: DEFAULT_WORKER_ROLE,
-        title: '初始化流程（临时定义）',
+        title: BOOTSTRAP_WORKFLOW_TITLE,
         body: '初始化任务期间使用的占位角色，待用户确认后由归纳替换',
         extra: {
           role: DEFAULT_WORKER_ROLE,
           is_entry: true,
+          // 稳定标记：剧本内容会改，这个标记不会（`isBootstrapPlaceholderWorkflow` 首要判据）
+          bootstrap: true,
           expected_output: BOOTSTRAP_SCRIPT,
           hands_off_to: [DEFAULT_WORKER_ROLE],
           max_reject_rounds: 0,

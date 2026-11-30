@@ -7,26 +7,60 @@
 
 export type CommandScope = 'project' | 'task' | 'any'
 
+/** 作用域的中文说法（`/help` 与面板 `/help` 页共用，避免两套口径） */
+export const COMMAND_SCOPE_LABELS: Readonly<Record<CommandScope, string>> = {
+  project: '项目级（话题内外都能用）',
+  task: '任务内（必须在任务话题里发）',
+  any: '任意',
+}
+
 export interface CommandSpec {
   name: string
   scope: CommandScope
   description: string
+  /** 参数部分（不含指令名），如 `[plain|hard|all] [purge]`；缺省表示不带参数 */
+  usage?: string
+  /** 使用上的坑 / 已知缺陷，`/help` 原文带出 */
+  note?: string
 }
 
 export const COMMANDS: readonly CommandSpec[] = [
   { name: 'stop', scope: 'task', description: '中止并回退到本轮开始前' },
-  { name: 'reset', scope: 'task', description: '重开任务（plain | hard | all）' },
+  {
+    name: 'reset',
+    scope: 'task',
+    usage: '[plain|hard|all] [purge]',
+    description: '重开任务（换新会话；all 清已确认事实，purge 再清偏离模式）',
+  },
   { name: 'reinit', scope: 'task', description: '重置初始化状态，下一条消息重新进入初始化' },
-  { name: 'status', scope: 'any', description: '阶段 / 当前棒 / 计数器 / 未结事项' },
+  {
+    name: 'status',
+    scope: 'task',
+    description: '章程 + 运行时（在跑/空闲）+ 最近一轮 + 最近交接是否已播报',
+  },
   { name: 'help', scope: 'any', description: '指令清单' },
   { name: 'perms', scope: 'project', description: '飞书权限预检' },
   { name: 'outbox', scope: 'project', description: '出站队列积压' },
-  { name: 'verbose', scope: 'task', description: '临时覆盖播报控制项 on | off' },
+  {
+    name: 'verbose',
+    scope: 'task',
+    usage: 'on|off',
+    description: '临时覆盖播报详细度（on 完整 / off 精简），不写配置',
+  },
+  {
+    name: 'default',
+    scope: 'any',
+    usage: '[这一轮要做的事]',
+    description:
+      '本任务改用默认单角色工作流（跳过项目自定义工作流）；后面的文字作为这一轮输入。话题内改当前任务，话题外新建任务',
+  },
 ]
 
 export interface ParsedCommand {
   name: string
   args: string[]
+  /** 指令名之后的原文（保留内部空格；`/stop` 这类无参指令为空串） */
+  rest: string
   raw: string
 }
 
@@ -36,15 +70,26 @@ function stripMention(token: string): string {
   return at >= 0 ? token.slice(0, at) : token
 }
 
-/** 非 `/` 开头返回 undefined（表示「不是指令」） */
+/**
+ * 非 `/` 开头返回 undefined（表示「不是指令」）。
+ *
+ * `rest` 保留指令名之后的**原文**（含内部换行与空格）：`/default 请算 1+1`
+ * 的 `args` 是 `['请算', '1+1']`，但投递给工人的必须是原文，不能重新拼。
+ */
 export function parseCommand(text: string): ParsedCommand | undefined {
   const trimmed = text.trim()
   if (!trimmed.startsWith('/')) return undefined
   const raw = trimmed
-  const parts = trimmed.slice(1).split(/\s+/).filter(Boolean)
-  const head = parts[0]
-  if (!head) return undefined
-  return { name: stripMention(head).toLowerCase(), args: parts.slice(1), raw }
+  const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed.slice(1))
+  if (!match) return undefined
+  const head = match[1]!
+  const rest = (match[2] ?? '').trim()
+  return {
+    name: stripMention(head).toLowerCase(),
+    args: rest ? rest.split(/\s+/).filter(Boolean) : [],
+    rest,
+    raw,
+  }
 }
 
 export type CommandResolution =
@@ -100,9 +145,17 @@ export function parseResetArgs(args: readonly string[]): ResetRequest {
   return { tier, purgeDeviationPatterns: purge }
 }
 
+/** `/help` 正文（话题内外同一条；纯文本，不加 Markdown 表格） */
 export function helpText(): string {
+  const scopeLegend = '作用域：project = 项目级（话题内外都能用）· task = 任务内（在任务话题里发）· any = 任意'
   return [
     '可用指令：',
-    ...COMMANDS.map((c) => `/${c.name} — ${c.description}（${c.scope}）`),
+    ...COMMANDS.map((c) => {
+      const signature = c.usage ? `/${c.name} ${c.usage}` : `/${c.name}`
+      const note = c.note ? `\n   ⚠ ${c.note}` : ''
+      return `${signature} — ${c.description}（${c.scope}）${note}`
+    }),
+    '',
+    scopeLegend,
   ].join('\n')
 }

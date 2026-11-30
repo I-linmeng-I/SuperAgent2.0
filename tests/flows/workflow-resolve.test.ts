@@ -8,10 +8,12 @@
 import { describe, expect, it } from 'vitest'
 
 import type { MemoryEntry, SourceRef } from '../../src/memory/index.js'
-import { BOOTSTRAP_SCRIPT } from '../../src/flows/bootstrap.js'
+import { BOOTSTRAP_SCRIPT, BOOTSTRAP_WORKFLOW_TITLE } from '../../src/flows/bootstrap.js'
 import type { WorkflowRole } from '../../src/flows/lifecycle.js'
 import {
   UNIVERSAL_DEFAULT_WORKFLOW,
+  applyWorkflowOverride,
+  buildBootstrapWorkflowOp,
   buildUniversalDefaultWorkflowOp,
   describeWorkflowFallback,
   isBootstrapPlaceholderWorkflow,
@@ -35,6 +37,25 @@ describe('WF-RESOLVE 通用默认 workflow', () => {
     expect(UNIVERSAL_DEFAULT_WORKFLOW.role).toBe('worker')
     expect(UNIVERSAL_DEFAULT_WORKFLOW.handsOffTo).toEqual(['worker'])
     expect(UNIVERSAL_DEFAULT_WORKFLOW.maxRejectRounds).toBeGreaterThan(0)
+  })
+})
+
+describe('WF-OVERRIDE 任务级默认工作流覆盖（/default）', () => {
+  it("override = 'default' → 只留通用默认；其他值 → 原样", () => {
+    const project = [role({ role: 'writer' }), role({ role: 'checker', isEntry: false })]
+    const overridden = applyWorkflowOverride(project, 'default')
+    expect(overridden).toHaveLength(1)
+    expect(overridden[0]!.role).toBe('worker')
+    expect(overridden[0]!.handsOffTo).toEqual(['worker'])
+
+    expect(applyWorkflowOverride(project, undefined)).toEqual(project)
+    expect(applyWorkflowOverride(project, 'other')).toEqual(project)
+  })
+
+  it('返回副本：改返回值不会污染常量', () => {
+    const overridden = applyWorkflowOverride([], 'default')
+    overridden[0]!.handsOffTo.push('writer')
+    expect(UNIVERSAL_DEFAULT_WORKFLOW.handsOffTo).toEqual(['worker'])
   })
 })
 
@@ -131,6 +152,27 @@ describe('WF-RESOLVE 初始化占位的替换', () => {
 
   it('expected_output 是剧本 → 认定为初始化占位', () => {
     expect(isBootstrapPlaceholderWorkflow(entry({ expected_output: BOOTSTRAP_SCRIPT }))).toBe(true)
+  })
+
+  it('剧本改过之后仍能认出旧条目：bootstrap 标记 / 固定标题', () => {
+    // 剧本内容会改，旧条目里存的是改之前的文本
+    expect(isBootstrapPlaceholderWorkflow(entry({ bootstrap: true, expected_output: '旧剧本' }))).toBe(
+      true,
+    )
+    expect(
+      isBootstrapPlaceholderWorkflow({ extra: { expected_output: '旧剧本' }, title: BOOTSTRAP_WORKFLOW_TITLE }),
+    ).toBe(true)
+  })
+
+  it('刷新 op：同 key supersede 成当前剧本', () => {
+    const op = buildBootstrapWorkflowOp({ entryKey: 'worker', sourceRef: REF })
+    expect(op.op).toBe('supersede')
+    if (op.op === 'supersede') {
+      expect(op.entry_key).toBe('worker')
+      expect(op.title).toBe(BOOTSTRAP_WORKFLOW_TITLE)
+      expect(op.extra.expected_output).toBe(BOOTSTRAP_SCRIPT)
+      expect(op.extra.hands_off_to).toEqual(['worker'])
+    }
   })
 
   it('真实角色定义 → 不是占位', () => {

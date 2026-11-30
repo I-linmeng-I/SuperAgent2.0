@@ -127,6 +127,28 @@ export interface ActiveTaskExtra {
   checklist_path: string
   counters: ActiveTaskCounters
   deviation_patterns: string[]
+  /**
+   * 任务级工作流覆盖。`'default'` = 本任务忽略项目 `workflow` 桶，
+   * 一律用通用默认单角色流程（`/default` 写入，见 `flows/workflow-resolve.ts`）。
+   * 缺省 = 按项目工作流走。
+   */
+  workflow_override?: 'default'
+  /**
+   * 本任务分配的本地网页端口（代码在**建单时**分配，零 LLM）。
+   *
+   * 用途：工人需要给用户看网页时按它监听，用户在飞书里点 `http://127.0.0.1:<port>`。
+   * 分配时已排除其他活跃任务的端口与真在监听的端口，避免多任务并行抢占。
+   * 缺省 = 端口池耗尽，本任务不注入端口（任务照常跑）。
+   */
+  web_port?: number
+  /**
+   * 初始化任务标记（代码写入，零 LLM）。
+   *
+   * 作用：项目未初始化期间**只允许存在一个**初始化任务。`inbound` 用它找到那个
+   * 唯一任务：消息落在它的话题里才推进，否则只回一句、不落盘、不新建。
+   * 与 `workflow` 桶里同名字段相互独立（那个标的是「占位条目」）。
+   */
+  bootstrap?: boolean
 }
 
 /** active-tasks 中由 flows/ 代码独占维护的字段（LLM 无权修改） */
@@ -140,6 +162,9 @@ export const FLOW_OWNED_ACTIVE_TASK_FIELDS = [
   'current_agent',
   'checklist_path',
   'counters',
+  'workflow_override',
+  'web_port',
+  'bootstrap',
 ] as const
 
 /** 条目来源：user = 用户亲口确认；worker = 工人叙述（含被用户默认接受的结果） */
