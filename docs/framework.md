@@ -17,7 +17,7 @@
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 9 个文件 / 97 用例通过；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 105 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 80 文件 / 711 用例（710 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
-| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 4 文件 / 55 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
+| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页 + 系统目录选择） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 11 文件 / 156 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `GET/POST /api/pick-dir` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`pick-dir.ts`（跨平台系统「选择文件夹」对话框，仅回环地址可用）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮。仓库路径输入框带「选择…」按钮，调系统对话框选目录（浏览器拿不到目录完整路径，必须由本机后台服务代劳） |
 
 ## 1. 总原则
 
@@ -155,7 +155,8 @@ SuperAgent2.0/
 │     ├─ snapshot.ts          通道快照 → 面板快照（纯函数：健康度派生、项目合并、汇总）
 │     ├─ settings.ts          设置页读写：字段描述表、密钥打码、增量合并（保留未知字段）、原子写
 │     ├─ help.ts              指令页：从 flows/commands.ts 的 COMMANDS 现算 HTML
-│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings + /help
+│     ├─ pick-dir.ts          系统「选择文件夹」对话框（macOS osascript / Windows PowerShell / Linux zenity|kdialog）
+│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings + /api/pick-dir + /help
 │     ├─ assets.ts            HTML / CSS / JS（内联为 TS 字符串，免打包）
 │     ├─ index.ts             对外出口 + createPanelDataSource（白名单投影，不外泄 appSecret）
 │     └─ dev-preview.ts       假数据本地预览
@@ -375,6 +376,14 @@ SuperAgent2.0/
 | `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect` | 只读；唯一写操作是手动重连（运维例外） |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
+| 路径输入框的「选择…」按钮 | `GET /api/pick-dir`（能力探测）、`POST /api/pick-dir`（拉起对话框） | **仅回环地址可用**，其它来源返回 403；只调系统命令，不读配置、不写盘 |
+
+**系统目录选择（`panel/pick-dir.ts`）**：浏览器拿不到文件夹的完整路径（网页自带的文件选择控件只给文件），因此由面板后台服务拉起系统自带对话框，把完整路径回传页面。
+
+- macOS：`osascript` 的 `choose folder`；Windows：PowerShell `FolderBrowserDialog`；Linux：`zenity --file-selection --directory`，退回 `kdialog --getexistingdirectory`（两者都没装则判定不可用，前端隐藏按钮、退化手填）。
+- 页面加载时问一次 `GET /api/pick-dir`，可用才显示按钮；同一时刻只允许一个窗口（并发请求返回 409）。
+- 对话框最长驻留 30 分钟；非零退出码在 macOS / Linux 视为「用户取消」（Windows 恒为 0，空输出视为取消）。
+- 该能力不写进 `PanelDataSource` 契约（不进 snapshot），是独立路由。
 
 顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
 

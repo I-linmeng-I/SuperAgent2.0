@@ -299,6 +299,9 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 .form-row .flabel { font-size: 13px; }
 .form-row .flabel .path { display: block; color: var(--unknown); font-family: var(--mono); font-size: 10px; }
 .form-row .fhint { grid-column: 2; color: var(--text-dim); font-size: 11px; }
+.path-picker { display: flex; gap: 8px; align-items: center; }
+.path-picker input { flex: 1; min-width: 0; }
+.path-picker .btn { margin-left: 0; flex: none; white-space: nowrap; }
 .role-section { margin-top: 18px; }
 .role-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
 .role-row {
@@ -484,6 +487,76 @@ function textInput(value, placeholder) {
   return input;
 }
 
+/* ---------- 系统目录选择（仅本机可用；探测通过才显示按钮） ----------
+ *
+ * 浏览器拿不到文件夹的完整路径，只能让本机后台服务拉起系统对话框。
+ * 能力在页面加载时问一次，结果缓存；按钮默认隐藏，探测通过才显示。
+ */
+let dirPickerAvailable = false;
+let dirPickerResolved = false;
+const dirPickerWaiters = [];
+
+function resolveDirPicker(available) {
+  dirPickerAvailable = available;
+  dirPickerResolved = true;
+  while (dirPickerWaiters.length) dirPickerWaiters.shift()(available);
+}
+
+function onDirPickerReady(cb) {
+  if (dirPickerResolved) cb(dirPickerAvailable);
+  else dirPickerWaiters.push(cb);
+}
+
+async function loadDirPickerCapability() {
+  try {
+    const res = await fetch('/api/pick-dir', { cache: 'no-store' });
+    if (!res.ok) return resolveDirPicker(false);
+    const data = await res.json();
+    resolveDirPicker(!!data.available);
+  } catch {
+    resolveDirPicker(false);
+  }
+}
+
+/** 路径输入框 + 「选择…」按钮（按钮在系统不支持时自动隐藏，仍可手填） */
+function pathInput(value, placeholder) {
+  const node = el('div', 'path-picker');
+  const input = textInput(value, placeholder);
+  node.append(input);
+
+  const btn = el('button', 'btn', '选择…');
+  btn.type = 'button';
+  btn.title = '调用系统文件夹选择窗口';
+  btn.hidden = true;
+  onDirPickerReady((available) => {
+    btn.hidden = !available;
+  });
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = '选择中…';
+    try {
+      const res = await fetch('/api/pick-dir', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ initialDir: input.value.trim() || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      if (data.ok && data.path) input.value = data.path;
+    } catch (err) {
+      window.alert('无法打开系统目录选择窗口：' + err.message + '\\n可直接手动填写路径。');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  });
+
+  node.append(btn);
+  return { node, input };
+}
+
 function formRow(label, path, control, hint) {
   const row = el('div', 'form-row');
   const lb = el('div', 'flabel', label);
@@ -532,7 +605,7 @@ async function openProjectEditor(row) {
   }
 
   const nameInput = textInput(view.name, '项目名称');
-  const repoInput = textInput(view.repoPath, '仓库绝对路径');
+  const repoPick = pathInput(view.repoPath, '仓库绝对路径');
   const branchInput = textInput(view.baseBranch, 'main');
   const appInput = textInput(view.appId, 'cli_xxx');
   const secretInput = textInput(
@@ -544,7 +617,7 @@ async function openProjectEditor(row) {
   const form = el('div');
   form.append(
     formRow('项目名称', 'name', nameInput),
-    formRow('仓库路径', 'repoPath', repoInput, '只改配置，不动仓库内容'),
+    formRow('仓库路径', 'repoPath', repoPick.node, '只改配置，不动仓库内容'),
     formRow('base 分支', 'baseBranch', branchInput),
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '留空 = 保持原值'),
@@ -638,7 +711,7 @@ async function openProjectEditor(row) {
 
     const patch = {
       name: nameInput.value,
-      repoPath: repoInput.value,
+      repoPath: repoPick.input.value,
       baseBranch: branchInput.value,
       appId: appInput.value,
       workerMcpServers: mcpValue,
@@ -829,7 +902,7 @@ async function openProjectCreator() {
 
   const idInput = textInput('', '英文 / 数字 / . _ -，作为目录名');
   const nameInput = textInput('', '项目名称');
-  const repoInput = textInput('', '仓库绝对路径，例如 D:/SourceCode/foo');
+  const repoPick = pathInput('', '仓库绝对路径，例如 D:/SourceCode/foo');
   const branchInput = textInput('main', 'main');
   const appInput = textInput('', 'cli_xxx');
   const secretInput = textInput('', '飞书应用 appSecret');
@@ -839,7 +912,7 @@ async function openProjectCreator() {
   form.append(
     formRow('项目 id', 'id', idInput, '创建后不可改；决定 data/projects/<id> 目录名'),
     formRow('项目名称', 'name', nameInput),
-    formRow('仓库路径', 'repoPath', repoInput, '已有的本地仓库；路径不存在只会被标为「尚未绑定仓库」，不阻断创建'),
+    formRow('仓库路径', 'repoPath', repoPick.node, '已有的本地仓库；路径不存在只会被标为「尚未绑定仓库」，不阻断创建'),
     formRow('base 分支', 'baseBranch', branchInput),
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '启动时要能连上飞书；仅测试可填占位值'),
@@ -929,7 +1002,7 @@ async function openProjectCreator() {
     const payload = {
       id: idInput.value.trim(),
       name: nameInput.value.trim(),
-      repoPath: repoInput.value.trim(),
+      repoPath: repoPick.input.value.trim(),
       baseBranch: branchInput.value.trim(),
       appId: appInput.value.trim(),
       appSecret: secretInput.value.trim(),
@@ -1656,9 +1729,11 @@ function bootSettings() {
       hint.className = 'save-hint ok';
       hint.textContent = '已保存 · 需重启进程生效';
     } catch (err) {
+      // 先让保存栏回到「N 项待保存」，再覆盖成错误文案：
+      // 反过来写会被 updateSavebar 立刻盖掉，用户看不到任何失败原因
+      updateSavebar();
       hint.className = 'save-hint bad';
       hint.textContent = '保存失败：' + err.message;
-      updateSavebar();
     }
   };
 
@@ -1699,6 +1774,7 @@ if (normalizedPath === '/settings') {
 } else {
   connect();
 }
+loadDirPickerCapability();
 watchAssetVersion();
 `;
 

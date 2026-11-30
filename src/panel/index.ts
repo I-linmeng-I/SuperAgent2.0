@@ -32,6 +32,14 @@ export { startPanelServer } from './server.js'
 export type { PanelServer, PanelServerOptions } from './server.js'
 export { buildSnapshot, deriveHealth, summarize, toChannelView } from './snapshot.js'
 export {
+  buildDirPickerSpec,
+  detectDirPicker,
+  isLoopbackAddress,
+  pickDirectory,
+  whichSync,
+} from './pick-dir.js'
+export type { DirPickerDeps, DirPickerSpec, DirPickerStatus, DirPickResult } from './pick-dir.js'
+export {
   PANEL_ROLES,
   REASONING_LEVELS,
   ROLE_LABELS,

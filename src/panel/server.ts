@@ -13,6 +13,13 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash } from 'node:crypto'
 import { PANEL_CSS, PANEL_HTML, PANEL_JS } from './assets.js'
 import { COMMANDS_HELP_MARKER, renderCommandsHelp } from './help.js'
+import {
+  detectDirPicker as detectSystemDirPicker,
+  isLoopbackAddress,
+  pickDirectory as pickSystemDirectory,
+  type DirPickerStatus,
+  type DirPickResult,
+} from './pick-dir.js'
 import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
 import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
@@ -30,6 +37,13 @@ export interface PanelServerOptions {
   heartbeatMs?: number
   /** 状态变更到推送的最小间隔（毫秒），抑制事件风暴。缺省 120 */
   minPushIntervalMs?: number
+  /**
+   * 系统目录选择实现。缺省用 `pick-dir.ts` 的真对话框；
+   * 测试注入以免真的弹窗。
+   */
+  pickDirectory?: (options?: { initialDir?: string }) => Promise<DirPickResult>
+  /** 系统目录选择可用性探测。缺省用 `pick-dir.ts` 的平台探测；测试注入。 */
+  detectDirPicker?: () => DirPickerStatus
 }
 
 export interface PanelServer {
@@ -147,6 +161,11 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
   let pushPending = false
   let closed = false
 
+  const detectDirPicker = options.detectDirPicker ?? (() => detectSystemDirPicker())
+  const pickDirectory = options.pickDirectory ?? ((opts?: { initialDir?: string }) => pickSystemDirectory(opts))
+  /** 同一时刻只允许一个对话框，避免连点叠出多个窗口 */
+  let picking = false
+
   const broadcast = (): void => {
     pushPending = false
     if (clients.size === 0) return
@@ -176,6 +195,68 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? 'GET'
     const url = (req.url ?? '/').split('?')[0] ?? '/'
+
+    // 系统目录选择：只允许本机请求（否则会在运行面板那台机器上弹窗）。
+    // GET = 能力探测（前端据此决定是否显示「选择…」按钮），POST = 拉起对话框。
+    if (url === '/api/pick-dir') {
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        sendJson(res, 403, { ok: false, error: 'loopback_only', message: '仅允许本机访问' })
+        return
+      }
+      if (method === 'GET' || method === 'HEAD') {
+        sendJson(res, 200, { ok: true, ...detectDirPicker() })
+        return
+      }
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const status = detectDirPicker()
+      if (!status.available) {
+        sendJson(res, 501, {
+          ok: false,
+          error: 'dir_picker_unavailable',
+          message: status.reason ?? '系统目录选择不可用，请手动填写路径',
+        })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      if (picking) {
+        sendJson(res, 409, { ok: false, error: 'picker_busy', message: '已有一个选择窗口打开' })
+        return
+      }
+      const rawInitial = (body as { initialDir?: unknown }).initialDir
+      const initialDir = typeof rawInitial === 'string' ? rawInitial.trim() || undefined : undefined
+      picking = true
+      try {
+        const result = await pickDirectory(initialDir ? { initialDir } : {})
+        if (result.ok) sendJson(res, 200, { ok: true, path: result.path })
+        else sendJson(res, 200, { ok: false, cancelled: true })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'pick_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      } finally {
+        picking = false
+      }
+      return
+    }
 
     // 设置页读写（只碰配置文件，不下达业务动作）
     if (url === '/api/settings') {
