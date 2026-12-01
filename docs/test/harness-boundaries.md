@@ -189,6 +189,8 @@ $env:HARNESS_LIVE=''; npx vitest run tests/harness tests/lark tests/domain
   → Test Files 20 passed (20) / Tests 168 passed | 1 skipped (169) / Duration 4.31s
 ```
 
+**失败必须通知到人，不能就地吞掉（2026-12-01 补）**：分类器只负责「这是什么错」，能不能被用户看见取决于编排层有没有把异常接上播报。`flows/inbound.ts` 原先在指令分支末尾挂 `.catch(() => undefined)` —— `commitOps` 被拒、`abort` 失败、`restart` 失败、`readCharter` 失败全部静默，用户看到的是「发了指令，bot 毫无反应」。现在统一收口到 `reportFailure`（`src/flows/inbound.ts:230`）→ `Notifier.sendFailure`（`src/flows/notify.ts:364`）：指纹 `projectId\0taskId\0scene\0kind\0message` 做 60 s TTL 抑制、上限 64 条、最多 3 行 markdown，**自身发送失败也不再抛**（否则会把原错误淹没在二次异常里）。测试：`tests/flows/notify-delivery.test.ts` 的 `FAILVIS-01..06`（用真实 `HarnessRuntimeError` / `HarnessTimeoutError` 构造，不能拿对象字面量冒充 —— `HarnessFailure` 是抽象类）。
+
 **下一步**：`BND-LIVE-07..12` 仍需在真实飞书下逐项构造（§四 后六行仍「未开始」）；`BND-LIVE-01..06` 已完成，结论见 §6.5；其中暴露的缺陷 A / B 已修复、已离线验证，且 `bnd-probe` 已复跑：**`PASS=7 FAIL=0 UNCONFIRMED=0 SKIP=0`，EXIT=0**，`BND-02` 由 FAIL 转 PASS。
 
 ### 6.5 `BND-LIVE-01..06` 实测结果（`tests/live/bnd-probe.ts`）

@@ -10,13 +10,13 @@
 
 | 层 | 状态 | 证据 |
 | --- | --- | --- |
-| `src/lark/` 通信层 | 已完成、已验证 | 单测 14 文件 / 71 用例（含 `bot-added` 单群绑定）；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
+| `src/lark/` 通信层 | 已完成、已验证 | 单测 17 文件 / 92 用例（含 `bot-added` 单群绑定、`dedup` 查/记分离、`outbox` 死信）；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 5 用例 + `tests/config/scaffold.test.ts` 12 用例（首次启动 bootstrap 判定、脚手架不覆盖） |
 | `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`coordinates.ts`、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 9 个文件 / 97 用例通过；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
-| `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 105 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 80 文件 / 711 用例（710 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
+| `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
+| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 90 文件 / 815 用例（814 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
 | `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 4 文件 / 55 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
 
 ## 1. 总原则
@@ -252,14 +252,45 @@ SuperAgent2.0/
 | `outbound.ts` | `send`、`sendToTask`（按 `(projectId,taskId)` 定位话题）、`sendWorkerReport`（`[agentX] 我完成了，交给 agentY。`）、`askUser`、`sendMergeCard`（批准 / 驳回 / 打回） | 不做聚合、不做限流；重试由 outbox 承担 |
 | `routing.ts` | 三条确定性规则：① 已绑定话题 → 只归该绑定项目（带 taskId）；② 被本 Bot 自身 @（`mentionedBot` 或 mentions 命中自身 openId）→ 本项目，@ 他人一律返回 null；③ 无 @ 且未绑定 → 仅 `defaultProjectId` 接管 | 不读记忆、不建任务、无跨 Bot 猜测 |
 | `attachments.ts` | 5 类来源统一下载到 `.tmp` 屏障目录，尺寸 + SHA-256 校验，`.zip` 安全解压（越界 `../` / 绝对路径 / 加密 / 损坏 → 回退原文件），写 `manifest.json`，原子 rename 到 `attachfile/<hash>/`；`_staging` → 任务目录原子迁入；`BurstAttachmentBuffer` 5 分钟窗口按 `chat::thread::sender` 聚合 | 不判断内容对错 |
-| `outbox.ts` | 每项目 `data/projects/<id>/outbox.jsonl` 持久化 FIFO；断开暂停、连接成功自动排空；失败暂停并落盘 | 不做业务顺序决策 |
-| `dedup.ts` | 消息与卡片回调 token 去重，TTL 可配 | 不记忆业务状态 |
+| `outbox.ts` | 每项目 `data/projects/<id>/outbox.jsonl` 持久化 FIFO；断开暂停、连接成功自动排空；失败暂停并落盘；**连续失败 `maxAttempts`（默认 5）次的毒消息移入 `<outbox>.dead.jsonl` 死信**（5 分钟衰减窗口内计数，不阻塞后续条目） | 不做业务顺序决策 |
+| `dedup.ts` | 消息与卡片回调 token 去重，TTL 可配；**判重与记账分离**：`isSeen` 只读、`markSeen` 在处理成功后才写（`isDuplicate` 保留为判+记的兼容写法） | 不记忆业务状态 |
 | `permissions.ts` | 启动自检：10 项必检 + 2 项可选 scope；查询异常容错并落为 `error` | 不自动申请权限 |
 | `status-hub.ts` | 通道状态快照读写；`status_changed` / `outbox_changed` / `permission_alert` 事件广播；重连与 WS 细节变化也广播，无重复广播 | 不渲染 UI |
 | `failure-card.ts` | 执行层失败卡片渲染（`buildFailureCard`）与 `redactUrl` 凭据抹除；消费 `harness/failures.ts` 的 `FailureKind` 与 `FAILURE_KIND_LABELS` | 不发请求、不落盘；只读 harness 的纯类型与常量，不 import harness 实现 |
 | `topic-binding-file.ts` | 绑定写入 L1 `memory/active-tasks.md`，启动时全量扫描重建 `topicId ↔ (projectId, taskId)` 双向索引 | 不改写记忆正文语义 |
 
 展示句由 `planner` 的决策直接生成，不需要反向解析工人输出。
+
+#### 判重与死信：两条语义修正（2026-12-01）
+
+**① 去重必须「先判、后记」，不能一步做完。** 飞书的投递契约是 **at-least-once**：
+同一 `messageId` / 卡片 token 会重复到达。`Dedup.isDuplicate` 把「判断」和「记账」
+合在一次调用里，于是**记账发生在业务处理之前** —— 只要下游（建任务、写记忆、发消息）
+在中间抛错、或进程在那时重启，这条消息就已经被标成「见过」，重投回来直接被丢掉，
+结果是**静默丢消息**，且没有任何日志能说明它去了哪。现在拆成两半：
+
+```ts
+if (dedup.isSeen(id)) return;   // 只读，不写
+// ……业务处理，成功之后……
+dedup.markSeen(id);             // 记账
+```
+
+`isDuplicate` 保留为兼容写法（判 + 记），新代码一律用 `isSeen` / `markSeen`。
+代价是失败消息会被重投一次、业务代码必须**幂等**——而这正是 `flow_effects`（§11.2
+orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
+
+**② 出站队列需要死信出口，否则一条坏消息会卡死整个项目。** `outbox.ts` 是 FIFO：
+某条消息若被飞书永久拒绝（卡片结构非法、接收方被移出群、`chat_id` 失效），重试永远
+不会成功，而它**排在队头**，后面所有消息（包括 `/status` 查询结果、失败卡片）都发不
+出去。现在**同一条目连续失败 `maxAttempts` 次（默认 5）** 即移入
+`data/projects/<id>/outbox.dead.jsonl`（一行：`at` / `attempts` / `error` / 原 `entry`），
+队列迁回下一条。两个细节决定了它不会误伤正常运行：
+
+- **衰减窗口**（`deadLetterDecayMs`，默认 5 分钟）：两次失败间隔超过窗口就重新计数。
+  长时间断网的条目每次重连只失败一次，不该被算成毒消息——网络回来后它本来能发出去。
+- **死信写失败不阻塞**：`appendFile` 抛错也照样把条目移出队列（磁盘问题不该变成队头阻塞）。
+
+死信文件**只追加、不自动清理**，由人查看。测试：`tests/lark/outbox-dead-letter.test.ts`。
 
 #### 附件来源（5 类，已实现并真实验证）
 
@@ -690,6 +721,12 @@ stateDiagram-v2
    - **打回**：保留 worktree → 任务回到 `active`，由 `planner` 重新派活。
 
 预演只是预演，冲突不会留在仓库里；真正的合并是单条原子命令，因此不存在「挂起态被别的任务破坏」的窗口。
+
+**幂等不能靠退出码（2026-12-01 补）**：`git merge` 对「Already up to date」也返回 0，若用退出码判断成功，重复批准会把「什么都没发生」当成一次成功合并，再叠一次重复的结单播报。因此：
+
+- `probeMerge` 返回三态 `clean | conflict | up-to-date`——用 `MERGE_HEAD` 是否存在区分「真合并」与「已经合过了」，**`up-to-date` 是一等结果**而不是 `clean` 的近似。
+- `commitMerge` 比较合并前后的 `HEAD`：HEAD 未变即为 `up-to-date`，**不写 `merge-commit` 账、也不再发成功卡片**。
+- `worktree-remove` 容忍 `ENOENT`（重复删除/目录已不在），并且无论删没删都跑一次 `git worktree prune`，清掉 `.git/worktrees` 里的残留登记。
 
 ## 9. 交付顺序
 

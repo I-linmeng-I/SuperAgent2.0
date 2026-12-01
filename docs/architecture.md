@@ -62,6 +62,7 @@
 - 直接复用**接进来的仓库**里已有的各个 agent。
 - 真正产出的一层。
 - 一个任务对应**一个工人会话**，跨轮复用同一 `sessionId`；角色在会话内切换，不新建会话。
+- **`sessionId` 由执行层自己生成并落回章程（2026-12-01 修）**：建单时章程里的 `worker_session_id` 只是占位符 `pending-<taskId>`，真正的 id 在 `harness/router` 里按 `worker:<projectId>/<taskId>` 现算。占位符若一直不写回，章程就永远指着一个不存在的会话 —— 面板看不出来、`/stop` 的回退也定位不到。因此每轮工人跑完后由编排层把真实 id 写回 `active-tasks`（`writeBackWorkerSession`，`src/flows/inbound.ts:1197`），**且只在真的不同时才写**，否则每轮都产生一次无意义的合并 op。代码：`src/flows/inbound.ts:1338` 调用点，测试：`tests/flows/session-writeback.test.ts`。
 
 ### 2.4 上下文注入边界
 

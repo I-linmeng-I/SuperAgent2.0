@@ -54,14 +54,27 @@ export interface CommandPort {
   }): Promise<CommandResult>
 }
 
-export type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: string[] }
+/**
+ * 合并预演结果。
+ *
+ * `up-to-date` = 分支已经全在基线里（重复点击 / 用户手动合过）。
+ * 不能并成 `clean`：两者后续动作一样但要收紧的开关不同 —— `clean` 还要真的合，
+ * `up-to-date` 直接结单，再把 `clean` 当成可合合会让重复点击报错。
+ */
+export type MergeProbe =
+  | { status: 'clean' }
+  | { status: 'up-to-date' }
+  | { status: 'conflict'; files: string[] }
 
 /**
  * 原子合并的结果。冲突不抛错：并发下「预演时干净、提交时冲突」是正常竞态，
  * 由上层把任务打回工人自行解决，而不是让整个卡片回调崩掉。
+ *
+ * `up-to-date` = 命令成功但 HEAD 未动（已合过），不是「刚合完」。
  */
 export type MergeCommitResult =
   | { status: 'merged' }
+  | { status: 'up-to-date' }
   | { status: 'conflict'; files: string[] }
 
 export interface GitPort {

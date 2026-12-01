@@ -48,16 +48,38 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     removeWorktree: vi.fn(async () => undefined),
   }
   const memory = { closeTask: vi.fn(async () => undefined) }
-  const notify = { sendText: vi.fn(async () => 'sent' as const) }
+  const notify = {
+    sendText: vi.fn(async () => 'sent' as const),
+    // ⑨ 失败可见性：`handleMergeDecision` 统一兜住异常并通知
+    sendFailure: vi.fn(async () => undefined),
+  }
   const maintenance = { onClose: vi.fn(async () => true) }
   const resetGatesFile = vi.fn(async () => undefined)
   const removeTaskDir = vi.fn(async () => undefined)
   const patchCharter = vi.fn(async () => undefined)
 
+  // ⑧ 合并幂等：内存版 effect 账本，与真实 `TranscriptStore` 语义一致
+  const effects = new Map<string, { kind: string; payload: Record<string, unknown> }>()
+  const transcript = {
+    recordEffect: (
+      _p: string,
+      _t: string,
+      e: { effectKey: string; kind: string; payload: Record<string, unknown> },
+    ) => {
+      if (effects.has(e.effectKey)) return 'duplicate' as const
+      effects.set(e.effectKey, { kind: e.kind, payload: e.payload })
+      return 'applied' as const
+    },
+    getEffect: (_p: string, _t: string, key: string) => {
+      const entry = effects.get(key)
+      return entry ? { ...entry, createdAt: '' } : undefined
+    },
+  }
+
   const deps = {
     git,
     memory,
-    transcript: {},
+    transcript,
     notify,
     loadCharter: vi.fn(async () => undefined),
     patchCharter,
@@ -288,3 +310,145 @@ describe('MD-06 可选依赖缺失时不抛错', () => {
     expect(f.patchCharter).toHaveBeenCalledWith(PROJECT, TASK, { phase: 'active' })
   })
 })
+
+describe('MD-07 批准：分支已在基线里（up-to-date）→ 照样结单，不报错', () => {
+  it('预演就报 up-to-date：不真合，直接清 worktree + 结单', async () => {
+    const f = makeFakes()
+    f.git.probeMerge.mockResolvedValueOnce({ status: 'up-to-date' })
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    // 没东西可合，就不该再发一条 merge 命令
+    expect(f.git.commitMerge).not.toHaveBeenCalled()
+    expect(f.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.memory.closeTask).toHaveBeenCalled()
+    // 播报要说明「无需再合并」，不能谎称刚合完
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('已在基线里')
+  })
+
+  it('预演干净但提交时 HEAD 没动（并发被抢先合）→ 同样结单', async () => {
+    const f = makeFakes()
+    f.git.commitMerge.mockResolvedValueOnce({ status: 'up-to-date' })
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('已在基线里')
+  })
+})
+
+describe('MD-08 同一张卡片重复点击 → 幂等重放，不碰 git', () => {
+  it('相同 sourceId + 相同动作第二次只回放结果', async () => {
+    const f = makeFakes()
+    const input = {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve' as const,
+      sourceId: 'om_card_1',
+    }
+
+    const first = await handleMergeDecision(f.deps, input)
+    const second = await handleMergeDecision(f.deps, input)
+
+    expect(second).toEqual(first)
+    // 关键：第二次一次 git 都不许调（worktree 已被删，再调必炸）
+    expect(f.git.probeMerge).toHaveBeenCalledTimes(1)
+    expect(f.git.commitMerge).toHaveBeenCalledTimes(1)
+    expect(f.git.removeWorktree).toHaveBeenCalledTimes(1)
+    expect(f.memory.closeTask).toHaveBeenCalledTimes(1)
+    expect(f.notify.sendText).toHaveBeenCalledTimes(1)
+  })
+
+  it('冲突不是终态：打回后再点批准必须真的再试一次', async () => {
+    const f = makeFakes()
+    f.git.probeMerge
+      .mockResolvedValueOnce({ status: 'conflict', files: ['a.ts'] })
+      .mockResolvedValueOnce({ status: 'clean' })
+    const input = {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve' as const,
+      sourceId: 'om_card_2',
+    }
+
+    const first = await handleMergeDecision(f.deps, input)
+    expect(first.outcome).toBe('conflict')
+
+    const second = await handleMergeDecision(f.deps, input)
+    expect(second).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.git.commitMerge).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('MD-09 只有任务发起人能点合并卡片', () => {
+  /** 把 charter 里的发起人塞进 `loadCharter`（fakes 默认返回 undefined = 旧任务） */
+  function withInitiator(f: Fakes, userId: string): void {
+    ;(f.deps.loadCharter as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+      initiator_user_id: userId,
+    })
+  }
+
+  it('路人点击 → 拒绝、只回一条话、一次 git 都不碰', async () => {
+    const f = makeFakes()
+    withInitiator(f, 'ou_owner')
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      sourceId: 'om_card_9',
+      operatorId: 'ou_stranger',
+    })
+
+    expect(result).toEqual({ outcome: 'denied', taskClosed: false })
+    expect(f.git.probeMerge).not.toHaveBeenCalled()
+    expect(f.git.commitMerge).not.toHaveBeenCalled()
+    expect(f.git.removeWorktree).not.toHaveBeenCalled()
+    expect(f.memory.closeTask).not.toHaveBeenCalled()
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('发起人')
+  })
+
+  it('拒绝不是终态：随后发起人本人点同一张卡片仍能真的合并', async () => {
+    const f = makeFakes()
+    withInitiator(f, 'ou_owner')
+    const base = {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve' as const,
+      sourceId: 'om_card_10',
+    }
+
+    await handleMergeDecision(f.deps, { ...base, operatorId: 'ou_stranger' })
+
+    const result = await handleMergeDecision(f.deps, { ...base, operatorId: 'ou_owner' })
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.git.commitMerge).toHaveBeenCalledTimes(1)
+  })
+
+  it('旧任务没记发起人 → 放行（不误拦）', async () => {
+    const f = makeFakes()
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      operatorId: 'ou_anyone',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+  })
+})
+

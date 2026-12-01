@@ -229,11 +229,33 @@ function extractRawContentJson(msg: NormalizedMessage): string | undefined {
   return typeof raw?.message?.content === 'string' ? raw.message.content : undefined
 }
 
-function extractEventId(raw: unknown): string | undefined {
-  const obj = raw as { header?: { event_id?: unknown }; event_id?: unknown } | undefined
-  if (typeof obj?.header?.event_id === 'string') return obj.header.event_id
-  if (typeof obj?.event_id === 'string') return obj.event_id
-  return undefined
+/**
+ * 消息事件的去重键。
+ *
+ * 只用 `messageId`，**不用** `event_id`：事件去重键必须能由
+ * `InboundMessage` 自身重新算出来，业务处理成功后才能在 `markProcessed`
+ * 里补记账。`messageId` 在飞书重投时保持稳定，够用。
+ */
+export function messageDedupKey(projectId: string, messageId: string): string {
+  return `${projectId}:msg:${messageId}`
+}
+
+/**
+ * 交互卡片回调的去重键。
+ *
+ * 卡片回调用 `messageId + operator + action.value` 定位「同一个人的同一次点击」：
+ * - 飞书重投同一次点击 → 同一个键，被拦掉；
+ * - 不同人点同一张卡的同一个按钮 → 不同键，各自都要处理；
+ * - 同一个人重复点同一个按钮 → 同一个键，只处理一次（合并审批天然幂等）。
+ */
+export function cardDedupKey(
+  projectId: string,
+  messageId: string,
+  operatorId: string,
+  value: unknown,
+): string {
+  const actionKey = JSON.stringify(value) ?? String(value)
+  return `${projectId}:card:${messageId}:${operatorId}:${actionKey}`
 }
 
 export class InboundHandler {
@@ -256,9 +278,10 @@ export class InboundHandler {
     if (msg.senderId?.startsWith('cli_')) return null
     if (this.botOpenId && this.opts.dedup.isSelfMessage(msg.senderId, this.botOpenId)) return null
 
-    const eventId = extractEventId(msg.raw)
-    const dedupKey = `${this.opts.projectId}:msg:${eventId ?? msg.messageId}`
-    if (this.opts.dedup.isDuplicate(dedupKey)) return null
+    const dedupKey = messageDedupKey(this.opts.projectId, msg.messageId)
+    // 查与记分离：这里只判重，记账留给业务处理成功之后的 `markProcessed`。
+    // 若在这里就记账，处理失败后飞书重投会被当成重复丢弃，用户看到的是「发了消息机器人没反应」。
+    if (this.opts.dedup.isSeen(dedupKey)) return null
 
     const downloadableResources = (msg.resources ?? []).filter(
       (r): r is ResourceDescriptor & { type: 'image' | 'file' | 'audio' | 'video' } =>
@@ -287,6 +310,8 @@ export class InboundHandler {
           ...(r.fileName ? { fileName: r.fileName } : {}),
         })),
       })
+      // 终端分支：消息已被缓冲消化，不返回给上层，就地记账防重投时重复入库
+      this.opts.dedup.markSeen(dedupKey)
       return null
     }
 
@@ -307,7 +332,11 @@ export class InboundHandler {
           `route=${route ? `${route.projectId}${route.taskId ? `/${route.taskId}` : ''}` : 'null'}`,
       )
     }
-    if (!route) return null
+    if (!route) {
+      // 路由判给别人 / 被判退：本项目不会再产出任何副作用，就地记账
+      this.opts.dedup.markSeen(dedupKey)
+      return null
+    }
 
     let text = msg.content ?? ''
     if (msg.rawContentType === 'interactive') {
@@ -482,11 +511,14 @@ export class InboundHandler {
           action?: { form_value?: Record<string, unknown> }
         }
       | undefined
-    const eventToken = raw?.header?.event_id ?? raw?.token
-    if (eventToken) {
-      const dedupKey = `${this.opts.projectId}:card:${eventToken}`
-      if (this.opts.dedup.isDuplicate(dedupKey)) return null
-    }
+    const dedupKey = cardDedupKey(
+      this.opts.projectId,
+      evt.messageId,
+      evt.operator.openId,
+      evt.action.value,
+    )
+    // 查与记分离，同 handleMessage：记账在业务处理成功之后（`markProcessed`）
+    if (this.opts.dedup.isSeen(dedupKey)) return null
 
     // 反查卡片所在消息的 threadId（topicId）
     const topicId = client.lookupMessageThreadId
@@ -502,7 +534,10 @@ export class InboundHandler {
       mentionedBot: true,
       chatMode: topicId ? 'topic' : 'group',
     })
-    if (!route) return null
+    if (!route) {
+      this.opts.dedup.markSeen(dedupKey)
+      return null
+    }
 
     const formValue = evt.action.formValue ?? raw?.action?.form_value
     const cardAction: CardActionPayload = {
@@ -534,6 +569,39 @@ export class InboundHandler {
       rawContentType: 'card_action',
       deliveryMode,
     }
+  }
+
+  /**
+   * 业务处理成功后回执：把这条入站事件记为已处理。
+   *
+   * 飞书对投递失败/超时的事件会重投，这条回执是「重投时可以被安全丢弃」的唯一凭据。
+   * 因此它必须由**确认处理成功**的调用方触发（`LarkBridge.dispatchInbound` 之后），
+   * 而不是在 `handleMessage` 里一进门就记账 —— 那样一次失败就等于事件永久丢失。
+   */
+  markProcessed(message: InboundMessage): void {
+    const key = this.dedupKeyOf(message)
+    if (key) this.opts.dedup.markSeen(key)
+  }
+
+  /**
+   * 由入站事件自身重新算出它的去重键。
+   *
+   * 键必须可重算，否则「处理成功后再记账」无从下手 —— 这也是去重键
+   * 不能带 `event_id` 的原因（见 `messageDedupKey`）。
+   */
+  private dedupKeyOf(message: InboundMessage): string | null {
+    if (message.kind === 'card_action') {
+      return cardDedupKey(
+        this.opts.projectId,
+        message.messageId,
+        message.userId,
+        message.cardAction?.value,
+      )
+    }
+    if (message.kind === 'message') {
+      return messageDedupKey(this.opts.projectId, message.messageId)
+    }
+    return null
   }
 
   private async resolveDeliveryMode(taskId: string | undefined): Promise<DeliveryMode> {

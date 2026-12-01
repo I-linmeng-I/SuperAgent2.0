@@ -18,7 +18,6 @@ import {
   COLLAB_APPLIES_TO,
   COLLAB_APPLIES_TO_SET,
   DEFAULT_MAX_ADDS_PER_CALL,
-  L1_BUCKETS,
   L2_WORKER_ENTRY_LIMIT,
   PROJECT_POSITION_ENTRY_KEY,
   isContractProfileBucket,
@@ -215,15 +214,19 @@ function truncateTurnText(content: string, maxChars: number): string {
 /**
  * 每轮 add 预算：只保留前 `allowed` 条 add，其余丢弃（计入 dropped）。
  * 非 add 操作（merge / supersede / invalidate）不受预算限制 —— 它们不增加桶体积。
+ *
+ * `droppedOps` 与 `droppedAdds` 同源：光有计数不够，调用方得知道**哪几条**候选
+ * 被截掉了 —— 它们没进 L2，就不能在 L1 游标里记成「已消化」。
  */
 export function capAddsPerCall(
   ops: readonly MemoryOp[],
   allowed: number,
-): { ops: MemoryOp[]; droppedAdds: number } {
+): { ops: MemoryOp[]; droppedAdds: number; droppedOps: MemoryOp[] } {
   const quota = Math.max(0, Math.floor(allowed))
   let used = 0
   let droppedAdds = 0
   const out: MemoryOp[] = []
+  const droppedOps: MemoryOp[] = []
   for (const op of ops) {
     if (op.op !== 'add') {
       out.push(op)
@@ -234,9 +237,10 @@ export function capAddsPerCall(
       out.push(op)
     } else {
       droppedAdds++
+      droppedOps.push(op)
     }
   }
-  return { ops: out, droppedAdds }
+  return { ops: out, droppedAdds, droppedOps }
 }
 
 export class MemoryMaintenancePipeline {
@@ -1099,21 +1103,19 @@ export class MemoryMaintenancePipeline {
         sourceEntries.push(...this.store.listActiveEntries('L1', input.projectId, l1Bucket))
       }
 
-      // D4: 游标代表「整个项目已见过的 L1 条目」，必须跨全部 L1 桶收敛，
-      // 否则用桶子集调用会把其它桶的 id 从游标里删掉，下次全量 rollup 白送一遍。
-      const activeAllL1Ids = new Set<string>()
-      for (const l1Bucket of L1_BUCKETS) {
-        for (const e of this.store.listActiveEntries('L1', input.projectId, l1Bucket)) {
-          activeAllL1Ids.add(e.id)
-        }
-      }
+      // 游标语义：记的是「**本目标桶**真正消化过的 L1 条目」，而不是项目里所有 active L1 条目。
+      //
+      // 三个 L2 桶各自只挂一个 L1 源桶子集（见 `flows/memory-port.ts` 的 `L2_ROLLUPS`）。
+      // 若拿全项目 id 铺游标，`auditor-identity` 那轮会把 `collaboration-preferences` 的 id
+      // 一并记成「已见过」，下一轮 `collaboration-habits` 就再也看不到自己的条目了。
+      const sourceIds = new Set<string>(sourceEntries.map((e) => e.id))
       const newL1Entries = sourceEntries
         .filter((e) => !seenIds.has(e.id))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 
       if (newL1Entries.length === 0) {
-        // B6: 即使无新增，也检查是否需要清理已失效的旧 seenId 以紧凑游标
-        const compacted = [...seenIds].filter((id) => activeAllL1Ids.has(id)).sort()
+        // B6: 即使无新增，也检查是否需要清理已失效 / 不属本源桶的旧 seenId 以紧凑游标
+        const compacted = [...seenIds].filter((id) => sourceIds.has(id)).sort()
         if (compacted.length < seenIds.size) {
           this.store.commitBatch(
             {
@@ -1200,15 +1202,35 @@ export class MemoryMaintenancePipeline {
         payload: parsed.payload,
       })
 
-      // B6 + D4: 仅保留仍 active 的 L1 条目 ID（跨全部 L1 桶），防止游标膨胀或误删
-      const nextSeen = [...activeAllL1Ids].sort()
-
       // 每轮 add 预算对 L2 同样生效
-      const { ops: budgetedOps, droppedAdds } = capAddsPerCall(
+      const { ops: budgetedOps, droppedAdds, droppedOps } = capAddsPerCall(
         translated.ops,
         this.maxAddsPerCall,
       )
       const droppedCount = translated.dropped.length + droppedAdds
+
+      /*
+       * 游标只记这一轮**真的消化过**的候选。
+       *
+       * 被 add 预算截掉的候选并没有进 L2（`droppedCount` 里能看到），却仍在
+       * `newL1Entries` 里 —— 把它们的 id 也写进游标，等于宣告「这条证据已经提炼完了」，
+       * 以后每轮差集都把它们当已读滤掉，记忆静默永久丢失。
+       */
+      const deferredL1Ids = new Set<string>()
+      for (const op of droppedOps) {
+        const ref = op.source_ref
+        if (ref?.kind === 'l1_entry' && ref.project_id === input.projectId) {
+          deferredL1Ids.add(ref.entry_id)
+        }
+      }
+      const nextSeen = [
+        // 已消化的老 id：只留本源桶里仍 active 的（B6 紧凑化 + 清掉跨桶污染）
+        ...[...seenIds].filter((id) => sourceIds.has(id)),
+        // 本轮候选：把被预算截掉的剔除，留给下一轮重新提炼
+        ...newL1Entries.map((e) => e.id).filter((id) => !deferredL1Ids.has(id)),
+      ]
+        .filter((id, idx, all) => all.indexOf(id) === idx)
+        .sort()
 
       const commit = this.store.commitBatch(
         {

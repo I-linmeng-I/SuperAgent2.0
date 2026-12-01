@@ -1,6 +1,6 @@
 # 记忆层测试清单（memory）
 
-状态：**已完成、已验证**（`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` **13 文件 / 105 用例全绿**，2026-11-27 实测）。
+状态：**已完成、已验证**（`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` **13 文件 / 108 用例全绿**，2026-12-01 实测）。
 
 本清单对应 [memory.md](../memory.md) §6 与 [framework.md](../framework.md) §4.7，覆盖 3 类离线确定性测试（Vitest，无 LLM）+ 1 类真实 LLM 评测（不进默认 CI）。
 
@@ -119,6 +119,8 @@
 | `MEM-POL-14` | `applies_to` 收窄为 `planner`/`worker` | LLM 输出 `[router,worker]` → 存为 `[worker]`；只输出 `[router]` → 剔空后回落为 `[planner,worker]`，绝不产生空数组 | 已验证 |
 | `MEM-POL-15` | prune 豁免 `calibration.project-position` | 项目定位不送审、不失效，仅有的 1 条保持 active | 已验证 |
 | `MEM-POL-16` | `workflow` 不再支持单条 prune | 返回 `failed`，理由含 `rebuilt atomically`，不调 LLM | 已验证 |
+| `MEM-POL-17` | ⑪ 被 add 预算截掉的 L1 候选不写进游标 | `maxAddsPerCall: 1`、2 条候选 → L2 只落 1 条，游标也只含 1 个 id（且是已落库那条）；被推迟的候选仍 `active` 不在游标内，第二轮被重新提炼、L1 归零 —— **不会静默永久丢失** | 已验证 |
+| `MEM-POL-18` | ⑪ 游标只覆盖本源桶 | 同时有 `collaboration-preferences` 与 `calibration` 各 1 条 L1，只对前者做 rollup → 游标 `toEqual([prefs.id])`，`calibration` 的 id 不入游标（下轮换目标桶时仍可见） | 已验证 |
 
 ---
 
@@ -136,7 +138,7 @@
   - `MEM-GAP-05`（D1）dedup 整批被拒时报 `failed + reason`，绝不伪装 `noop`
   - `MEM-GAP-06`（D2）dedup 的 `merged_body` 与右侧当前正文相同时又可合并
   - `MEM-GAP-07` 同批「merge + invalidate」不触发正文去重误判
-  - `MEM-GAP-08`（D4）rollup 用桶子集调用不删其它桶的游标 id
+  - `MEM-GAP-08`（D4）rollup 用桶子集调用：游标只认本源桶，其它桶的 id 不记成「已消化」；换桶后仍看得见（⑪ 语义修正）
   - `MEM-GAP-09` `supersede` 的 `extra_source_refs` 落库并计入 `proof_count`
   - `MEM-GAP-10` `invalidate` 的 `source_ref` 可省略也可携带
   - `MEM-GAP-11` `formatCapacityHint` 85% 阈值边界（`24/25/29/30/31`，`softLimit=30`）

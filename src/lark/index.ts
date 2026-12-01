@@ -739,6 +739,8 @@ export class LarkCommLayer implements LarkPort {
         if (!inbound) return
         this.clearConsumedBurstAttachments(inbound)
         await this.dispatchInbound(inbound)
+        // 处理成功才记账：dispatchInbound 抛错时不记账，飞书重投才能被重新处理
+        rt.inbound.markProcessed(inbound)
       } catch (error) {
         this.reportInboundError(rt, 'message', error, {
           messageId: msg.messageId,
@@ -753,6 +755,7 @@ export class LarkCommLayer implements LarkPort {
         const inbound = await rt.inbound.handleCardAction(evt, rt.client)
         if (!inbound) return
         await this.dispatchInbound(inbound)
+        rt.inbound.markProcessed(inbound)
       } catch (error) {
         this.reportInboundError(rt, 'card_action', error, {
           messageId: evt.messageId,
@@ -829,8 +832,18 @@ export class LarkCommLayer implements LarkPort {
     const dedupKey = `${rt.project.id}:botAdded:${
       eventId ?? `${evt.chatId}:${evt.operator?.openId ?? ''}`
     }`
-    if (this.dedup.isDuplicate(dedupKey)) return
+    // 查与记分离：处理成功后再记账，重连重投才会被真正拦掉
+    if (this.dedup.isSeen(dedupKey)) return
 
+    await this.processBotAdded(rt, evt)
+    this.dedup.markSeen(dedupKey)
+  }
+
+  /** `handleBotAdded` 的确定性部分；异常由调用方上报，此时不记账以便重投可重试 */
+  private async processBotAdded(
+    rt: ProjectRuntime,
+    evt: { chatId: string; operator?: { openId?: string }; botName?: string; raw?: unknown },
+  ): Promise<void> {
     const bound = rt.project.larkChatId
     if (bound && bound !== evt.chatId) {
       await rt.outbox.enqueue({

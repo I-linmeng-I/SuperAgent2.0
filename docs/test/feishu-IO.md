@@ -45,6 +45,8 @@
 | `tests/lark/inbound-formats.test.ts` | 基础文本与 `cardAction` 归一化 | 1 | 已验证 |
 | `tests/lark/attachments.test.ts` | 单文件落盘、合法 `.zip` 解压、损坏 `.zip` 回退、`_staging` 迁入 | 4 | 已验证 |
 | `tests/lark/outbound-queue.test.ts` | FIFO 排空、失败暂停落盘后恢复 | 2 | 已验证 |
+| `tests/lark/outbox-dead-letter.test.ts` | 连续失败达 `maxAttempts` 的毒消息移入 `<outbox>.dead.jsonl` 且不阻塞后续条目；死信写入失败不拖住队列；衰减窗口重置计数；`onDeadLetter` 回调 | 4 | 已验证 |
+| `tests/lark/dedup-retry.test.ts` | `isSeen` 只读、`markSeen` 才记账（处理失败可重投）；`isDuplicate` 兼容语义；TTL 过期与落盘重建 | 5 | 已验证 |
 | `tests/lark/reconnect.test.ts` | 首次连接失败后指数退避自动重连恢复、已连接后 `error` 事件自动重连、`reconnecting` 超时看门狗、手动 `reconnectProject`、`stop()` 后不再重连 | 5 | 已验证 |
 | `tests/lark/merge-forward.test.ts` | 合并转发子消息资源必须用容器消息 ID 下载（错误场景：子消息 ID → 234003）；同名文件去重命名 | 1 | 已验证 |
 | `tests/lark/bot-added.test.ts` | `botAdded` 首次绑定写入 `project.json.larkChatId` 并回调业务层；第二个群被拒绝并回消息；未注册回调时降级开场 | 3 | 已验证 |

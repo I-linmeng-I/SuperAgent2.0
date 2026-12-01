@@ -43,7 +43,16 @@ export interface FlowsOptions {
   removeChecklist: (projectId: string, taskId: string) => Promise<void>
   checkpointPath: (projectId: string, taskId: string) => string
   worktreePathFor: (projectId: string, taskId: string) => string
-  toolsFor: (role: 'router' | 'planner' | 'worker' | 'memory') => readonly string[] | undefined
+  /**
+   * 工具面：按**任务所属项目**解析，而不是永远取全局默认项目。
+   *
+   * 多项目同跑时用错项目的 `models[role].tools`，等于给这一棒发了另一套工具：
+   * 既可能多给写权限，也可能缺掉必需的工具。
+   */
+  toolsFor(
+    projectId: string,
+    role: 'router' | 'planner' | 'worker' | 'memory',
+  ): readonly string[] | undefined
   roleBlockFor: (agent: string) => string | undefined
   /** 通信层只读状态（`/perms` `/outbox`）；缺省时指令如实回复「未接入」 */
   channel?: InboundDeps['channel']
@@ -229,6 +238,11 @@ export function createFlows(options: FlowsOptions): Flows {
             const charter = await options.memory.readCharter(projectId, taskId)
             const lastTurn = options.transcript.lastTurn(projectId, taskId)
             if (!charter || !lastTurn) return
+            // `merge` 必须带 body，但合并审批打回只该改阶段 —— 正文原样带回，
+            // 否则一次打回就把用户的任务目标永久改成一句标记。
+            const activeEntries = await options.memory.listActive('L1', projectId, 'active-tasks')
+            const taskBody =
+              activeEntries.find((entry) => entry.entryKey === taskId)?.body ?? ''
             // 阶段转移守卫（docs/framework.md §4.2）：非法就不写 phase，只记一行流水
             const extra: Record<string, unknown> = { ...charter, ...patch }
             if (patch.phase !== undefined) {
@@ -256,7 +270,7 @@ export function createFlows(options: FlowsOptions): Flows {
                   op: 'merge',
                   bucket: 'active-tasks',
                   entry_key: taskId,
-                  body: '（合并审批打回）',
+                  body: taskBody,
                   extra,
                   source_ref: {
                     kind: 'task_turn',

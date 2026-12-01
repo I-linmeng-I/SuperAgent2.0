@@ -408,6 +408,11 @@ export interface MemoryOpBatch {
    - `supersede` 先 `UPDATE` 旧条（`status = 'superseded'`, `superseded_by_key = 新条 entry_key`）释放唯一索引槽位，再 `INSERT` 新条；同 key 变迁故无需外键；新版本 `proof_count` 从本批证据数起算。
    - 同一分区的并发维护串行化：锁键为 `L1::<projectId>::<bucket>::<taskId>`（`update`）、`<scope>::<projectId|_global>::<bucket>::dedup`（瘦身）与 `L2::_global::<targetBucket>::<projectId>`（rollup），**三者互不互斥**。已有 `pending` 任务时合并提交；若当前正在 `processing`，期间新增数据在当前轮结束后自动补跑下一轮，绝不吞增量。跨锁键、跨连接的写入一致性由 `BEGIN IMMEDIATE` + 事务内读快照保证（不依赖锁键）。
    - **L2 游标语义**：`memory_watermarks.cursor_value` 存的是「本项目全部 L1 桶中仍 `active` 的 entry_id 集合」。用来源桶子集调用 rollup 时，游标仍向全量收敛，避免把其它桶的 id 删掉后引发重复送审。
+   - **游标只记「这一轮真的消化过」的候选（2026-12-01 修）**。原先 `nextSeen` 直接取「全项目仍 `active` 的 L1 id」并上一轮 seen 的并集，于是**被 `maxAddsPerCall` 预算截掉的候选**（它们在 `droppedOps` 里，从未进 L2）也被写进游标，下一轮差集把它们当已读滤掉 —— **这条证据永久不再送审，且不留任何痕迹**，是真正的静默记忆丢失。现在两道约束：
+     1. **只保留本源桶仍 `active` 的老 id**（`[...seenIds].filter(id => sourceIds.has(id))`）：跨桶污染与已失效 id 从游标清出，游标随库里真实状态收敛而不是单调膨胀。
+     2. **本轮候选剔除被预算截掉的**：`capAddsPerCall` 除了 `droppedAdds` 计数还返回 **`droppedOps` 原文**，把其中 `source_ref.kind === 'l1_entry'` 的 `entry_id` 收进 `deferredL1Ids`，这些 id **不写进游标**，留给下一轮重新提炼。
+
+     光有计数不够：没有 `droppedOps` 就只知道「丢了几条」，不知道丢的是哪条，修复无从落地。测试：`tests/memory/maintenance-policy.test.ts`。
 
 ### 6.5 渲染规范（内存拼装注入 + Web 面板展示）
 

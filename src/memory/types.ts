@@ -149,6 +149,14 @@ export interface ActiveTaskExtra {
    * 与 `workflow` 桶里同名字段相互独立（那个标的是「占位条目」）。
    */
   bootstrap?: boolean
+  /**
+   * 建单人的飞书 `open_id`（代码写入，零 LLM）。
+   *
+   * 用途：合并卡片的批准 / 驳回 / 打回只允许**任务发起人**点。群里任何人
+   * 都能看到卡片，不校验等于把「是否合并到基线」的决定权交给任意路人。
+   * 缺省（旧任务 / 非飞书来源）= 不校验，保持旧行为。
+   */
+  initiator_user_id?: string
 }
 
 /** active-tasks 中由 flows/ 代码独占维护的字段（LLM 无权修改） */
@@ -165,6 +173,7 @@ export const FLOW_OWNED_ACTIVE_TASK_FIELDS = [
   'workflow_override',
   'web_port',
   'bootstrap',
+  'initiator_user_id',
 ] as const
 
 /** 条目来源：user = 用户亲口确认；worker = 工人叙述（含被用户默认接受的结果） */

@@ -22,7 +22,35 @@ export interface OutboxOptions {
   corruptFilePath?: string
   /** 坏行上报回调（建议接日志 / Web 面板，不要接发送链路）。 */
   onCorrupt?: (info: { projectId: string; corrupt: OutboxCorruptLine[] }) => void
+  /** 死信文件路径。默认 `<outbox>.dead.jsonl`。 */
+  deadFilePath?: string
+  /**
+   * 同一条消息在 `deadLetterDecayMs` 窗口内连续失败多少次后移入死信。默认 5。
+   *
+   * 设为 `0` 或负数 = 关闭死信（恢复旧行为：一条毒消息永久卡住队头）。
+   */
+  maxAttempts?: number
+  /**
+   * 失败计数的衰减窗口（毫秒）。默认 5 分钟。
+   *
+   * 两次失败间隔超过这个窗口就**重新计数** —— 区分「同一条毒消息被反复重连秒失败」
+   * 与「长时间断网」。后者不该被当成毒消息丢进死信：网络回来后它本来能发出去。
+   */
+  deadLetterDecayMs?: number
+  /** 死信上报回调（建议接日志 / Web 面板）。 */
+  onDeadLetter?: (info: OutboxDeadLetterInfo) => void
 }
+
+/** 一条被放弃的消息（供人工核实后重发或确认可丢）。 */
+export interface OutboxDeadLetterInfo {
+  projectId: string
+  entry: OutboxEntry
+  attempts: number
+  error: string
+}
+
+const DEFAULT_MAX_ATTEMPTS = 5
+const DEFAULT_DEAD_LETTER_DECAY_MS = 5 * 60_000
 
 function isOutboxEntry(value: unknown): value is OutboxEntry {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -43,18 +71,27 @@ function isOutboxEntry(value: unknown): value is OutboxEntry {
  * - 重启 SuperAgent 或断连恢复后调用 resume()/drain()，严格按 seq 逐条补发；中途再失败立即暂停并保留剩余条目。
  * - **磁盘坏行不阻断队列**：无法解析的行移入 `<outbox>.corrupt.jsonl` 旁路文件，
  *   剩余条目正常继续；否则一行损坏就会让该 Bot 的出站永久瘫痪。
+ * - **毒消息不阻断队列**：同一条消息在衰减窗口内连续失败 `maxAttempts` 次后移入
+ *   `<outbox>.dead.jsonl` 死信文件，队列迁回下一条。否则一条永远发不出去的消息
+ *   （机器人被踢出群、消息体被平台拒绝）会让**所有后续消息**永久卡在队头。
  * - **入队只追加（O(1)），整轮 drain 只重写一次**：避免每条消息全量重读重写（O(N²)）。
  */
 export class Outbox {
   private seqCounter = 0
   private readonly outboxPath: string
   private readonly corruptPath: string
+  private readonly deadPath: string
   private readonly onCorrupt?: OutboxOptions['onCorrupt']
+  private readonly onDeadLetter?: OutboxOptions['onDeadLetter']
+  private readonly maxAttempts: number
+  private readonly deadLetterDecayMs: number
   private drainPromise: Promise<void> | null = null
   private paused = true
   private writeChain: Promise<void> = Promise.resolve()
   /** 文件内容的唯一内存视图；null = 尚未从磁盘加载。 */
   private cache: OutboxEntry[] | null = null
+  /** 按条目 id 记的连续失败次数（键 = 条目 id，值 = 次数 + 最后一次失败时刻）。 */
+  private readonly failures = new Map<string, { count: number; at: number }>()
 
   constructor(
     private readonly projectId: string,
@@ -65,11 +102,20 @@ export class Outbox {
   ) {
     this.outboxPath = path.join(dataDir, 'projects', projectId, 'outbox.jsonl')
     this.corruptPath = options.corruptFilePath ?? `${this.outboxPath}.corrupt.jsonl`
+    this.deadPath = options.deadFilePath ?? `${this.outboxPath}.dead.jsonl`
     this.onCorrupt = options.onCorrupt
+    this.onDeadLetter = options.onDeadLetter
+    this.maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+    this.deadLetterDecayMs = options.deadLetterDecayMs ?? DEFAULT_DEAD_LETTER_DECAY_MS
   }
 
   get filePath(): string {
     return this.outboxPath
+  }
+
+  /** 死信文件路径（人工核实后可整行搬回 `outbox.jsonl`）。 */
+  get deadLetterPath(): string {
+    return this.deadPath
   }
 
   get isPaused(): boolean {
@@ -144,16 +190,41 @@ export class Outbox {
           try {
             await this.sendFn(head.message)
           } catch (err) {
+            const message = err instanceof Error ? err.message : String(err)
+            const attempts = this.noteFailure(head.id)
+            if (this.maxAttempts > 0 && attempts >= this.maxAttempts) {
+              // 毒消息：搬去死信，队列迁回下一条。**不 pause** —— 否则一条永远发不出去的
+              // 消息会让后面的所有消息跟着一起卡死（队头阻塞）。
+              const removed = await this.moveToDeadLetter(head, attempts, message)
+              if (!removed) {
+                // 无法从队列里移除（理论上不可达）：停手，避免死循环。
+                this.paused = true
+                break
+              }
+              this.statusHub.updateStatus(this.projectId, {
+                status: 'error',
+                lastError: {
+                  message: `连续失败 ${attempts} 次，已移入死信：${message}`,
+                  at: Date.now(),
+                },
+              })
+              continue
+            }
             this.paused = true
             this.statusHub.updateStatus(this.projectId, {
               status: 'error',
               lastError: {
-                message: err instanceof Error ? err.message : String(err),
+                message:
+                  this.maxAttempts > 0
+                    ? `${message}（第 ${attempts}/${this.maxAttempts} 次，超过后移入死信）`
+                    : message,
                 at: Date.now(),
               },
             })
             break
           }
+
+          this.failures.delete(head.id)
 
           await this.serialized(async () => {
             // 按 id 定位而不是缓存位置：期间可能有新条目被追加。
@@ -201,6 +272,57 @@ export class Outbox {
   private async appendEntry(entry: OutboxEntry): Promise<void> {
     await fs.mkdir(path.dirname(this.outboxPath), { recursive: true })
     await fs.appendFile(this.outboxPath, `${JSON.stringify(entry)}\n`, 'utf8')
+  }
+
+  /**
+   * 记一次失败并返回该条目在衰减窗口内的连续失败次数。
+   *
+   * 两次失败间隔超过 `deadLetterDecayMs` 就重新计数：长时间断网（重连间隔大）
+   * 不该被误判成毒消息 —— 网络回来后它本来就能发出去。
+   */
+  private noteFailure(id: string): number {
+    const now = Date.now()
+    const prev = this.failures.get(id)
+    const count = prev && now - prev.at <= this.deadLetterDecayMs ? prev.count + 1 : 1
+    this.failures.set(id, { count, at: now })
+    return count
+  }
+
+  /** 把一条消息搬到死信文件并从队列（内存 + 磁盘）移除。返回是否真的移出了队列。 */
+  private async moveToDeadLetter(
+    entry: OutboxEntry,
+    attempts: number,
+    error: string,
+  ): Promise<boolean> {
+    this.failures.delete(entry.id)
+    try {
+      await fs.mkdir(path.dirname(this.deadPath), { recursive: true })
+      const line = JSON.stringify({
+        at: new Date().toISOString(),
+        attempts,
+        error,
+        entry,
+      })
+      await fs.appendFile(this.deadPath, `${line}\n`, 'utf8')
+    } catch {
+      // 死信写不进去也要把条目移出队列，否则队头继续卡住 —— 磁盘问题不该变成阻塞。
+    }
+    let removed = false
+    await this.serialized(async () => {
+      const latest = await this.ensureLoaded()
+      const idx = latest.findIndex((e) => e.id === entry.id)
+      if (idx >= 0) {
+        latest.splice(idx, 1)
+        removed = true
+      }
+      this.statusHub.updateStatus(this.projectId, { pendingOutboxCount: latest.length })
+    })
+    try {
+      this.onDeadLetter?.({ projectId: this.projectId, entry, attempts, error })
+    } catch {
+      // 上报回调抛错不能影响队列推进。
+    }
+    return removed
   }
 
   private async quarantineCorruptLines(corrupt: OutboxCorruptLine[]): Promise<void> {

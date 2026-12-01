@@ -6,6 +6,7 @@
  */
 
 import { HarnessError } from '../domain/errors.js'
+import { toFailure } from '../harness/failures.js'
 import type { InboundMessage } from '../domain/message.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
@@ -102,7 +103,10 @@ export interface InboundDeps {
     relay(input: { projectId: string; taskId: string; text: string }): Promise<void>
   }
   baseBranchFor: (projectId: string) => string
-  toolsFor: (role: 'router' | 'planner' | 'worker' | 'memory') => readonly string[] | undefined
+  toolsFor: (
+    projectId: string,
+    role: 'router' | 'planner' | 'worker' | 'memory',
+  ) => readonly string[] | undefined
   roleBlockFor: (agent: string) => string | undefined
   /**
    * 播报详细度。优先级：任务级 `/verbose` 覆盖 > 项目配置 `orchestration.detail` > `full`。
@@ -207,6 +211,36 @@ async function maintainQuietly(
     await deps.maintenance.afterHandoff(projectId, taskId)
   } catch {
     // 记忆降级不该中断任务（R7）
+  }
+}
+
+/**
+ * 失败可见性的统一出口（docs/orchestration.md §11.2）。
+ *
+ * 原先 `commitOps` / `runtime.abort` / `runtime.restart` / `memory.readCharter`
+ * 的失败一律 `.catch(() => undefined)` 吞掉：编排层自己看得见异常，用户那边只看到
+ * 「发了指令毫无反应」。这些不是可降级的旁路，而是**指令落地与工人生命周期**本身，
+ * 必须通知到人。
+ *
+ * 返回一个 catch 处理器，供调用点就地 `.catch(reportFailure(...))`。
+ *
+ * 返回 `Promise<undefined>`（而非 `void`）是为了让 `.catch()` 的结果类型退化成
+ * `T | undefined` —— 与原先 `.catch(() => undefined)` 完全一致，调用点无需改类型。
+ */
+function reportFailure(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  scene: string,
+): (error: unknown) => Promise<undefined> {
+  return async (error: unknown) => {
+    await deps.notify.sendFailure({
+      projectId: msg.projectId,
+      taskId,
+      scene,
+      failure: toFailure(error, { projectId: msg.projectId, taskId }),
+    })
+    return undefined
   }
 }
 
@@ -356,7 +390,7 @@ async function closeBootstrapTask(
   const decision = await decideProject(deps.runtime, {
     projectId: msg.projectId,
     prompt: chooserPrompt,
-    ...(deps.toolsFor('router') ? { tools: deps.toolsFor('router') } : {}),
+    ...(deps.toolsFor(msg.projectId, 'router') ? { tools: deps.toolsFor(msg.projectId, 'router') } : {}),
   })
 
   if (decision.decision === 'attach' && decision.task_id) {
@@ -488,7 +522,9 @@ async function handleCommand(
           source_ref: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
         },
       ]
-      await deps.commitOps(msg.projectId, taskId, ops).catch(() => undefined)
+      await deps
+        .commitOps(msg.projectId, taskId, ops)
+        .catch(reportFailure(deps, msg, taskId, '/reinit 重置初始化状态'))
     }
     await deps.notify.sendText({
       projectId: msg.projectId,
@@ -502,22 +538,29 @@ async function handleCommand(
   }
 
   if (command.cmd.name === 'stop') {
-    await deps.runtime.abort(`worker:${msg.projectId}/${taskId}`).catch(() => undefined)
+    // 中止信号**不进队列**：它的作用就是打断此刻正在跑的那一轮，排进 `director`
+    // 等于「等它跑完再中止」，`/stop` 就彻底失效了。
+    await deps.runtime
+      .abort(`worker:${msg.projectId}/${taskId}`)
+      .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话'))
 
-    // §4.1 步骤 2：回退到本棒开始前。事件 id 只从 `flow_effects` 取回，不猜。
-    // 必须取**工人**轮次：用户回话也落 `raw_turns`，拿用户轮算出的键找不到本棒起点。
-    const lastTurn = deps.transcript.lastWorkerTurn(msg.projectId, taskId)
-    const rewind = await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
+    // 回退与阶段写回**必须**排队：被打断的那一轮可能仍在收尾、仍在写轮次与流水，
+    // 不排队就会和它抢同一条任务（`/stop` 后才写回 phase，收尾又改回去 = 状态错乱）。
+    await deps.director.run(taskId, async () => {
+      // §4.1 步骤 2：回退到本棒开始前。事件 id 只从 `flow_effects` 取回，不猜。
+      // 必须取**工人**轮次：用户回话也落 `raw_turns`，拿用户轮算出的键找不到本棒起点。
+      const lastTurn = deps.transcript.lastWorkerTurn(msg.projectId, taskId)
+      const rewind = await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
 
-    await deps.notify.sendText({
-      projectId: msg.projectId,
-      taskId,
-      sourceId: `stop:${msg.messageId}`,
-      text: rewind.note,
-    })
+      await deps.notify.sendText({
+        projectId: msg.projectId,
+        taskId,
+        sourceId: `stop:${msg.messageId}`,
+        text: rewind.note,
+      })
 
-    const charter = await deps.memory.readCharter(msg.projectId, taskId)
-    if (charter && lastTurn) {
+      const charter = await deps.memory.readCharter(msg.projectId, taskId)
+      if (!charter || !lastTurn) return
       // §4.1 步骤 4：留一条 REJECT 流水但不动计数器
       deps.transcript.appendHandoff(msg.projectId, taskId, {
         sessionId: charter.worker_session_id,
@@ -533,7 +576,8 @@ async function handleCommand(
           op: 'merge',
           bucket: 'active-tasks',
           entry_key: taskId,
-          body: '（用户 /stop 中止）',
+          // 中止只改阶段，任务目标正文原样带回（否则用户目标被这句标记永久覆盖）
+          body: await currentTaskBody(deps, msg.projectId, taskId),
           extra: {
             ...charter,
             phase: guardPhase(deps, {
@@ -546,8 +590,8 @@ async function handleCommand(
           },
           source_ref: sourceRef(msg.projectId, taskId, lastTurn.turnSeq, lastTurn.createdAt),
         },
-      ]).catch(() => undefined)
-    }
+      ]).catch(reportFailure(deps, msg, taskId, '/stop 写回任务阶段'))
+    })
     return
   }
 
@@ -563,7 +607,8 @@ async function handleCommand(
           op: 'merge',
           bucket: 'active-tasks',
           entry_key: taskId,
-          body: '（用户 /reset 重开）',
+          // 重开只改阶段/计数器，任务目标正文原样带回
+          body: await currentTaskBody(deps, msg.projectId, taskId),
           extra: {
             ...charter,
             phase: guardPhase(deps, {
@@ -874,7 +919,8 @@ async function switchTaskToDefaultWorkflow(
       op: 'merge',
       bucket: 'active-tasks',
       entry_key: taskId,
-      body: '（用户 /default 回归默认工作流）',
+      // 切默认工作流只改 extra，任务目标正文原样带回
+      body: await currentTaskBody(deps, msg.projectId, taskId),
       extra: {
         ...charter,
         workflow_override: 'default',
@@ -938,10 +984,16 @@ async function createTask(
     .map((entry) => entry.extra['web_port'])
     .filter((port): port is number => typeof port === 'number')
   const webPort = deps.allocatePort
-    ? await deps.allocatePort(takenPorts).catch(() => undefined)
-    : await allocateWebPort({ taken: takenPorts }).catch(() => undefined)
+    ? await deps
+        .allocatePort(takenPorts)
+        .catch(reportFailure(deps, msg, taskId, '建单时分配网页端口'))
+    : await allocateWebPort({ taken: takenPorts }).catch(
+        reportFailure(deps, msg, taskId, '建单时分配网页端口'),
+      )
 
-  await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`).catch(() => undefined)
+  await deps.runtime
+    .restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
+    .catch(reportFailure(deps, msg, taskId, '建单时重启工人运行时'))
 
   const existingWorkflow = await deps.memory.listActive('L1', msg.projectId, 'workflow')
   const userTurn = deps.transcript.appendTurn(msg.projectId, taskId, {
@@ -964,6 +1016,7 @@ async function createTask(
     gateTypes: [],
     sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
     hasWorkflow: existingWorkflow.length > 0,
+    ...(msg.userId ? { initiatorUserId: msg.userId } : {}),
     ...(bootstrap ? { bootstrap: true } : {}),
     ...(options.workflowOverride ? { workflowOverride: options.workflowOverride } : {}),
     ...(webPort !== undefined ? { webPort } : {}),
@@ -1008,9 +1061,14 @@ async function createTask(
   // 初始化任务天然没有门禁（`gates.json` 是空的），无需特殊分支。
   // 初始化第一轮**不投递用户原话**：那句话里夹的业务请求不得出现在工人 prompt 里。
   // 用户原话已在上面（`createOps` 前）逐字落成 `user` 轮次，这里不再重复记。
-  await continueTask(deps, msg, taskId, bootstrap ? BOOTSTRAP_FIRST_INPUT : userText, {
-    recordUserTurn: false,
-  })
+  //
+  // 排队跑：建单后第一棒若绕过 `director`，用户紧接着发的第二条消息会经 `director`
+  // 立刻开跑，两轮同时打同一个工人会话 —— 串行保证被直接绕过。
+  await deps.director.run(taskId, () =>
+    continueTask(deps, msg, taskId, bootstrap ? BOOTSTRAP_FIRST_INPUT : userText, {
+      recordUserTurn: false,
+    }),
+  )
   return taskId
 }
 
@@ -1108,6 +1166,61 @@ async function loadSnapshotOrExplain(
   }
 }
 
+/**
+ * 读当前任务的条目正文（= 建单时用户写的任务目标原文）。
+ *
+ * `merge` 操作必须带 `body`，所以早期几处指令处置图省事直接塞了一句标记
+ * （如「（用户 /stop 中止）」）—— 后果是用户的任务目标被**永久覆盖**，后续每一棒
+ * 看到的「目标」都变成了那句话。指令只该改 `extra`，正文必须原样带回。
+ */
+async function currentTaskBody(
+  deps: InboundDeps,
+  projectId: string,
+  taskId: string,
+): Promise<string> {
+  const entries = await deps.memory.listActive('L1', projectId, 'active-tasks')
+  return entries.find((entry) => entry.entryKey === taskId)?.body ?? ''
+}
+
+/**
+ * 把工人会话的真实 id 回写进任务章程。
+ *
+ * 建单时只能写占位值 `pending-${taskId}` —— 真实 `sessionId` 由 harness 在第一棒
+ * 返回后才存在。原先没人回写，后果是**整个任务生命周期**里 `worker_session_id`
+ * 永远是占位值：`raw_turns.session_id` 带着假的 id、`/stop` 的 rewind 事件也记着它，
+ * 事后无法从任何一张表还原「这一棒到底跑在哪个会话里」。
+ *
+ * 回写必须发生在下一棒开始**之前**（本函数在 `runWorkerRound` 返回后立即调用），
+ * 且只改 id 一个字段：`extra` 以库里的最新值为底再改，避免用整轮开始时的旧快照
+ * 把中途的 `phase` / `counters` 改动覆盖回去；正文同样按库里最新值带回。
+ *
+ * 导出仅为单测能直接验证「已是真实 id 就不写」，正常调用只走 `continueTask`。
+ */
+export async function writeBackWorkerSession(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  snapshot: TaskSnapshot,
+  run: { sessionId: string; turnSeq: number; createdAt: string },
+): Promise<void> {
+  const sessionId = run.sessionId
+  // 空串 = 执行层没给会话标识，宁可保留占位值也不要把章程写成空
+  if (!sessionId) return
+  const latest = (await deps.memory.readCharter(msg.projectId, taskId)) ?? snapshot.charter
+  if (latest.worker_session_id === sessionId) return
+  const body = await currentTaskBody(deps, msg.projectId, taskId)
+  await deps.commitOps(msg.projectId, taskId, [
+    {
+      op: 'merge',
+      bucket: 'active-tasks',
+      entry_key: taskId,
+      body,
+      extra: { ...latest, worker_session_id: sessionId },
+      source_ref: sourceRef(msg.projectId, taskId, run.turnSeq, run.createdAt),
+    },
+  ])
+}
+
 /** 用户回话后驱动若干棒，直到结单/转人工/熔断 */
 export async function continueTask(
   deps: InboundDeps,
@@ -1127,7 +1240,7 @@ export async function continueTask(
   const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS
   const charterBefore = await deps.memory
     .readCharter(msg.projectId, taskId)
-    .catch(() => undefined)
+    .catch(reportFailure(deps, msg, taskId, '读取任务章程'))
   // 用户原话必须落 `raw_turns`：`memory-agent` 归纳 `project-position` / 协作约定时
   // 读的就是 `speaker_role = 'user'` 的轮次。原先只在建单时写过一条，后续回话全丢。
   if (options.recordUserTurn !== false) {
@@ -1211,15 +1324,20 @@ export async function continueTask(
         toAgent: current,
         userMessage: input === 'user' ? payload : `上一棒产出：\n${payload}`,
         memoryText: snapshot.memoryText,
-        charterText: snapshot.taskTitle,
+        // 工人必须看到完整章程（定位 / 工作流 / 协作约定 / 门禁），否则每一棒都在
+        // 只拿到标题的情况下自作主张。审计侧与续跑侧一致走同一渲染函数。
+        charterText: renderCharterText(snapshot),
         expectedOutput,
         ...(deps.roleBlockFor(current) ? { roleBlock: deps.roleBlockFor(current) } : {}),
-        ...(deps.toolsFor('worker') ? { tools: deps.toolsFor('worker') } : {}),
+        ...(deps.toolsFor(msg.projectId, 'worker') ? { tools: deps.toolsFor(msg.projectId, 'worker') } : {}),
         ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
         ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
         ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
       },
     )
+
+    // ⑩ 首棒之后把真实会话 id 写回章程：后续轮次、`/stop` rewind、审计包都靠它
+    await writeBackWorkerSession(deps, msg, taskId, snapshot, run)
 
     // 门禁同步：工人本轮可能刚写了 gates.json，所以本棒审计就能拿到 gate_result
     const gateSync = await syncGatesForRound(deps, msg, taskId, snapshot, {
@@ -1292,7 +1410,7 @@ export async function continueTask(
           ...(msg.senderName ? { userName: msg.senderName } : {}),
         },
         ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
-        ...(deps.toolsFor('planner') ? { tools: deps.toolsFor('planner') } : {}),
+        ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
       },
     )
 
@@ -1302,6 +1420,9 @@ export async function continueTask(
      * 只有 `speaker_role = 'user'` 的轮次能成为已确认事实（memory.md §6.1.1），
      * 所以续棒（输入是工人产出）不必提炼，也省一次 LLM 调用。
      * 失败只降级：章程保持原样、任务照常推进（R7），不在这里抛。
+     *
+     * 这里**不**发失败通知（与其它吞掉的失败不同）：章程提炼每轮用户回话都会跑，
+     * 逐次播报即刷屏；真正「章程没更新」的表现是审计侧看到目标原文，足够定位。
      */
     const extracted =
       input === 'user' && deps.extractCharter
@@ -1312,7 +1433,7 @@ export async function continueTask(
               charterText: renderCharterText(snapshot),
               userMessage: payload,
               ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
-              ...(deps.toolsFor('planner') ? { tools: deps.toolsFor('planner') } : {}),
+              ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
             })
             .catch(() => undefined)
         : undefined

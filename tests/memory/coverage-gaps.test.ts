@@ -354,7 +354,7 @@ describe('memory/coverage-gaps (补齐未覆盖接口条目)', () => {
     expect(res.accepted).toBe(true)
   })
 
-  it('MEM-GAP-08 (D4): rollup 用桶子集调用不会把其它桶的 id 从游标里删掉', async () => {
+  it('MEM-GAP-08 (D4): rollup 用桶子集调用不把其它桶的 id 记成已消化', async () => {
     const t1 = addTurn('校准', 1)
     const t2 = addTurn('习惯', 2)
     store.commitBatch({
@@ -392,22 +392,45 @@ describe('memory/coverage-gaps (补齐未覆盖接口条目)', () => {
       },
     })
 
+    const prefs = store.listActiveEntries('L1', 'proj-a', 'collaboration-preferences')
+    const calib = store.listActiveEntries('L1', 'proj-a', 'calibration')
+    expect(prefs).toHaveLength(1)
+    expect(calib).toHaveLength(1)
+
     const r1 = await pipeline.rollupL1ToL2({
       projectId: 'proj-a',
       sourceL1Buckets: ['collaboration-preferences'],
       targetL2Bucket: 'collaboration-habits',
     })
     expect(r1.status).toBe('completed')
-    // 游标覆盖项目全部 L1 桶，而不是只看本次来源桶
-    expect(r1.seenCount).toBe(2)
+    // 游标只覆盖本目标的来源桶：`calibration` 的 id 不得被记成「已消化」
+    expect(r1.seenCount).toBe(1)
+    const cursor1 = JSON.parse(
+      store.getWatermark('L2', 'collaboration-habits', 'proj-a')!.cursorValue,
+    ) as string[]
+    expect(cursor1).toEqual([prefs[0]!.id])
 
     const r2 = await pipeline.rollupL1ToL2({
       projectId: 'proj-a',
       sourceL1Buckets: ['calibration'],
       targetL2Bucket: 'collaboration-habits',
     })
-    expect(r2.status).toBe('noop')
-    expect(r2.seenCount).toBe(2)
+    // 换成 calibration 当来源桶时，那条 L1 仍看得见（没被上一轮铺游标铺掉）
+    expect(r2.status).toBe('completed')
+    expect(r2.seenCount).toBe(1)
+    const cursor2 = JSON.parse(
+      store.getWatermark('L2', 'collaboration-habits', 'proj-a')!.cursorValue,
+    ) as string[]
+    expect(cursor2).toEqual([calib[0]!.id])
+
+    // 换回 preferences：p1 会重新提炼一次（at-least-once），但绝不会「永久看不见」
+    const r3 = await pipeline.rollupL1ToL2({
+      projectId: 'proj-a',
+      sourceL1Buckets: ['collaboration-preferences'],
+      targetL2Bucket: 'collaboration-habits',
+    })
+    expect(r3.status).toBe('completed')
+    expect(r3.seenCount).toBe(1)
   })
 
   it('MEM-GAP-09: supersede 的 extra_source_refs 全部落库并计入 proof_count', () => {

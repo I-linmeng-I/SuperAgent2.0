@@ -2,15 +2,29 @@
  * 用户可见文案与卡片的唯一出口（docs/orchestration.md §5 / §9.3）。
  *
  * 文案由本文件的**纯函数**确定性拼装，`lark/` 只负责投递。
- * 发送前先 `recordEffect`（同一 `effectKey` 第二次为 `duplicate`，不重复发）。
+ *
+ * **投递语义 = at-least-once**（§11.2 注）：先 `getEffect` 查账 → 发送 → `recordEffect` 记账。
+ * 顺序反过来（先记账再发）是 at-most-once：一旦 `send` 抛错，账已记下，重试被当
+ * `duplicate` 跳过 —— 消息**永久丢失**，用户看到的是「机器人没反应」。
+ * 宁可崩溃后重发一条，不可静默丢一条。
  */
 
 import type { TaskDecision } from '../agents/decision.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
+import { FAILURE_KIND_LABELS, type HarnessFailure } from '../harness/failures.js'
 import type { GateResultSummary } from './gate.js'
 import type { CommandPort, GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
+
+/** `sendFailure` 的入参。 */
+export interface FailureReport {
+  projectId: string
+  taskId: string
+  /** 失败场景描述（面向用户的中文短语，例：`/stop 中止工人`） */
+  scene: string
+  failure: HarnessFailure
+}
 
 /** 只依赖通信层里实际用到的几个方法，便于测试换 fake */
 export interface NotifyLarkPort {
@@ -179,13 +193,24 @@ export function formatCharterChange(change: CharterChange): string {
 
 export interface NotifyDeps {
   lark: NotifyLarkPort
-  transcript: Pick<TranscriptPort, 'recordEffect'>
+  /** `getEffect` 用于「发送前查账」；`recordEffect` 用于「发送后记账」 */
+  transcript: Pick<TranscriptPort, 'recordEffect' | 'getEffect'>
   /** `/help` 等纯文本回一行时也能复用 */
 }
 
 export type SendOutcome = 'sent' | 'duplicate'
 
+/** 失败播报的同一指纹抑制窗口（毫秒）。重试风暴下不刷屏。 */
+const FAILURE_REPORT_TTL_MS = 60_000
+/** 失败指纹缓存上限（超出清空重来，失败通知不需要精确的 LRU） */
+const FAILURE_REPORT_MAX = 64
+/** 播报里的原因文本截断长度 */
+const FAILURE_REASON_MAX = 300
+
 export class Notifier {
+  /** 失败指纹 → 上次播报时间。`sendFailure` 专用，不落盘（进程重启重新开始抑制无妨）。 */
+  private readonly failureReports = new Map<string, number>()
+
   constructor(private readonly deps: NotifyDeps) {}
 
   /**
@@ -208,12 +233,10 @@ export class Notifier {
       sourceId: String(input.handoffSeq),
       ordinal: 0,
     })
-    const outcome = this.deps.transcript.recordEffect(input.projectId, input.taskId, {
-      effectKey,
-      kind: 'send',
-      payload: { handoffSeq: input.handoffSeq },
-    })
-    if (outcome === 'duplicate') return 'duplicate'
+    // 查 → 发 → 记（at-least-once）：见文件头注释
+    if (this.deps.transcript.getEffect(input.projectId, input.taskId, effectKey)) {
+      return 'duplicate'
+    }
 
     if (input.mention) {
       await this.deps.lark.askUser({
@@ -224,6 +247,9 @@ export class Notifier {
         text: input.text,
         format: 'markdown',
       })
+      this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
+        handoffSeq: input.handoffSeq,
+      })
       return 'sent'
     }
 
@@ -233,6 +259,9 @@ export class Notifier {
       // 播报正文含粗体 / 列表 / 代码块，必须走富文本；纯 text 会把 Markdown 原样显示
       format: 'markdown',
       content: input.text,
+    })
+    this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
+      handoffSeq: input.handoffSeq,
     })
     return 'sent'
   }
@@ -253,18 +282,19 @@ export class Notifier {
       sourceId: input.sourceId,
       ordinal,
     })
-    const outcome = this.deps.transcript.recordEffect(input.projectId, input.taskId, {
-      effectKey,
-      kind: 'charter-write',
-      payload: { sourceId: input.sourceId, ordinal },
-    })
-    if (outcome === 'duplicate') return 'duplicate'
+    if (this.deps.transcript.getEffect(input.projectId, input.taskId, effectKey)) {
+      return 'duplicate'
+    }
 
     await this.deps.lark.sendToTask({
       projectId: input.projectId,
       taskId: input.taskId,
       format: 'markdown',
       content: input.text,
+    })
+    this.markEffect(input.projectId, input.taskId, effectKey, 'charter-write', {
+      sourceId: input.sourceId,
+      ordinal,
     })
     return 'sent'
   }
@@ -292,12 +322,9 @@ export class Notifier {
       sourceId: input.sourceId,
       ordinal,
     })
-    const outcome = this.deps.transcript.recordEffect(input.projectId, input.taskId, {
-      effectKey,
-      kind: 'send',
-      payload: { sourceId: input.sourceId, ordinal, fileName: input.fileName },
-    })
-    if (outcome === 'duplicate') return 'duplicate'
+    if (this.deps.transcript.getEffect(input.projectId, input.taskId, effectKey)) {
+      return 'duplicate'
+    }
 
     if (input.kind === 'image') {
       await this.deps.lark.sendToTask({
@@ -314,7 +341,69 @@ export class Notifier {
         content: { filePath: input.filePath, fileName: input.fileName },
       })
     }
+    this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
+      sourceId: input.sourceId,
+      ordinal,
+      fileName: input.fileName,
+    })
     return 'sent'
+  }
+
+  /**
+   * 执行层 / 编排层失败播报。
+   *
+   * **刻意不走 `recordEffect`**：失败通知描述的是「这一次尝试的结果」，不是
+   * 「应当只发生一次的副作用」。记账会让重放时的通知被 `duplicate` 吞掉，
+   * 于是失败重新变成不可见 —— 正是本方法要修的那个缺陷。
+   * 抑制改按**失败指纹**（任务 + 场景 + 类别 + 消息）在内存里做：同一指纹
+   * `FAILURE_REPORT_TTL_MS` 内只发一次，避免重试风暴刷屏。
+   *
+   * 投递失败**不再抛错**（否则失败的通知会二次失败并掩盖原始错误）；
+   * 只把投递异常吞掉，原始失败已由调用方记在 `console` / 任务流水里。
+   */
+  async sendFailure(input: FailureReport): Promise<void> {
+    const key = `${input.projectId}\u0000${input.taskId}\u0000${input.scene}\u0000${input.failure.kind}\u0000${input.failure.message}`
+    const now = Date.now()
+    const last = this.failureReports.get(key)
+    if (last !== undefined && now - last < FAILURE_REPORT_TTL_MS) return
+    if (this.failureReports.size >= FAILURE_REPORT_MAX) this.failureReports.clear()
+    this.failureReports.set(key, now)
+
+    const label = FAILURE_KIND_LABELS[input.failure.kind]
+    const reason =
+      input.failure.message.length > FAILURE_REASON_MAX
+        ? `${input.failure.message.slice(0, FAILURE_REASON_MAX)}…`
+        : input.failure.message
+    const lines = [
+      `**⚠️ ${label}**（${input.scene}）`,
+      `任务：\`${input.taskId}\`　项目：\`${input.projectId}\``,
+      `原因：${reason}`,
+    ]
+    try {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'markdown',
+        content: lines.join('\n'),
+      })
+    } catch {
+      // 通知本身就是最后一道兜底，不能再抛（见方法注释）
+    }
+  }
+
+  /** 发送成功后记账。`recordEffect` 抛错不应让已发出的消息被当成失败。 */
+  private markEffect(
+    projectId: string,
+    taskId: string,
+    effectKey: string,
+    kind: 'send' | 'charter-write',
+    payload: Record<string, unknown>,
+  ): void {
+    try {
+      this.deps.transcript.recordEffect(projectId, taskId, { effectKey, kind, payload })
+    } catch {
+      // 记账失败 = 下次可能重发一条，优于把已成功发出的消息报成失败
+    }
   }
 
   async askUser(input: {

@@ -385,6 +385,15 @@ interface TranscriptPort {
 3. `/reset` 换 id 时**追加**新记录（`effectKey` 带序号），不覆盖旧记录 —— 旧 `sessionId` 留在库里，`/status` 才能展示演进。
 4. `restart()` 刚写入的新 id 还没有磁盘会话：首次 `run` 必须**直接建**，不能拿它去 `resumeSession` —— 否则会被误判成「会话丢失重建」，白记一条流水还多换一个 id。
 5. 不扫 SDK 的全局会话目录找会话：那是全局 home，没有业务坐标，判断不出某条会话属于哪个项目/任务。
+6. **首棒之后必须把真实 `sessionId` 回写进章程**（2026-12-01 补）。建单时
+   `worker_session_id` 只能写占位值 `pending-<taskId>`（真实 id 要等 harness 跑完第一棒
+   才存在），原先没人回写，于是**整个任务生命周期里这个字段永远是占位值**：
+   `raw_turns.session_id` 带着假 id、`/stop` 的 rewind 事件也记着假 id，事后无法从任何
+   一张表还原「这一棒跑在哪个会话里」。修法是 `writeBackWorkerSession`
+   （`src/flows/inbound.ts:1197`）：每棒结束后与 `run.sessionId` 比对，不同才写一条
+   `active-tasks` 的 `merge`（同样要原样带回正文，见 §4.1），已相同则**不写**——
+   否则每棒都多一条无意义的记忆 op。测试：`tests/flows/session-writeback.test.ts`。
+
 
 **未验证**：`resumeSession` 对「磁盘会话被手工删除」的返回形态，需 `LIVE-08` 实测。
 
@@ -432,6 +441,14 @@ interface TranscriptPort {
 - `conversation-and-files` 需要建会话时 `trackFileChanges: true`（`SessionSpec` 已支持），且必须**从首轮开启**，否则回退点无文件快照（`RewindUnavailableReason: 'file-change-tracking-disabled'`）。
 - rewind 返回 `outcome !== 'success'` 时**不重试**，改为提示：`回退失败（${outcome}），已停在当前状态，请检查后 /reset`。**绝不静默当作成功。**
 - `/stop` 不新建 sessionId。这是它与 `/reset` 的唯一区别。
+- **写回 `active-tasks` 必须原样带回任务正文**（2026-12-01 修）。`normalizeBatch` 里
+  `merge` 的 `body` 是**必填**字段、整段覆盖条目正文，所以「只改 `extra`」的写回一旦
+  塞进标记串（`（用户 /stop 中止）` 之类），用户写的任务目标就被这一句永久覆盖，
+  之后 planner 与工人读到的 `taskBody` 只剩标记，且**没有任何表能还原原文**。
+  `/stop`（`src/flows/inbound.ts:580`）、`/reset`（`:611`）、`/default`（`:923`）统一走
+  `currentTaskBody(deps, projectId, taskId)`（`:1176`）：从 `active-tasks` 桶按
+  `entryKey === taskId` 取回当前正文再带回；取不到时是**空串**，绝不退化成标记。
+  测试：`tests/flows/command-body-preservation.test.ts`（`CMD-01`–`CMD-04`）。
 
 ### 4.2 `/reset`：重开整个任务（用户要求新增）
 
@@ -923,6 +940,24 @@ gates:
 
 硬规则：**任何异常分支都必须落到上表某一项**。`flows/` 内禁止 `catch {}` 静默吞错；未分类异常统一走 R1（`FailureKind = 'unknown'`）并打 `console.error` 存档。
 
+**指令落地的失败也一样要通知到人**（2026-12-01 补，⑨）。原先 `commitOps` /
+`runtime.abort` / `runtime.restart` / `memory.readCharter` 的失败一律
+`.catch(() => undefined)` 吞掉：编排层自己看得见异常，用户那边只看到「发了指令毫无反应」
+—— 这类不是可降级的旁路（R7 才是），而是**指令落地与工人生命周期本身**。统一出口是
+`reportFailure(deps, msg, taskId, scene)`（`src/flows/inbound.ts:230`），返回一个 catch
+处理器供调用点就地 `.catch(reportFailure(...))`，内部转 `Notifier.sendFailure`（§11.2）。
+测试：`tests/flows/notify-delivery.test.ts`（`FAILVIS-01`–`FAILVIS-06`）。
+
+**R5 的批准按钮只认建单时那个人**（2026-12-01 补，⑧③）。合并卡片带「批准 / 驳回 / 打回」，
+批准等于把工人分支合进基线，是整套体系里唯一无法靠记忆撤销的动作。原先没有任何身份校验：
+群里任何能点卡片的人都能批准，而「谁有权批准」这件事**代码里没有记录**，只能靠记忆
+反查，一旦记忆被改就无从追溯。修法：`initiator_user_id` 由 flows 在**建单时**写入
+`active-tasks.extra`，并列入 `FLOW_OWNED_ACTIVE_TASK_FIELDS`（`src/memory/types.ts`）——
+planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前**先比对：不一致直接
+`denied`，且 `denied` **不是终态**（卡片上还能再点），也**不写 `flow_effects`**
+——否则非本人第一次误点就把这次合并的幂等账占掉了，本人真正批准时反而被判重复。
+测试：`tests/flows/merge-decision.test.ts`（`MD-07`–`MD-11`）。
+
 ---
 
 ## 10. 权限（Copilot，v0）
@@ -1011,9 +1046,28 @@ CREATE TABLE flow_effects (
 
 用途：
 
-1. 发消息、合并、删 worktree 前先 `recordEffect`，`duplicate` 直接跳过（崩溃重启不重复副作用）。
+1. 发消息、合并、删 worktree 前后登记副作用，`duplicate` 直接跳过（崩溃重启不重复副作用）。
 2. 记录每棒 `entryEventId`（`/stop` 精确 rewind 的依据）。
 3. 记录 `nudge_count` 与 `restate_round` 的跨进程来源。
+
+**投递语义 = at-least-once，不是 at-most-once**（2026-12-01 改）。顺序固定为
+**查账 → 执行 → 记账**，实现在 `Notifier` 内（`src/flows/notify.ts:221` 起），调用方不碰账本：
+
+```text
+getEffect(key) → 命中 duplicate：直接返回 'duplicate'，不发
+              → 未命中：发送 → recordEffect(key)
+```
+
+原先写成「发送前先 `recordEffect`」，于是**发送失败也会留下账本**：重试被自己的账本判成
+duplicate，消息永久丢失，而编排层以为已发。改成现在这个顺序后的取舍必须先说清：
+
+- **发送成功、记账失败**（`recordEffect` 抛错）：调用点 `markEffect` 吞掉异常，本次仍返回
+  `'sent'` —— 记账失败不能让一条真发出去的消息看起来像失败。
+- **发送成功、进程在记账前崩**：重启后会**重发一次**。这是有意的：飞书侧只会重复一条
+  播报，比整条播报丢掉可接受（§11.3 的续跑扫描不会补发消息，只有账本能挡住重复）。
+- 因此**只有「发不出去」才能表现为失败**：`sendFailure`（§9.3 失败卡片）故意**不碰**
+  `transcript`，它自己也不带 `effectKey` 去重，改用进程内指纹 + 60s TTL 抑制刷屏
+  （`FAILURE_REPORT_MAX = 64`，超了整表清空）。
 
 保留策略：随 `<taskId>/` 目录一并删除；不做清理。
 
@@ -1030,6 +1084,7 @@ CREATE TABLE flow_effects (
 | `session-create` | `sessionKey` | 该 key 第 n 次建会话 | §3.4 |
 | `open-topic` | 触发消息 `messageId` | `0` | §3.3 第 1 步 |
 | `send-handoff` | `handoff_seq` | 一条消息 = `0` | 防重复播报 |
+| `send-artifact` | `handoff_seq` | 第 n 个产物 | §8.3 产物回传 |
 | `charter-write` | `handoff_seq` | 同批第 n 个 op 组 | 防重复写章程 |
 | `nudge` | `turn_seq` | 第 n 次 nudge | §9.2 |
 | `restate` | `turn_seq` | `0` | §7.2 复述短轮 |
@@ -1037,6 +1092,19 @@ CREATE TABLE flow_effects (
 | `merge-commit` / `merge-abort` | 卡片 `messageId` | `0` | §9.3 R5 |
 | `worktree-remove` | `taskId` | `0` | 结单 |
 | `memory-update` | `handoff_seq` | 桶序号 `0–2` | 防重复归纳 |
+
+**`merge-commit` 的幂等不能靠退出码**（2026-12-01 补）。`git merge` 对「已经是最新、
+无需合并」也返回 **0**，于是「批准两次」和「批准一次」在退出码上完全一样，重复点卡片
+会被记成一次真合并。`src/git/` 改用**状态**判定，两步都要看：
+
+1. `probeMerge`（预演）只认 `MERGE_HEAD` 与冲突文件，返回
+   `MergeProbe = clean | conflict | up-to-date`；`up-to-date` 是**独立结局**，
+   不并进 `clean`。
+2. `commitMerge`（真合并）比较合并前后的 `HEAD`：不变即 `up-to-date`，不变就不记
+   `merge-commit`、不发合并成功卡片。
+
+`worktree-remove` 同样不能假定目录还在：先容忍 `ENOENT`，再**无条件** `git worktree prune`
+—— 否则用户手工删过目录后，那个 taskId 的 worktree 记录永远留在 `git worktree list` 里。
 
 维护顺序**固定**，写死在 `flows/maintenance.ts` 内，不靠调用方自觉：
 

@@ -103,10 +103,23 @@ export interface HarnessOptions {
   workflow?: TaskSnapshot['workflow']
   /** 工人依次返回的文本（用完取最后一条）；缺省为「第 N 棒完成」 */
   workerReplies?: string[]
+  /**
+   * 工人执行结果里的 `sessionId`（缺省 `s-worker`）。
+   *
+   * ⑩ 回写用例需要它与章程里的 `worker_session_id` 不同。
+   */
+  workerSessionId?: string
   /** 章程字段覆盖（`readCharter` 与快照同时生效） */
   charter?: Partial<ActiveTaskExtra>
   /** 提供时 `transcript.lastTurn` 返回这条（阶段恢复等用例需要） */
   lastTurn?: { turnSeq: number; createdAt: string }
+  /**
+   * 提供时 `transcript.lastWorkerTurn` 返回这条。
+   *
+   * `/stop` 用**工人**轮次定位回退点（`src/flows/inbound.ts:553`），缺省返回
+   * `undefined` 时 `handleCommand` 在写回阶段前就 `return` 了，看不到任何 `commitOps`。
+   */
+  lastWorkerTurn?: { turnSeq: number; createdAt: string }
   /** 章程提炼入口（`mode=update_charter`）；缺省不提炼 */
   extractCharter?: InboundDeps['extractCharter']
   /** 网页端口分配；缺省 `createTask` 用真实探测（测试建议注入固定值） */
@@ -196,7 +209,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         : `第 ${workerPrompts.length} 棒完成`
       return {
         text: reply,
-        sessionId: 's-worker',
+        sessionId: options.workerSessionId ?? 's-worker',
         toolCalls: 0,
         elapsedMs: 1,
         timedOut: false,
@@ -249,13 +262,31 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
             createdAt: options.lastTurn.createdAt,
           }
         : undefined,
-    lastWorkerTurn: () => undefined,
+    lastWorkerTurn: () =>
+      options.lastWorkerTurn
+        ? {
+            turnSeq: options.lastWorkerTurn.turnSeq,
+            sessionId: 's-worker',
+            speakerRole: 'worker',
+            workerName: null,
+            content: '',
+            attachments: [],
+            createdAt: options.lastWorkerTurn.createdAt,
+          }
+        : undefined,
     recordEffect: (_p: string, _t: string, e: { effectKey: string }) => {
       if (effects.has(e.effectKey)) return 'duplicate'
       effects.set(e.effectKey, e)
       return 'applied'
     },
-    getEffect: () => undefined,
+    // ③ 之后 `Notifier` 是「先查账 → 发送 → 记账」，所以查账必须能真的查回来
+    getEffect: (_p: string, _t: string, key: string) => {
+      const entry = effects.get(key) as
+        | { kind?: string; payload?: Record<string, unknown> }
+        | undefined
+      if (!entry) return undefined
+      return { kind: entry.kind ?? 'send', payload: entry.payload ?? {}, createdAt: '' }
+    },
     listUnfinishedTasks: () => [],
   }
 
@@ -270,6 +301,8 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     }),
     askUser: vi.fn(async () => undefined),
     sendMergeCard: vi.fn(async () => undefined),
+    // ⑨ 失败可见性：吞掉的失败改为通知用户（`src/flows/inbound.ts` reportFailure）
+    sendFailure: vi.fn(async () => undefined),
   }
 
   const commitOps = vi.fn(async (_p: string, _t: string, batch: MemoryOp[]) => {

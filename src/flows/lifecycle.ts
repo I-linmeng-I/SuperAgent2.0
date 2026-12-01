@@ -85,6 +85,11 @@ export interface CreateTaskInput {
   workflowOverride?: 'default'
   /** 建单时分配的本地网页端口（代码分配，见 `flows/port-alloc.ts`）；缺省不注入 */
   webPort?: number
+  /**
+   * 建单人的 `open_id`。合并卡片的三个按钮只允许他点（`flows/merge-decision.ts`）。
+   * 缺省 = 不校验（旧任务 / 非飞书来源）。
+   */
+  initiatorUserId?: string
 }
 
 /** 建单：`active-tasks` 一条 + （首次）workflow 默认条目一条 */
@@ -106,6 +111,8 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
     deviation_patterns: [],
     ...(input.workflowOverride ? { workflow_override: input.workflowOverride } : {}),
     ...(input.webPort !== undefined ? { web_port: input.webPort } : {}),
+    // 审批人：合并卡片的按钮只允许任务发起人点
+    ...(input.initiatorUserId ? { initiator_user_id: input.initiatorUserId } : {}),
     // 初始化标记：项目未初始化期间靠它找出「唯一那个初始化任务」
     ...(input.bootstrap ? { bootstrap: true } : {}),
   }

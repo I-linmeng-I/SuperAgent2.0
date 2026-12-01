@@ -756,4 +756,161 @@ describe('memory/maintenance-policy (预算 / 来源 / 上界 / pruning)', () =>
     // 只剩 router → 剔空后回落到两个角色，绝不产生空数组
     expect(byKey.get('ask-when-unsure')?.extra.applies_to).toEqual(['planner', 'worker'])
   })
+
+  /**
+   * 把每条候选事实提升成一条 L2 习惯。
+   *
+   * entry_key / 标题都按**候选正文**稳定派生，而不是按数组下标 —— 同一条 L1 证据
+   * 在不同轮次里下标会变（第一轮 1、第二轮 0），用下标会跟已存在的 L2 条目撞键，
+   * 变成 merge 而不是 add，把「预算截断后能否补提炼」的断言搞乱。
+   */
+  function l2HabitFacts(input: {
+    candidates: Array<{ factId: string; text: string; sourceRef?: { entry_id?: string } }>
+  }): string {
+    const titles = ['注释一律中文', '先给方案再动手', '不确定就问我', '不要过度设计', '回复要简短']
+    return JSON.stringify({
+      facts: input.candidates.map((c) => {
+        let seed = 7
+        for (const ch of c.text) seed = (seed * 31 + ch.charCodeAt(0)) % 100000
+        const id = c.sourceRef?.entry_id ?? String(seed)
+        // entry_key 只接受字母数字（不能有下划线），按 id 尾部派生一个稳定后缀。
+        const slug = id.replace(/[^a-z0-9]/gi, '').slice(-10)
+        return {
+          fact_id: c.factId,
+          about: `主体${slug}`,
+          kind: 'lasting',
+          existing: [],
+          adds: 'yes',
+          new: [
+            {
+              entry_key: `global-${slug}`,
+              title: titles[seed % titles.length]!,
+              body: `全局正文-${slug}`,
+              extra: { severity: 'hard', applies_to: ['worker'] },
+            },
+          ],
+        }
+      }),
+    })
+  }
+
+  it('MEM-POL-17: ⑪ 被 add 预算截掉的 L1 候选不写进游标，下一轮还会被提炼', async () => {
+    for (let i = 1; i <= 2; i++) {
+      transcript.appendTurn('proj-a', 't_1', {
+        sessionId: 's1',
+        speakerRole: 'user',
+        content: `第${i}件事`,
+        createdAt: `2026-11-25T0${i}:00:00.000Z`,
+      })
+    }
+    const seed = makePipeline({
+      consolidate: vi.fn(async (input: { candidates: Array<{ factId: string }> }) =>
+        habitFactsForCandidates(input, 'local'),
+      ),
+    })
+    await seed.updateL1FromTask({
+      projectId: 'proj-a',
+      taskId: 't_1',
+      bucket: 'collaboration-preferences',
+    })
+    const seeded = store.listActiveEntries('L1', 'proj-a', 'collaboration-preferences')
+    expect(seeded).toHaveLength(2)
+
+    // 预算只允许 1 条 add：必然留下 1 条没进 L2 的候选
+    const pipeline = makePipeline(
+      {
+        consolidate: vi.fn(async (input: { candidates: Array<{ factId: string }> }) =>
+          l2HabitFacts(input),
+        ),
+      },
+      { maxAddsPerCall: 1 },
+    )
+    const r1 = await pipeline.rollupL1ToL2({
+      projectId: 'proj-a',
+      sourceL1Buckets: ['collaboration-preferences'],
+      targetL2Bucket: 'collaboration-habits',
+    })
+    expect(r1.status, r1.status === 'failed' ? r1.reason : undefined).toBe('completed')
+    expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(1)
+
+    // 游标只能记「真的进了 L2 的那条」
+    const cursor1 = JSON.parse(
+      store.getWatermark('L2', 'collaboration-habits', 'proj-a')!.cursorValue,
+    ) as string[]
+    expect(cursor1).toHaveLength(1)
+    expect(seeded.map((e) => e.id)).toContain(cursor1[0])
+
+    // 被截掉的那条仍 active，且 id 不在游标里 → 下一轮还看得见
+    const remaining = store.listActiveEntries('L1', 'proj-a', 'collaboration-preferences')
+    expect(remaining).toHaveLength(1)
+    expect(cursor1).not.toContain(remaining[0]!.id)
+
+    // 第二轮：被推迟的候选重新被提炼，没有被静默丢弃
+    const r2 = await pipeline.rollupL1ToL2({
+      projectId: 'proj-a',
+      sourceL1Buckets: ['collaboration-preferences'],
+      targetL2Bucket: 'collaboration-habits',
+    })
+    expect(r2.status, r2.status === 'failed' ? r2.reason : undefined).toBe('completed')
+    expect(store.listActiveEntries('L1', 'proj-a', 'collaboration-preferences')).toHaveLength(0)
+  })
+
+  it('MEM-POL-18: ⑪ 游标只覆盖本源桶，不把别的 L1 桶的 id 记成已消化', async () => {
+    transcript.appendTurn('proj-a', 't_1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '先给方案再动手',
+      createdAt: T1,
+    })
+    transcript.appendTurn('proj-a', 't_2', {
+      sessionId: 's2',
+      speakerRole: 'user',
+      content: '我以为 A 实际是 B',
+      createdAt: T2,
+    })
+    const seedPrefs = makePipeline({
+      consolidate: vi.fn(async (input: { candidates: Array<{ factId: string }> }) =>
+        habitFactsForCandidates(input, 'local'),
+      ),
+    })
+    await seedPrefs.updateL1FromTask({
+      projectId: 'proj-a',
+      taskId: 't_1',
+      bucket: 'collaboration-preferences',
+    })
+    const seedCalib = makePipeline({
+      consolidate: vi.fn(async (input: { candidates: Array<{ factId: string }> }) =>
+        factsForCandidates(input),
+      ),
+    })
+    await seedCalib.updateL1FromTask({
+      projectId: 'proj-a',
+      taskId: 't_2',
+      bucket: 'calibration',
+    })
+
+    const prefs = store.listActiveEntries('L1', 'proj-a', 'collaboration-preferences')
+    const calib = store.listActiveEntries('L1', 'proj-a', 'calibration')
+    expect(prefs).toHaveLength(1)
+    expect(calib).toHaveLength(1)
+
+    const pipeline = makePipeline({
+      consolidate: vi.fn(async (input: { candidates: Array<{ factId: string }> }) =>
+        l2HabitFacts(input),
+      ),
+    })
+    const r = await pipeline.rollupL1ToL2({
+      projectId: 'proj-a',
+      sourceL1Buckets: ['collaboration-preferences'],
+      targetL2Bucket: 'collaboration-habits',
+    })
+    expect(r.status, r.status === 'failed' ? r.reason : undefined).toBe('completed')
+
+    const cursor = JSON.parse(
+      store.getWatermark('L2', 'collaboration-habits', 'proj-a')!.cursorValue,
+    ) as string[]
+    // 只认本源桶：calibration 那条必须留在游标外面
+    expect(cursor).toEqual([prefs[0]!.id])
+    expect(cursor).not.toContain(calib[0]!.id)
+  })
 })

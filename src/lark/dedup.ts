@@ -10,7 +10,13 @@ import { DEFAULT_LARK_CONFIG } from '../config/defaults.js'
  * 纯内存表在重启后清空，会导致重复建任务 / 重复派活，因此支持落盘。
  *
  * 设计取舍：
- * - `isDuplicate` 保持同步（入站路径直接调用），落盘为链式异步、失败只丢去重记录不抛错。
+ * - **查与记分离**（`isSeen` 只读 / `markSeen` 写）。原实现只有 `isDuplicate`，
+ *   一调用就把事件记成「已见」；若后续处理抛错，飞书重投会被当成重复丢弃，
+ *   用户看到的是「发了消息，机器人没反应」。现在约定：先 `isSeen` 判重，
+ *   业务处理成功后才 `markSeen`（at-least-once 交给业务幂等兜）。
+ * - `isDuplicate` 保留为「判重 + 立即记账」的兼容快捷方式，仅供无法等待
+ *   业务结果的路径使用。
+ * - 全部同步（入站路径直接调用），落盘为链式异步、失败只丢去重记录不抛错。
  * - 清理按 `sweepIntervalMs` 节流，避免每条事件都全表扫描（原实现是 O(n)/条）。
  * - 超出 `maxEntries` 时先删过期、再按到期时间删最旧的，防止 Map 无界增长。
  * - 文件为追加式 JSONL（`{"id","exp"}`），每积累 `compactThreshold` 条重写一次做压实。
@@ -84,18 +90,41 @@ export class Dedup {
   }
 
   /**
-   * 检查事件是否为重复事件。若是新事件则记录之并返回 false。
+   * 只读判重：事件是否已经处理完成过。**不记账**。
+   *
+   * 与 `isDuplicate` 的区别是「判重不落账」：入站路径应当在业务处理**成功后**
+   * 再调 `markSeen`，这样处理失败的事件会被飞书重投时重新处理，而不是被当成
+   * 重复静默丢弃。
    */
-  isDuplicate(eventId: string): boolean {
+  isSeen(eventId: string): boolean {
     const now = Date.now()
     const exp = this.eventCache.get(eventId)
-    if (exp !== undefined && now < exp) {
-      return true
-    }
+    if (exp === undefined || now >= exp) return false
+    return true
+  }
+
+  /**
+   * 记账：把事件标记为「已处理完成」。幂等，重复调用只刷新过期时间。
+   *
+   * 落盘是链式异步的（`flush()` 可等待），失败只丢去重记录、不影响业务流程。
+   */
+  markSeen(eventId: string): void {
+    const now = Date.now()
     const nextExp = now + this.ttlMs
     this.eventCache.set(eventId, nextExp)
     this.schedulePersist(eventId, nextExp)
     this.sweepIfDue(now)
+  }
+
+  /**
+   * 检查事件是否为重复事件。若是新事件则记录之并返回 false。
+   *
+   * 兼容快捷方式：判重与记账一次完成，用于不需要等待业务结果的路径。
+   * 入站消息应改用 `isSeen` + `markSeen`，否则处理失败就永久丢事件。
+   */
+  isDuplicate(eventId: string): boolean {
+    if (this.isSeen(eventId)) return true
+    this.markSeen(eventId)
     return false
   }
 

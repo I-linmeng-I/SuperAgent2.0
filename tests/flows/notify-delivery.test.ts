@@ -1,0 +1,201 @@
+/**
+ * ③ 播报投递语义 = at-least-once；⑨ 失败播报必须可见。
+ *
+ * ③ 原实现「先 `recordEffect` 再 `send`」是 at-most-once：`send` 一抛错账已记下，
+ * 重试被当 `duplicate` 跳过 —— 消息**永久丢失**，用户看到「机器人没反应」。
+ * 现在顺序是 `getEffect` 查账 → 发送 → `recordEffect` 记账。
+ *
+ * ⑨ 失败播报刻意**不走** `recordEffect`：它描述「这一次尝试的结果」，不是
+ * 「只应发生一次的副作用」。记账会让重放时的失败通知被 `duplicate` 吞掉，
+ * 失败重新变成不可见。抑制改按「任务 + 场景 + 类别 + 消息」指纹在内存里做。
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+
+import { Notifier, type FailureReport, type NotifyDeps } from '../../src/flows/notify.js'
+import { HarnessRuntimeError, HarnessTimeoutError } from '../../src/harness/failures.js'
+
+interface EffectRecord {
+  effectKey: string
+  kind: string
+  payload: Record<string, unknown>
+}
+
+/** 极简 transcript fake：`getEffect` 查已记的 key，`recordEffect` 可配置抛错 */
+function fakeTranscript(options: { recordThrows?: boolean } = {}) {
+  const recorded = new Map<string, EffectRecord>()
+  const recordEffect = vi.fn((_p: string, _t: string, input: EffectRecord) => {
+    if (options.recordThrows) throw new Error('record failed')
+    if (recorded.has(input.effectKey)) return 'duplicate' as const
+    recorded.set(input.effectKey, input)
+    return 'applied' as const
+  })
+  const getEffect = vi.fn((_p: string, _t: string, effectKey: string) =>
+    recorded.has(effectKey) ? { kind: 'send', payload: recorded.get(effectKey)!.payload, createdAt: '' } : undefined,
+  )
+  return { recorded, recordEffect, getEffect }
+}
+
+function fakeLark(options: { sendThrows?: Error | number } = {}) {
+  let remaining = typeof options.sendThrows === 'number' ? options.sendThrows : options.sendThrows ? Infinity : 0
+  const sendToTask = vi.fn(async () => {
+    if (remaining > 0) {
+      remaining -= 1
+      const err = options.sendThrows
+      throw err instanceof Error ? err : new Error('send failed')
+    }
+  })
+  return {
+    sendToTask,
+    askUser: vi.fn(async () => {}),
+    sendMergeCard: vi.fn(async () => {}),
+  }
+}
+
+function makeNotifier(options: { sendThrows?: Error | number; recordThrows?: boolean } = {}) {
+  const transcript = fakeTranscript(options)
+  const lark = fakeLark(options)
+  const deps: NotifyDeps = {
+    lark,
+    transcript: { getEffect: transcript.getEffect, recordEffect: transcript.recordEffect },
+  }
+  return { notifier: new Notifier(deps), transcript, lark }
+}
+
+const failure = (message = '进程崩了') => new HarnessRuntimeError(message)
+
+const report = (over: Partial<FailureReport> = {}): FailureReport => ({
+  projectId: 'p1',
+  taskId: 't1',
+  scene: '工人执行',
+  failure: failure(),
+  ...over,
+})
+
+describe('③ 播报 at-least-once', () => {
+  it('NOTIFY-01 send 抛错时不记账，下一轮会重发', async () => {
+    const { notifier, transcript, lark } = makeNotifier({ sendThrows: new Error('网络抖动') })
+
+    await expect(
+      notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 3, text: '第一棒' }),
+    ).rejects.toThrow('网络抖动')
+
+    expect(transcript.recordEffect).not.toHaveBeenCalled()
+    expect(transcript.recorded.size).toBe(0)
+
+    // 重试：账上没有记录 ⇒ 不是 duplicate ⇒ 真的再发一次
+    await expect(
+      notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 3, text: '第一棒' }),
+    ).rejects.toThrow('网络抖动')
+    expect(lark.sendToTask).toHaveBeenCalledTimes(2)
+  })
+
+  it('NOTIFY-02 已成功记账的同一 handoffSeq 不再重发', async () => {
+    const { notifier, transcript, lark } = makeNotifier()
+
+    await expect(
+      notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 3, text: '第一棒' }),
+    ).resolves.toBe('sent')
+    await expect(
+      notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 3, text: '第一棒' }),
+    ).resolves.toBe('duplicate')
+
+    expect(lark.sendToTask).toHaveBeenCalledTimes(1)
+    expect(transcript.recordEffect).toHaveBeenCalledTimes(1)
+  })
+
+  it('NOTIFY-03 记账本身抛错不算发送失败', async () => {
+    const { notifier, transcript } = makeNotifier({ recordThrows: true })
+
+    await expect(
+      notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 1, text: '第一棒' }),
+    ).resolves.toBe('sent')
+    expect(transcript.recordEffect).toHaveBeenCalledTimes(1)
+  })
+
+  it('NOTIFY-04 mention 通道同样先发后记账', async () => {
+    const { notifier, transcript, lark } = makeNotifier()
+
+    await expect(
+      notifier.sendHandoff({
+        projectId: 'p1',
+        taskId: 't1',
+        handoffSeq: 2,
+        text: '需你确认',
+        mention: { userId: 'u1' },
+      }),
+    ).resolves.toBe('sent')
+
+    expect(lark.askUser).toHaveBeenCalledTimes(1)
+    expect(lark.sendToTask).not.toHaveBeenCalled()
+    expect(transcript.recorded.size).toBe(1)
+  })
+})
+
+describe('⑨ 失败播报可见', () => {
+  it('FAILVIS-01 同一指纹在 TTL 内只发一次', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendFailure(report())
+    await notifier.sendFailure(report())
+
+    expect(lark.sendToTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('FAILVIS-02 场景 / 类别不同则各自播报', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendFailure(report())
+    await notifier.sendFailure(report({ scene: '/stop 中止工人' }))
+    await notifier.sendFailure(
+      report({ failure: new HarnessTimeoutError('进程崩了', { elapsedMs: 1, timeoutMs: 1 }) }),
+    )
+
+    expect(lark.sendToTask).toHaveBeenCalledTimes(3)
+  })
+
+  it('FAILVIS-03 刻意不记账：重放时不会被 duplicate 吞掉', async () => {
+    const { notifier, transcript } = makeNotifier()
+
+    await notifier.sendFailure(report())
+
+    expect(transcript.getEffect).not.toHaveBeenCalled()
+    expect(transcript.recordEffect).not.toHaveBeenCalled()
+  })
+
+  it('FAILVIS-04 播报内容含场景与原因，且原因超长截断', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendFailure(report({ scene: '工人执行', failure: failure('x'.repeat(1000)) }))
+
+    const content = lark.sendToTask.mock.calls[0]![0].content as string
+    const lines = content.split('\n')
+    expect(lines[1]).toContain('t1')
+    expect(lines[1]).toContain('p1')
+    expect(content).toContain('工人执行')
+    expect(lines[2]!.length).toBeLessThan(400)
+    expect(lines[2]!.endsWith('…')).toBe(true)
+  })
+
+  it('FAILVIS-05 投递失败不再抛错（失败的通知不能二次失败）', async () => {
+    const { notifier } = makeNotifier({ sendThrows: new Error('飞书挂了') })
+
+    await expect(notifier.sendFailure(report())).resolves.toBeUndefined()
+  })
+
+  it('FAILVIS-06 TTL 过期后同一指纹重新播报', async () => {
+    vi.useFakeTimers()
+    try {
+      const { notifier, lark } = makeNotifier()
+
+      await notifier.sendFailure(report())
+      expect(lark.sendToTask).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(61_000)
+      await notifier.sendFailure(report())
+      expect(lark.sendToTask).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

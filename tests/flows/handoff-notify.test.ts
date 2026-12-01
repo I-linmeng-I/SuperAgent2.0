@@ -191,6 +191,8 @@ describe('转人工播报：@ 合并进同一条消息', () => {
           applied.add(e.effectKey)
           return 'applied' as const
         },
+        getEffect: (_projectId: string, _taskId: string, key: string) =>
+          applied.has(key) ? { kind: 'send', payload: {}, createdAt: '' } : undefined,
       },
     })
 
@@ -224,6 +226,7 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       },
       transcript: {
         recordEffect: () => 'applied' as const,
+        getEffect: () => undefined,
       },
     })
 

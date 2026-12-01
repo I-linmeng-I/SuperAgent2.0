@@ -499,8 +499,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       join(dataDir, 'projects', projectId, taskId, 'checklist.md'),
     worktreePathFor: (projectId, taskId) =>
       join(dataDir, '..', '.worktrees', projectId, taskId),
-    toolsFor: (role) =>
-      runtimes.get(config.global.defaultProjectId)?.project.models[role]?.tools ??
+    // 工具面按**本任务所属项目**取，多项目同跑时不能用全局默认项目那一套
+    toolsFor: (projectId, role) =>
+      runtimes.get(projectId)?.project.models[role]?.tools ??
       primary.project.models[role]?.tools,
     roleBlockFor: (agent) => roleBlocks.get(agent),
     channel: {
@@ -628,6 +629,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
               projectId: message.projectId,
               taskId: value.taskId,
               action,
+              // 幂等键的触发源：同一条卡片消息上的同一个按钮只生效一次
+              sourceId: message.messageId,
+              // 只有任务发起人能点（否则群里任何路人都能决定合不合并基线）
+              ...(message.userId ? { operatorId: message.userId } : {}),
             })
             // conflict 表示已打回工人自行解决（通知在 handleMergeDecision 内发出），
             // 这里只留日志，便于排查「用户点了批准但任务没结单」。

@@ -106,9 +106,29 @@ export async function removeWorktree(
     cwd: input.repoPath,
   })
   if (result.code !== 0) {
-    throw new HarnessError('runtime', `git worktree remove failed: ${result.stderr.trim()}`)
+    /*
+     * worktree 已经不在（用户手删了 / 上一次结单删过 / 卡片重投）→ 不是失败。
+     *
+     * 以前这里一律抛错，结果是任务已合并却卡在「结单」这一步：用户再点一次
+     * 「批准」，git 回 "is not a working tree"，任务永远关不掉。
+     */
+    if (!isMissingWorktree(result.stderr)) {
+      throw new HarnessError('runtime', `git worktree remove failed: ${result.stderr.trim()}`)
+    }
   }
   await runner(['worktree', 'prune'], { cwd: input.repoPath })
+}
+
+/** git 报「这个 worktree 不在了」的几种说法（英文 / 中文 locale 都要认） */
+function isMissingWorktree(stderr: string): boolean {
+  const text = stderr.toLowerCase()
+  return (
+    text.includes('is not a working tree') ||
+    text.includes('not a working tree') ||
+    text.includes('no such file or directory') ||
+    text.includes('不是有效的工作区') ||
+    text.includes('不存在的工作区')
+  )
 }
 
 /** worktree 内提交全部改动；无改动时返回 false（不是错误） */
@@ -126,7 +146,11 @@ export async function commitWorktree(
   return true
 }
 
-export type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: string[] }
+export type MergeProbe =
+  | { status: 'clean' }
+  /** 分支已经在 base 里了（`Already up to date`），没有可合的东西 */
+  | { status: 'up-to-date' }
+  | { status: 'conflict'; files: string[] }
 
 /**
  * 预演合并：`merge --no-ff --no-commit`。
@@ -134,6 +158,10 @@ export type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: stri
  * 无论干净还是冲突都 `--abort` 收尾：干净也不留暂存区，否则 `MERGE_HEAD` 残留会让
  * 后续 `commitMerge` 把「预演」当成「已完成的合并」，且再探一次会直接失败。
  * 真正的合并由 `commitMerge` 自己原子完成。
+ *
+ * 退出码 0 **不等于**「有东西可合」：分支已经合过时 git 只说一句
+ * "Already up to date" 也返回 0。靠 `MERGE_HEAD` 判断 —— 真正待提交的合并一定会
+ * 写下 `MERGE_HEAD`，up-to-date 时不会。这样不依赖 git 的输出语言。
  */
 export async function probeMerge(
   runner: GitRunner,
@@ -143,8 +171,11 @@ export async function probeMerge(
     cwd: input.repoPath,
   })
   if (merged.code === 0) {
+    const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+      cwd: input.repoPath,
+    })
     await runner(['merge', '--abort'], { cwd: input.repoPath })
-    return { status: 'clean' }
+    return pending.code === 0 ? { status: 'clean' } : { status: 'up-to-date' }
   }
 
   const conflicts = await runner(['diff', '--name-only', '--diff-filter=U'], {
@@ -160,6 +191,8 @@ export async function probeMerge(
 
 export type MergeCommitResult =
   | { status: 'merged' }
+  /** 合并命令成功但 HEAD 没动 —— 分支已在 base 里，不是「刚合完」 */
+  | { status: 'up-to-date' }
   | { status: 'conflict'; files: string[] }
 
 /**
@@ -167,15 +200,26 @@ export type MergeCommitResult =
  *
  * 不再依赖 `probeMerge` 留下的暂存区（预演已 abort），自己完成整笔合并。
  * 冲突不抛错 —— 并发下「预演时干净、提交时冲突」是正常竞态，交给上层打回工人。
+ *
+ * up-to-date 与「真的合了」必须分开：`git merge` 在无东西可合时同样退出 0。
+ * 用合并前后 `HEAD` 是否变化来判断，不解析 git 的本地化输出。
  */
 export async function commitMerge(
   runner: GitRunner,
   input: { repoPath: string; branch: string; message: string },
 ): Promise<MergeCommitResult> {
+  const before = await runner(['rev-parse', 'HEAD'], { cwd: input.repoPath })
+  const headBefore = before.code === 0 ? before.stdout.trim() : ''
+
   const result = await runner(['merge', '--no-ff', '-m', input.message, input.branch], {
     cwd: input.repoPath,
   })
-  if (result.code === 0) return { status: 'merged' }
+  if (result.code === 0) {
+    const after = await runner(['rev-parse', 'HEAD'], { cwd: input.repoPath })
+    const headAfter = after.code === 0 ? after.stdout.trim() : ''
+    if (headBefore && headAfter && headBefore === headAfter) return { status: 'up-to-date' }
+    return { status: 'merged' }
+  }
 
   const conflicts = await runner(['diff', '--name-only', '--diff-filter=U'], {
     cwd: input.repoPath,
