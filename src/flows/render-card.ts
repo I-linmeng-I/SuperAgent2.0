@@ -2,10 +2,13 @@
  * 飞书播报卡片的排版层（纯函数，无 IO、无状态）。
  *
  * 为什么要单独一层：**排版决定读不读得下去**。工人原样输出时，改动量、验证
- * 证据、结论全混在一段文字里，用户得逐行找。这里把三块内容固定成固定顺序、
- * 固定样式，剩下的只由数据决定：
+ * 证据、结论全混在一段文字里，用户得逐行找。这里把内容固定成固定顺序、固定
+ * 样式，剩下的只由数据决定：
  *
- *   工人正文 → 本轮修改 → 验证 → 判定
+ *   工人正文 → 本轮修改 → 验证 → 待办 → 风险 → 判定
+ *
+ * 其中**只有工人正文是散文**：本轮修改来自 git、验证来自门禁执行、待办与风险
+ * 来自 `status.json`。凡是固定格式的都由代码渲染，工人不必记前缀也不必修措辞。
  *
  * 硬约束（都来自真机试出来的）：
  * - 飞书卡片**不支持 `<span style>`**，只认 `<font color>`；颜色走 hex。
@@ -46,6 +49,16 @@ const INSERT_BEFORE_HEADINGS = ['## 待办', '## 风险', '## 进度与判定', 
 
 function paint(color: string, text: string): string {
   return `<font color="${color}">${text}</font>`
+}
+
+/**
+ * 着色开关：`enabled` 为 `false` 时退化成纯文本。
+ *
+ * **播报卡必须关**：它走 `format: 'markdown'`（飞书 post + md 元素），`<font color>`
+ * 在 post 里不生效，只会把裸标签露在正文里。只有 CardKit 卡片（合并审批卡）吃这个标签。
+ */
+function paintOr(enabled: boolean, color: string, text: string): string {
+  return enabled ? paint(color, text) : text
 }
 
 /** 取文本最后 `max` 行（去尾部空行；超长则截尾，保留最贴结论的部分） */
@@ -115,14 +128,22 @@ export function insertBeforeSections(body: string, block: string, headings: read
   return [before, block, after].filter((part) => part !== '').join(SECTION_SEPARATOR)
 }
 
-/** 一行改动量：`- **名字** \`目录/\` +N −M`（前导 `- ` 是列表标记，缺了会被并进上一段） */
-export function renderFileLine(file: FileChangeStat, summary?: string): string[] {
+/**
+ * 一行改动量：`- **名字** \`目录/\` +N −M`（前导 `- ` 是列表标记，缺了会被并进上一段）。
+ *
+ * `color` 默认 `true`（合并卡）；播报卡传 `false`，理由见 `paintOr`。
+ */
+export function renderFileLine(
+  file: FileChangeStat,
+  summary?: string,
+  color = true,
+): string[] {
   const { name, dir } = splitPath(file.path)
   const size = file.binary
-    ? paint(CARD_COLORS.warn, '二进制')
+    ? paintOr(color, CARD_COLORS.warn, '二进制')
     : [
-        paint(CARD_COLORS.added, `+${file.insertions}`),
-        paint(CARD_COLORS.removed, `−${file.deletions}`),
+        paintOr(color, CARD_COLORS.added, `+${file.insertions}`),
+        paintOr(color, CARD_COLORS.removed, `−${file.deletions}`),
       ].join(' ')
   const head = [dir ? `**${name}** \`${dir}\`` : `**${name}**`, size].join(' ')
   const lines = [`- ${head}`]
@@ -142,28 +163,29 @@ export function renderFileLine(file: FileChangeStat, summary?: string): string[]
 export function renderChangedFiles(
   files: readonly FileChangeStat[],
   summaries?: ReadonlyMap<string, string>,
+  color = true,
 ): string | undefined {
   if (files.length === 0) return undefined
   const lines = ['## 本轮修改']
   for (const file of files) {
     const { name } = splitPath(file.path)
     const summary = summaries?.get(name) ?? summaries?.get(file.path)
-    lines.push('', ...renderFileLine(file, summary))
+    lines.push('', ...renderFileLine(file, summary, color))
   }
   return lines.join('\n')
 }
 
-function renderOutcomeConclusion(outcome: GateOutcome): string {
+function renderOutcomeConclusion(outcome: GateOutcome, color = true): string {
   if (outcome.ok) {
     const code = outcome.exitCode === undefined ? '0' : String(outcome.exitCode)
-    return `- ${paint(CARD_COLORS.added, `✔ 通过（exit ${code}）`)}`
+    return `- ${paintOr(color, CARD_COLORS.added, `✔ 通过（exit ${code}）`)}`
   }
-  if (outcome.timedOut) return `- ${paint(CARD_COLORS.removed, '✘ 超时')}`
+  if (outcome.timedOut) return `- ${paintOr(color, CARD_COLORS.removed, '✘ 超时')}`
   const code = outcome.exitCode === undefined || outcome.exitCode === null ? '未知' : String(outcome.exitCode)
-  return `- ${paint(CARD_COLORS.removed, `✘ 失败（exit ${code}）`)}`
+  return `- ${paintOr(color, CARD_COLORS.removed, `✘ 失败（exit ${code}）`)}`
 }
 
-function renderCommandOutcome(outcome: GateOutcome): string {
+function renderCommandOutcome(outcome: GateOutcome, color = true): string {
   const parts: string[] = []
   if (outcome.command) parts.push(`**验证指令：\`${outcome.command}\`**`)
   // 无输出的 gate（例如 tsc 通过时一句话不说）不生成空代码块
@@ -171,7 +193,7 @@ function renderCommandOutcome(outcome: GateOutcome): string {
   if (tail.length > 0) {
     parts.push([FENCE + 'cmd', ...tail, FENCE].join('\n'))
   }
-  parts.push(renderOutcomeConclusion(outcome))
+  parts.push(renderOutcomeConclusion(outcome, color))
   return parts.join('\n\n')
 }
 
@@ -183,7 +205,7 @@ function renderCommandOutcome(outcome: GateOutcome): string {
  * `command_pass` 要看到真跑出来的东西，所以给输出尾部 + 着色结论。
  * **哪类没有就不出哪一节的标题**，不留空壳。
  */
-export function renderVerify(outcomes: readonly GateOutcome[]): string | undefined {
+export function renderVerify(outcomes: readonly GateOutcome[], color = true): string | undefined {
   const files = outcomes.filter((outcome) => outcome.type === 'file_exists')
   const commands = outcomes.filter((outcome) => outcome.type === 'command_pass')
   if (files.length === 0 && commands.length === 0) return undefined
@@ -197,14 +219,18 @@ export function renderVerify(outcomes: readonly GateOutcome[]): string | undefin
     parts.push(lines.join('\n'))
   }
   if (commands.length > 0) {
-    parts.push(['### 命令验证', ...commands.map(renderCommandOutcome)].join('\n\n'))
+    parts.push(
+      ['### 命令验证', ...commands.map((outcome) => renderCommandOutcome(outcome, color))].join(
+        '\n\n',
+      ),
+    )
   }
   return parts.join('\n\n---\n\n')
 }
 
 /** 冲突清单里的一行：有 git 统计就带上改动量，没有就只给文件名 */
-function renderConflictLine(path: string, stat?: FileChangeStat): string {
-  if (stat) return renderFileLine(stat)[0] ?? ''
+function renderConflictLine(path: string, stat?: FileChangeStat, color = true): string {
+  if (stat) return renderFileLine(stat, undefined, color)[0] ?? ''
   const { name, dir } = splitPath(path)
   return dir ? `- **${name}** \`${dir}\`` : `- **${name}**`
 }
@@ -317,24 +343,66 @@ export function renderVerdict(decision: TaskDecision, entryAgent?: string): stri
 }
 
 /**
- * 整张播报卡：工人正文 → 本轮修改 → 验证 → 判定。
+ * `## 待办`：每条一个 `- [ ]`，空则 `- [ ] 无`。
  *
- * 本轮修改 / 验证两节由代码生成（数据来自 git 与门禁执行），工人自己写过的
- * 同名小节先删掉再重渲染 —— 同一份信息出现两次比不出现更糟。
+ * 条目来自 `status.json` 的 `todos`（工人只填字符串，前缀由这里加）。
+ * 空数组**照样出这一节**：卡片模板里它有固定位置，用户扫一眼就知道
+ * 「这一轮没有遗留」，而不是怀疑工人漏写了。
+ */
+export function renderTodos(todos: readonly string[]): string {
+  const lines = ['## 待办', '']
+  if (todos.length === 0) lines.push('- [ ] 无')
+  else for (const todo of todos) lines.push(`- [ ] ${todo}`)
+  return lines.join('\n')
+}
+
+/** `## 风险`：每条一个 `- ⚠️`，空则 `- ⚠️ 无`（同 `renderTodos` 的理由） */
+export function renderRisks(risks: readonly string[]): string {
+  const lines = ['## 风险', '']
+  if (risks.length === 0) lines.push('- ⚠️ 无')
+  else for (const risk of risks) lines.push(`- ⚠️ ${risk}`)
+  return lines.join('\n')
+}
+
+/**
+ * 整张播报卡：工人正文 → 本轮修改 → 验证 → 待办 → 风险 → 判定。
+ *
+ * 本轮修改 / 验证两节由代码生成（数据来自 git 与门禁执行），待办 / 风险同样
+ * 由代码渲染（数据来自 `status.json`）。工人写过的同名小节先删掉再重渲染 ——
+ * 同一份信息出现两次比不出现更糟。
+ *
+ * 文件简介的**优先级与合并卡同一口径**：`changes.json`（结构化）> 从工人正文
+ * 正则抽取（兜底）。原来这里只有兜底，于是同一份 `changes.json` 在合并卡上有
+ * 小字、在播报卡上却是裸文件名 —— 用户看到的两张卡不一致。
  */
 export function renderHandoffCard(input: {
   body: string
   decision: TaskDecision
   gate?: GateResultSummary
   entryAgent?: string
+  /** 文件名 → 一句话简介，来自 `changes.json`；优先于从 `body` 正则抽取 */
+  fileSummaries?: ReadonlyMap<string, string>
+  /** 待办条目，来自 `status.json`；缺省与空数组同义（渲染成「无」） */
+  todos?: readonly string[]
+  /** 风险条目，来自 `status.json`；缺省与空数组同义（渲染成「无」） */
+  risks?: readonly string[]
 }): string {
   const raw = input.body.replace(/\r\n/g, '\n').trim()
-  const summaries = extractFileSummaries(raw)
-  const body = stripSection(raw, '本轮修改')
+  const summaries =
+    input.fileSummaries && input.fileSummaries.size > 0
+      ? input.fileSummaries
+      : extractFileSummaries(raw)
+  // 这四节由代码重渲染，工人若还写了同名小节先剥掉（其余正文原样投递）
+  let body = stripSection(raw, '本轮修改')
+  body = stripSection(body, '待办')
+  body = stripSection(body, '风险')
 
+  // 播报卡走 post + md 元素，`<font color>` 在那儿不生效 —— 一律不着色，免得裸标签露出来
   const block = [
-    renderChangedFiles(input.gate?.changedFiles ?? [], summaries),
-    renderVerify(input.gate?.gates ?? []),
+    renderChangedFiles(input.gate?.changedFiles ?? [], summaries, false),
+    renderVerify(input.gate?.gates ?? [], false),
+    renderTodos(input.todos ?? []),
+    renderRisks(input.risks ?? []),
   ]
     .filter((part): part is string => Boolean(part))
     .join(SECTION_SEPARATOR)

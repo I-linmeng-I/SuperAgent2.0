@@ -34,6 +34,8 @@ import {
   type Notifier,
 } from './notify.js'
 import { parseChecklist, type GateResultSummary, type GateRunInput, type Checklist } from './gate.js'
+import { readChangesFile } from './changes-file.js'
+import { readStatusFile } from './status-file.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
 import type { AgentRuntimePort, TranscriptPort } from './ports.js'
 import type { WorkflowFallbackReason } from './workflow-resolve.js'
@@ -433,6 +435,15 @@ export async function auditRound(
         })
       : undefined
 
+  // `changes.json` 是工人**显式声明**的「每个文件改了什么」。合并卡一直在用它，
+  // 播报卡却只靠从工人正文正则抽 —— 于是同一份数据在两张卡上不一致（播报卡裸文件名）。
+  // 这里读一次，两卡同源；文件不存在或格式坏掉时 `readChangesFile` 不抛，退回正则兜底。
+  const changes = await readChangesFile(input.worktreePath)
+
+  // 待办 / 风险同样走结构化文件：工人只填字符串数组，前缀、空值、位置全由代码渲染。
+  // 工人没写就是空数组 → 卡片渲染成「无」，与「没想起来写」区分开的是建单时那份空文件。
+  const status = await readStatusFile(input.worktreePath)
+
   await deps.notify.sendHandoff({
     projectId: input.projectId,
     taskId: input.taskId,
@@ -444,6 +455,9 @@ export async function auditRound(
       gate,
       ...(input.detail === undefined ? {} : { detail: input.detail }),
       ...(workerBlock === undefined ? {} : { workerBlock }),
+      ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
+      todos: status.todos,
+      risks: status.risks,
     }),
     ...(decision.verdict === 'UNCERTAIN' && input.askUser ? { mention: input.askUser } : {}),
   })

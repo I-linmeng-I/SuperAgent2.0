@@ -1,0 +1,45 @@
+﻿
+ RUN  v5.1.1 D:/SourceCode/SuperAgent2.0
+
+ 鉂?tests/flows/handoff-notify.test.ts (12 tests | 1 failed) 15ms
+   鉁?ORC-HANDOFF 浜ゆ帴鍖?(5)
+     鉁?HANDOFF-01 浜旀椤哄簭鍥哄畾锛岃鑹插潡鎭掑湪鏈熬 3ms
+     鉁?HANDOFF-02 宸ヤ汉鍘熸枃闆舵敼鍐欒繘鍏?<worker_output> 0ms
+     鉁?HANDOFF-04 鐢ㄦ埛鍘熸枃瓒呴暱鏃朵繚鐣欏ご灏惧苟鏍囨敞 1ms
+     鉁?HANDOFF-05 RESTART 鍖呭彧鍚亸绂绘ā寮忥紝涓嶅惈鏃у巻鍙?0ms
+     鉁?truncateMiddle 澶村熬淇濈暀 0ms
+   鉂?鍚堝苟鎾姤锛埪?锛?(3)
+     脳 宸ヤ汉琛屼笌鍒ゅ畾琛屽悎鎴愪竴鏉★紝--- 鍒嗛殧锛屽緟鍔?/ 椋庨櫓澶瑰湪涓棿 4ms
+     鉁?REJECT / UNCERTAIN / RESTART 涓夊妯℃澘 0ms
+     鉁?宸ヤ汉琛?summary 瓒?60 瀛楄鎴柇 0ms
+   鉁?杞汉宸ユ挱鎶ワ細@ 鍚堝苟杩涘悓涓€鏉℃秷鎭?(4)
+     鉁?formatHandoffMessage 鐢ㄥ伐浜哄師鏂囨浛浠?60 瀛楁憳瑕?1ms
+     鉁?sendHandoff 甯?mention 鏃惰蛋 @ 閫氶亾锛屽悓涓€ handoffSeq 涓嶉噸鍙?2ms
+     鉁?鎾姤涓€寰嬭蛋 markdown 閫氶亾锛堢矖浣?/ 鍒楄〃 / 浠ｇ爜鍧楁墠鑳芥覆鏌擄級 1ms
+     鉁?宸ヤ汉鍘熸枃鍧楋細淇濈暀鎹㈣涓?Markdown锛岀┖鍊间笉鐐?0ms
+node.exe : 
+所在位置 C:\Users\linmeng\AppData\Roaming\npm\npx.ps1:24 字符: 5
++     & "node$exe"  "$basedir/node_modules/npm/bin/npx-cli.js" $args
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+鈳幆鈳幆鈳幆鈳?Failed Tests 1 鈳幆鈳幆鈳幆鈳?
+ FAIL  tests/flows/handoff-notify.test.ts > 鍚堝苟鎾姤锛埪?锛?> 宸ヤ汉琛屼笌鍒ゅ畾琛屽悎鎴愪竴鏉★紝--- 
+鍒嗛殧锛屽緟鍔?/ 椋庨櫓澶瑰湪涓棿
+AssertionError: expected 80 to be less than -1
+ 鉂?tests/flows/handoff-notify.test.ts:126:35
+    124|     expect(text).toContain('## 寰呭姙\n\n- [ ] 鏃?)
+    125|     expect(text).toContain('## 椋庨櫓\n\n- 鈿狅笍 鏃?)
+    126|     expect(text.indexOf('## 椋庨櫓')).toBeLessThan(text.indexOf('[planner
+]鈥?       |                                   ^
+    127|   })
+    128|
+
+鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆鈳幆[1/1]鈳?
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 11 passed (12)
+   Start at  22:09:01
+   Duration  390ms (import 42%, transform 36%, tests 13%, worker 10%)
+

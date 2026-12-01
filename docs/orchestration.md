@@ -106,6 +106,7 @@ src/flows/
 ├─ handoff.ts          交接包拼装（纯函数）+ injectRoleBlock
 ├─ gate.ts             checklist 解析 / 哈希锁定 / 执行 / 结果结构
 ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出，不来自配置）
+├─ status-file.ts      `status.json` 读写 + 机械校验（待办 / 风险由工人填）
 ├─ task-state.ts       任务阶段词表与转移断言（`PHASES` / `canTransition`）
 ├─ exec.ts             CommandPort 实现（spawn、超时、输出截断、拒绝通道）
 ├─ circuit.ts          计数器 + 三情况分流（纯函数）

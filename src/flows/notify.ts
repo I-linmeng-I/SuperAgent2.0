@@ -176,7 +176,7 @@ export function formatAuditLine(input: {
 /**
  * 一次 handoff 的合并消息：**一条**，不拆两条（§5）。
  *
- * `full` 档走排版卡（`renderHandoffCard`）：工人正文 → 本轮修改 → 验证 → 判定。
+ * `full` 档走排版卡（`renderHandoffCard`）：工人正文 → 本轮修改 → 验证 → 待办 → 风险 → 判定。
  * 改动量与验证证据由代码生成，工人原文只提供叙述部分。
  *
  * `compact` 档只留「一行去向」，不铺排版：用户自己会切档，长播报连他自己都会跳过。
@@ -194,6 +194,12 @@ export function formatHandoffMessage(input: {
   workerBlock?: string
   /** 工人原文（未包装，可自带 `[角色]` 前缀）；与 `workerBlock` 二选一 */
   workerText?: string
+  /** 文件名 → 一句话简介，来自 `changes.json`；透传给播报卡的「本轮修改」 */
+  fileSummaries?: ReadonlyMap<string, string>
+  /** 待办条目，来自 `status.json`；由代码渲染成 `## 待办` */
+  todos?: readonly string[]
+  /** 风险条目，来自 `status.json`；由代码渲染成 `## 风险` */
+  risks?: readonly string[]
 }): string {
   const head = input.workerBlock ?? input.workerText ?? input.workerLine
   if (input.detail === 'compact') {
@@ -204,6 +210,9 @@ export function formatHandoffMessage(input: {
     decision: input.decision,
     ...(input.gate ? { gate: input.gate } : {}),
     ...(input.entryAgent ? { entryAgent: input.entryAgent } : {}),
+    ...(input.fileSummaries ? { fileSummaries: input.fileSummaries } : {}),
+    ...(input.todos ? { todos: input.todos } : {}),
+    ...(input.risks ? { risks: input.risks } : {}),
   })
 }
 

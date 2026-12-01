@@ -19,6 +19,9 @@ import {
   insertBeforeSections,
   renderChangedFiles,
   renderHandoffCard,
+  renderMergeCardBody,
+  renderRisks,
+  renderTodos,
   renderVerdict,
   renderVerify,
   splitPath,
@@ -272,7 +275,28 @@ describe('CARD renderVerdict', () => {
   })
 })
 
+describe('CARD renderTodos / renderRisks', () => {
+  it('无待办渲染成一条「无」，不是空节', () => {
+    expect(renderTodos([])).toBe('## 待办\n\n- [ ] 无')
+  })
+
+  it('每条待办一行 unchecked 复选框，顺序保持传入顺序', () => {
+    expect(renderTodos(['还差一步', '映射表没建'])).toBe(
+      '## 待办\n\n- [ ] 还差一步\n- [ ] 映射表没建',
+    )
+  })
+
+  it('无风险渲染成一条「无」', () => {
+    expect(renderRisks([])).toBe('## 风险\n\n- ⚠️ 无')
+  })
+
+  it('每条风险一行，带 ⚠️ 前缀', () => {
+    expect(renderRisks(['可能翻车'])).toBe('## 风险\n\n- ⚠️ 可能翻车')
+  })
+})
+
 describe('CARD renderHandoffCard', () => {
+  // 工人正文：只有散文。待办 / 风险不写在这里，走 `status.json`。
   const body = [
     '## [worker]',
     '',
@@ -281,15 +305,9 @@ describe('CARD renderHandoffCard', () => {
     '**README.md**',
     '',
     '> 补文档',
-    '',
-    '---',
-    '',
-    '## 待办',
-    '',
-    '- [ ] Ping 路线未定',
   ].join('\n')
 
-  it('段落顺序：正文 → 本轮修改 → 验证 → 待办 → 判定', () => {
+  it('段落顺序：正文 → 本轮修改 → 验证 → 待办 → 风险 → 判定', () => {
     const out = renderHandoffCard({
       body,
       decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待拍板' }),
@@ -299,16 +317,64 @@ describe('CARD renderHandoffCard', () => {
         changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
         gates: [gate({ outputTail: 'ok' })],
       },
+      todos: ['Ping 路线未定'],
+      risks: ['选 B 要改入口'],
     })
 
     // 验证节只有 `### 文件验证` / `### 命令验证` 两个子标题，不再有 `## 验证` 总标题
-    const order = ['## [worker]', '## 本轮修改', '### 命令验证', '## 待办', '**planner 判定：不确定**']
+    const order = [
+      '## [worker]',
+      '## 本轮修改',
+      '### 命令验证',
+      '## 待办',
+      '## 风险',
+      '**planner 判定：不确定**',
+    ]
     let last = -1
     for (const marker of order) {
       const index = out.indexOf(marker)
       expect(index).toBeGreaterThan(last)
       last = index
     }
+    expect(out).toContain('- [ ] Ping 路线未定')
+    expect(out).toContain('- ⚠️ 选 B 要改入口')
+  })
+
+  it('没给 todos / risks 时两节都渲染成「无」（不是省略）', () => {
+    const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
+    expect(out).toContain('## 待办\n\n- [ ] 无')
+    expect(out).toContain('## 风险\n\n- ⚠️ 无')
+  })
+
+  it('工人仍在正文里写了 ## 待办 / ## 风险 → 先剥掉再重渲染，各只出现一次', () => {
+    const stale = [
+      body,
+      '',
+      '---',
+      '',
+      '## 待办',
+      '',
+      '- 工人自己写的待办',
+      '',
+      '## 风险',
+      '',
+      '- 工人自己写的风险',
+    ].join('\n')
+
+    const out = renderHandoffCard({
+      body: stale,
+      decision: decision(),
+      todos: ['代码给的待办'],
+      risks: [],
+    })
+
+    // 工人那份被剥掉，只留代码渲染的版本
+    expect(out).not.toContain('工人自己写的待办')
+    expect(out).not.toContain('工人自己写的风险')
+    expect(out.match(/## 待办/g)).toHaveLength(1)
+    expect(out.match(/## 风险/g)).toHaveLength(1)
+    expect(out).toContain('- [ ] 代码给的待办')
+    expect(out).toContain('- ⚠️ 无')
   })
 
   it('工人自己写的同名小节先删掉再重渲染（不出现两次）', () => {
@@ -335,16 +401,98 @@ describe('CARD renderHandoffCard', () => {
     expect(out).toContain('> 补文档')
   })
 
-  it('没有门禁明细时只有正文与判定', () => {
+  it('没有门禁明细时没有本轮修改与验证，但待办 / 风险仍在判定之前', () => {
     const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
     expect(out).toContain('## [worker]')
     expect(out).not.toContain('## 本轮修改')
     expect(out).not.toContain('## 验证')
     expect(out.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
+    expect(out.indexOf('## 待办')).toBeLessThan(out.indexOf('**planner 判定'))
   })
 
   it('正文里的 CRLF 被归一，不留 \\r', () => {
     const out = renderHandoffCard({ body: '## [worker]\r\n\r\n做完了', decision: decision() })
     expect(out).not.toContain('\r')
+  })
+
+  it('fileSummaries 优先于从正文正则抽的简介', () => {
+    const withWorkerSummary = [
+      '## [worker]',
+      '',
+      '做完了。',
+      '',
+      '**README.md**',
+      '',
+      '> 工人写的简介',
+    ].join('\n')
+
+    const out = renderHandoffCard({
+      body: withWorkerSummary,
+      decision: decision(),
+      gate: {
+        status: 'pass',
+        passedKinds: [],
+        changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
+      },
+      fileSummaries: new Map([['README.md', '代码给的简介']]),
+    })
+
+    // 文件行（`- **README.md**`）下面跟的是 `changes.json` 的声明，不是正文里抽的那条。
+    // 正文段本身原样保留，所以「工人写的简介」仍会出现 —— 这里只钉死文件行的归属。
+    const fileLine = out.indexOf('- **README.md**')
+    expect(fileLine).toBeGreaterThan(-1)
+    expect(out.slice(fileLine, fileLine + 200)).toContain('> 代码给的简介')
+  })
+
+  it('fileSummaries 为空 Map 时退回正则抽取', () => {
+    const out = renderHandoffCard({
+      body,
+      decision: decision(),
+      gate: {
+        status: 'pass',
+        passedKinds: [],
+        changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
+      },
+      fileSummaries: new Map(),
+    })
+
+    const fileLine = out.indexOf('- **README.md**')
+    expect(fileLine).toBeGreaterThan(-1)
+    expect(out.slice(fileLine, fileLine + 200)).toContain('> 补文档')
+  })
+
+  it('播报卡不着色：post 通道不吃 <font color>', () => {
+    const out = renderHandoffCard({
+      body,
+      decision: decision(),
+      gate: {
+        status: 'pass',
+        passedKinds: ['command_pass'],
+        changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
+        gates: [gate()],
+      },
+    })
+
+    // 裸标签比没有颜色更糟：飞书 post 会把它当普通文字原样露出来
+    expect(out).not.toContain('<font')
+    expect(out).toContain('- **README.md** +31 −8')
+    expect(out).toContain('- ✔ 通过（exit 0）')
+  })
+})
+
+describe('CARD 着色开关', () => {
+  it('同一份数据：合并卡着色、播报卡不着色', () => {
+    const changedFiles = [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })]
+    const gates = [gate()]
+
+    const merge = renderMergeCardBody({ taskId: 't1', changedFiles, gates })
+    expect(merge).toContain(`<font color="${CARD_COLORS.added}">+31</font>`)
+
+    const handoff = renderHandoffCard({
+      body: '## [worker]\n\n做完了',
+      decision: decision(),
+      gate: { status: 'pass', passedKinds: ['command_pass'], changedFiles, gates },
+    })
+    expect(handoff).not.toContain('<font')
   })
 })

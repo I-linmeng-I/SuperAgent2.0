@@ -12,9 +12,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
-import { GATES_FILE_NAME } from '../domain/gates.js'
-import { ARTIFACTS_FILE_NAME } from '../domain/artifacts.js'
-import { CHANGES_FILE_NAME } from '../domain/changes.js'
+import { isOrchestrationFile } from '../domain/orchestration-files.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import type { FileChangeStat } from '../git/index.js'
 import type { CommandPort } from './ports.js'
@@ -260,8 +258,14 @@ export async function runGates(
 
   // 「本轮修改」的数字与门禁结论同源取一次；取失败降级为「不显示」，绝不因为
   // 统计不到行数就让任务判失败。
+  //
+  // 排除编排中间文件：`gates.json` / `artifacts.json` / `changes.json` 是工人按
+  // 约定写给编排层的通信文件，不是「本轮修改」。不过滤就会让播报卡与合并卡的
+  // 「本轮修改」里混进两三个 `+N −0` 的噪声，真正改的代码被挤下去。
   const changedFiles = deps.diffStat
-    ? await deps.diffStat(input.worktreePath).catch(() => [] as FileChangeStat[])
+    ? (await deps.diffStat(input.worktreePath).catch(() => [] as FileChangeStat[])).filter(
+        (file) => !isOrchestrationFile(file.path),
+      )
     : undefined
 
   const passedKinds = new Set<string>()
@@ -340,14 +344,7 @@ export async function runGates(
         const changed = (await deps.listChangedFiles(input.worktreePath)).filter(
           // `gates.json` / `artifacts.json` / `changes.json` 是本编排层自己的
           // 中间文件，不算「改动范围」
-          (file) => {
-            const normalized = file.replace(/\\/g, '/')
-            return (
-              normalized !== GATES_FILE_NAME &&
-              normalized !== ARTIFACTS_FILE_NAME &&
-              normalized !== CHANGES_FILE_NAME
-            )
-          },
+          (file) => !isOrchestrationFile(file),
         )
         const bad = changed.filter((file) => {
           const denied = (gate.deny ?? []).some((pattern) => matchPattern(pattern, file))

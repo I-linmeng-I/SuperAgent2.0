@@ -175,6 +175,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
   let pushTimer: NodeJS.Timeout | undefined
   let pushPending = false
   let closed = false
+  /** 已受理重启请求：第二次点击直接 409，不菜两次关停 */
+  let restartRequested = false
 
   const broadcast = (): void => {
     pushPending = false
@@ -609,6 +611,32 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
             message: error instanceof Error ? error.message : String(error),
           })
         })
+      return
+    }
+
+    // 一键重启：进程内 shutdown → start，重新读磁盘上的配置与角色提示词。
+    // 先回 202 再动手：关停会立即掉这条连接，响应必须已经出网。
+    if (url === '/api/restart') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const restart = source.restartService
+      if (typeof restart !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'restart_not_supported', message: '当前数据源未接入重启能力' })
+        return
+      }
+      if (restartRequested) {
+        sendJson(res, 409, { ok: false, error: 'restart_in_progress', message: '重启已在进行中' })
+        return
+      }
+      restartRequested = true
+      sendJson(res, 202, { ok: true, restarting: true })
+      setTimeout(() => {
+        void restart().catch((error: unknown) => {
+          console.error('[panel] 重启失败', error)
+        })
+      }, 50)
       return
     }
 

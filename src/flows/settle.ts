@@ -1,4 +1,5 @@
 import { parseChecklist, type GateResultSummary } from './gate.js'
+import { isOrchestrationFile } from '../domain/orchestration-files.js'
 import { readArtifactsFile, removeArtifactsFile } from './artifacts-file.js'
 import {
   readConflictResolutionFile,
@@ -6,6 +7,7 @@ import {
 } from './conflict-resolution.js'
 import { removeGatesFile } from './gates-file.js'
 import { readChangesFile, removeChangesFile } from './changes-file.js'
+import { removeStatusFile } from './status-file.js'
 import {
   deliverArtifacts,
   rewindWorkerToTurnStart,
@@ -255,10 +257,12 @@ export function createSettleTask(
         if (gates.blocked) return gates.blocked
 
         const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
-        // 无门禁的任务拿不到 summary.changedFiles，退回直接读 git numstat
-        const changedFiles =
+        // 无门禁的任务拿不到 summary.changedFiles，退回直接读 git numstat。
+        // 同样排除编排中间文件（与 `runGates` 同一口径），否则卡片上全是噪声。
+        const changedFiles = (
           gates.summary?.changedFiles ??
           (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
+        ).filter((file) => !isOrchestrationFile(file.path))
         const gateOutcomes = gates.summary?.gates ?? []
         const artifacts = await readArtifactsFile(worktreePath)
         const conflictNotes = await readConflictResolutionFile(worktreePath)
@@ -266,6 +270,7 @@ export function createSettleTask(
         removeGatesFile(worktreePath)
         await removeArtifactsFile(worktreePath)
         await removeChangesFile(worktreePath)
+        await removeStatusFile(worktreePath)
         await removeConflictResolutionFile(worktreePath)
         await deps.git.commitWorktree(
           input.projectId,

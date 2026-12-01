@@ -98,6 +98,8 @@ export function createPanelDataSource(
      * 所以面板删项目前必须先把 memory.db 关掉。
      */
     closeProjectDb?: (projectId: string) => void
+    /** 一键重启后端服务（进程内 shutdown → start）；未提供时面板按钮报 501 */
+    restartService?: () => Promise<void>
   } = {},
 ): PanelDataSource {
   const infos: PanelProjectInfo[] = projects.map((project) =>
@@ -157,6 +159,8 @@ export function createPanelDataSource(
       })
       return view
     },
+    // 一键重启：面板按钮 → `POST /api/restart` → 进程内 restartService()
+    ...(options.restartService ? { restartService: options.restartService } : {}),
     // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),

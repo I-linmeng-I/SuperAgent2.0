@@ -106,7 +106,7 @@ describe('ORC-HANDOFF 交接包', () => {
 })
 
 describe('合并播报（§5）', () => {
-  it('工人行与判定行合成一条，--- 分隔', () => {
+  it('工人行与判定行合成一条，--- 分隔，待办 / 风险夹在中间', () => {
     const text = formatHandoffMessage({
       workerLine: formatWorkerLine({
         agent: 'writer',
@@ -116,10 +116,14 @@ describe('合并播报（§5）', () => {
       decision: decision(),
       gate: { status: 'pass', passedKinds: ['command_pass'] },
     })
-    expect(text.split('\n\n---\n\n').length).toBe(2)
+    // 一条消息：以工人行开头、以判定行收尾，中间用 `---` 分段
     expect(text.startsWith('[writer] 我完成了：')).toBe(true)
-    expect(text).toContain('**planner 判定：通过**')
-    expect(text).toContain('交给 checker')
+    expect(text.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
+    expect(text).toContain('\n\n---\n\n## 待办')
+    // 两节恒定出现（没填就是「无」），且都在判定之前
+    expect(text).toContain('## 待办\n\n- [ ] 无')
+    expect(text).toContain('## 风险\n\n- ⚠️ 无')
+    expect(text.indexOf('## 风险')).toBeLessThan(text.indexOf('**planner 判定'))
   })
 
   it('REJECT / UNCERTAIN / RESTART 三套模板', () => {

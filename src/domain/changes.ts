@@ -24,7 +24,7 @@ export const CHANGES_FILE_NAME = 'changes.json'
  */
 export const CHANGES_FILE_LIMITS = {
   /** 最多几条改动说明 */
-  maxChanges: 20,
+  maxChanges: 25,
   /** 单条简介的字符上限（卡片一行放得下，再长就读不下去） */
   maxSummaryChars: 160,
   /** 记问题的条数上限，防止一个大文件刷爆流水 */

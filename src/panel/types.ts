@@ -93,6 +93,14 @@ export interface PanelDataSource {
   /** 新建项目配置（只写 `project.json`，需重启生效；不动仓库） */
   createProject?(input: ProjectCreateInput): Promise<ProjectEditView>
   /**
+   * 一键重启后端服务：进程内先优雅关停、再重新 `start()`。
+   *
+   * 只重读磁盘（`data/*.json`、`src/agents/prompts` 下的角色提示词）；**模块代码不会被
+   * 重新加载**，所以改了面板 JS/CSS 或任何 `.ts`，仍须手动关掉进程重跑 `npm start`。
+   * 未提供时接口返回 501，前端给出提示。
+   */
+  restartService?(): Promise<void>
+  /**
    * 列出可发现的 MCP server（设置页打开时拉一次）。
    *
    * 直接问 harness，不读配置文件：`~/.copilot/mcp-config.json` 只是其中一种来源，

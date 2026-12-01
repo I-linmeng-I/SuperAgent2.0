@@ -50,6 +50,7 @@ import {
   removeChangesFile,
   writeEmptyChangesFile,
 } from './changes-file.js'
+import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
 import {
   readArtifactsFile,
   removeArtifactsFile,
@@ -973,6 +974,8 @@ async function createTask(
   await writeEmptyArtifactsFile(deps.worktreePathFor(msg.projectId, taskId))
   // 空 changes.json 同理：工人有东西可覆盖，「空」= 本卡片不列文件简介
   await writeEmptyChangesFile(deps.worktreePathFor(msg.projectId, taskId))
+  // 空 status.json 同理：工人有东西可覆盖，「空」= 无待办、无风险
+  await writeEmptyStatusFile(deps.worktreePathFor(msg.projectId, taskId))
 
   // 网页端口在建单时分配（零 LLM）：排除其他活跃任务已登记的端口与真在监听的端口，
   // 工人按它监听，用户在飞书里点 127.0.0.1:<port>。池子满了就不注入，任务照常跑。
@@ -1567,10 +1570,12 @@ export async function continueTask(
           const changes = await readChangesFile(worktreePath)
           // 先把工人改动落到 task/<tid> 分支，否则合并预演看不到任何内容
           // 提议合并前删掉 gates.json / artifacts.json / changes.json /
-          // conflict-resolution.md（零 LLM）：别让它们被 `git add -A` 带进任务分支
+          // status.json / conflict-resolution.md（零 LLM）：别让它们被 `git add -A`
+          // 带进任务分支
           await removeGatesFile(worktreePath)
           await removeArtifactsFile(worktreePath)
           await removeChangesFile(worktreePath)
+          await removeStatusFile(worktreePath)
           await removeConflictResolutionFile(worktreePath)
           await deps.git.commitWorktree(
             msg.projectId,

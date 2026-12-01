@@ -1,187 +1,203 @@
 ﻿
  RUN  v5.1.1 D:/SourceCode/SuperAgent2.0
 
-node.exe : (node:84948) ExperimentalWarning: SQLite is an experimental feature 
+ 鉁?tests/flows/handoff-notify.test.ts (12 tests) 45ms
+node.exe : (node:55724) ExperimentalWarning: SQLite is an experimental feature 
 and might change at any time
 所在位置 C:\Users\linmeng\AppData\Roaming\npm\npx.ps1:24 字符: 5
 +     & "node$exe"  "$basedir/node_modules/npm/bin/npx-cli.js" $args
 +     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    + CategoryInfo          : NotSpecified: ((node:84948) Ex...nge at any time 
+    + CategoryInfo          : NotSpecified: ((node:55724) Ex...nge at any time 
    :String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:91648) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:94496) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:82100) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:90236) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:85984) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/config/modules.test.ts (14 tests) 197ms
+(node:80212) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:56876) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:96592) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:20536) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:90224) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:60208) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:95184) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:91564) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:26348) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:85044) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:72920) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:21712) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:95396) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:70964) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:53556) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:94152) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:81412) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:91084) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/harness/home.test.ts (10 tests) 430ms
- 鉁?tests/memory/store.test.ts (5 tests) 834ms
-   鉁?memory/store (T2 SQLite 鎸佷箙鍖栦笌浜嬪姟) (5)
-     鉁?MEM-STR-05: 鍒犻櫎椤圭洰鐩綍涓嶅奖鍝?L2 鍏ㄥ眬璁板繂璇诲彇涓庡悗缁啓鍏?406ms
- 鉁?tests/flows/gates-file.test.ts (23 tests) 346ms
- 鉁?tests/memory/adversarial-ext.test.ts (6 tests) 614ms
- 鉁?tests/memory/rollup-isolation.test.ts (2 tests) 567ms
- 鉁?tests/lark/config.test.ts (5 tests) 428ms
- 鉁?tests/memory/dedup-cross-call.test.ts (4 tests) 849ms
-   鉁?memory/dedup 璺ㄨ皟鐢ㄨ蹇?(4)
-     鉁?MEM-DDP-04 涓嶅悓椤圭洰浜掍笉鍏变韩璁板繂锛堝悇鑷粠绗竴瀵瑰紑濮嬶級 306ms
- 鉁?tests/memory/adversarial-p2.test.ts (8 tests) 575ms
- 鉁?tests/memory/maintenance.test.ts (5 tests) 878ms
- 鉁?tests/memory/adversarial-p0.test.ts (5 tests) 567ms
-   鉁?memory/adversarial-p0 (P0 闃诲绾у洖褰?A1鈥揂5) (5)
-     鉁?MEM-P0-02 (A2): 鎹熷潖姘翠綅娓告爣缁濅笉闈欓粯褰掗浂閲嶈窇锛屾樉寮忓け璐ュ苟淇濈暀鍘熸父鏍?314ms
- 鉁?tests/memory/adversarial-p1.test.ts (11 tests) 1131ms
- 鉁?tests/memory/dedup-l2-refs.test.ts (2 tests) 523ms
-   鉁?memory/dedup L2 瀛橀噺寮曠敤 (2)
-     鉁?MEM-L2REF-01 鎻愬崌瀵艰嚧 L1 婧愭潯鐩け鏁堝悗锛孡2 鍘婚噸浠嶈兘鍚堝苟 351ms
- 鉁?tests/memory/coverage-gaps.test.ts (13 tests) 1333ms
- 鉁?tests/panel/pick-dir-route.test.ts (10 tests) 1088ms
-   鉁?GET /api/pick-dir锛堣兘鍔涙帰娴嬶級 (2)
-     鉁?鍙敤鏃惰繑鍥?available: true 393ms
- 鉁?tests/memory/purge-and-reconcile.test.ts (11 tests) 1459ms
- 鉁?tests/log/sink.test.ts (5 tests) 1339ms
+ 鉁?tests/log/sink.test.ts (5 tests) 862ms
    鉁?璇婃柇鏃ュ織 sink (5)
-     鉁?瓒呰繃澶у皬涓婇檺鍗宠疆杞紝鏂囦欢鏁板缁堜笉瓒呰繃 maxFiles 1126ms
- 鉁?tests/lark/attachments.test.ts (4 tests) 993ms
-   鉁?attachments (4)
-     鉁?falls back to raw zip if zip contains path traversal 600ms
- 鉁?tests/panel/mcp-route.test.ts (4 tests) 681ms
-   鉁?GET /api/mcp-servers (4)
-     鉁?娉ㄥ叆鏁版嵁婧愭椂杩斿洖娓呭崟 561ms
- 鉁?tests/panel/tasks.test.ts (7 tests) 819ms
-   鉁?闈㈡澘 active 浠诲姟 API (7)
-     鉁?GET /api/tasks 杩斿洖绌哄垪琛ㄤ笌澶氫换鍔★紝骞朵繚鐣欎换鍔″瓧娈?341ms
- 鉁?tests/panel/server.test.ts (13 tests) 937ms
+     鉁?瓒呰繃澶у皬涓婇檺鍗宠疆杞紝鏂囦欢鏁板缁堜笉瓒呰繃 maxFiles 631ms
+(node:57908) ExperimentalWarning: SQLite is an experimental feature and might c
+hange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ 鉁?tests/memory/store.test.ts (5 tests) 761ms
+   鉁?memory/store (T2 SQLite 鎸佷箙鍖栦笌浜嬪姟) (5)
+     鉁?MEM-STR-05: 鍒犻櫎椤圭洰鐩綍涓嶅奖鍝?L2 鍏ㄥ眬璁板繂璇诲彇涓庡悗缁啓鍏?355ms
+ 鉁?tests/memory/maintenance.test.ts (5 tests) 703ms
+ 鉁?tests/config/scaffold.test.ts (13 tests) 471ms
+ 鉁?tests/memory/dedup-l2-refs.test.ts (2 tests) 543ms
+   鉁?memory/dedup L2 瀛橀噺寮曠敤 (2)
+     鉁?MEM-L2REF-01 鎻愬崌瀵艰嚧 L1 婧愭潯鐩け鏁堝悗锛孡2 鍘婚噸浠嶈兘鍚堝苟 311ms
+ 鉁?tests/memory/adversarial-p2.test.ts (8 tests) 541ms
+ 鉁?tests/memory/adversarial-p1.test.ts (11 tests) 1080ms
+(node:13016) ExperimentalWarning: SQLite is an experimental feature and might c
+hange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ 鉁?tests/memory/dedup-cross-call.test.ts (4 tests) 714ms
+ 鉁?tests/memory/purge-and-reconcile.test.ts (11 tests) 1573ms
+stderr | tests/panel/restart.test.ts > panel/server 涓€閿噸鍚?> 鍥炶皟鎶涢敊涓嶄細鎷栧灝闈㈡澘锛氳繘
+绋嬩粛鍦紝鍚庣画璇锋眰鐓у父
+[panel] 閲嶅惎澶辫触 Error: start() 澶辫触
+    at restartService (D:/SourceCode/SuperAgent2.0/tests/panel/restart.test.ts:
+124:15)
+    at Timeout._onTimeout (D:/SourceCode/SuperAgent2.0/src/panel/server.ts:636:
+14)
+    at listOnTimeout (node:internal/timers:605:17)
+    at process.processTimers (node:internal/timers:541:7)
+
+ 鉁?tests/memory/coverage-gaps.test.ts (13 tests) 1446ms
+ 鉁?tests/memory/adversarial-ext.test.ts (6 tests) 602ms
+ 鉁?tests/panel/server.test.ts (13 tests) 1410ms
    鉁?panel/server (13)
-     鉁?serves the page and static assets 371ms
- 鉁?tests/lark/hardening-io.test.ts (6 tests) 1112ms
+     鉁?serves the page and static assets 599ms
+ 鉁?tests/panel/restart.test.ts (5 tests) 1452ms
+   鉁?panel/server 涓€閿噸鍚?(5)
+     鉁?鏁版嵁婧愭病鏈?restartService 鏃惰繑鍥?501 335ms
+     鉁?鏈?restartService 鏃跺厛鍥?202锛屽啀璋冪敤鍥炶皟 359ms
+     鉁?閲嶅惎杩涜涓啀娆¤姹傝繑鍥?409锛屽彧璺戜竴娆″洖璋?395ms
+ 鉁?tests/lark/attachments.test.ts (4 tests) 818ms
+ 鉁?tests/panel/tasks.test.ts (7 tests) 1069ms
+   鉁?闈㈡澘 active 浠诲姟 API (7)
+     鉁?GET /api/tasks 鏍￠獙椤圭洰涓庢柟娉曪紱鏈帴鑳藉姏涓庤鍙栧紓甯镐笉浼垚鍔?379ms
+ 鉁?tests/panel/pick-dir-route.test.ts (10 tests) 948ms
+   鉁?GET /api/pick-dir锛堣兘鍔涙帰娴嬶級 (2)
+     鉁?鍙敤鏃惰繑鍥?available: true 469ms
+ 鉁?tests/lark/hardening-io.test.ts (6 tests) 1846ms
    鉁?L4 鍑虹珯闃熷垪鎵归噺璺緞 (1)
-     鉁?绉帇 N 鏉℃寜 seq 椤哄簭鍏ㄩ噺鍙戝嚭涓斾笉涓?376ms
- 鉁?tests/lark/outbox-dead-letter.test.ts (4 tests) 1994ms
+     鉁?绉帇 N 鏉℃寜 seq 椤哄簭鍏ㄩ噺鍙戝嚭涓斾笉涓?727ms
+   鉁?L7 闄勪欢涓嬭浇骞跺彂涓庤秴鏃?(2)
+     鉁?骞跺彂搴﹀彈 downloadConcurrency 闄愬埗涓旂‘瀹炲苟琛?606ms
+ 鉁?tests/flows/bootstrap-gate.test.ts (7 tests) 150ms
+ 鉁?tests/memory/rollup-isolation.test.ts (2 tests) 362ms
+ 鉁?tests/panel/settings.test.ts (32 tests) 2132ms
+ 鉁?tests/flows/task-closure.test.ts (13 tests) 243ms
+ 鉁?tests/lark/outbox-dead-letter.test.ts (4 tests) 2215ms
    鉁?outbox dead letter (4)
-     鉁?moves a poison message to the dead-letter file and keeps draining the rest 537ms
-     鉁?restarts the failure count when attempts are spaced beyond the decay window 467ms
-     鉁?clears the failure count after a successful send 740ms
- 鉁?tests/panel/settings.test.ts (32 tests) 2371ms
-   鉁?saveSettings (19)
-     鉁?鍙啓鏄惧紡瀛楁锛屽叾浣欎笉杩涙枃浠?318ms
-     鉁?淇濈暀鏂囦欢閲岀殑鏈煡瀛楁 396ms
- 鉁?tests/memory/maintenance-policy.test.ts (21 tests) 2299ms
- 鉁?tests/flows/bootstrap-gate.test.ts (7 tests) 392ms
-(node:92568) ExperimentalWarning: SQLite is an experimental feature and might c
+     鉁?moves a poison message to the dead-letter file and keeps draining the rest 362ms
+     鉁?restarts the failure count when attempts are spaced beyond the decay window 480ms
+     鉁?clears the failure count after a successful send 990ms
+     鉁?never dead-letters when maxAttempts is disabled 373ms
+ 鉁?tests/flows/bootstrap.test.ts (17 tests) 475ms
+ 鉁?tests/memory/maintenance-policy.test.ts (21 tests) 2313ms
+   鉁?memory/maintenance-policy (棰勭畻 / 鏉ユ簮 / 涓婄晫 / pruning) (21)
+     鉁?MEM-POL-12: L2 鎻愬崌鎴愬姛鍚庡け鏁?L1 婧愭潯鐩紝娑堥櫎鍙屼唤锛況econcile 涓嶈鏉€ 310ms
+(node:95640) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/conflict-resolution.test.ts (11 tests) 158ms
-(node:91936) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/artifacts-file.test.ts (11 tests) 215ms
+ 鉁?tests/lark/outbound-queue.test.ts (2 tests) 343ms
+(node:92080) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:45580) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/conflict-resolution.test.ts (11 tests) 195ms
+(node:96292) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/memory/transcript-read.test.ts (3 tests) 304ms
- 鉁?tests/config/scaffold.test.ts (13 tests) 310ms
-(node:87744) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:3592) ExperimentalWarning: SQLite is an experimental feature and might ch
+ange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ 鉁?tests/memory/transcript-read.test.ts (3 tests) 227ms
+ 鉁?tests/lark/bot-added.test.ts (3 tests) 428ms
+ 鉁?tests/lark/config.test.ts (5 tests) 162ms
+ 鉁?tests/flows/effects.test.ts (6 tests) 150ms
+ 鉁?tests/panel/mcp-route.test.ts (4 tests) 353ms
+ 鉁?tests/memory/adversarial-p0.test.ts (5 tests) 275ms
+(node:61324) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:35212) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/merge-decision.test.ts (17 tests) 90ms
+ 鉁?tests/harness/home.test.ts (10 tests) 355ms
+ 鉁?tests/flows/status-file.test.ts (18 tests) 149ms
+ 鉁?tests/flows/announce-detail.test.ts (8 tests) 182ms
+(node:81776) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:90672) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:96628) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/lark/outbound-queue.test.ts (2 tests) 332ms
- 鉁?tests/flows/artifacts-delivery.test.ts (6 tests) 336ms
- 鉁?tests/flows/changes-file.test.ts (21 tests) 125ms
- 鉁?tests/flows/default-workflow.test.ts (4 tests) 219ms
- 鉁?tests/flows/effects.test.ts (6 tests) 160ms
- 鉁?tests/flows/settle.test.ts (15 tests) 254ms
- 鉁?tests/lark/reconnect.test.ts (6 tests) 425ms
- 鉁?tests/flows/artifacts-file.test.ts (11 tests) 325ms
- 鉁?tests/config/modules.test.ts (14 tests) 470ms
- 鉁?tests/flows/merge-decision.test.ts (17 tests) 81ms
- 鉁?tests/flows/announce-detail.test.ts (8 tests) 160ms
-(node:90512) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/config/project.test.ts (4 tests) 318ms
+ 鉁?tests/git/repo-check.test.ts (8 tests) 117ms
+ 鉁?tests/lark/hardening.test.ts (9 tests) 942ms
+ 鉁?tests/flows/self-loop.test.ts (4 tests) 262ms
+(node:94344) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/harness/client.test.ts (9 tests) 3564ms
+ 鉁?tests/flows/gates-file.test.ts (23 tests) 349ms
+ 鉁?tests/flows/default-workflow.test.ts (4 tests) 309ms
+ 鉁?tests/flows/settle.test.ts (15 tests) 660ms
+ 鉁?tests/flows/workflow-fallback-roundtrip.test.ts (3 tests) 342ms
+ 鉁?tests/flows/artifacts-delivery.test.ts (6 tests) 223ms
+ 鉁?tests/lark/merge-forward.test.ts (1 test) 519ms
+   鉁?merge_forward 闄勪欢涓嬭浇浣跨敤瀹瑰櫒娑堟伅 ID (1)
+     鉁?瀛愭秷鎭祫婧愮敤瀹瑰櫒 ID 涓嬭浇锛岄噸鍚嶆枃浠惰嚜鍔ㄥ幓閲?511ms
+(node:83228) ExperimentalWarning: SQLite is an experimental feature and might c
+hange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ 鉁?tests/lark/reconnect.test.ts (6 tests) 387ms
+(node:53444) ExperimentalWarning: SQLite is an experimental feature and might c
+hange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ 鉁?tests/flows/router.test.ts (10 tests) 86ms
+ 鉁?tests/flows/stop-rewind.test.ts (6 tests) 116ms
+ 鉁?tests/flows/changes-file.test.ts (21 tests) 89ms
+ 鉁?tests/flows/gate.test.ts (10 tests) 55ms
+ 鉁?tests/harness/client.test.ts (9 tests) 4355ms
    鉁?CLI 瀹㈡埛绔敓鍛藉懆鏈?(7)
-     鉁?CLI-04 stop() 杩斿洖鍊?鈫?鏄?Error[]锛屾甯歌矾寰勯暱搴?0 1129ms
-     鉁?CLI-05 stop() 骞傜瓑 鈫?杩炵画璋冪敤涓ゆ涓嶆姏閿?804ms
-     鉁?CLI-06 [Symbol.asyncDispose]() 鈫?绛変环 stop()锛屼笉鎶涢敊 663ms
-     鉁?CLI-07 stop() 棣栨澶辫触鍚庡彲浠ラ噸璇曪紙鎴愬姛鍓嶄笉缃綅锛?850ms
- 鉁?tests/lark/hardening.test.ts (9 tests) 802ms
-(node:83392) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
-(node:62368) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/lark/dedup-retry.test.ts (5 tests) 147ms
- 鉁?tests/flows/bootstrap.test.ts (17 tests) 748ms
- 鉁?tests/flows/restart-branch.test.ts (4 tests) 110ms
- 鉁?tests/flows/self-loop.test.ts (4 tests) 361ms
- 鉁?tests/git/repo-check.test.ts (8 tests) 255ms
- 鉁?tests/config/project.test.ts (4 tests) 308ms
- 鉁?tests/flows/task-closure.test.ts (13 tests) 437ms
- 鉁?tests/harness/options.test.ts (21 tests) 150ms
-(node:93160) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/stop-rewind.test.ts (6 tests) 114ms
- 鉁?tests/lark/merge-forward.test.ts (1 test) 130ms
- 鉁?tests/git/diff-numstat.test.ts (12 tests) 112ms
- 鉁?tests/flows/director.test.ts (3 tests) 91ms
-(node:82360) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
-(node:53476) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
+     鉁?CLI-04 stop() 杩斿洖鍊?鈫?鏄?Error[]锛屾甯歌矾寰勯暱搴?0 1825ms
+     鉁?CLI-05 stop() 骞傜瓑 鈫?杩炵画璋冪敤涓ゆ涓嶆姏閿?803ms
+     鉁?CLI-06 [Symbol.asyncDispose]() 鈫?绛変环 stop()锛屼笉鎶涢敊 807ms
+     鉁?CLI-07 stop() 棣栨澶辫触鍚庡彲浠ラ噸璇曪紙鎴愬姛鍓嶄笉缃綅锛?821ms
+ 鉁?tests/git/diff-numstat.test.ts (12 tests) 175ms
 stdout | tests/lark/client-card-fallback.test.ts > lark/client sendMessage 鍗＄墖鍏滃簳锛圔4锛?> B4-1: 闈?JSON 瀛楃涓插唴瀹?鈫?闄嶇骇涓烘枃鏈彂閫侊紝涓嶆姏閿?[info]: [ 'client ready' ]
 [info]: [ 'event-dispatch is ready' ]
 
- 鉁?tests/flows/workflow-fallback-roundtrip.test.ts (3 tests) 88ms
+stdout | tests/lark/routing.test.ts > routing > gives each RealLarkBotClient an isolated SDK cache so multi-bot dedup never collides
+[info]: [ 'client ready' ]
+[info]: [ 'event-dispatch is ready' ]
+[info]: [ 'client ready' ]
+[info]: [ 'event-dispatch is ready' ]
+
+ 鉁?tests/lark/routing.test.ts (10 tests) 95ms
+(node:86532) ExperimentalWarning: SQLite is an experimental feature and might c
+hange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
 stdout | tests/lark/client-card-fallback.test.ts > lark/client sendMessage 鍗＄墖鍏滃簳锛圔4锛?> B4-2: 瑙ｆ瀽澶辫触鏃朵粛閫忎紶 replyTo / replyInThread 閫夐」
 [info]: [ 'client ready' ]
 [info]: [ 'event-dispatch is ready' ]
 
-(node:86532) ExperimentalWarning: SQLite is an experimental feature and might c
-hange at any time
-(Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/router.test.ts (10 tests) 108ms
+ 鉁?tests/memory/render.test.ts (7 tests) 57ms
 stdout | tests/lark/client-card-fallback.test.ts > lark/client sendMessage 鍗＄墖鍏滃簳锛圔4锛?> B4-3: 鍚堟硶 JSON 瀛楃涓?鈫?璧?createCard + cardId 鍙戦€?[info]: [ 'client ready' ]
 [info]: [ 'event-dispatch is ready' ]
 
@@ -189,155 +205,152 @@ stdout | tests/lark/client-card-fallback.test.ts > lark/client sendMessage 鍗�
 [info]: [ 'client ready' ]
 [info]: [ 'event-dispatch is ready' ]
 
- 鉁?tests/memory/render.test.ts (7 tests) 80ms
- 鉁?tests/flows/gate.test.ts (10 tests) 62ms
 stdout | tests/lark/client-card-fallback.test.ts > lark/client sendMessage 鍗＄墖鍏滃簳锛圔4锛?> B4-5: 闈?JSON 鍐呭 + updateMessageId 鈫?闄嶇骇鏂板彂鏂囨湰锛屼笉鎶涢敊涔熶笉闈欓粯涓㈠純
 [info]: [ 'client ready' ]
 [info]: [ 'event-dispatch is ready' ]
 
- 鉁?tests/lark/client-card-fallback.test.ts (5 tests) 175ms
- 鉁?tests/lark/bot-added.test.ts (3 tests) 294ms
-(node:90080) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/lark/client-card-fallback.test.ts (5 tests) 196ms
+ 鉁?tests/flows/director.test.ts (3 tests) 101ms
+ 鉁?tests/flows/render-card.test.ts (48 tests) 44ms
+ 鉁?tests/flows/restart-branch.test.ts (4 tests) 168ms
+(node:78092) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-stdout | tests/lark/routing.test.ts > routing > gives each RealLarkBotClient an isolated SDK cache so multi-bot dedup never collides
-[info]: [ 'client ready' ]
-[info]: [ 'event-dispatch is ready' ]
-[info]: [ 'client ready' ]
-[info]: [ 'event-dispatch is ready' ]
-
- 鉁?tests/flows/workflow-resolve.test.ts (19 tests) 38ms
- 鉁?tests/flows/nudge.test.ts (7 tests) 112ms
- 鉁?tests/lark/routing.test.ts (10 tests) 175ms
-(node:85760) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/session-writeback.test.ts (3 tests) 109ms
+(node:69268) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:92536) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/workflow-resolve.test.ts (19 tests) 41ms
+ 鉁?tests/flows/notify-delivery.test.ts (10 tests) 129ms
+(node:67876) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/notify-delivery.test.ts (10 tests) 49ms
- 鉁?tests/flows/missing-charter.test.ts (2 tests) 37ms
-(node:95000) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/harness/failures.test.ts (30 tests) 47ms
+(node:96208) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/session-writeback.test.ts (3 tests) 80ms
- 鉁?tests/flows/lifecycle.test.ts (7 tests) 31ms
- 鉁?tests/flows/render-card.test.ts (38 tests) 65ms
- 鉁?tests/harness/failures.test.ts (30 tests) 71ms
- 鉁?tests/lark/failure-card.test.ts (19 tests) 44ms
- 鉁?tests/harness/rewind.test.ts (9 tests) 43ms
-(node:94540) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/lark/failure-card.test.ts (19 tests) 40ms
+ 鉁?tests/lark/dedup-retry.test.ts (5 tests) 124ms
+(node:68044) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/memory/apply.test.ts (11 tests) 43ms
- 鉁?tests/panel/pick-dir.test.ts (24 tests) 47ms
-(node:60676) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:92752) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/command-body-preservation.test.ts (4 tests) 63ms
- 鉁?tests/flows/worktree-failure.test.ts (2 tests) 31ms
-(node:61904) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/memory/apply.test.ts (11 tests) 39ms
+ 鉁?tests/flows/control-plane.test.ts (18 tests) 34ms
+ 鉁?tests/panel/pick-dir.test.ts (24 tests) 67ms
+ 鉁?tests/harness/options.test.ts (21 tests) 72ms
+ 鉁?tests/flows/nudge.test.ts (7 tests) 144ms
+(node:80244) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/handoff-notify.test.ts (12 tests) 30ms
-(node:84096) ExperimentalWarning: SQLite is an experimental feature and might c
+(node:69864) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/worker-report-forwarding.test.ts (5 tests) 38ms
- 鉁?tests/flows/force-settle-command.test.ts (3 tests) 39ms
-(node:92064) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/force-settle-command.test.ts (3 tests) 37ms
+ 鉁?tests/flows/command-body-preservation.test.ts (4 tests) 46ms
+(node:97088) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/control-plane.test.ts (18 tests) 28ms
- 鉁?tests/flows/charter-sync.test.ts (8 tests) 30ms
- 鉁?tests/domain/retry.test.ts (27 tests) 28ms
- 鉁?tests/panel/snapshot.test.ts (10 tests) 36ms
+ 鉁?tests/flows/lifecycle.test.ts (7 tests) 39ms
+ 鉁?tests/flows/worktree-failure.test.ts (2 tests) 45ms
+ 鉁?tests/flows/missing-charter.test.ts (2 tests) 41ms
+ 鉁?tests/harness/session-guards.test.ts (6 tests) 42ms
+ 鉁?tests/harness/rewind.test.ts (9 tests) 39ms
+ 鉁?tests/domain/retry.test.ts (27 tests) 33ms
+ 鉁?tests/flows/spec.test.ts (13 tests) 25ms
+ 鉁?tests/panel/snapshot.test.ts (10 tests) 58ms
  鉁?tests/memory/verdict.test.ts (7 tests) 36ms
- 鉁?tests/flows/port-alloc.test.ts (7 tests) 30ms
- 鉁?tests/git/add-worktree.test.ts (8 tests) 24ms
-(node:90720) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/git/add-worktree.test.ts (8 tests) 36ms
+(node:24432) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
-(node:93264) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/flows/prune-trigger.test.ts (6 tests) 33ms
+ 鉁?tests/config/resolve.test.ts (10 tests) 23ms
+ 鉁?tests/flows/charter.test.ts (6 tests) 31ms
+(node:57908) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/config/resolve.test.ts (10 tests) 28ms
- 鉁?tests/agents/memory-agent.test.ts (5 tests) 24ms
- 鉁?tests/harness/session-guards.test.ts (6 tests) 24ms
- 鉁?tests/flows/prune-trigger.test.ts (6 tests) 29ms
- 鉁?tests/flows/charter.test.ts (6 tests) 25ms
- 鉁?tests/harness/role-block.test.ts (9 tests) 23ms
- 鉁?tests/harness/mcp.test.ts (14 tests) 30ms
+ 鉁?tests/flows/port-alloc.test.ts (7 tests) 29ms
+ 鉁?tests/flows/worker-report-forwarding.test.ts (5 tests) 48ms
+ 鉁?tests/flows/merge-card-body.test.ts (18 tests) 35ms
+(node:92724) ExperimentalWarning: SQLite is an experimental feature and might c
+hange at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ 鉁?tests/flows/audit-handoff-seq.test.ts (1 test) 38ms
+ 鉁?tests/harness/mcp.test.ts (14 tests) 40ms
+ 鉁?tests/flows/charter-sync.test.ts (8 tests) 33ms
+ 鉁?tests/lark/merge-card.test.ts (8 tests) 24ms
+ 鉁?tests/flows/task-state.test.ts (9 tests) 22ms
  鉁?tests/harness/errors.test.ts (11 tests) 23ms
- 鉁?tests/lark/merge-card.test.ts (8 tests) 26ms
- 鉁?tests/flows/task-state.test.ts (9 tests) 25ms
- 鉁?tests/git/list-changed-files.test.ts (7 tests) 23ms
-(node:55880) ExperimentalWarning: SQLite is an experimental feature and might c
+ 鉁?tests/agents/decision.test.ts (7 tests) 17ms
+ 鉁?tests/git/list-changed-files.test.ts (7 tests) 20ms
+ 鉁?tests/harness/role-block.test.ts (9 tests) 18ms
+ 鉁?tests/lark/status-hub.test.ts (3 tests) 18ms
+ 鉁?tests/flows/deviation.test.ts (8 tests) 23ms
+(node:65244) ExperimentalWarning: SQLite is an experimental feature and might c
 hange at any time
 (Use `node --trace-warnings ...` to show where the warning was created)
- 鉁?tests/flows/spec.test.ts (13 tests) 26ms
- 鉁?tests/agents/decision.test.ts (7 tests) 15ms
- 鉁?tests/lark/status-hub.test.ts (3 tests) 16ms
- 鉁?tests/lark/permissions.test.ts (3 tests) 19ms
- 鉁?tests/flows/audit-handoff-seq.test.ts (1 test) 24ms
- 鉁?tests/flows/deviation.test.ts (8 tests) 18ms
- 鉁?tests/flows/merge-card-body.test.ts (18 tests) 21ms
+ 鉁?tests/lark/permissions.test.ts (3 tests) 20ms
+ 鉁?tests/domain/orchestration-files.test.ts (8 tests) 20ms
+ 鉁?tests/agents/memory-agent.test.ts (5 tests) 18ms
+ 鉁?tests/lark/inbound-formats.test.ts (1 test) 17ms
  鉁?tests/cli/browser.test.ts (4 tests) 9ms
  鉁?tests/lark/busy-steer.test.ts (1 test) 12ms
- 鉁?tests/lark/inbound-formats.test.ts (1 test) 13ms
- 鉁?tests/harness/capability.test.ts (5 tests) 11ms
- 鉁?tests/harness/session.test.ts (10 tests | 1 skipped) 8536ms
+ 鉁?tests/harness/capability.test.ts (5 tests) 9ms
+ 鉁?tests/harness/session.test.ts (10 tests | 1 skipped) 8997ms
    鉁?SES 浼氳瘽鍖呰 (7)
-     鉁?SES-01 鍒涘缓浼氳瘽锛坅vailableTools: []锛夆啋 杩斿洖 SessionHandle锛宻essionId 闈炵┖ 5950ms
-     鉁?SES-02 on() 璁㈤槄 鈫?杩斿洖鍑芥暟锛屽彲璋冪敤 1646ms
-     鉁?SES-06 鍚屼竴 sessionId 浜屾鍒涘缓 鈫?澶嶇敤鍚屼竴浼氳瘽 913ms
- 鉁?tests/git/merge-base-into-worktree.test.ts (4 tests) 17705ms
+     鉁?SES-01 鍒涘缓浼氳瘽锛坅vailableTools: []锛夆啋 杩斿洖 SessionHandle锛宻essionId 闈炵┖ 6253ms
+     鉁?SES-02 on() 璁㈤槄 鈫?杩斿洖鍑芥暟锛屽彲璋冪敤 1533ms
+     鉁?SES-06 鍚屼竴 sessionId 浜屾鍒涘缓 鈫?澶嶇敤鍚屼竴浼氳瘽 1176ms
+ 鉁?tests/git/merge-base-into-worktree.test.ts (4 tests) 19040ms
    鉁?mergeBaseIntoWorktree锛堢湡瀹炰复鏃朵粨搴擄級 (4)
-     鉁?骞插噣鍩虹嚎瀵归綈浼氱暀涓嬪緟鎻愪氦 MERGE_HEAD锛涙彁浜ゅ悗 task 鈫?base 鎺㈤拡骞插噣涓旀竻鍦?9709ms
-     鉁?娌℃湁鏂板熀绾挎彁浜ゆ椂杩斿洖 up-to-date锛屼笉鐣欎笅鍚堝苟鐜板満 1231ms
-     鉁?鍐茬獊淇濈暀 MERGE_HEAD 涓?unmerged锛涙湭瑙ｅ喅鎷掔粷鎻愪氦锛屾棤鍑€宸紓瑙ｅ喅鍚庝粛瀹屾垚 merge commit 4048ms
-     鉁?origin 瀛樺湪鏃跺彧浣跨敤 origin/main锛沠etch 澶辫触涓嶉潤榛樺洖閫€鍒拌緝鏂扮殑鏈湴 main 2712ms
- 鉁?tests/panel/projects.test.ts (28 tests) 21213ms
+     鉁?骞插噣鍩虹嚎瀵归綈浼氱暀涓嬪緟鎻愪氦 MERGE_HEAD锛涙彁浜ゅ悗 task 鈫?base 鎺㈤拡骞插噣涓旀竻鍦?10413ms
+     鉁?娌℃湁鏂板熀绾挎彁浜ゆ椂杩斿洖 up-to-date锛屼笉鐣欎笅鍚堝苟鐜板満 1549ms
+     鉁?鍐茬獊淇濈暀 MERGE_HEAD 涓?unmerged锛涙湭瑙ｅ喅鎷掔粷鎻愪氦锛屾棤鍑€宸紓瑙ｅ喅鍚庝粛瀹屾垚 merge commit 4242ms
+     鉁?origin 瀛樺湪鏃跺彧浣跨敤 origin/main锛沠etch 澶辫触涓嶉潤榛樺洖閫€鍒拌緝鏂扮殑鏈湴 main 2829ms
+ 鉁?tests/panel/projects.test.ts (28 tests) 23788ms
    鉁?readProjectEditView (3)
-     鉁?鎵撶爜瀵嗛挜骞舵爣璁伴粯璁ら」鐩?2900ms
-     鉁?椤圭洰涓嶅瓨鍦ㄦ椂鎶?not_found 2035ms
-     鉁?鎷掔粷璺緞绌胯秺鐨勯」鐩?id 1882ms
+     鉁?鎵撶爜瀵嗛挜骞舵爣璁伴粯璁ら」鐩?3074ms
+     鉁?椤圭洰涓嶅瓨鍦ㄦ椂鎶?not_found 2174ms
+     鉁?鎷掔粷璺緞绌胯秺鐨勯」鐩?id 1932ms
    鉁?saveProjectEdit (7)
-     鉁?鎸?patch 鏀瑰瓧娈靛苟淇濈暀鏈煡瀛楁涓?tools 1615ms
-     鉁?appSecret 鐣欑┖涓嶆敼锛屾墦鐮佸洖鏄句篃涓嶆敼锛屾槑鏂囨墠鍐欏叆 605ms
-     鉁?reasoning 绌轰覆琛ㄧず鍒犻櫎璇ラ」 475ms
-     鉁?reasoning 闈炴硶鍊兼暣浣撴嫆缁濅笖涓嶅啓鐩?491ms
-     鉁?appId 涓庡叾浠栭」鐩啿绐佹椂鎷掔粷 441ms
-     鉁?蹇呭～瀛楁涓虹┖鏃舵嫆缁?432ms
-     鉁?workerMcpServers锛氭暟缁勫啓鍏ュ苟鍘荤┖鐧斤紝null 鍒犻敭锛岄潪娉曞€兼嫆缁?531ms
+     鉁?鎸?patch 鏀瑰瓧娈靛苟淇濈暀鏈煡瀛楁涓?tools 1681ms
+     鉁?appSecret 鐣欑┖涓嶆敼锛屾墦鐮佸洖鏄句篃涓嶆敼锛屾槑鏂囨墠鍐欏叆 772ms
+     鉁?reasoning 绌轰覆琛ㄧず鍒犻櫎璇ラ」 575ms
+     鉁?reasoning 闈炴硶鍊兼暣浣撴嫆缁濅笖涓嶅啓鐩?598ms
+     鉁?appId 涓庡叾浠栭」鐩啿绐佹椂鎷掔粷 481ms
+     鉁?蹇呭～瀛楁涓虹┖鏃舵嫆缁?673ms
+     鉁?workerMcpServers锛氭暟缁勫啓鍏ュ苟鍘荤┖鐧斤紝null 鍒犻敭锛岄潪娉曞€兼嫆缁?585ms
    鉁?createProjectConfig (9)
-     鉁?鍐欏畬鏁撮厤缃紝妯″瀷鎸夌櫥璁拌〃瑙ｆ瀽 provider 817ms
-     鉁?id 宸插瓨鍦ㄦ姤 conflict 472ms
-     鉁?appId 涓庡叾浠栭」鐩噸澶嶆姤 conflict 444ms
-     鉁?蹇呭～涓虹┖ / id 闈炴硶 / 妯″瀷鏈櫥璁版姤 invalid 453ms
-     鉁?readProjectCreateDefaults 杩斿洖 provider 涓庢ā鍨嬫槧灏?629ms
-     鉁?涓嶆槸 git 浠撳簱灏辨嫆缁濆垱寤猴紝骞剁粰鍑?git init 淇鍛戒护 744ms
-     鉁?璺緞鍦ㄥ彟涓€涓粨搴撳唴閮紙瀛愮洰褰曪級涔熸嫆缁?631ms
-     鉁?base 鍒嗘敮涓嶅瓨鍦ㄥ氨鎷掔粷锛屽苟缁欏嚭寤哄垎鏀懡浠?918ms
-     鉁?璺緞涓嶅瓨鍦ㄥ氨鎷掔粷 603ms
+     鉁?鍐欏畬鏁撮厤缃紝妯″瀷鎸夌櫥璁拌〃瑙ｆ瀽 provider 857ms
+     鉁?id 宸插瓨鍦ㄦ姤 conflict 492ms
+     鉁?appId 涓庡叾浠栭」鐩噸澶嶆姤 conflict 525ms
+     鉁?蹇呭～涓虹┖ / id 闈炴硶 / 妯″瀷鏈櫥璁版姤 invalid 600ms
+     鉁?readProjectCreateDefaults 杩斿洖 provider 涓庢ā鍨嬫槧灏?532ms
+     鉁?涓嶆槸 git 浠撳簱灏辨嫆缁濆垱寤猴紝骞剁粰鍑?git init 淇鍛戒护 698ms
+     鉁?璺緞鍦ㄥ彟涓€涓粨搴撳唴閮紙瀛愮洰褰曪級涔熸嫆缁?723ms
+     鉁?base 鍒嗘敮涓嶅瓨鍦ㄥ氨鎷掔粷锛屽苟缁欏嚭寤哄垎鏀懡浠?912ms
+     鉁?璺緞涓嶅瓨鍦ㄥ氨鎷掔粷 567ms
    鉁?saveProjectEdit 鐨勪粨搴撴牎楠?(2)
-     鉁?鏀瑰埌闈?git 鐩綍灏辨嫆缁濓紝涓旈厤缃枃浠朵笉鍙?551ms
-     鉁?浠撳簱缁戝畾娌″彉鏃朵笉鏍￠獙锛堟敼鍚嶅瓧涓嶈鍧忎粨搴撹矾绾挎尅浣忥級 465ms
+     鉁?鏀瑰埌闈?git 鐩綍灏辨嫆缁濓紝涓旈厤缃枃浠朵笉鍙?671ms
+     鉁?浠撳簱缁戝畾娌″彉鏃朵笉鏍￠獙锛堟敼鍚嶅瓧涓嶈鍧忎粨搴撹矾绾挎尅浣忥級 531ms
    鉁?deleteProjectConfig (3)
-     鉁?榛樿椤圭洰鎷掔粷鍒犻櫎 425ms
-     鉁?鍒犻櫎閰嶇疆鐩綍浣嗕笉鍔ㄤ粨搴撶洰褰?386ms
-     鉁?涓嶅瓨鍦ㄧ殑椤圭洰鎶?not_found 348ms
+     鉁?榛樿椤圭洰鎷掔粷鍒犻櫎 580ms
+     鉁?鍒犻櫎閰嶇疆鐩綍浣嗕笉鍔ㄤ粨搴撶洰褰?596ms
+     鉁?涓嶅瓨鍦ㄧ殑椤圭洰鎶?not_found 564ms
    鉁?panel API (4)
-     鉁?capabilities.editProjects 闅忔暟鎹簮鑳藉姏鍙樺寲 353ms
-     鉁?POST /api/projects 鏂板缓锛孏ET /api/project-defaults 鎻愪緵榛樿妯″瀷 732ms
-     鉁?GET / PUT / DELETE 鍏ㄦ祦绋?409ms
-     鉁?閿欒鏄犲皠锛?04 / 403 / 409 / 400 / 501 420ms
+     鉁?capabilities.editProjects 闅忔暟鎹簮鑳藉姏鍙樺寲 525ms
+     鉁?POST /api/projects 鏂板缓锛孏ET /api/project-defaults 鎻愪緵榛樿妯″瀷 850ms
+     鉁?GET / PUT / DELETE 鍏ㄦ祦绋?500ms
+     鉁?閿欒鏄犲皠锛?04 / 403 / 409 / 400 / 501 511ms
 
- Test Files  109 passed (109)
-      Tests  1010 passed | 1 skipped (1011)
-   Start at  18:43:01
-   Duration  22.67s (tests 62%, import 28%, worker 5%, transform 4%)
+ Test Files  112 passed (112)
+      Tests  1051 passed | 1 skipped (1052)
+   Start at  22:09:38
+   Duration  25.33s (tests 63%, import 28%, worker 5%, transform 4%)
 
-    Isolate  109 workers spawned 路 ~1.44s startup each (spawn + environment, per file)
-             at least ~3.62s faster with isolate: false 鈥?reuses workers across files instead of one per file
+    Isolate  112 workers spawned 路 ~1.42s startup each (spawn + environment, per file)
+             at least ~3.71s faster with isolate: false 鈥?reuses workers across files instead of one per file
 

@@ -1,0 +1,18 @@
+﻿--- hooks files ---
+hindsight-coding-agents.json  523B  2026-11-24 1:09:33
+--- diag tail 15 ---
+{"ts":"2026-12-01T13:19:29.727Z","harness":"copilot-cli","event":"retain_mode","mode":"replace","appendSupported":true}
+{"ts":"2026-12-01T13:19:29.754Z","harness":"copilot-cli","event":"retain_ok","ms":111,"turns":2,"session":"sess_1cf3786e-acbd-44b7-ad91-f5656f478949"}
+{"ts":"2026-12-01T13:21:13.823Z","harness":"deepen","event":"deepen_done","bank":"coding-agent::SuperAgent2.0","ms":130895,"newChats":0,"failures":0}
+{"ts":"2026-12-01T13:22:18.159Z","harness":"copilot-cli","event":"retain_ok","ms":93,"turns":41,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}
+{"ts":"2026-12-01T13:24:16.373Z","harness":"copilot-cli","event":"retain_ok","ms":77,"turns":43,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}
+{"ts":"2026-12-01T13:26:48.007Z","harness":"copilot-cli","event":"retain_ok","ms":90,"turns":48,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}
+{"ts":"2026-12-01T13:32:32.857Z","harness":"copilot-cli","event":"retain_ok","ms":131,"turns":57,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}
+{"ts":"2026-12-01T13:33:22.490Z","harness":"copilot-cli","event":"retain_ok","ms":76,"turns":59,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}
+{"ts":"2026-12-01T13:44:51.187Z","harness":"deepen","event":"deepen_started","bank":"coding-agent::SuperAgent2.0"}
+{"ts":"2026-12-01T13:44:51.466Z","harness":"copilot-cli","event":"session_start","bank":"coding-agent::SuperAgent2.0","cold":false,"pages":5,"noAnswer":false,"ms":524}
+{"ts":"2026-12-01T13:44:51.487Z","harness":"deepen","event":"deepen_done","bank":"coding-agent::SuperAgent2.0","ms":300,"newChats":0,"failures":0}
+{"ts":"2026-12-01T13:51:11.755Z","harness":"copilot-cli","event":"retain_mode","mode":"replace","appendSupported":true}
+{"ts":"2026-12-01T13:51:11.810Z","harness":"copilot-cli","event":"retain_ok","ms":154,"turns":6,"session":"7aeb6c73-f629-4a69-ac6a-198c3b681308"}
+{"ts":"2026-12-01T13:52:25.140Z","harness":"copilot-cli","event":"retain_ok","ms":109,"turns":67,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}
+{"ts":"2026-12-01T14:01:09.292Z","harness":"copilot-cli","event":"retain_ok","ms":113,"turns":92,"session":"e548d2b2-553f-4568-8f23-80a0d0a09fe6"}

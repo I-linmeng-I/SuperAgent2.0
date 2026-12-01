@@ -128,7 +128,10 @@ async function startBootstrapMode(
 ): Promise<StartResult> {
   const web = await readBootstrapWebOptions(scaffold.dataDir)
   const panel = await startPanelServer({
-    source: createPanelDataSource(EMPTY_CHANNEL_SOURCE, [], { dataDir: scaffold.dataDir }),
+    source: createPanelDataSource(EMPTY_CHANNEL_SOURCE, [], {
+      dataDir: scaffold.dataDir,
+      restartService,
+    }),
     port: web.port,
     dataDir: scaffold.dataDir,
   })
@@ -147,13 +150,13 @@ async function startBootstrapMode(
       '  2. 设置页 → 模型：登记至少一个模型',
       '  3. 观察面 → 添加仓库（新建项目配置）',
       '  4. 设置页 → 全局 → 默认项目 id：选刚建的项目',
-      '  5. 重启进程（npm start）',
+      '  5. 重启服务（面板右上「↻ 重启服务」，或关掉进程重跑 npm start）',
       '='.repeat(64),
       '',
     ].join('\n'),
   )
 
-  if (shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(panel.url))) {
+  if (!suppressBrowserOpen && shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(panel.url))) {
     console.warn(`[superagent] 无法自动打开浏览器，请手动访问 ${panel.url}`)
   }
 
@@ -173,6 +176,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   // 诊断日志早于一切业务构造：首次启动模式（配置未就绪）也要能留证据
   processLog = getProcessLog(scaffold.dataDir)
   const log = processLog
+  // 面板重启时凭这个路径重新 `start()`；绝对路径，不靠调用方传对
+  activeDataDir = scaffold.dataDir
 
   let config: LoadedWorkspaceConfig
   try {
@@ -624,6 +629,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const panel = await startPanelServer({
     source: createPanelDataSource(lark, config.projects, {
       dataDir,
+      // 面板右上「重启服务」→ 进程内 shutdown → start()，重读 data/*.json 与角色提示词
+      restartService,
       // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
       readMcpServers: () => refreshMcpCatalog(primary.worker),
       listActiveTasks: flows.listActiveTasks,
@@ -640,7 +647,11 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
 
   if (panel) {
     console.log(`[panel] 面板已启动：${panel.url}`)
-    if (shouldOpenBrowser(config.global.web.openBrowser, false) && !(await openBrowser(panel.url))) {
+    if (
+      !suppressBrowserOpen &&
+      shouldOpenBrowser(config.global.web.openBrowser, false) &&
+      !(await openBrowser(panel.url))
+    ) {
       console.warn(`[panel] 无法自动打开浏览器，请手动访问 ${panel.url}`)
     }
   }
@@ -810,6 +821,54 @@ process.on('uncaughtException', (error) => {
  */
 let activeShutdown: (() => Promise<void>) | undefined
 let shuttingDown = false
+
+/** 面板重启用：`start()` 每次都会刷新成实际（绝对）数据目录 */
+let activeDataDir: string = DATA_DIR
+/** 重启进行中标记：面板连点两下也只跑一次 */
+let restarting = false
+/** 重启时不再自动开浏览器：标签页本来就开着，多弹一个只是噪音 */
+let suppressBrowserOpen = false
+
+/**
+ * 一键重启：面板「↻ 重启服务」→ `POST /api/restart` → 这里。
+ *
+ * 进程内「先优雅关停、再重新 `start()`」：端口先释放再绑定，没有 EADDRINUSE 竞态，
+ * 也不用跟 tsx 的 loader 参数较劲。
+ *
+ * 会重新读：`data/*.json`、`src/agents/prompts/*.md`（角色提示词）。
+ * **不会重新读**：任何已 `import` 的模块代码 —— 改了面板 JS/CSS 或别的 `.ts`，
+ * 仍须手动关掉进程重跑 `npm start`。这条限制写进了按钮的确认框与提示文案。
+ *
+ * 与 `gracefulShutdown` 的区别：不碰 `shuttingDown`、不 `process.exit`，
+ * 进程必须活着把服务重新拉起来。
+ */
+async function restartService(): Promise<void> {
+  if (restarting) return
+  restarting = true
+  writeProcessLog({ level: 'info', source: 'process', message: '面板请求重启服务' })
+  const previous = activeShutdown
+  activeShutdown = undefined
+  try {
+    // 先放掉端口与连接：`start()` 紧接着要 bind 同一个端口
+    await previous?.()
+    suppressBrowserOpen = true
+    const result = await start(activeDataDir)
+    activeShutdown = result.shutdown
+    writeProcessLog({ level: 'info', source: 'process', message: '服务重启完成' })
+    console.log('[process] 服务已重启')
+  } catch (error) {
+    // 配置改坏了会让 `start()` 抛错：进程留着，把原因落到 app.log，方便用户回滚
+    writeProcessLog({
+      level: 'error',
+      source: 'process',
+      message: '服务重启失败（进程仍在，但服务可能已停）',
+      detail: serializeError(error),
+    })
+    console.error('[process] 服务重启失败', error)
+  } finally {
+    restarting = false
+  }
+}
 
 async function gracefulShutdown(signal: string): Promise<void> {
   if (shuttingDown) return

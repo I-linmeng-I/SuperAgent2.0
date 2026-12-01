@@ -4,9 +4,15 @@
 > **谁产出**：`src/flows/render-card.ts` → `renderHandoffCard`，经 `Notifier.sendHandoff` 以
 > `format: 'markdown'` 发出（飞书侧是 **post + md 元素**，不是卡片）。
 > **结构**：工人正文 → `本轮修改` → `文件验证` / `命令验证` → `待办` → `风险` → `planner 判定`。
-> **注意**：`<font color>` 在 post 里**不生效**（实测），只有 CardKit 卡片吃。
-> 所以下文样例里那些 `<font color="#5fb862">` 标签在飞书上**看不到颜色**；
-> 合并卡（`04-merge-card.md`）是真卡片，那里的同款标签才着色。两者共用 `render-card.ts` 同一批函数。
+> **只有工人正文是散文**，其余四节全由代码渲染：`本轮修改` 来自 git numstat，验证来自门禁
+> 执行结果，`待办` / `风险` 来自 worktree 根的 `status.json`（`todos` / `risks` 两个字符串数组，
+> 编排层在建单时写入空文件）。工人只填条目内容，`- [ ]` / `- ⚠️` 前缀、空值写法「无」、
+> 节内顺序都由 `renderTodos` / `renderRisks` 生成；工人若仍在正文里写了同名小节，
+> 会被先剥掉再重渲染（同一信息出现两次比不出现更糟）。
+> **注意**：播报走 **post + md 元素**，`<font color>` 在那儿**不生效**（实测），
+> 所以 `renderHandoffCard` 一律**不着色**（`renderFileLine` / `renderVerify` 的 `color` 传 `false`），
+> 改动量与验证结论都是纯文本。合并卡（`04-merge-card.md`）是真 CardKit 卡片，
+> 那里的同款标签才着色。两者共用 `render-card.ts` 同一批函数，只差一个开关。
 
 ---
 
@@ -27,11 +33,11 @@
 
 ## 本轮修改
 
-- **README.md** <font color="#5fb862">+31</font> <font color="#f78381">−8</font>
+- **README.md** +31 −8
 
 > 「项目定位」补了「不做什么」一节；「工作流」草稿写在文末，标了待确认。
 
-- **assets.ts** `src/panel/` <font color="#5fb862">+120</font> <font color="#f78381">−8</font>
+- **assets.ts** `src/panel/` +120 −8
 
 > 设置页新增「模型」分组，字段描述与默认值仍从 `src/config/defaults.ts` 取。
 
@@ -54,11 +60,11 @@
    Duration  42.18s
 ```
 
-- <font color="#5fb862">✔ 通过（exit 0）</font>
+- ✔ 通过（exit 0）
 
 **验证指令：`npm run tsc`**
 
-- <font color="#5fb862">✔ 通过（exit 0）</font>
+- ✔ 通过（exit 0）
 
 ---
 
