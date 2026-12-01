@@ -1,6 +1,6 @@
 # 飞书通信层全量测试清单（feishu-IO）
 
-状态：通信层已完成（真实飞书服务器自动化联调 **8/8 已验证**；纯逻辑单测 **14 文件 / 71 用例已验证**；需人工在飞书客户端点击/发送的交互项 LIVE-MANUAL-03..05 未验证）。
+状态：通信层已完成（真实飞书服务器自动化联调 **8/8 已验证**；纯逻辑单测 **17 文件 / 92 用例已验证**；需人工在飞书客户端点击/发送的交互项 LIVE-MANUAL-03..05 未验证）。
 
 本清单覆盖 SuperAgent 2.0 飞书通信层（`src/config/`、`src/domain/`、`src/lark/`）的全部测试条目。凡涉及飞书服务器连接，均以真实服务器联调（`tests/live/lark-real.test.ts` 与 `tests/live/lark-probe.ts`）为准，每条发出消息均回拉飞书 `im.v1.message.get` 核对真实 `thread_id` 与 `sender.id`。
 

@@ -117,6 +117,8 @@
 | `MEM-POL-12` | L2 提升后失效 L1 源条目 | 双份消除；失效原因带 `promoted to L2` 前缀；`reconcileL2Orphans` 不误杀 | 已验证 |
 | `MEM-POL-13` | 真实废弃仍被回收 | L1 以非提升原因失效时，`reconcileL2Orphans` 正常失效对应 L2 条目 | 已验证 |
 | `MEM-POL-14` | `applies_to` 收窄为 `planner`/`worker` | LLM 输出 `[router,worker]` → 存为 `[worker]`；只输出 `[router]` → 剔空后回落为 `[planner,worker]`，绝不产生空数组 | 已验证 |
+| `MEM-DDP-01..04` | dedup 「已问过的对」跨调用记忆 | 第二次调用不再重问第一次问过的对；3 条 = 3 对最多 3 次调用问完、之后零调用；合并后清掉涉及该两条的记忆；不同项目记忆独立 | 已验证 |
+| `MEM-AGT-01..05` | `memory-agent` 输入投影 | 条目带 `extra` 判据（severity/applies_to、is_entry/expected_output/hands_off_to/max_reject_rounds、domain/intervention、wrong/right）与 `updated_at`；dedup 两侧都带；调用走 `ephemeral` | 已验证 |
 | `MEM-POL-15` | prune 豁免 `calibration.project-position` | 项目定位不送审、不失效，仅有的 1 条保持 active | 已验证 |
 | `MEM-POL-16` | `workflow` 不再支持单条 prune | 返回 `failed`，理由含 `rebuilt atomically`，不调 LLM | 已验证 |
 | `MEM-POL-17` | ⑪ 被 add 预算截掉的 L1 候选不写进游标 | `maxAddsPerCall: 1`、2 条候选 → L2 只落 1 条，游标也只含 1 个 id（且是已落库那条）；被推迟的候选仍 `active` 不在游标内，第二轮被重新提炼、L1 归零 —— **不会静默永久丢失** | 已验证 |
@@ -222,6 +224,6 @@
 
 结论：**severity 5 hard + 1 soft，`applies_to` 出现 3 种不同组合且 `router` 正常现身**，两个判定都真正生效而不是摆设。
 
-> **口径变更（2026-11-26 后）**：`router` 的可见分区已收敛为 `active-tasks` + `calibration`，读不到两个 `collaboration-*` 桶，因此 `applies_to` 的合法值已收窄为 `planner` / `worker`。上表是**收窄前的历史基线**（当时三角色枚举都合法），收窄后 `router` 会被写入闸门拒掉、或被 `normalizeBatch` 剔除（见 `MEM-POL-14`）。判定逻辑本身未变，只是取值集合变小。
+> **口径变更（2026-11-26 后）**：`router` 的可见分区曾收敛为 `active-tasks` + `calibration`，`applies_to` 因此收窄为 `planner` / `worker`。**2026-12-01 起 `router` 重新可见两个 `collaboration-*` 桶**（任务路由需要理解用户怎么协作），但 `applies_to` 仍只收两个值 —— 它问的是「谁的行为会违反这条约束」，`router` 只判定归属、不写代码不产出，没有可违反面。上表是**更早的历史基线**，取值集合以 `COLLAB_APPLIES_TO` 为准。
 
-**仍待验证**：多项目场景下 `collaboration-habits` 的「至少两个无关项目重复才算全局」是否生效（探针目前单项目）。
+**已改（2026-12-01）**：`collaboration-habits` 的「至少两个无关项目重复才算全局」不再作为门槛 —— `rollupL1ToL2` 是按项目调用的，模型看不到其他项目，该规则只能落成「一律不提升」。现改为提升时**逐条判断是否跨项目通用**（`ROLLUP_TASK_NOTE`，`src/memory/maintenance.ts`），回归见 `MEM-POL-15`。

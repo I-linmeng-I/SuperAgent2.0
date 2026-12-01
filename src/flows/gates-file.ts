@@ -19,7 +19,6 @@ import {
   GATES_FILE_LIMITS,
   GATES_FILE_NAME,
   type GateKind,
-  type GateSpecConfig,
 } from '../domain/gates.js'
 import { serializeChecklist, type GateSpec } from './gate.js'
 
@@ -285,11 +284,4 @@ export async function syncGatesFromWorktree(
   await deps.writeChecklist(input.projectId, input.taskId, markdown)
 
   return { gates: read.gates, gateTypes, problems: read.problems }
-}
-
-/** 供测试与文档引用：`gates.json` 的参考形态 */
-export const GATES_FILE_EXAMPLE: GateSpecConfig = {
-  id: 'C1',
-  type: 'file_exists',
-  path: 'hello.txt',
 }

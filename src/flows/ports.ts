@@ -81,6 +81,8 @@ export interface GitPort {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   /** 在 worktree 里提交本任务全部改动（预演合并前必须调，否则 task 分支为空） */
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
+  /** 把 base 合入任务 worktree；冲突时保留 MERGE_HEAD 与未合并文件，交给工人解决。 */
+  mergeBaseIntoWorktree(projectId: string, taskId: string, baseBranch: string): Promise<MergeProbe>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
   abortMerge(projectId: string): Promise<void>

@@ -14,7 +14,7 @@ import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '
 import type { AnnounceDetail } from '../domain/gates.js'
 import { FAILURE_KIND_LABELS, type HarnessFailure } from '../harness/failures.js'
 import type { GateResultSummary } from './gate.js'
-import type { CommandPort, GitPort, MemoryPort, TranscriptPort } from './ports.js'
+import type { TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
 
 /** `sendFailure` 的入参。 */
@@ -166,29 +166,6 @@ export function formatHandoffMessage(input: {
 }): string {
   const head = input.workerBlock ?? input.workerText ?? input.workerLine
   return `${head}\n---\n${formatAuditLine(input)}`
-}
-
-/** 章程变更的播报句子（单独一条，不与 handoff 合并） */
-export type CharterChange =
-  | { kind: 'fact-added'; id: string; text: string }
-  | { kind: 'fact-updated'; id: string; text: string; previous: string }
-  | { kind: 'gate-types'; types: readonly string[] }
-  | { kind: 'checklist-appended'; item: string }
-  | { kind: 'deviation-pattern'; pattern: string }
-
-export function formatCharterChange(change: CharterChange): string {
-  switch (change.kind) {
-    case 'fact-added':
-      return `[planner] 记下 ${change.id}：${change.text}`
-    case 'fact-updated':
-      return `[planner] ${change.id} 已更新为：${change.text}（原：${change.previous}）`
-    case 'gate-types':
-      return `[planner] 门禁：${change.types.join(' × ') || 'none'}（见 checklist.md）`
-    case 'checklist-appended':
-      return `[planner] 清单追加：${change.item}`
-    case 'deviation-pattern':
-      return `[planner] 偏离模式备忘：${change.pattern}`
-  }
 }
 
 export interface NotifyDeps {
@@ -441,14 +418,4 @@ export class Notifier {
       ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
     })
   }
-}
-
-/** 编排层装配用：把剩余端口原样带下去（避免每个 flow 文件重复声明依赖） */
-export interface FlowPorts {
-  runtime: import('../agents/runtime.js').AgentRuntimePort
-  memory: MemoryPort
-  transcript: TranscriptPort
-  git: GitPort
-  command: CommandPort
-  notify: Notifier
 }

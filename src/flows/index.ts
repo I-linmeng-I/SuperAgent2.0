@@ -7,7 +7,6 @@
 
 import type { InboundMessage } from '../domain/message.js'
 import type { MergeAction } from '../domain/ports.js'
-import { readFile } from 'node:fs/promises'
 
 import { createMaintenanceScheduler, type MaintenanceScheduler } from './maintenance.js'
 import { handleInbound, type InboundDeps, type InboundOutcome } from './inbound.js'
@@ -20,13 +19,18 @@ import { Notifier, type NotifyLarkPort } from './notify.js'
 import { TaskDirector } from './director.js'
 import { FileMemoryPort } from './memory-port.js'
 import { runGates, type GateResultSummary, type GateRunInput } from './gate.js'
-import type { GateResultSummary as GateSummary } from './gate.js'
 import type { CommandPort, GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import { checkPhaseTransition } from './task-state.js'
 import type { AgentRuntimePort } from '../agents/runtime.js'
 import type { PruneResult } from '../memory/index.js'
 import type { TaskSnapshot } from './worker-report.js'
+import {
+  createSettleTask,
+  type SettleTaskInput,
+  type SettleTaskResult,
+} from './settle.js'
+import type { MergeDecisionDeps } from './merge-decision.js'
 
 export interface FlowsOptions {
   runtime: AgentRuntimePort
@@ -97,9 +101,21 @@ export interface FlowsOptions {
   gateDefaultTimeoutMs?: number
 }
 
+export interface FlowTask {
+  taskId: string
+  title: string
+  phase: string
+  currentAgent: string
+  updatedAt: string
+}
+
 export interface Flows {
   handleInbound(msg: InboundMessage): Promise<InboundOutcome>
   handleMergeDecision(input: MergeDecisionInput): Promise<MergeDecisionResult>
+  /** 面板与 `/force-settle` 共用的结算流水线。 */
+  settleTask(input: SettleTaskInput): Promise<SettleTaskResult>
+  /** 面板任务列表只读 L1，不读取或拼装 Git 状态。 */
+  listActiveTasks(projectId: string): Promise<FlowTask[]>
   /** 进程启动时的补跑（每项目调一次） */
   startup(projectIds: readonly string[]): Promise<void>
   /**
@@ -122,11 +138,6 @@ function defaultTaskId(): string {
   taskCounter = (taskCounter + 1) % 1_000_000
   // `entry_key` 正则只允许 `[a-z0-9-]`（禁止下划线），否则 active-tasks 整批被拒
   return `t-${Date.now().toString(36)}-${taskCounter.toString(36).padStart(3, '0')}`
-}
-
-/** 从 `checklist.md` 原文拿门禁类型（`gate_types` 的唯一真源在执行结果里，这里只供记录） */
-export function summarizeGate(summary: GateResultSummary): GateSummary {
-  return summary
 }
 
 export function createFlows(options: FlowsOptions): Flows {
@@ -219,18 +230,12 @@ export function createFlows(options: FlowsOptions): Flows {
     ...(options.limits ? { limits: options.limits } : {}),
   }
 
-  return {
-    director,
-    handleInbound: (msg) => handleInbound(deps, msg),
-    pruneBucket: (p) => options.memory.pruneBucket(p),
-    handleMergeDecision: (input) =>
-      handleMergeDecision(
-        {
-          git: options.git,
-          memory: options.memory,
-          transcript: options.transcript,
-          notify,
-          maintenance,
+  const mergeDeps: MergeDecisionDeps = {
+    git: options.git,
+    memory: options.memory,
+    transcript: options.transcript,
+    notify,
+    maintenance,
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
           ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),
           loadCharter: (projectId, taskId) => options.memory.readCharter(projectId, taskId),
@@ -282,21 +287,42 @@ export function createFlows(options: FlowsOptions): Flows {
                 },
               ],
             })
-          },
-        },
-        input,
-      ),
+    },
+  }
+
+  // direct 决定不带 settleConflict：面板已经跑完共享流水线，最终决定若遇并发
+  // 冲突必须如实失败，不能在 decide 内再次进入结算。
+  const directDecision = (input: MergeDecisionInput): Promise<MergeDecisionResult> =>
+    handleMergeDecision(mergeDeps, input)
+  const settleTask = createSettleTask({ ...deps, decide: directDecision })
+  deps.settleTask = settleTask
+
+  return {
+    director,
+    settleTask,
+    handleInbound: (msg) => handleInbound(deps, msg),
+    pruneBucket: (p) => options.memory.pruneBucket(p),
+    listActiveTasks: async (projectId) => {
+      const entries = await options.memory.listActive('L1', projectId, 'active-tasks')
+      return entries.map((entry) => ({
+        taskId: entry.entryKey,
+        title: entry.title || entry.entryKey,
+        phase: typeof entry.extra['phase'] === 'string' ? entry.extra['phase'] : 'active',
+        currentAgent:
+          typeof entry.extra['current_agent'] === 'string'
+            ? entry.extra['current_agent']
+            : '',
+        updatedAt: entry.updatedAt,
+      }))
+    },
+    handleMergeDecision: (input) =>
+      handleMergeDecision({ ...mergeDeps, settleConflict: settleTask }, input),
     async startup(projectIds) {
       for (const projectId of projectIds) {
         await maintenance.onStartup(projectId)
       }
     },
   }
-}
-
-/** 读角色 Markdown（`src/agents/prompts/.github/agents/<name>.md`） */
-export async function readPromptMarkdown(path: string): Promise<string> {
-  return readFile(path, 'utf8')
 }
 
 export { FileMemoryPort }

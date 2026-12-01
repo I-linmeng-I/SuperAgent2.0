@@ -2,7 +2,7 @@
 
 状态：**设计已定稿，未执行**。本文件是 E2E 唯一执行手册。
 
-> **2026-11-28 更新：** §1 的 7 项阻塞**已全部补齐代码**（`src/index.ts`、`config/resolve.ts`、四个业务壳与四份提示词、`flows/` 全套文件、`src/git/`），`npx tsc --noEmit` → `EXIT=0`、离线 51 文件 / 412 用例全绿；但**尚未跑过任何一条真实用例**，下列用例结果一律为「未开始」。
+> **2026-11-28 更新：** §1 的 7 项阻塞**已全部补齐代码**（`src/index.ts`、`config/resolve.ts`、四个业务壳与四份提示词、`flows/` 全套文件、`src/git/`），`npx tsc --noEmit` → `EXIT=0`、离线 91 文件 / 830 用例全绿；但**尚未跑过任何一条真实用例**，下列用例结果一律为「未开始」。
 用例编号 `E2E-R-*`，与 [orchestration.md](../orchestration.md) §13.S5 的 `E2E-01..10` 是同一件事的两个视角：§13 管「什么时候做」，本文件管「怎么做、查什么」。
 
 ---
@@ -26,7 +26,7 @@
 | 能跑 | 命令 | 覆盖 |
 | :--- | :--- | :--- |
 | 通信层真机 | `npx vitest run tests/live/lark-real.test.ts`（**需独占**，同一 App 只能一条长连接） | 8 用例：开话题、绑定、重连、附件、离线队列 |
-| 离线单测 | `npx vitest run --exclude 'tests/live/**'` | 45 文件 / 366 用例 |
+| 离线单测 | `npx vitest run --exclude 'tests/live/**'` | 91 文件 / 830 用例 |
 | 服务级探针 | `npx tsx tests/live/orchestration-probe.ts` | `LIVE-08`，**未验证** |
 
 ---

@@ -56,13 +56,6 @@ export function taskBranch(taskId: string): string {
   return `task/${taskId}`
 }
 
-export interface WorktreePaths {
-  /** `.worktrees/<pid>/<tid>`，与 `data/` 平级 */
-  root: string
-  /** 任务目录 `data/projects/<pid>/<tid>` */
-  taskDir: string
-}
-
 export function worktreePath(dataRoot: string, projectId: string, taskId: string): string {
   assertSegment(projectId, 'projectId')
   assertSegment(taskId, 'taskId')
@@ -75,12 +68,17 @@ export function worktreePath(dataRoot: string, projectId: string, taskId: string
  * 建任务 worktree：从 `baseBranch` 切出 `task/<taskId>`。
  *
  * 已存在且是同一分支时视为幂等成功（崩溃重启不重复建）。
+ *
+ * 先 `worktree prune` 再建：worktree 目录被外部删掉后，`.git/worktrees/` 里的
+ * 元数据仍在，直接 `worktree add` 会报「already registered」。prune 清掉这些
+ * 残留登记，让重开/重试能落到正常路径上。
  */
 export async function addWorktree(
   runner: GitRunner,
   input: { repoPath: string; worktree: string; baseBranch: string; taskId: string },
 ): Promise<string> {
   const branch = taskBranch(input.taskId)
+  await runner(['worktree', 'prune'], { cwd: input.repoPath })
   const created = await runner(
     ['worktree', 'add', '-B', branch, input.worktree, input.baseBranch],
     { cwd: input.repoPath },
@@ -136,9 +134,39 @@ export async function commitWorktree(
   runner: GitRunner,
   input: { worktree: string; message: string },
 ): Promise<boolean> {
-  await runner(['add', '-A'], { cwd: input.worktree })
+  // 必须在 git add 之前检查：add -A 会把冲突标记一并暂存，随后 ls-files -u 就变空了。
+  const beforeAdd = await runner(['ls-files', '-u'], { cwd: input.worktree })
+  if (beforeAdd.code !== 0) {
+    throw new HarnessError('runtime', `git conflict check failed: ${beforeAdd.stderr.trim()}`)
+  }
+  if (beforeAdd.stdout.trim()) {
+    throw new HarnessError('runtime', 'worktree still has unresolved merge conflicts')
+  }
+  const added = await runner(['add', '-A'], { cwd: input.worktree })
+  if (added.code !== 0) {
+    throw new HarnessError('runtime', `git add in worktree failed: ${added.stderr.trim()}`)
+  }
+  // 工人可能已经执行过 git add；即使 unmerged entry 已消失，也不能把冲突标记当成解决方案提交。
+  const markerCheck = await runner(['diff', '--cached', '--check'], { cwd: input.worktree })
+  if (`${markerCheck.stdout}\n${markerCheck.stderr}`.includes('leftover conflict marker')) {
+    throw new HarnessError('runtime', 'worktree still has unresolved merge conflicts')
+  }
+  if (markerCheck.code !== 0 && markerCheck.code !== 1) {
+    throw new HarnessError('runtime', `git conflict check failed: ${markerCheck.stderr.trim()}`)
+  }
+  const unmerged = await runner(['ls-files', '-u'], { cwd: input.worktree })
+  if (unmerged.code !== 0) {
+    throw new HarnessError('runtime', `git conflict check failed: ${unmerged.stderr.trim()}`)
+  }
+  if (unmerged.stdout.trim()) {
+    throw new HarnessError('runtime', 'worktree still has unresolved merge conflicts')
+  }
+  const pendingMerge = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+    cwd: input.worktree,
+  })
   const status = await runner(['status', '--porcelain'], { cwd: input.worktree })
-  if (status.code === 0 && status.stdout.trim() === '') return false
+  // 解决冲突后可能完全采用当前分支内容：没有净差异也仍需提交 MERGE_HEAD。
+  if (pendingMerge.code !== 0 && status.code === 0 && status.stdout.trim() === '') return false
   const commit = await runner(['commit', '-m', input.message], { cwd: input.worktree })
   if (commit.code !== 0) {
     throw new HarnessError('runtime', `git commit in worktree failed: ${commit.stderr.trim()}`)
@@ -189,6 +217,69 @@ export async function probeMerge(
   return { status: 'conflict', files }
 }
 
+async function unmergedFiles(runner: GitRunner, cwd: string): Promise<string[]> {
+  const result = await runner(['diff', '--name-only', '--diff-filter=U'], { cwd })
+  return result.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+/**
+ * 把基线合入任务 worktree。origin 存在时必须使用 origin/<baseBranch>；
+ * 只有仓库确实没有 origin 才使用本地基线。fetch 失败直接抛错，不伪装成本地回退。
+ * 冲突时绝不 abort：工人要在原 worktree 里看到并解决冲突。
+ */
+export async function mergeBaseIntoWorktree(
+  runner: GitRunner,
+  input: { repoPath: string; worktree: string; baseBranch: string },
+): Promise<MergeProbe> {
+  const existingMerge = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+    cwd: input.worktree,
+  })
+  if (existingMerge.code === 0) {
+    const files = await unmergedFiles(runner, input.worktree)
+    return files.length > 0 ? { status: 'conflict', files } : { status: 'clean' }
+  }
+
+  const remotes = await runner(['remote'], { cwd: input.repoPath })
+  if (remotes.code !== 0) {
+    throw new HarnessError('runtime', `git remote failed: ${remotes.stderr.trim()}`)
+  }
+  const hasOrigin = remotes.stdout.split('\n').some((name) => name.trim() === 'origin')
+  let baseRef = input.baseBranch
+  if (hasOrigin) {
+    const fetched = await runner(['fetch', 'origin', input.baseBranch], { cwd: input.repoPath })
+    if (fetched.code !== 0) {
+      throw new HarnessError(
+        'runtime',
+        `git fetch origin ${input.baseBranch} failed: ${fetched.stderr.trim() || fetched.stdout.trim()}`,
+      )
+    }
+    baseRef = `origin/${input.baseBranch}`
+  }
+
+  const merged = await runner(['merge', '--no-ff', '--no-commit', baseRef], {
+    cwd: input.worktree,
+  })
+  if (merged.code === 0) {
+    const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+      cwd: input.worktree,
+    })
+    return pending.code === 0 ? { status: 'clean' } : { status: 'up-to-date' }
+  }
+
+  const files = await unmergedFiles(runner, input.worktree)
+  const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
+    cwd: input.worktree,
+  })
+  if (pending.code === 0 && files.length > 0) return { status: 'conflict', files }
+  throw new HarnessError(
+    'runtime',
+    `git merge ${baseRef} into worktree failed: ${merged.stderr.trim() || merged.stdout.trim()}`,
+  )
+}
+
 export type MergeCommitResult =
   | { status: 'merged' }
   /** 合并命令成功但 HEAD 没动 —— 分支已在 base 里，不是「刚合完」 */
@@ -236,17 +327,27 @@ export async function abortMerge(runner: GitRunner, input: { repoPath: string })
   await runner(['merge', '--abort'], { cwd: input.repoPath })
 }
 
-/** worktree 相对 HEAD 的变更文件（供门禁 `git_diff` 判定） */
+/**
+ * worktree 相对 HEAD 的变更文件（供门禁 `git_diff` 判定）。
+ *
+ * `--ignored=matching` 让被 `.gitignore` 隐藏的文件也进列表 —— 否则工人改
+ * `.gitignore` 内的文件（`.env`、`*.local` 等）对门禁完全不可见。
+ * 目录型忽略项（`!! node_modules/`）带尾斜杠，会被过滤掉，避免一个依赖目录
+ * 淹掉整个列表。
+ */
 export async function listChangedFiles(
   runner: GitRunner,
   worktree: string,
 ): Promise<string[]> {
-  const status = await runner(['status', '--porcelain'], { cwd: worktree })
+  const status = await runner(['status', '--porcelain', '--ignored=matching'], {
+    cwd: worktree,
+  })
   if (status.code !== 0) return []
   return status.stdout
     .split('\n')
     .map((line) => line.slice(3).trim())
     .filter(Boolean)
+    .filter((line) => !line.endsWith('/'))
     .map((line) => {
       const arrow = line.indexOf(' -> ')
       return arrow >= 0 ? line.slice(arrow + 4) : line
@@ -256,6 +357,7 @@ export async function listChangedFiles(
 export interface GitPortLike {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
+  mergeBaseIntoWorktree(projectId: string, taskId: string, baseBranch: string): Promise<MergeProbe>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
   abortMerge(projectId: string): Promise<void>
@@ -285,6 +387,13 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
     },
     commitWorktree(projectId, taskId, message) {
       return commitWorktree(runner, { worktree: wt(projectId, taskId), message })
+    },
+    mergeBaseIntoWorktree(projectId, taskId, baseBranch) {
+      return mergeBaseIntoWorktree(runner, {
+        repoPath: options.repoPathFor(projectId),
+        worktree: wt(projectId, taskId),
+        baseBranch,
+      })
     },
     probeMerge(projectId, taskId) {
       return probeMerge(runner, {

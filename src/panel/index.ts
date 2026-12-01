@@ -11,6 +11,8 @@
  */
 
 import type { ProjectConfig } from '../config/project.js'
+import type { FlowTask } from '../flows/index.js'
+import type { SettleTaskInput, SettleTaskResult } from '../flows/settle.js'
 import {
   createProjectConfig,
   deleteProjectConfig,
@@ -62,6 +64,7 @@ export type {
   PanelProjectInfo,
   PanelSnapshot,
   PanelSummary,
+  PanelTask,
 } from './types.js'
 
 /**
@@ -83,7 +86,19 @@ export function toPanelProjectInfo(project: ProjectConfig): PanelProjectInfo {
 export function createPanelDataSource(
   channels: PanelChannelSource,
   projects: readonly ProjectConfig[] | readonly PanelProjectInfo[],
-  options: { dataDir?: string; readMcpServers?: () => Promise<PanelMcpServer[]> } = {},
+  options: {
+    dataDir?: string
+    readMcpServers?: () => Promise<PanelMcpServer[]>
+    listActiveTasks?: (projectId: string) => Promise<FlowTask[]>
+    settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
+    /**
+     * 删除项目目录前先释放该项目持有的句柄。
+     *
+     * Windows 上 SQLite 连接不关，`fs.rm` 会因文件被占用而失败，
+     * 所以面板删项目前必须先把 memory.db 关掉。
+     */
+    closeProjectDb?: (projectId: string) => void
+  } = {},
 ): PanelDataSource {
   const infos: PanelProjectInfo[] = projects.map((project) =>
     'appSecret' in project
@@ -125,6 +140,7 @@ export function createPanelDataSource(
       return view
     },
     deleteProject: async (projectId: string): Promise<void> => {
+      options.closeProjectDb?.(projectId)
       await deleteProjectConfig(dataDir, projectId)
       const index = infos.findIndex((info) => info.id === projectId)
       if (index >= 0) infos.splice(index, 1)
@@ -143,5 +159,7 @@ export function createPanelDataSource(
     },
     // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
+    ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
+    ...(options.settleTask ? { settleTask: options.settleTask } : {}),
   }
 }

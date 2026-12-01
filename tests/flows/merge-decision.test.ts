@@ -2,12 +2,12 @@
  * 合并卡片的三个出口（docs/orchestration.md §9.3 R5、§7.1）。
  *
  * 核心不变量：
- * - **批准**：先探合并，干净才真合；任一步冲突 → 打回工人（不结单、不删 worktree）；
+ * - **批准**：先探合并，干净才真合；任一步冲突 → 共享自动修复后重新发卡；
  * - **驳回**：不合并，直接删 worktree + 结单；
- * - **打回**：不合并，重置门禁 + 把任务拉回 active，等工人重跑。
+ * - **打回**：不合并，接入共享结算时直接重跑结算流水线。
  *
  * 冲突分支必须走统一出口（`reworkForConflict`），两处触发点（探时冲突 / 真合时冲突）
- * 行为必须完全一致 —— 否则竞态下会漏掉 `abortMerge` 或漏掉通知。
+ * 都只修复、重新发卡，绝不自动结单；direct 决策不注入修复服务时如实返回 conflict。
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -132,8 +132,52 @@ describe('MD-01 批准：干净合并 → 删 worktree + 结单', () => {
   })
 })
 
-describe('MD-02 批准：探时冲突 → 打回，不结单', () => {
-  it('不调 commitMerge，不删 worktree', async () => {
+describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结单', () => {
+  it('共享修复可用：不回退工人成果，不调 commitMerge，不删 worktree', async () => {
+    const f = makeFakes()
+    const settleConflict = vi.fn(async () => ({
+      status: 'card' as const,
+      message: '已重新发送合并卡片，请再次决定。',
+    }))
+    f.deps.settleConflict = settleConflict
+    f.git.probeMerge.mockResolvedValueOnce({
+      status: 'conflict',
+      files: ['src/a.ts', 'src/b.ts'],
+    })
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      sourceId: 'om_card_conflict',
+      operatorId: 'u_initiator',
+    })
+
+    expect(result).toEqual({
+      outcome: 'conflict',
+      taskClosed: false,
+      conflictFiles: ['src/a.ts', 'src/b.ts'],
+    })
+    expect(settleConflict).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'merge-conflict:om_card_conflict',
+      operatorId: 'u_initiator',
+      conflictFiles: ['src/a.ts', 'src/b.ts'],
+    })
+    expect(settleConflict.mock.calls[0]?.[0]).not.toHaveProperty('abortWorker')
+    expect(settleConflict.mock.calls[0]?.[0]).not.toHaveProperty('rewindLatestWorker')
+    expect(f.git.abortMerge).not.toHaveBeenCalled()
+    expect(f.resetGatesFile).not.toHaveBeenCalled()
+    expect(f.patchCharter).not.toHaveBeenCalled()
+    expect(f.git.commitMerge).not.toHaveBeenCalled()
+    expect(f.git.removeWorktree).not.toHaveBeenCalled()
+    expect(f.maintenance.onClose).not.toHaveBeenCalled()
+    expect(f.memory.closeTask).not.toHaveBeenCalled()
+  })
+
+  it('direct 决策不接自动修复：如实返回 conflict，不擅自打回', async () => {
     const f = makeFakes()
     f.git.probeMerge.mockResolvedValueOnce({
       status: 'conflict',
@@ -146,25 +190,16 @@ describe('MD-02 批准：探时冲突 → 打回，不结单', () => {
       action: 'approve',
     })
 
-    expect(result).toEqual({
-      outcome: 'conflict',
-      taskClosed: false,
-      conflictFiles: ['src/a.ts', 'src/b.ts'],
-    })
-
-    expect(f.git.abortMerge).toHaveBeenCalledWith(PROJECT)
-    expect(f.resetGatesFile).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(f.patchCharter).toHaveBeenCalledWith(PROJECT, TASK, { phase: 'active' })
-
-    // 打回不结单：不碰这几项
-    expect(f.git.commitMerge).not.toHaveBeenCalled()
-    expect(f.git.removeWorktree).not.toHaveBeenCalled()
-    expect(f.maintenance.onClose).not.toHaveBeenCalled()
-    expect(f.memory.closeTask).not.toHaveBeenCalled()
+    expect(result.outcome).toBe('conflict')
+    expect(f.git.abortMerge).not.toHaveBeenCalled()
+    expect(f.resetGatesFile).not.toHaveBeenCalled()
+    expect(f.patchCharter).not.toHaveBeenCalled()
+    expect(f.notify.sendText).not.toHaveBeenCalled()
   })
 
-  it('通知里带上冲突文件清单', async () => {
+  it('自动修复前先通知冲突清单，并明确还要再次批准', async () => {
     const f = makeFakes()
+    f.deps.settleConflict = vi.fn(async () => ({ status: 'card' as const, message: 'ok' }))
     f.git.probeMerge.mockResolvedValueOnce({
       status: 'conflict',
       files: ['src/a.ts', 'src/b.ts'],
@@ -177,16 +212,43 @@ describe('MD-02 批准：探时冲突 → 打回，不结单', () => {
     })
 
     const text = f.notify.sendText.mock.calls[0]?.[0] as { text: string; sourceId: string }
-    expect(text.sourceId).toBe(`merge-conflict:${TASK}`)
+    expect(text.sourceId).toBe(`merge-conflict-start:${TASK}`)
     expect(text.text).toContain('src/a.ts')
     expect(text.text).toContain('src/b.ts')
     expect(text.text).toContain('合并冲突')
+    expect(text.text).toContain('再次决定')
+  })
+
+  it('自动修复失败：明确通知未结单，不伪造重新发卡', async () => {
+    const f = makeFakes()
+    f.deps.settleConflict = vi.fn(async () => ({
+      status: 'failed' as const,
+      message: '门禁未通过',
+    }))
+    f.git.probeMerge.mockResolvedValueOnce({ status: 'conflict', files: ['x.ts'] })
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result.outcome).toBe('conflict')
+    expect(f.memory.closeTask).not.toHaveBeenCalled()
+    expect(f.notify.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceId: `merge-conflict-failed:${TASK}`,
+        text: expect.stringContaining('门禁未通过'),
+      }),
+    )
   })
 })
 
-describe('MD-03 批准：探时干净但真合撞冲突（竞态）→ 同样打回', () => {
-  it('与探时冲突的行为完全一致', async () => {
+describe('MD-03 批准：探时干净但真合撞冲突（竞态）→ 同一自动修复出口', () => {
+  it('probe 与 commit 之间的竞态也重新发卡，不自动结单', async () => {
     const f = makeFakes()
+    const settleConflict = vi.fn(async () => ({ status: 'card' as const, message: 'ok' }))
+    f.deps.settleConflict = settleConflict
     f.git.commitMerge.mockResolvedValueOnce({
       status: 'conflict',
       files: ['src/race.ts'],
@@ -203,11 +265,12 @@ describe('MD-03 批准：探时干净但真合撞冲突（竞态）→ 同样打
       taskClosed: false,
       conflictFiles: ['src/race.ts'],
     })
-
-    expect(f.git.abortMerge).toHaveBeenCalledWith(PROJECT)
-    expect(f.resetGatesFile).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(f.patchCharter).toHaveBeenCalledWith(PROJECT, TASK, { phase: 'active' })
-
+    expect(settleConflict).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'card', conflictFiles: ['src/race.ts'] }),
+    )
+    expect(f.git.abortMerge).not.toHaveBeenCalled()
+    expect(f.resetGatesFile).not.toHaveBeenCalled()
+    expect(f.patchCharter).not.toHaveBeenCalled()
     expect(f.git.removeWorktree).not.toHaveBeenCalled()
     expect(f.maintenance.onClose).not.toHaveBeenCalled()
     expect(f.memory.closeTask).not.toHaveBeenCalled()
@@ -295,7 +358,7 @@ describe('MD-06 可选依赖缺失时不抛错', () => {
     ).resolves.toEqual({ outcome: 'rework', taskClosed: false })
   })
 
-  it('冲突路径在无 resetGatesFile 时仍然打回', async () => {
+  it('direct 冲突路径不依赖 resetGatesFile，也不擅自 abort / 改章程', async () => {
     const f = makeFakes({ withOptional: false })
     f.git.probeMerge.mockResolvedValueOnce({ status: 'conflict', files: ['x.ts'] })
 
@@ -306,8 +369,9 @@ describe('MD-06 可选依赖缺失时不抛错', () => {
     })
 
     expect(result.outcome).toBe('conflict')
-    expect(f.git.abortMerge).toHaveBeenCalledWith(PROJECT)
-    expect(f.patchCharter).toHaveBeenCalledWith(PROJECT, TASK, { phase: 'active' })
+    expect(f.git.abortMerge).not.toHaveBeenCalled()
+    expect(f.patchCharter).not.toHaveBeenCalled()
+    expect(f.resetGatesFile).not.toHaveBeenCalled()
   })
 })
 

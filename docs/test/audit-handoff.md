@@ -1,6 +1,6 @@
 # 交接与审计机制全量测试清单（audit-handoff）
 
-状态：**部分完成**（真实 LLM 提示词层评测 `tests/live/prompt-eval.ts` 已验证：planner 套件 33/34 单轮（唯一失败为偶发非法 JSON，重跑 4/4 通过）、memory 套件 15/15 稳定通过，均 3 次重复；两份提示词已改为第一人称并经 A/B 校准；`src/flows/` 编排层与代码级硬门禁尚未实现，对应代码层条目仍为 **未验证**）。
+状态：**部分完成**（真实 LLM 提示词层评测 `tests/live/prompt-eval.ts` 已验证：planner 套件 33/34 单轮（唯一失败为偶发非法 JSON，重跑 4/4 通过）、memory 套件 15/15 稳定通过，均 3 次重复；两份提示词已改为第一人称并经 A/B 校准；`src/flows/` 编排层与代码级硬门禁已实现并通过离线测试（`npx vitest run --exclude "tests/live/**"` → 91 文件 / 830 用例），对应代码层条目已验证；真实飞书 + 真实模型端到端仍为 **未验证**）。
 
 > 提示词资产路径：`src/agents/prompts/.github/agents/planner.md`、`src/agents/prompts/.github/agents/memory.md`  
 > 执行命令：`npx tsx tests/live/prompt-eval.ts`（最近一次全量实测：2026-11-27，planner 33/34、memory 15/15，各 3 次重复）

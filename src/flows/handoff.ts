@@ -5,7 +5,7 @@
  * 纯函数：零 IO、零 LLM、零自由改写 —— 用户与工人原文逐字进入对应标签。
  */
 
-import { injectRoleBlock } from '../agents/role-block.js'
+import { injectRoleBlock, roleBlockNonce } from '../agents/role-block.js'
 
 export interface HandoffLimits {
   /** `<worker_output>` 硬上限 */
@@ -139,7 +139,9 @@ export function buildHandoffPrompt(input: HandoffInput): string {
     prompt = compressToBudget(prompt, input, over)
   }
 
-  return input.roleBlock ? injectRoleBlock(prompt, input.roleBlock) : prompt
+  return input.roleBlock
+    ? injectRoleBlock(prompt, input.roleBlock, { nonce: roleBlockNonce() })
+    : prompt
 }
 
 /**

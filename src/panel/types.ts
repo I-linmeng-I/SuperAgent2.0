@@ -1,10 +1,12 @@
 /**
- * Web 面板（只读观察面）契约与数据模型。
+ * Web 面板契约与数据模型。
  *
- * 边界：面板只读，不下达任何业务指令。控制面仍然只有飞书一个入口。
+ * 面板展示通道状态、维护项目与设置；任务提交/驳回只能通过注入的 flows 结算服务执行。
  * 本文件不引用 `domain/ports.ts`，避免与编排层正在增长的端口段争抢同一批文件。
  */
 
+import type { SettleTaskInput, SettleTaskResult } from '../flows/settle.js'
+import type { FlowTask } from '../flows/index.js'
 import type { ChannelStateSnapshot, ChannelStatusEvent } from '../domain/channel-status.js'
 import type {
   ProjectCreateDefaults,
@@ -45,7 +47,11 @@ export interface PanelCapabilities {
   editProjects: boolean
   /** 数据源是否提供新建项目（绑定一个已有仓库路径） */
   createProject: boolean
+  /** 是否提供 active 任务列表与提交/驳回结算 */
+  manageTasks: boolean
 }
+
+export type PanelTask = FlowTask
 
 export interface PanelSummary {
   projects: number
@@ -67,6 +73,10 @@ export interface PanelDataSource {
   listProjects(): readonly PanelProjectInfo[]
   getChannelStates(): ChannelStateSnapshot[]
   onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void
+  /** 列出项目当前 active 任务 */
+  listActiveTasks?(projectId: string): Promise<PanelTask[]>
+  /** 经共享结算流水线直接提交或驳回任务 */
+  settleTask?(input: SettleTaskInput): Promise<SettleTaskResult>
   /**
    * 手动重连（运维例外，不属于业务控制面）。
    * 未提供时前端隐藏按钮，接口返回 501。

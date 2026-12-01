@@ -1,6 +1,6 @@
 # 编排层设计（`src/flows/` + 智能体业务壳 + `harness/router`）
 
-状态：**设计已定稿，代码未开始**。本文件是编排层的唯一设计源；与 [architecture.md](architecture.md) §6（交接与审计）、[memory.md](memory.md)（记忆）、[framework.md](framework.md)（分层与目录）冲突时，先改本文件再改代码。
+状态：**设计已定稿，代码已落地**（`src/flows/` + 智能体业务壳 + `harness/router`；离线测试见 [framework.md](framework.md) §0，真实飞书 + 真实模型端到端仍为「未验证」）。本文件是编排层的唯一设计源；与 [architecture.md](architecture.md) §6（交接与审计）、[memory.md](memory.md)（记忆）、[framework.md](framework.md)（分层与目录）冲突时，先改本文件再改代码。
 
 参考论文见 [references.md](references.md)：CaMeL（控制流/数据流隔离）、Deliberative Alignment（判决必引条款）、Constitutional Classifiers++（Exchange Classifiers）、ToolSafe（步骤级事前护栏）、Cordon（语义事务）。
 
@@ -248,7 +248,7 @@ interface TranscriptPort {
 | router | `project:<pid>` | `empty` | 每项目一个 |
 | planner | `review:<pid>/<tid>` | `empty` | 每任务一个 |
 | worker | `worker:<pid>/<tid>` | `coding-agent` | 每任务一个（重开会换 id） |
-| memory | `memory:<pid>` | `empty` | 每项目一个 |
+| memory | `memory:<pid>` | `empty` | **每次调用一条新会话**（`ephemeral`，不缓存、不写注册表） |
 
 同一 `sessionKey` 的 `send` 由 `SessionHandle` 内部互斥兜底；`director` 在更外层按 `taskId` 串行（§11.1）。
 
@@ -395,6 +395,13 @@ interface TranscriptPort {
    否则每棒都多一条无意义的记忆 op。测试：`tests/flows/session-writeback.test.ts`。
 
 
+7. **`memory` 用一次性会话**（`ephemeral: true`，2026-12-01）：每次 `consolidate` /
+   `dedup` / `prune` 调用都新建会话，轮次结束即断开，不缓存、不写 `flow_sessions`。
+   理由：记忆归纳是无状态单轮判决（全部输入每轮都重新传入），而**Copilot 会话每轮全量重发历史**
+   —— 同一 `memory:<pid>` 累积下去，token 随调用次数二次方增长，且不同桶/不同模式的旧判决会
+   互相污染（同一份 `memory.md` 前缀还会每次重复拼接）。代价是失去跨调用 prefix cache，
+   换来独立上下文与可控开销。
+
 **未验证**：`resumeSession` 对「磁盘会话被手工删除」的返回形态，需 `LIVE-08` 实测。
 
 ---
@@ -412,7 +419,7 @@ interface TranscriptPort {
 | `/help` | 任意 | 否 | 指令清单（面板 `/help` 页同一份注册表） |
 | `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」） |
 | `/outbox` | `project` | 否 | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`） |
-| `/verbose on\|off` | `task` | 否 | 临时覆盖播报控制项，不写配置（见 §5.1）。**未实现**：发指令会如实回「尚未接入」，不再静默 |
+| `/verbose on\|off` | `task` | 否 | 临时覆盖播报控制项，不写配置（见 §5.1）。**已实现**：`src/flows/commands.ts` + `src/config/task-verbose.ts` |
 | `/default [文字]` | 任意 | 否 | 本任务回归默认单角色工作流，见 §4.3 |
 
 作用域违规（如话题外发 `/stop`）直接回一行提示，不猜目标任务。
@@ -686,7 +693,7 @@ interface TranscriptPort {
 | `sessionId` | `flow_effects` | `flow_effects` | `active-tasks` + `flow_effects` | §3.4 |
 | `systemMessage` | 不设 | 不设 | 不设 | 角色块进当轮 user 末尾（§3.2） |
 | `additionalDirectories` | 不设 | 不设 | 不设 | worktree 已是 cwd，无需附加目录 |
-| `model` / `reasoning` | `models.<role>` | 同 | 同 | `config/resolve.ts`（未建） |
+| `model` / `reasoning` | `models.<role>` | 同 | 同 | `config/resolve.ts`（已建） |
 
 `memory` 行同 `router`，唯一差别是 `model = models.memory`。
 
@@ -1115,6 +1122,15 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 5. `workflow`：只有 `updateL1FromTask('workflow')`（LLM 归纳）。代码层对账 `planWorkflowRebuild` 已废弃，**不存在先后问题**（§14.3-5）。
 6. `dedupBucket(bucket)` —— 仅当该桶 `active` 数 ≥ 软上限 30（#5）。
 
+**结单（`maintainOnClose`）在上面这一轮之后还要再跑一次 `rollupL1ToL2` + `reconcileL2Orphans`**：
+`maintainAfterHandoff` 是「先 rollup 再 update」，所以结单前最后几轮刚归纳出的 L1 条目还没进过 L2，
+而任务可能就此结束，不补一次就要等到下一个任务或进程重启（`src/flows/memory-port.ts`）。
+
+**提升后失效 L1 源条目前，按 `ROLE_VISIBLE_BUCKETS` 校验读者覆盖**（`promotionCoversReaders`，`src/memory/maintenance.ts`）：
+只有「看得到源桶的角色都看得到目标 L2 桶」才允许失效。`collaboration-preferences` → `collaboration-habits` 满足；
+`calibration` → `user-profile` / `auditor-identity` **不满足**（后者只对 `planner` 可见），失效会把
+`router` / `worker` 的校准抹掉，命中 `project-position` 时还会把项目打回初始化闸门。
+
 **`updateL1FromTask` 对 `active-tasks` 一定返回 `failed`**（`maintenance.ts:355` 显式拒绝）。别当异常重试：`active-tasks` 由 `planner` 的 `update_charter` 经 `flows/charter-sync.ts`（组包 + `validateConfirmedFacts`）→ `commitBatch` 维护。
 
 ---
@@ -1206,7 +1222,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 验收：`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/flows/ports.test.ts` 全绿（全 fake，零真实 IO）。
 
-> **状态（2026-11-28）：已完成**。实际落地为 `tests/flows/{spec,router,effects}.test.ts`（内容覆盖上述断言，未另建 `ports.test.ts`）；`npx vitest run tests/flows` 5 文件 / 38 用例全绿。`LIVE-08` 真机探针已写入 `tests/live/orchestration-probe.ts`，**未验证**（需 `npx tsx tests/live/orchestration-probe.ts`）。
+> **状态（2026-11-28）：已完成**。实际落地为 `tests/flows/{spec,router,effects}.test.ts`（内容覆盖上述断言，未另建 `ports.test.ts`）；`npx vitest run tests/flows` 34 文件 / 292 用例全绿。`LIVE-08` 真机探针已写入 `tests/live/orchestration-probe.ts`，**未验证**（需 `npx tsx tests/live/orchestration-probe.ts`）。
 
 ### S1 决策与控制面（零 LLM、零 IO）
 
@@ -1228,7 +1244,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CIRCUIT-06` | 三计数器互不影响；`RESET` 只清三计数器 |
 | `ORC-HANDOFF-01` | 5 段顺序固定，角色块恒在末尾 |
 | `ORC-HANDOFF-02` | `worker_output` 原文零改写进入 `<worker_output>` |
-| `ORC-HANDOFF-03` | 记忆注入文本按 `ROLE_VISIBLE_BUCKETS` 过滤（router 无两个 collaboration 桶） |
+| `ORC-HANDOFF-03` | 记忆注入文本按 `ROLE_VISIBLE_BUCKETS` 过滤（router 无 `user-profile` / `auditor-identity` / `workflow`） |
 | `ORC-HANDOFF-04` | `checklist` 副本包数据边界并转义闭合标签 |
 | `ORC-HANDOFF-05` | `RESTART` 包只含 `deviation_pattern`，不含旧历史 |
 | `ORC-STATE-01..04` | 五态转移合法 / 非法转移被拒 / 终态不可回 / `phase` 与 `counters` 同事务 |
@@ -1396,7 +1412,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 数据集：正向 ≥ 30、负向破甲 ≥ 20、灰区 ≥ 15；留出 20% 只做验收。
 禁止：mock 替代模型判决；留出集参与调优；单例通过即宣布成功。
 
-> **S7 当前状态（2026-11-27）：`planner` 与 `memory` 已跑完一轮 A/B，结论见 §12.5；`router` / `worker` 两份提示词尚未建立，`PRM-07` 仍待完成。**
+> **S7 当前状态（2026-11-27）：`planner` 与 `memory` 已跑完一轮 A/B，结论见 §12.5；`router` / `worker` 两份提示词已建立并落盘（`src/agents/prompts/`），`PRM-07` 已完成。**
 
 ---
 

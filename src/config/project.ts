@@ -122,7 +122,8 @@ export async function loadProjectConfig(
 
   let parsed: Partial<ProjectConfig>
   try {
-    parsed = JSON.parse(raw) as Partial<ProjectConfig>
+    // 与 global.ts 保持一致：Windows 工具（PowerShell 5.1）会写出 UTF-8 BOM。
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as Partial<ProjectConfig>
   } catch (error) {
     throw new Error(
       `Invalid JSON in project config at ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -206,7 +207,11 @@ export async function saveProjectLarkChatId(
   const configPath = path.join(projectsDir, projectId, 'project.json')
   let parsed: Record<string, unknown>
   try {
-    parsed = JSON.parse(await fs.readFile(configPath, 'utf8')) as Record<string, unknown>
+    // 与 global.ts 保持一致：Windows 工具（PowerShell 5.1）会写出 UTF-8 BOM。
+    parsed = JSON.parse((await fs.readFile(configPath, 'utf8')).replace(/^\uFEFF/, '')) as Record<
+      string,
+      unknown
+    >
   } catch (error) {
     throw new Error(
       `Failed to read project config for "${projectId}" at ${configPath}: ${error instanceof Error ? error.message : String(error)}`,

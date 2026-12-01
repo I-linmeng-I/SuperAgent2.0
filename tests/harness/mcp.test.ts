@@ -11,7 +11,11 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { MCP_FORBIDDEN_ROLES, disabledServersFor } from '../../src/harness/mcp.js'
+import {
+  MCP_FORBIDDEN_ROLES,
+  assertManagerMcpGuarded,
+  disabledServersFor,
+} from '../../src/harness/mcp.js'
 
 const ALL = ['blender', 'comfy', 'github', 'unity']
 
@@ -81,5 +85,35 @@ describe('MCP 政策：工人按白名单', () => {
         globallyDisabled: ['unity'],
       }),
     ).toEqual(['unity'])
+  })
+})
+
+describe('MCP 清单降级：包工头宁可拒绝开工', () => {
+  it('未降级 → 任何角色都不抛', () => {
+    for (const role of ['router', 'planner', 'worker', 'memory']) {
+      expect(() => assertManagerMcpGuarded({ role, degraded: false })).not.toThrow()
+    }
+  })
+
+  it('降级 + 包工头角色 → 抛 runtime（MCP 全禁失效，拒绝启动）', () => {
+    for (const role of ['router', 'planner', 'memory']) {
+      expect(() => assertManagerMcpGuarded({ role, degraded: true })).toThrowError(
+        /MCP 清单获取失败/,
+      )
+    }
+  })
+
+  it('降级 + 工人 → 不抛（工人本来就按白名单，不靠全禁）', () => {
+    expect(() => assertManagerMcpGuarded({ role: 'worker', degraded: true })).not.toThrow()
+  })
+
+  it('错误码是 runtime，且消息里带上失败原因', () => {
+    try {
+      assertManagerMcpGuarded({ role: 'planner', degraded: true, error: 'rpc timeout' })
+      expect.unreachable('应当抛错')
+    } catch (error) {
+      expect((error as { code?: string }).code).toBe('runtime')
+      expect((error as Error).message).toContain('rpc timeout')
+    }
   })
 })

@@ -60,27 +60,6 @@ export interface SettingsSectionDef {
   fields: SettingsFieldDef[]
 }
 
-/** 服务商表格的列（`providers.<name>`） */
-export const PROVIDER_FIELDS: readonly SettingsFieldDef[] = [
-  { path: 'name', label: '服务商名称', kind: 'string' },
-  { path: 'baseUrl', label: '接口地址', kind: 'string', hint: 'https://api.example.com/v1' },
-  {
-    path: 'type',
-    label: '协议类型',
-    kind: 'enum',
-    options: ['openai', 'azure', 'anthropic', 'google'],
-  },
-  { path: 'apiKey', label: 'API Key', kind: 'secret' },
-]
-
-/** 模型表格的列（`config.json` 顶层 `models`） */
-export const MODEL_FIELDS: readonly SettingsFieldDef[] = [
-  { path: 'id', label: '模型 ID', kind: 'string' },
-  { path: 'displayName', label: '显示名称', kind: 'string' },
-  { path: 'provider', label: '供应商', kind: 'enum' },
-  { path: 'maxTokens', label: 'Max Tokens', kind: 'int', min: 0, max: 100_000_000, hint: '单轮输出上限，留空 = 服务商默认' },
-]
-
 /** 服务商协议类型白名单 */
 export const PROVIDER_TYPES = ['openai', 'azure', 'anthropic', 'google'] as const
 
@@ -851,7 +830,9 @@ export async function saveSettings(dataDir = 'data', patch: SettingsPatch): Prom
     }
 
     const defaultId = getPath(merged, 'defaultProjectId')
-    if (typeof defaultId !== 'string' || !defaultId.trim()) {
+    // 空串 = 首次初始化还没建项目，允许保存（与 validateSection 保持一致）；
+    // 否则「服务商 → 模型 → 新建项目 → 默认项目」的第一步就过不去。
+    if (typeof defaultId !== 'string') {
       throw new Error('config.json 缺少 defaultProjectId')
     }
     if (existingPlanned) existingPlanned.value = merged

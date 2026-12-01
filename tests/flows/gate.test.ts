@@ -73,6 +73,15 @@ describe('checklist 解析与哈希', () => {
     expect(matchPattern('src/*.ts', 'src/a/b.ts')).toBe(false)
     expect(matchPattern('docs/**', 'src/a.ts')).toBe(false)
   })
+
+  it('GATE-07b matchPattern 的 ? 只吃一个字符且不跨 /', () => {
+    expect(matchPattern('src/?.ts', 'src/a.ts')).toBe(true)
+    expect(matchPattern('src/?.ts', 'src/ab.ts')).toBe(false)
+    expect(matchPattern('src/?.ts', 'src/a/b.ts')).toBe(false)
+    expect(matchPattern('src/??.ts', 'src/ab.ts')).toBe(true)
+    expect(matchPattern('src/a?.ts', 'src/a1.ts')).toBe(true)
+    expect(matchPattern('src/a?.ts', 'src/a.ts')).toBe(false)
+  })
 })
 
 describe('GATE 执行', () => {

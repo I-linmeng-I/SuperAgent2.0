@@ -1,6 +1,10 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { DEFAULT_WEB_PORT, normalizeBrowserOpenMode, type BrowserOpenMode } from './defaults.js'
+import {
+  normalizeBrowserOpenMode,
+  normalizeWebPort,
+  type BrowserOpenMode,
+} from './defaults.js'
 import { loadAllProjectConfigs, type ProjectConfig } from './project.js'
 
 export interface GlobalConfig {
@@ -92,7 +96,7 @@ export async function loadGlobalConfig(configPath: string = 'data/config.json'):
     )
   }
 
-  const port = typeof parsed.web?.port === 'number' ? parsed.web.port : DEFAULT_WEB_PORT
+  const port = normalizeWebPort(parsed.web?.port)
   const openBrowser = normalizeBrowserOpenMode(parsed.web?.openBrowser)
   return {
     ...parsed,

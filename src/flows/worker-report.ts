@@ -72,6 +72,8 @@ export interface WorkerRoundInput {
   watchdog?: WorkerWatchdogLimits
   /** 棒内自动续跑上限覆盖（缺省取 `orchestration.json`） */
   nudgeLimit?: number
+  /** 复述短轮：工具面收窄为只读（`spec.ts` 的 `RESTATE_READONLY_TOOLS`） */
+  restate?: boolean
 }
 
 export interface WorkerRoundResult {
@@ -136,6 +138,7 @@ export async function runWorkerRound(
     prompt,
     ...(input.tools ? { tools: input.tools } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.restate ? { restate: true } : {}),
     watchdog,
     nudgeLimit,
     onNudge: (event) => {
@@ -206,6 +209,14 @@ export interface AuditRoundInput {
   worktreePath: string
   /** 本棒输入类型：工人产出 / 用户回话 */
   action: 'worker' | 'user' | 'reject'
+  /**
+   * planner 审计模式：常规审工人产出 / 审复述短轮。
+   *
+   * 缺省 `audit_worker`；复述轮传 `audit_restate`，`instruction` 与 `callPlanner` 同步。
+   */
+  mode?: 'audit_worker' | 'audit_restate'
+  /** 本任务已用掉的复述轮次数（熔断判定用） */
+  restateRound?: number
   fromAgent?: string
   /** 被审的角色（`fromAgent` 没有时为当前角色） */
   toAgent: string
@@ -322,6 +333,8 @@ export async function auditRound(
     }
   }
 
+  const mode = input.mode ?? 'audit_worker'
+
   const prompt = buildHandoffPrompt({
     action: input.action === 'worker' ? 'normal' : 'user',
     fromAgent: input.fromAgent ?? null,
@@ -333,13 +346,13 @@ export async function auditRound(
     // 只传工人产出时，用户说「这就算完成了」planner 看不见，只能判「空转 → UNCERTAIN」。
     ...(input.userMessage !== undefined ? { userMessage: input.userMessage } : {}),
     ...(input.workerOutput !== undefined ? { workerOutput: input.workerOutput } : {}),
-    instruction: `mode=audit_worker${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
+    instruction: `mode=${mode}${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
 
   const call = async (): Promise<TaskDecision> => {
     const result = await callPlanner(deps.runtime, {
-      mode: 'audit_worker',
+      mode,
       prompt,
       projectId: input.projectId,
       taskId: input.taskId,
@@ -386,7 +399,7 @@ export async function auditRound(
   const circuit = evaluateCircuit({
     counters,
     nudgeCount: 0,
-    restateRound: 0,
+    restateRound: input.restateRound ?? 0,
   })
 
   // 播报去重键**必须**用落库返回的自增序号：用 inbound 内的循环计数会让
@@ -441,24 +454,4 @@ export async function auditRound(
 function clipSummary(text: string): string {
   const firstLine = text.split('\n').find((line) => line.trim()) ?? text
   return firstLine.trim()
-}
-
-
-/** 审计结论 → 章程补丁（由调用方提交，`caller: 'flow'`） */
-export function charterPatchForAudit(input: {
-  decision: TaskDecision
-  currentAgent: string
-  counters: CircuitState['counters']
-}): Partial<ActiveTaskExtra> {
-  const { decision } = input
-  const patch: Partial<ActiveTaskExtra> = {
-    counters: input.counters,
-    current_agent: decision.to_agent ?? input.currentAgent,
-    next_step: decision.action,
-  }
-  if (decision.verdict === 'RESTART' && decision.deviation_pattern) {
-    patch.phase = 'active'
-  }
-  if (decision.verdict === 'UNCERTAIN') patch.phase = 'waiting_user'
-  return patch
 }

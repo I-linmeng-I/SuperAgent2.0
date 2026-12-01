@@ -75,6 +75,21 @@ describe('⑩ 工人会话 id 回写', () => {
     expect(merged, '没有回写 worker_session_id').toBeDefined()
     // merge 必须带正文，且正文是库里的任务目标，不是任何标记字符串
     expect(merged!.body).toBe(`active-tasks:${TASK}`)
+
+    // 本棒收尾那次 `commitOps`（带 counters 的那条）不得把 id 覆盖回占位值：
+    // 它以 `...snapshot.charter` 为底组 extra，快照不同步就会把刚写好的 id 冲掉。
+    const finalCharter = [...h.ops]
+      .reverse()
+      .find(
+        (op) =>
+          op.op === 'merge' &&
+          op.bucket === 'active-tasks' &&
+          typeof (op.extra as { counters?: unknown } | undefined)?.counters === 'object',
+      )
+    expect(finalCharter, '缺少收尾的章程提交').toBeDefined()
+    expect(
+      (finalCharter!.extra as { worker_session_id: string }).worker_session_id,
+    ).toBe('sess-real')
   })
 
   it('WB-02 章程里的 id 已经是真实值时不再重复写', async () => {

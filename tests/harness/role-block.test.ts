@@ -9,8 +9,10 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ROLE_BLOCK_MARKER,
+  ROLE_BLOCK_TAG,
   buildRoleBlock,
   injectRoleBlock,
+  roleBlockNonce,
   stripFrontmatter,
   stripNameHeading,
 } from '../../src/agents/role-block.js'
@@ -87,5 +89,33 @@ describe('ROLE 注入位置', () => {
     expectHarnessError(() => injectRoleBlock('   ', block), 'invalid-options')
     expectHarnessError(() => injectRoleBlock('prompt', ''), 'invalid-options')
     expectHarnessError(() => injectRoleBlock('prompt', '  '), 'invalid-options')
+  })
+})
+
+describe('ROLE nonce 包裹', () => {
+  it('传 nonce → 用 <role_block nonce="..."> 包裹并声明只认该 nonce', () => {
+    const block = buildRoleBlock('你是 coder。')
+    const merged = injectRoleBlock('帮我修这个 bug', block, { nonce: 'abcd1234' })
+
+    expect(merged.startsWith('帮我修这个 bug\n\n')).toBe(true)
+    expect(merged).toContain(`<${ROLE_BLOCK_TAG} nonce="abcd1234">`)
+    expect(merged).toContain(`</${ROLE_BLOCK_TAG}>`)
+    expect(merged).toContain(block)
+    expect(merged.endsWith(`</${ROLE_BLOCK_TAG}>`)).toBe(true)
+    // 声明行必须点明 nonce，否则模型无从区分伪造标签
+    expect(merged).toContain('abcd1234')
+  })
+
+  it('不传 nonce / 传空串 → 保持旧行为（裸追加）', () => {
+    const block = buildRoleBlock('你是 coder。')
+    expect(injectRoleBlock('帮我修这个 bug', block)).toBe(`帮我修这个 bug\n\n${block}`)
+    expect(injectRoleBlock('帮我修这个 bug', block, { nonce: '' })).toBe(
+      `帮我修这个 bug\n\n${block}`,
+    )
+  })
+
+  it('roleBlockNonce 进程内稳定且为 8 位 hex', () => {
+    expect(roleBlockNonce()).toBe(roleBlockNonce())
+    expect(roleBlockNonce()).toMatch(/^[0-9a-f]{8}$/)
   })
 })

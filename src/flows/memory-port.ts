@@ -29,6 +29,8 @@ export interface FileMemoryPortOptions {
   transcript: TaskTranscriptStore
   /** 分区软上限（超过触发 dedup），默认 30 */
   softLimit?: number
+  /** L2 单桶允许的 worker 来源条目数（默认 L2_WORKER_ENTRY_LIMIT），渲染层安全网用 */
+  l2WorkerEntryLimit?: number
   /** 是否在 calibration 达软上限时自动跑单条有效性仲裁，默认 true */
   enableAutoPrune?: boolean
 }
@@ -95,6 +97,9 @@ export class FileMemoryPort implements MemoryPort {
       ...(q.taskId ? { currentTaskId: q.taskId } : {}),
       ...(q.checklistMarkdown ? { checklistMarkdown: q.checklistMarkdown } : {}),
       ...(this.options.softLimit !== undefined ? { softLimit: this.options.softLimit } : {}),
+      ...(this.options.l2WorkerEntryLimit !== undefined
+        ? { l2WorkerEntryLimit: this.options.l2WorkerEntryLimit }
+        : {}),
     })
   }
 
@@ -241,6 +246,16 @@ export class FileMemoryPort implements MemoryPort {
   async maintainOnClose(projectId: string, taskId: string): Promise<void> {
     // 先补最后几轮，再 reconcile（顺序不可颠倒，memory.md §7 #8）
     await this.maintainAfterHandoff(projectId, taskId)
+    // 上面那次 `maintainAfterHandoff` 的顺序是「先 rollup 再 update」，所以**结单前最后
+    // 几轮**刚归纳出的 L1 条目（尤其是用户最后一锤定音的那句）还没进过 L2。结单时补
+    // 一次提升，否则它要等到下一个任务或进程重启才会被送审 —— 而任务可能就此结束。
+    for (const rollup of L2_ROLLUPS) {
+      await this.options.pipeline.rollupL1ToL2({
+        projectId,
+        sourceL1Buckets: rollup.sourceL1Buckets,
+        targetL2Bucket: rollup.targetL2Bucket,
+      })
+    }
     this.options.pipeline.reconcileL2Orphans()
     // 失效条目的物理删除：只置 invalidate 会让条目随任务数无限增长（memory.md §7.2）。
     // 覆盖 active-tasks / calibration / collaboration-preferences 三个桶；

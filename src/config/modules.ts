@@ -271,7 +271,8 @@ export async function loadModuleConfig<K extends ModuleConfigName>(
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(text) as unknown
+    // 与 global.ts 保持一致：Windows 工具（PowerShell 5.1）会写出 UTF-8 BOM。
+    parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as unknown
   } catch (error) {
     throw new Error(
       `Invalid JSON in module config at ${filePath}: ${error instanceof Error ? error.message : String(error)}`,

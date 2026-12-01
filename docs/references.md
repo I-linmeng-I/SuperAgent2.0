@@ -88,7 +88,7 @@
 | :--- | :--- | :--- |
 | KV Cache 与角色切换位置实测 | [AGENTS.md](../AGENTS.md)「执行层约束」 | System 不变命中 99.6%；System 改 1 字符或前置角色卡命中 **0%**；角色块放当轮 User 末尾命中 **99.5%**；工具集规模 96 工具（32.7k tok）命中 95%+ vs 167 工具（48.6k tok）命中 0% |
 | 任务审计与记忆维护真实 LLM 评测 | [test/audit-handoff.md](test/audit-handoff.md)、`tests/live/prompt-eval.ts` | `deepseek-flash` 实测 **36/36 PASS**（代码/写作/PPT/纯讨论四类场景；含 `MEM-ADV-03` 同批冲突缺陷发现与修复前后对比） |
-| 真实飞书多 Bot 通信层联调 | [test/feishu-IO.md](test/feishu-IO.md) | 真实飞书服务器 `LIVE-AUTO-01..08` 8/8 PASS + 离线单测 14 文件 71 用例 PASS |
+| 真实飞书多 Bot 通信层联调 | [test/feishu-IO.md](test/feishu-IO.md) | 真实飞书服务器 `LIVE-AUTO-01..08` 8/8 PASS + 离线单测 17 文件 / 92 用例 PASS |
 | BYOK 执行层与按轮回退（Rewind） | [test/harness-byok.md](test/harness-byok.md)、[harness-capabilities.md](harness-capabilities.md) §3.4 | 空 `COPILOT_HOME` 隔离前缀开销从 43.8k tok / 26s 降至 13.9k tok / 10s；`session.rpc.history.rewind` 实测 7/7 PASS |
 
 ---

@@ -14,8 +14,14 @@ import { HarnessError } from '../domain/errors.js'
 import type { SessionSpec } from '../harness/types.js'
 import type { Role } from './ports.js'
 
-/** 复述短轮（Restate-before-Act）允许的只读工具集（§7.2） */
-export const RESTATE_READONLY_TOOLS = ['read_file', 'grep_search', 'list_dir'] as const
+/**
+ * 复述短轮（Restate-before-Act）允许的只读工具集（§7.2）。
+ *
+ * 必须是 **SDK 的真实内建 wire name**（`view` / `glob` / `grep`，见
+ * docs/harness-capabilities.md §4.1）。写成 `read_file` / `grep_search` / `list_dir`
+ * 这类编辑器侧名字时运行时一个也不会匹配 —— 等价于零工具，复述轮连文件都读不到。
+ */
+export const RESTATE_READONLY_TOOLS = ['view', 'glob', 'grep'] as const
 
 export interface SessionCwd {
   /** 包工头（`router`）与记忆归纳（`memory`）的 cwd：`data/projects` */

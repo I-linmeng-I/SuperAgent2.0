@@ -60,14 +60,28 @@ export interface CircuitState {
 
 export type CircuitOutcome = { halt: true; reason: string } | { halt: false }
 
-/** 触顶判定：任一计数器达上限即挂起并人工介入（§9.3 R8） */
+/**
+ * 触顶判定：任一计数器达上限即挂起并人工介入（§9.3 R8）。
+ *
+ * 语义约定：**计数器是「已发生次数」**，上限 N 表示「允许 N 次」。
+ *
+ * 两个计数器的比较符不同，因为**自增时机不同**，不是笔误：
+ * - `auto_restart` 在**判定之前**自增（`auditRound` 先 `nextCounters` 再 `evaluateCircuit`），
+ *   所以用 `>`：`>=` 会让默认上限 1 在第一次 `RESTART` 当场挂起，使 `inbound` 的
+ *   `RESTART` 分支（重开 → 复述短轮）成为永远走不到的死代码。
+ * - `restate_round` 在**判定之后**自增（`inbound` 先过熔断检查、再进 `RESTART` 分支自增），
+ *   所以用 `>=`：第 N 次复用之前就会挂起，正好允许 N 次。
+ *
+ * `restate_round` 是二次保险：`auto_restart` 先拦时它通常不会触发；
+ * 只有配置把 `autoRestart` 调高、允许更多次重开时，它才限制复述轮不被无限复用。
+ */
 export function evaluateCircuit(
   state: CircuitState,
   limits: CircuitLimits = CIRCUIT_LIMITS,
 ): CircuitOutcome {
   const { counters } = state
-  if (counters.auto_restart >= limits.auto_restart) {
-    return { halt: true, reason: `auto_restart 达上限 ${limits.auto_restart} 次` }
+  if (counters.auto_restart > limits.auto_restart) {
+    return { halt: true, reason: `auto_restart 超过上限 ${limits.auto_restart} 次` }
   }
   if (counters.reject_streak >= limits.reject_streak) {
     return { halt: true, reason: `连续打回 ${limits.reject_streak} 次` }
@@ -77,6 +91,9 @@ export function evaluateCircuit(
   }
   if (state.nudgeCount >= limits.nudge_count) {
     return { halt: true, reason: `同一棒已自动续跑 ${limits.nudge_count} 次仍未收敛` }
+  }
+  if (state.restateRound >= limits.restate_round) {
+    return { halt: true, reason: `复述轮已用尽（上限 ${limits.restate_round} 次）` }
   }
   return { halt: false }
 }

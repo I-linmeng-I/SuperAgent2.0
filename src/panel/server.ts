@@ -194,7 +194,101 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
 
   const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const method = req.method ?? 'GET'
-    const url = (req.url ?? '/').split('?')[0] ?? '/'
+    const requestUrl = new URL(req.url ?? '/', 'http://localhost')
+    const url = requestUrl.pathname
+
+    // active 任务查询与直接结算：与聊天、卡片共用 flows.settleTask，不另造 Git 流程。
+    if (url === '/api/tasks') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const projectId = requestUrl.searchParams.get('projectId')?.trim() ?? ''
+      if (!projectId || !source.listProjects().some((project) => project.id === projectId)) {
+        sendJson(res, 400, { ok: false, error: 'bad_project_id', message: 'projectId 无效' })
+        return
+      }
+      if (typeof source.listActiveTasks !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'task_list_not_supported', tasks: [] })
+        return
+      }
+      try {
+        sendJson(res, 200, { ok: true, tasks: await source.listActiveTasks(projectId) })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'task_list_failed',
+          message: error instanceof Error ? error.message : String(error),
+          tasks: [],
+        })
+      }
+      return
+    }
+
+    const taskSettleMatch = /^\/api\/tasks\/([^/]*)\/settle$/.exec(url)
+    if (taskSettleMatch) {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      let taskId: string
+      try {
+        taskId = decodeURIComponent(taskSettleMatch[1] ?? '')
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'bad_task_id', message: 'taskId 无法解码' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      const projectId = typeof (body as { projectId?: unknown }).projectId === 'string'
+        ? (body as { projectId: string }).projectId.trim()
+        : ''
+      const action = (body as { action?: unknown }).action
+      if (!taskId || !projectId || !source.listProjects().some((project) => project.id === projectId)) {
+        sendJson(res, 400, { ok: false, error: 'bad_task_coordinates', message: 'projectId 或 taskId 无效' })
+        return
+      }
+      if (action !== 'approve' && action !== 'reject') {
+        sendJson(res, 400, { ok: false, error: 'bad_action', message: 'action 只能是 approve 或 reject' })
+        return
+      }
+      if (typeof source.settleTask !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'task_settle_not_supported' })
+        return
+      }
+      try {
+        const result = await source.settleTask({
+          projectId,
+          taskId,
+          mode: action,
+          sourceId: `panel:${projectId}/${taskId}:${action}`,
+        })
+        sendJson(res, result.status === 'failed' ? 409 : 200, {
+          ok: result.status !== 'failed',
+          result,
+        })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'task_settle_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return
+    }
 
     // 设置页读写（只碰配置文件，不下达业务动作）
     if (url === '/api/settings') {

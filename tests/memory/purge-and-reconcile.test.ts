@@ -544,7 +544,7 @@ describe('memory/purge-and-reconcile (v2 硬删与维护缺口)', () => {
     expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(0)
   })
 
-  it('MEM-PRG-10: 项目库还在但 L1 条目已被物理删除时，reconcileL2Orphans 保守跳过', () => {
+  it('MEM-PRG-10: L1 条目被物理删除后，按 op_log 的失效原因决定是否失效 L2', () => {
     seedTurn()
     store.commitBatch({
       scope: 'L1',
@@ -593,7 +593,54 @@ describe('memory/purge-and-reconcile (v2 硬删与维护缺口)', () => {
     })
 
     const res = pipeline.reconcileL2Orphans()
-    // 库还在 → 无法区分「提升后清理」与「真的消失」，不失效
+    // 库还在 + op_log 记着非提升原因（'测试'）⇒ 真的被废弃，L2 应当失效
+    expect(res.status).toBe('completed')
+    expect(res.invalidated).toBe(1)
+    expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(0)
+  })
+
+  it('MEM-PRG-10b: 主表与流水都没有记录时仍保守跳过', () => {
+    seedTurn()
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [calibrationAdd('ghost-entry')],
+    })
+    const l1Id = l1EntryIdByKey('ghost-entry')
+
+    store.commitBatch({
+      scope: 'L2',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'collaboration-habits',
+          entry_key: 'refs-ghost-entry',
+          title: '引用无痕迹条目的 L2 条目',
+          body: '正文 refs-ghost-entry',
+          extra: { severity: 'soft', applies_to: ['planner'] },
+          source_ref: { kind: 'l1_entry', project_id: 'proj-a', entry_id: l1Id },
+        },
+      ],
+    })
+
+    // 绕过 commitBatch 直接物理删除：主表与 op_log 都查不到，无从判断
+    const db = store.openDb('L1', 'proj-a')
+    db.prepare('DELETE FROM memory_entries WHERE id = ?').run(l1Id)
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: {
+        consolidate: vi.fn(async () => '{"facts":[]}'),
+        adjudicateDedup: vi.fn(async () => '{"action":"keep","reason":"n/a"}'),
+      } satisfies MemoryAgentPort,
+    })
+
+    const res = pipeline.reconcileL2Orphans()
     expect(res.status).toBe('noop')
     expect(res.invalidated).toBe(0)
     expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(1)

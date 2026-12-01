@@ -160,4 +160,33 @@ describe('panel/data-source', () => {
     off()
     expect(unsubscribed).toBe(true)
   })
+
+  // A5：Windows 上 SQLite 句柄不关，fs.rm 会因文件被占用失败，
+  // 所以面板删项目前必须先调 closeProjectDb 释放 memory.db。
+  it('deleteProject 先释放项目句柄再删配置', async () => {
+    const order: string[] = []
+    const ds = createPanelDataSource(
+      { getChannelStates: () => [], onChannelStateChange: () => () => {} },
+      [{ id: 'p1', name: 'P1', repoPath: '/r', baseBranch: 'main' }],
+      {
+        dataDir: '/definitely/not/a/real/dir',
+        closeProjectDb: (projectId) => {
+          order.push(`close:${projectId}`)
+        },
+      },
+    )
+
+    // 项目不存在会抛 not_found，但释放句柄必须发生在删除尝试之前。
+    await expect(ds.deleteProject('p1')).rejects.toBeInstanceOf(Error)
+    expect(order).toEqual(['close:p1'])
+  })
+
+  it('未提供 closeProjectDb 时 deleteProject 不崩', async () => {
+    const ds = createPanelDataSource(
+      { getChannelStates: () => [], onChannelStateChange: () => () => {} },
+      [{ id: 'p1', name: 'P1', repoPath: '/r', baseBranch: 'main' }],
+      { dataDir: '/definitely/not/a/real/dir' },
+    )
+    await expect(ds.deleteProject('p1')).rejects.toBeInstanceOf(Error)
+  })
 })

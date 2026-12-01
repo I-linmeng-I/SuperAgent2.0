@@ -155,8 +155,17 @@ export async function callPlanner(
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
   })
 
+  let decision: TaskDecision
+  try {
+    decision = TASK_DECISION_SCHEMA.parse(JSON.parse(result.text) as unknown)
+  } catch (error) {
+    // 模型产出非 JSON 时必须是 HarnessError，否则上游的重试门禁
+    // （`if (!(error instanceof HarnessError)) throw error`）会直接跳过重试与 R2 兜底。
+    throw decisionParseError(error instanceof Error ? error.message : String(error))
+  }
+
   return {
-    decision: TASK_DECISION_SCHEMA.parse(JSON.parse(result.text) as unknown),
+    decision,
     raw: result.text,
     sessionId: result.sessionId,
     ...(result.entryEventId ? { entryEventId: result.entryEventId } : {}),

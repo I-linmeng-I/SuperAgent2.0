@@ -56,11 +56,6 @@ export async function removeArtifactsFile(worktreePath: string): Promise<void> {
   await fs.rm(path.join(worktreePath, ARTIFACTS_FILE_NAME), { force: true })
 }
 
-/** 打回（rework）时重建空文件，让工人重写 */
-export async function resetArtifactsFile(worktreePath: string): Promise<void> {
-  await writeEmptyArtifactsFile(worktreePath)
-}
-
 function normalizeRelativePath(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined
   const normalized = raw.trim().replace(/\\/g, '/')

@@ -14,29 +14,6 @@ export type GateKind = 'command_pass' | 'file_exists' | 'git_diff'
 
 export const GATE_KINDS: readonly GateKind[] = ['command_pass', 'file_exists', 'git_diff']
 
-/** 工人写进 `gates.json` 的单条门禁（字段与 `flows/gate.ts` 的 `GateSpec` 一致） */
-export interface GateSpecConfig {
-  /** 门禁条目 id；缺省由代码补 `C1..Cn` */
-  id?: string
-  type: GateKind
-  /** `command_pass` */
-  cmd?: string
-  args?: string[]
-  /** `worktree`（默认）或绝对路径 */
-  cwd?: string
-  timeoutMs?: number
-  /** `file_exists`：相对 worktree 的路径 */
-  path?: string
-  /** `git_diff` */
-  allow?: string[]
-  deny?: string[]
-}
-
-/** 文件形态：`{ "gates": [...] }` 或裸数组都收（少一种格式错误就少一次返工） */
-export interface GatesFile {
-  gates: GateSpecConfig[]
-}
-
 /**
  * 机械上限（防工人乱写）。
  *

@@ -1,8 +1,8 @@
 # 架构：三层包工头体系 + 飞书通信层
 
-状态：三层包工头的智能体与编排层仍为设计期、未实现；**飞书通信层已实现并真实联调验证**。
+状态：**飞书通信层已实现并真实联调验证**；三层包工头的智能体与编排层已实现并通过离线测试（`npx tsc --noEmit` → `EXIT=0`，`npx vitest run --exclude "tests/live/**"` → 91 文件 / 830 用例），真实飞书 + 真实模型端到端仍为「未验证」。
 
-> 实现进度：飞书通信层（`src/lark/`）已实现并真实联调验证，详见 [framework.md](framework.md) §0 与 [test/feishu-IO.md](test/feishu-IO.md)。三层包工头的智能体与编排层尚未实现，本文件描述的仍是目标架构。
+> 实现进度：飞书通信层（`src/lark/`）已实现并真实联调验证，详见 [framework.md](framework.md) §0 与 [test/feishu-IO.md](test/feishu-IO.md)。三层包工头的智能体与编排层（`src/agents/` 业务壳 + `src/flows/` + `src/git/`）已实现并通过离线测试，详见 [framework.md](framework.md) §0；真实飞书 + 真实模型端到端仍为「未验证」。
 
 ## 1. 坐标系统
 

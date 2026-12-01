@@ -144,11 +144,17 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
   })
 })
 
-describe('ORC-CIRCUIT 熔断计数器', () => {  it('CIRCUIT-01 auto_restart 达 1 → halt', () => {
-    const counters = nextCounters(emptyCounters(), 'restart')
+describe('ORC-CIRCUIT 熔断计数器', () => {
+  it('CIRCUIT-01 auto_restart 允许 1 次重开，第 2 次才 halt', () => {
+    // 计数器在判定之前自增（auditRound 先 nextCounters 再 evaluateCircuit），
+    // 所以 auto_restart 用 `>`：上限 1 表示「允许 1 次」。
+    let counters = nextCounters(emptyCounters(), 'restart')
+    expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(false)
+
+    counters = nextCounters(counters, 'restart')
     expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 })).toEqual({
       halt: true,
-      reason: `auto_restart 达上限 ${CIRCUIT_LIMITS.auto_restart} 次`,
+      reason: `auto_restart 超过上限 ${CIRCUIT_LIMITS.auto_restart} 次`,
     })
   })
 
@@ -171,6 +177,20 @@ describe('ORC-CIRCUIT 熔断计数器', () => {  it('CIRCUIT-01 auto_restart 达
     expect(
       evaluateCircuit({ counters: emptyCounters(), nudgeCount: 2, restateRound: 0 }).halt,
     ).toBe(true)
+  })
+
+  it('CIRCUIT-04b restate_round 达上限 → halt（自增在判定之后，用 >=）', () => {
+    const limit = CIRCUIT_LIMITS.restate_round
+    expect(
+      evaluateCircuit({ counters: emptyCounters(), nudgeCount: 0, restateRound: limit - 1 })
+        .halt,
+    ).toBe(false)
+    expect(
+      evaluateCircuit({ counters: emptyCounters(), nudgeCount: 0, restateRound: limit }),
+    ).toEqual({
+      halt: true,
+      reason: `复述轮已用尽（上限 ${limit} 次）`,
+    })
   })
 
   it('CIRCUIT-05 三情况分流', () => {

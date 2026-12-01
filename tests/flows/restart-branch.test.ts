@@ -1,0 +1,120 @@
+/**
+ * `RESTART` 分支的复述短轮（docs/orchestration.md §7.2）：
+ * 重开上下文 → 工人只读复述 → planner 判复述 → 判对才进执行轮。
+ *
+ * 熔断语义（`src/flows/circuit.ts`）：`restate_round` 用 `>=`，上限 N 恰好允许 N 次；
+ * 自增发生在判定之后，所以默认上限 1 时，第 1 次复述能跑完、下一轮开头才挂起。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import type { InboundMessage } from '../../src/domain/message.js'
+import { CIRCUIT_LIMITS } from '../../src/flows/circuit.js'
+import { continueTask } from '../../src/flows/inbound.js'
+import { PROJECT, TASK, decisionFixture, makeInboundHarness } from './inbound-harness.js'
+
+function msg(over: Partial<InboundMessage> = {}): InboundMessage {
+  return {
+    kind: 'message',
+    projectId: PROJECT,
+    isDefaultRoute: false,
+    text: '这个方向不对，重来',
+    attachments: [],
+    userId: 'u1',
+    at: 0,
+    chatId: 'oc_1',
+    messageId: 'om_1',
+    chatMode: 'group',
+    mentionedBot: true,
+    deliveryMode: 'normal',
+    taskId: TASK,
+    ...over,
+  }
+}
+
+describe('RESTART 分支的复述短轮', () => {
+  it('RESTART-01 重开 → 复述 → 复述审计走 audit_restate', async () => {
+    const h = makeInboundHarness({
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
+    })
+
+    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+
+    // 1) 重开会话：只调一次，sessionKey 是工人的
+    expect(h.runtimeRestart).toHaveBeenCalledTimes(1)
+    expect(h.runtimeRestart).toHaveBeenCalledWith(PROJECT, `worker:${PROJECT}/${TASK}`)
+
+    // 2) 复述短轮：带重开上下文与只读产出要求
+    expect(h.workerPrompts[1]).toContain('[重开上下文]')
+    expect(h.workerPrompts[1]).toContain('只输出 3–5 行')
+
+    // 3) 复述审计走 audit_restate 模式
+    expect(h.plannerPrompts[1]).toContain('mode=audit_restate')
+
+    // 4) 复述通过后进执行轮，共 3 棒（首棒 + 复述 + 执行）
+    expect(h.workerPrompts.length).toBe(3)
+  })
+
+  it('RESTART-02 默认上限下复述轮用尽 → 下一轮开头挂起并找人', async () => {
+    const h = makeInboundHarness({
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
+    })
+
+    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+
+    expect(h.notify.askUser).toHaveBeenCalledTimes(1)
+    const asked = h.notify.askUser.mock.calls[0]?.[0] as { text: string }
+    expect(asked.text).toContain('复述轮已用尽')
+    // 挂起发生在执行轮之后，不再发合并卡片
+    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
+  })
+
+  it('RESTART-03 复述被判 REJECT → 立即找人，不进执行轮', async () => {
+    const h = makeInboundHarness({
+      // REJECT 必须引用真实存在的条款 id，`allowedFactIds` 取 active 的
+      // confirmed_facts 与 NG1..NGn，这里给一条 non_goal 供引用。
+      charter: { non_goals: ['不改动既有 API'] },
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({
+          verdict: 'REJECT',
+          reason: '复述没抓住目标',
+          cited_fact_ids: ['NG1'],
+        }),
+      ],
+      workerReplies: ['第一棒产出', '复述：偏了'],
+    })
+
+    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+
+    expect(h.runtimeRestart).toHaveBeenCalledTimes(1)
+    expect(h.workerPrompts.length).toBe(2)
+    expect(h.notify.askUser).toHaveBeenCalledTimes(1)
+    const asked = h.notify.askUser.mock.calls[0]?.[0] as { text: string }
+    expect(asked.text).toContain('复述未通过')
+  })
+
+  it('RESTART-04 调高 restate_round 上限 → 复述通过后正常走到合并卡片', async () => {
+    const h = makeInboundHarness({
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
+    })
+    h.deps.limits = { circuit: { ...CIRCUIT_LIMITS, restate_round: 5 } }
+
+    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+
+    expect(h.notify.askUser).not.toHaveBeenCalled()
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+  })
+})

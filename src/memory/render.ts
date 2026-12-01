@@ -47,6 +47,8 @@ export interface RenderMemoryInput {
   checklistMarkdown?: string
   /** 分区软上限（默认 30） */
   softLimit?: number
+  /** L2 单桶允许的 worker 来源条目数（默认 L2_WORKER_ENTRY_LIMIT），用户来源不计入 */
+  l2WorkerEntryLimit?: number
 }
 
 export function formatCompactRef(refs: readonly SourceRef[]): string {
@@ -155,11 +157,15 @@ function renderStandardEntry(entry: MemoryEntry): string {
  * 用户来源全保留（不限），worker 来源按 hard → proof_count → updated_at 截前 N。
  * 渲染层只是安全网，真正的淘汰在 `enforceWorkerBound` 里完成。
  */
-function applyL2WorkerLimit(bucket: MemoryBucket, entries: readonly MemoryEntry[]): MemoryEntry[] {
+function applyL2WorkerLimit(
+  bucket: MemoryBucket,
+  entries: readonly MemoryEntry[],
+  limit: number = L2_WORKER_ENTRY_LIMIT,
+): MemoryEntry[] {
   if (!isL2Bucket(bucket) || entries.length === 0) return [...entries]
   const user = entries.filter((e) => e.origin !== 'worker')
   const workers = entries.filter((e) => e.origin === 'worker')
-  if (workers.length <= L2_WORKER_ENTRY_LIMIT) return [...entries]
+  if (workers.length <= limit) return [...entries]
 
   const severityRank = (e: MemoryEntry): number => (e.extra.severity === 'hard' ? 1 : 0)
   const sortedWorkers = [...workers].sort((a, b) => {
@@ -172,7 +178,7 @@ function applyL2WorkerLimit(bucket: MemoryBucket, entries: readonly MemoryEntry[
     if (!Number.isNaN(msA) && !Number.isNaN(msB) && msA !== msB) return msB - msA
     return b.updatedAt.localeCompare(a.updatedAt)
   })
-  return [...user, ...sortedWorkers.slice(0, L2_WORKER_ENTRY_LIMIT)]
+  return [...user, ...sortedWorkers.slice(0, limit)]
 }
 
 function renderActiveTasksForRouter(entries: readonly MemoryEntry[]): string {
@@ -269,7 +275,9 @@ export function renderMemoryForRole(input: RenderMemoryInput): string {
         content = renderActiveTaskForPlanner(sorted, input.currentTaskId, input.checklistMarkdown)
       }
     } else {
-      content = applyL2WorkerLimit(bucket, sorted).map(renderStandardEntry).join('\n')
+      content = applyL2WorkerLimit(bucket, sorted, input.l2WorkerEntryLimit)
+        .map(renderStandardEntry)
+        .join('\n')
     }
 
     if (!content) continue

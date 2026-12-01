@@ -109,6 +109,19 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 }
 .btn:hover:not(:disabled) { background: rgba(88,166,255,.18); }
 .btn:disabled { opacity: .5; cursor: default; }
+.btn.danger { color: var(--down); background: rgba(248,81,73,.08); border-color: rgba(248,81,73,.45); }
+.tasks { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
+.tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.tasks-title { font-size: 12px; font-weight: 600; }
+.task-list { display: grid; gap: 7px; }
+.task-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-elev-2); }
+.task-main { min-width: 0; flex: 1; }
+.task-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-meta { margin-top: 3px; color: var(--text-dim); font: 11px var(--mono); overflow-wrap: anywhere; }
+.task-actions { display: flex; gap: 6px; flex: none; }
+.task-actions .btn { margin-left: 0; }
+.task-empty, .task-error { font-size: 12px; color: var(--text-dim); padding: 6px 0; }
+.task-error { color: var(--down); }
 .btn-note { font-size: 11px; color: var(--text-dim); margin-left: 8px; }
 .btn-note.ok { color: var(--ok); }
 .btn-note.bad { color: var(--down); }
@@ -336,8 +349,13 @@ const REASONING_OPTIONS = [
 ];
 
 let lastSnapshot = null;
-let capabilities = { reconnect: false, editProjects: false };
+let capabilities = { reconnect: false, editProjects: false, manageTasks: false };
 const flash = new Map();
+const tasksByProject = new Map();
+const taskErrors = new Map();
+const tasksLoading = new Set();
+const pendingTaskActions = new Set();
+const taskMessages = new Map();
 
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -742,6 +760,109 @@ async function openProjectDelete(row) {
   holder.replaceChildren(box, errorBox, foot);
 }
 
+async function loadActiveTasks(projectId) {
+  if (!capabilities.manageTasks || tasksLoading.has(projectId)) return;
+  tasksLoading.add(projectId);
+  try {
+    const res = await fetch('/api/tasks?projectId=' + encodeURIComponent(projectId), { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+    tasksByProject.set(projectId, Array.isArray(data.tasks) ? data.tasks : []);
+    taskErrors.delete(projectId);
+  } catch (err) {
+    taskErrors.set(projectId, err.message || String(err));
+  } finally {
+    tasksLoading.delete(projectId);
+    if (lastSnapshot) render(lastSnapshot);
+  }
+}
+
+async function settleTask(projectId, taskId, action) {
+  const pendingKey = projectId + '/' + taskId + '/' + action;
+  if (pendingTaskActions.has(pendingKey)) return;
+  pendingTaskActions.add(pendingKey);
+  taskMessages.delete(projectId);
+  if (lastSnapshot) render(lastSnapshot);
+  try {
+    const res = await fetch('/api/tasks/' + encodeURIComponent(taskId) + '/settle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId, action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const result = data.result;
+    if (!res.ok || data.ok === false || (result && result.status === 'failed')) {
+      throw new Error((result && result.message) || data.message || data.error || ('HTTP ' + res.status));
+    }
+    taskMessages.set(projectId, {
+      ok: true,
+      text: (result && result.message) || (action === 'approve' ? '任务已提交。' : '任务已驳回。'),
+    });
+  } catch (err) {
+    taskMessages.set(projectId, { ok: false, text: '操作失败：' + (err.message || String(err)) });
+  }
+  tasksByProject.delete(projectId);
+  await loadActiveTasks(projectId);
+  pendingTaskActions.delete(pendingKey);
+  if (lastSnapshot) render(lastSnapshot);
+}
+
+function taskControls(projectId) {
+  const wrap = el('section', 'tasks');
+  const head = el('div', 'tasks-head');
+  head.append(el('span', 'tasks-title', 'Active 任务'));
+  const tasks = tasksByProject.get(projectId);
+  const right = el('span', 'task-meta', String(tasks ? tasks.length : 0) + ' 项');
+  const reload = el('button', 'btn', '刷新');
+  reload.disabled = tasksLoading.has(projectId);
+  reload.addEventListener('click', () => {
+    tasksByProject.delete(projectId);
+    taskErrors.delete(projectId);
+    taskMessages.delete(projectId);
+    void loadActiveTasks(projectId);
+  });
+  right.append(reload);
+  head.append(right);
+  wrap.append(head);
+
+  const error = taskErrors.get(projectId);
+  if (error) {
+    wrap.append(el('div', 'task-error', '任务加载失败：' + error));
+  } else if (tasksLoading.has(projectId) && !tasks) {
+    wrap.append(el('div', 'task-empty', '正在加载任务…'));
+  } else if (!tasks) {
+    wrap.append(el('div', 'task-empty', '等待加载任务…'));
+  } else if (tasks.length === 0) {
+    wrap.append(el('div', 'task-empty', '当前没有 active 任务'));
+  } else {
+    const list = el('div', 'task-list');
+    for (const task of tasks) {
+      const row = el('div', 'task-row');
+      const main = el('div', 'task-main');
+      const title = el('div', 'task-title', task.title || task.taskId);
+      title.title = task.title || task.taskId;
+      main.append(title, el('div', 'task-meta',
+        task.taskId + ' · ' + task.phase + ' · ' + (task.currentAgent || '—')));
+      const actions = el('div', 'task-actions');
+      const approvePending = pendingTaskActions.has(projectId + '/' + task.taskId + '/approve');
+      const rejectPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/reject');
+      const approve = el('button', 'btn', approvePending ? '提交中…' : '提交');
+      const reject = el('button', 'btn danger', rejectPending ? '驳回中…' : '驳回');
+      approve.disabled = approvePending || rejectPending;
+      reject.disabled = approvePending || rejectPending;
+      approve.addEventListener('click', () => void settleTask(projectId, task.taskId, 'approve'));
+      reject.addEventListener('click', () => void settleTask(projectId, task.taskId, 'reject'));
+      actions.append(approve, reject);
+      row.append(main, actions);
+      list.append(row);
+    }
+    wrap.append(list);
+  }
+  const message = taskMessages.get(projectId);
+  if (message) wrap.append(el('div', 'task-' + (message.ok ? 'empty' : 'error'), message.text));
+  return wrap;
+}
+
 function renderCard(row) {
   const channel = row.channel;
   const health = channel ? (channel.health || 'unknown') : 'unknown';
@@ -757,6 +878,10 @@ function renderCard(row) {
 
   if (!channel) {
     card.append(el('div', 'scopes', '通信层尚未上报该项目状态（未启动或启动中）。'));
+    if (capabilities.manageTasks) {
+      card.append(taskControls(row.id));
+      if (!tasksByProject.has(row.id) && !taskErrors.has(row.id)) void loadActiveTasks(row.id);
+    }
     return card;
   }
 
@@ -796,6 +921,10 @@ function renderCard(row) {
     }
   }
 
+  if (capabilities.manageTasks) {
+    card.append(taskControls(row.id));
+    if (!tasksByProject.has(row.id) && !taskErrors.has(row.id)) void loadActiveTasks(row.id);
+  }
   return card;
 }
 

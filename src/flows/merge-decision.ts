@@ -16,6 +16,7 @@ import type { ActiveTaskExtra } from '../memory/index.js'
 import { computeEffectKey } from './effect-key.js'
 import type { GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import type { Notifier } from './notify.js'
+import type { SettleTaskInput, SettleTaskResult } from './settle.js'
 
 export interface MergeDecisionDeps {
   git: GitPort
@@ -44,6 +45,11 @@ export interface MergeDecisionDeps {
     taskId: string,
     patch: Partial<ActiveTaskExtra>,
   ) => Promise<void>
+  /**
+   * 生产卡片入口注入共享结算；direct 面板决定故意不注入，避免冲突时递归结算。
+   * 冲突修复只保留现有产出并对齐基线，绝不 rewind 工人上一棒。
+   */
+  settleConflict?: (input: SettleTaskInput) => Promise<SettleTaskResult>
 }
 
 export interface MergeDecisionInput {
@@ -81,25 +87,46 @@ export interface MergeDecisionResult {
 }
 
 /**
- * 合并冲突的统一出口：不结单、不删 worktree，把任务推回 active 让工人自己解决。
+ * 合并冲突的统一出口：不结单、不删 worktree。
  *
- * 两处会走到这里 —— 预演时就冲突、以及预演干净但原子合并因并发而冲突。
- * 只写一次，避免两份逻辑漂移。
+ * 生产卡片入口会真实驱动共享结算：工人只在 worktree 修当前基线冲突，门禁与
+ * 最终探针通过后重新发一张合并卡片。这里不能自动 approve —— 第一次批准遇到
+ * 冲突后，用户必须对修复结果再做一次明确决定。
+ *
+ * direct 面板决定不注入 `settleConflict`：若 probe 与 commit 之间发生竞态，只
+ * 如实返回 conflict，由本次面板请求报错，绝不在 decide 内递归发起结算。
  */
 async function reworkForConflict(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
   files: string[],
 ): Promise<MergeDecisionResult> {
-  await deps.git.abortMerge(input.projectId)
-  await deps.resetGatesFile?.(input.projectId, input.taskId)
-  await deps.patchCharter(input.projectId, input.taskId, { phase: 'active' })
+  if (!deps.settleConflict) {
+    return { outcome: 'conflict', taskClosed: false, conflictFiles: files }
+  }
+  const source = input.sourceId ?? input.taskId
   await deps.notify.sendText({
     projectId: input.projectId,
     taskId: input.taskId,
-    sourceId: `merge-conflict:${input.taskId}`,
-    text: `[planner] 合并冲突（${files.join('、') || '未列出文件'}），已打回任务：请在 worktree 解决冲突后重跑门禁再提交。`,
+    sourceId: `merge-conflict-start:${source}`,
+    text: `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请你再次决定。`,
   })
+  const settled = await deps.settleConflict({
+    projectId: input.projectId,
+    taskId: input.taskId,
+    mode: 'card',
+    sourceId: `merge-conflict:${source}`,
+    ...(input.operatorId ? { operatorId: input.operatorId } : {}),
+    conflictFiles: files,
+  })
+  if (settled.status === 'failed') {
+    await deps.notify.sendText({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      sourceId: `merge-conflict-failed:${source}`,
+      text: `[planner] 冲突自动修复未完成：${settled.message} 任务未结单。`,
+    })
+  }
   return { outcome: 'conflict', taskClosed: false, conflictFiles: files }
 }
 
@@ -296,14 +323,34 @@ async function runMergeDecision(
 
     case 'rework': {
       await deps.git.abortMerge(input.projectId)
-      // 打回后门禁重新交还给工人：空文件让他重新提（不写也无所谓，就是无门禁）
-      await deps.resetGatesFile?.(input.projectId, input.taskId)
       await deps.patchCharter(input.projectId, input.taskId, { phase: 'active' })
+      if (deps.settleConflict) {
+        const source = input.sourceId ?? input.taskId
+        const settled = await deps.settleConflict({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          mode: 'card',
+          sourceId: `merge-rework:${source}`,
+          ...(input.operatorId ? { operatorId: input.operatorId } : {}),
+        })
+        if (settled.status === 'failed') {
+          await deps.notify.sendText({
+            projectId: input.projectId,
+            taskId: input.taskId,
+            sourceId: `merge-rework-failed:${source}`,
+            text: `[planner] 自动结算未完成：${settled.message} 任务未结单。`,
+          })
+          return { outcome: 'conflict', taskClosed: false }
+        }
+        return { outcome: 'rework', taskClosed: false }
+      }
+      // 未接共享结算的嵌入式调用保留旧的显式降级，不伪称已经修复。
+      await deps.resetGatesFile?.(input.projectId, input.taskId)
       await deps.notify.sendText({
         projectId: input.projectId,
         taskId: input.taskId,
         sourceId: `merge-rework:${input.taskId}`,
-        text: '[planner] 已打回，任务回到 active，请等待后续任务。',
+        text: '[planner] 自动结算未接入；任务已回到 active，未提交、未结单。',
       })
       return { outcome: 'rework', taskClosed: false }
     }

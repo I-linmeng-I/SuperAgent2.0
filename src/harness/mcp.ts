@@ -14,6 +14,7 @@
  * 其余是纯函数。
  */
 
+import { HarnessError } from '../domain/errors.js'
 import type { HarnessClient } from './types.js'
 
 /** 会话角色（与 `harness/router.ts` 的 `RuntimeRole` 一致；此处不 import 上层） */
@@ -25,6 +26,23 @@ export const MCP_FORBIDDEN_ROLES: ReadonlySet<McpRole> = new Set<McpRole>([
   'planner',
   'memory',
 ])
+
+/**
+ * 清单拿不到时，包工头的「全禁」退化为「只禁全局名单」—— 等于边界失效。
+ * 这类角色宁可拒绝开工，也不静默放行。
+ */
+export function assertManagerMcpGuarded(input: {
+  role: string
+  degraded: boolean
+  error?: string
+}): void {
+  if (!input.degraded) return
+  if (!MCP_FORBIDDEN_ROLES.has(input.role as McpRole)) return
+  throw new HarnessError(
+    'runtime',
+    `MCP 清单获取失败（${input.error ?? '未知原因'}），${input.role} 的 MCP 无法全禁，拒绝启动会话`,
+  )
+}
 
 export interface McpServerEntry {
   /** 配置键（`~/.copilot/mcp-config.json` 里的名字） */

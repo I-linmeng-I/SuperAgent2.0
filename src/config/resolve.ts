@@ -9,24 +9,9 @@ import { HarnessError } from '../domain/errors.js'
 import type { GlobalConfig } from './global.js'
 import type { ProjectConfig } from './project.js'
 import type { InferenceSpec, ModelSpec, ProviderSpec } from '../harness/types.js'
-import type { AgentModelRef, Role } from '../agents/runtime.js'
+import type { Role } from '../agents/runtime.js'
 
 const ROLES: readonly Role[] = ['router', 'planner', 'worker', 'memory']
-
-export function resolveRole(project: ProjectConfig, role: Role): AgentModelRef {
-  const config = project.models[role]
-  if (!config) {
-    throw new HarnessError('invalid-options', `project "${project.id}" has no models.${role}`)
-  }
-  return {
-    // v0 只有 Copilot 一路；`harness` 字段在配置里尚未落地（framework.md §6 实现状态）
-    harness: 'copilot',
-    provider: config.provider,
-    model: config.model,
-    ...(config.maxTokens !== undefined ? { maxTokens: config.maxTokens } : {}),
-    ...(config.reasoning !== undefined ? { reasoning: config.reasoning } : {}),
-  }
-}
 
 interface RawProvider {
   baseUrl?: unknown

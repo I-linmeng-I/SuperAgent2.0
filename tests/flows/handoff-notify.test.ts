@@ -51,7 +51,9 @@ describe('ORC-HANDOFF 交接包', () => {
       expect(index).toBeGreaterThan(last)
       last = index
     }
-    expect(prompt.trimEnd().endsWith('我是 checker')).toBe(true)
+    // 角色块仍在末尾；nonce 包裹后以闭合标签收尾
+    expect(prompt).toContain('我是 checker')
+    expect(prompt.trimEnd().endsWith('</role_block>')).toBe(true)
   })
 
   it('HANDOFF-02 工人原文零改写进入 <worker_output>', () => {

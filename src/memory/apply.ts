@@ -169,11 +169,6 @@ export function textSimilarity(a: string, b: string): number {
   return (2 * intersection) / (setA.size + setB.size)
 }
 
-/** 标题相似度（保留旧名，语义同 textSimilarity） */
-export function titleSimilarity(a: string, b: string): number {
-  return textSimilarity(a, b)
-}
-
 /** applies_to 的集合键（顺序无关）；缺失或非法返回 null */
 function appliesToKey(extra: Record<string, unknown> | undefined): string | null {
   const raw = extra?.applies_to

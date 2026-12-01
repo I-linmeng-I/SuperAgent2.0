@@ -115,6 +115,51 @@ describe('ORC-PORT-03 按角色选 client', () => {
   })
 })
 
+describe('ORC-PORT-04 复述短轮不复用只读句柄', () => {  it('restate: true 建的只读句柄不会被后续正式执行轮复用', async () => {
+    const registry = new FakeRegistry()
+    const { router, workers } = makeRouter({ registry })
+    const sessionKey = 'worker:p1/t1'
+
+    await router.run({ role: 'worker', projectId: 'p1', sessionKey, prompt: '复述', restate: true })
+    expect(workers.handles).toHaveLength(1)
+    const readOnlyHandle = workers.handles[0]!
+
+    await router.run({ role: 'worker', projectId: 'p1', sessionKey, prompt: '动手' })
+
+    // 工具面是会话级的：正式执行轮必须重新拿一个全开句柄，
+    // 否则重开后的工人会永久停在只读工具面（改不了文件、跑不了命令）。
+    expect(workers.handles).toHaveLength(2)
+    expect(readOnlyHandle.disconnected).toBe(1)
+    expect(workers.resumed).toContain(readOnlyHandle.sessionId)
+    expect(workers.handles[1]!.sent).toEqual(['动手'])
+  })
+})
+
+describe('ephemeral 一次性会话', () => {
+  it('每轮新建、不写注册表、轮次结束断开', async () => {
+    const registry = new FakeRegistry()
+    const { router, managers } = makeRouter({ registry })
+    const req: RuntimeRunRequest = {
+      role: 'memory',
+      projectId: 'p1',
+      sessionKey: 'memory:p1',
+      prompt: '判决一',
+      ephemeral: true,
+    }
+
+    await router.run(req)
+    await router.run({ ...req, prompt: '判决二' })
+
+    // 无状态判决：两次调用是两条会话，不累积历史
+    expect(managers.created).toHaveLength(2)
+    expect(managers.handles.every((h) => h.disconnected === 1)).toBe(true)
+    // 不污染会话注册表（memory 不该出现在 sessions.db）
+    expect(registry.history('p1', 'memory:p1')).toHaveLength(0)
+    expect(managers.handles[0]!.sent).toEqual(['判决一'])
+    expect(managers.handles[1]!.sent).toEqual(['判决二'])
+  })
+})
+
 describe('ORC-SESS-01..03 会话 id 持久化', () => {
   it('SESS-01 先落盘 sessionId 再发 prompt', async () => {
     const log: string[] = []

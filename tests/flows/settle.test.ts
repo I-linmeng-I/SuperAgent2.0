@@ -1,0 +1,370 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { computeEffectKey } from '../../src/flows/effect-key.js'
+import { serializeChecklist } from '../../src/flows/gate.js'
+import type { SettleTaskResult } from '../../src/flows/settle.js'
+import { createSettleTask } from '../../src/flows/settle.js'
+import {
+  makeInboundHarness,
+  PROJECT,
+  TASK,
+  type InboundHarness,
+} from './inbound-harness.js'
+
+function fixture(configure?: (harness: InboundHarness) => void) {
+  const harness = makeInboundHarness({ decisions: [] })
+  configure?.(harness)
+  const decide = vi.fn(async () => ({ outcome: 'merged' as const, taskClosed: true }))
+  const settle = createSettleTask({ ...harness.deps, decide })
+  return { harness, decide, settle }
+}
+
+function seedRewindPoint(harness: InboundHarness, turnSeq = 7, eventId = 'evt_before_worker') {
+  harness.deps.transcript.recordEffect(PROJECT, TASK, {
+    effectKey: computeEffectKey({
+      projectId: PROJECT,
+      taskId: TASK,
+      step: 'rewind-point',
+      sourceId: String(turnSeq),
+      ordinal: 0,
+    }),
+    kind: 'rewind-point',
+    payload: { eventId },
+  })
+}
+
+function gateMarkdown(id: string): string {
+  return serializeChecklist({
+    taskId: TASK,
+    gates: [{ id, type: 'command_pass', cmd: 'node', args: ['--version'] }],
+    body: `| id | 类型 |\n| --- | --- |\n| ${id} | command_pass |`,
+  })
+}
+
+describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', () => {
+  it('abort 不等待 director；无工人轮次时合法跳过 rewind', async () => {
+    const { harness, settle } = fixture()
+    const events: string[] = []
+    vi.mocked(harness.deps.runtime.abort).mockImplementation(async () => {
+      events.push('abort')
+    })
+    harness.deps.director.run = async (_taskId, fn) => {
+      events.push('director')
+      return fn()
+    }
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_force',
+      abortWorker: true,
+      rewindLatestWorker: true,
+    })
+
+    expect(result.status).toBe('card')
+    expect(events.slice(0, 2)).toEqual(['abort', 'director'])
+    expect(harness.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
+    expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledWith(PROJECT, TASK, 'main')
+  })
+
+  it('有工人轮次：用该轮 effect 的 eventId 回退会话与文件', async () => {
+    const { harness, settle } = fixture()
+    harness.deps.transcript.lastWorkerTurn = () => ({
+      turnSeq: 7,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    })
+    seedRewindPoint(harness)
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_force',
+      abortWorker: true,
+      rewindLatestWorker: true,
+    })
+
+    expect(result.status).toBe('card')
+    expect(harness.deps.runtime.rewind).toHaveBeenCalledWith(
+      PROJECT,
+      `worker:${PROJECT}/${TASK}`,
+      'evt_before_worker',
+      'conversation-and-files',
+    )
+  })
+
+  it('有轮次但缺 rewind point：停止，不合并、不提交、不发卡', async () => {
+    const { harness, settle } = fixture()
+    harness.deps.transcript.lastWorkerTurn = () => ({
+      turnSeq: 7,
+      sessionId: 's-worker',
+      speakerRole: 'worker',
+      workerName: null,
+      content: '',
+      attachments: [],
+      createdAt: '2026-01-01T00:00:00.000Z',
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_force',
+      abortWorker: true,
+      rewindLatestWorker: true,
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('本轮起点不可用')
+    expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+  })
+})
+
+describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
+  it('一轮解决：驱动工人、重新同步门禁、提交并发卡；不 abort / rewind', async () => {
+    const { harness, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree
+      .mockResolvedValueOnce({ status: 'conflict', files: ['src/a.ts'] })
+      .mockResolvedValueOnce({ status: 'clean' })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'merge-conflict:om_card',
+      conflictFiles: ['src/a.ts'],
+    })
+
+    expect(result).toEqual({
+      status: 'card',
+      message: '已重新发送合并卡片，请再次决定。',
+    })
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(harness.workerPrompts[0]).toContain('src/a.ts')
+    expect(harness.workerPrompts[0]).toContain('不要回退任务成果')
+    expect(harness.writeChecklist).toHaveBeenCalledTimes(0)
+    expect(harness.deps.runtime.abort).not.toHaveBeenCalled()
+    expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(2)
+    expect(harness.git.commitWorktree).toHaveBeenCalledWith(
+      PROJECT,
+      TASK,
+      `chore: settle ${TASK}`,
+    )
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+  })
+
+  it('一轮后仍冲突：失败，不提交、不发卡', async () => {
+    const { harness, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree.mockResolvedValue({
+      status: 'conflict',
+      files: ['src/a.ts'],
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('一轮修复后仍有冲突')
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+  })
+
+  it('修复轮超时：失败，不再做第二次合并或提交', async () => {
+    const { harness, settle } = fixture((current) => {
+      current.deps.limits = { nudgeLimit: 0 }
+      current.deps.runtime.run = vi.fn(async () => ({
+        text: '',
+        sessionId: 's-worker',
+        toolCalls: 0,
+        elapsedMs: 10,
+        timedOut: true,
+      }))
+    })
+    harness.git.mergeBaseIntoWorktree.mockResolvedValue({
+      status: 'conflict',
+      files: ['src/a.ts'],
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('timed out')
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(1)
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+  })
+})
+
+describe('SETTLE-03 修复后按最新清单重新校验 lockedHash 并执行门禁', () => {
+  it('使用 readChecklist 的最新原文，不复用快照旧清单', async () => {
+    const runGate = vi.fn(async () => ({
+      summary: { status: 'pass' as const, passedKinds: ['command_pass' as const] },
+      tampered: false,
+    }))
+    const { harness, settle } = fixture((current) => {
+      const loadSnapshot = current.deps.loadSnapshot
+      current.deps.loadSnapshot = async (msg, taskId) => ({
+        ...(await loadSnapshot(msg, taskId)),
+        checklistMarkdown: gateMarkdown('old_gate'),
+      })
+      current.deps.readChecklist = vi.fn(async () => gateMarkdown('new_gate'))
+      current.deps.runGate = runGate
+    })
+    harness.git.mergeBaseIntoWorktree
+      .mockResolvedValueOnce({ status: 'conflict', files: ['a.ts'] })
+      .mockResolvedValueOnce({ status: 'clean' })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    expect(runGate).toHaveBeenCalledTimes(1)
+    expect(runGate.mock.calls[0]?.[0].checklist.gates[0]?.id).toBe('new_gate')
+  })
+
+  it.each([
+    {
+      name: 'lockedHash 篡改',
+      gate: {
+        summary: {
+          status: 'fail' as const,
+          passedKinds: [],
+          failedId: 'lockedHash',
+          detail: '清单哈希不符',
+        },
+        tampered: true,
+      },
+      message: 'lockedHash',
+    },
+    {
+      name: '命令门禁失败',
+      gate: {
+        summary: {
+          status: 'fail' as const,
+          passedKinds: [],
+          failedId: 'build',
+          detail: 'exit 1',
+        },
+        tampered: false,
+      },
+      message: 'exit 1',
+    },
+  ])('$name：不提交、不发卡', async ({ gate, message }) => {
+    const { harness, settle } = fixture((current) => {
+      current.deps.readChecklist = vi.fn(async () => gateMarkdown('build'))
+      current.deps.runGate = vi.fn(async () => gate)
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain(message)
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+  })
+
+  it('有清单但无执行器：失败，不静默绕过', async () => {
+    const { harness, settle } = fixture((current) => {
+      current.deps.readChecklist = vi.fn(async () => gateMarkdown('build'))
+      current.deps.runGate = undefined
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('门禁执行器未接入')
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+  })
+})
+
+describe('SETTLE-04 最终探针与三种出口', () => {
+  it('提交后最终 probe 冲突：失败，不发卡、不做最终决定', async () => {
+    const { harness, decide, settle } = fixture()
+    harness.git.probeMerge.mockResolvedValue({ status: 'conflict', files: ['late.ts'] })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('late.ts')
+    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(1)
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { mode: 'approve' as const, outcome: 'merged' as const, status: 'merged' as const },
+    { mode: 'reject' as const, outcome: 'rejected' as const, status: 'rejected' as const },
+  ])('$mode：先完成同一结算流水线，再做最终决定', async ({ mode, outcome, status }) => {
+    const { harness, decide, settle } = fixture()
+    decide.mockResolvedValue({ outcome, taskClosed: true })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode,
+      sourceId: `panel:${PROJECT}/${TASK}:${mode}`,
+      operatorId: 'u1',
+    })
+
+    expect(result.status).toBe(status)
+    expect(decide).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      taskId: TASK,
+      action: mode,
+      sourceId: `panel:${PROJECT}/${TASK}:${mode}`,
+      operatorId: 'u1',
+    })
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { outcome: 'denied' as const, message: '只有任务发起人' },
+    { outcome: 'conflict' as const, message: '基线再次变化' },
+  ])('direct 决定为 $outcome：映射失败，不伪造成结单', async ({ outcome, message }) => {
+    const { decide, settle } = fixture()
+    decide.mockResolvedValue({ outcome, taskClosed: false })
+
+    const result: SettleTaskResult = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'approve',
+      sourceId: 'panel:decision',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain(message)
+  })
+})

@@ -16,21 +16,6 @@ export const ARTIFACTS_FILE_NAME = 'artifacts.json'
 /** 交付通道：`image` 走飞书图片（内联预览），`file` 走飞书文件 */
 export type ArtifactKind = 'file' | 'image'
 
-/** 工人写进 `artifacts.json` 的单条产物 */
-export interface ArtifactSpecConfig {
-  /** worktree 内相对路径（正/反斜杠都收）；禁止 `..` 与绝对路径 */
-  path: string
-  /** 飞书里显示的文件名；缺省取 `path` 末段 */
-  label?: string
-  /** 缺省按扩展名推断：图片走 `image`，其余走 `file` */
-  as?: ArtifactKind
-}
-
-/** 文件形态：`{ "artifacts": [...] }` 或裸数组都收 */
-export interface ArtifactsFile {
-  artifacts: ArtifactSpecConfig[]
-}
-
 /**
  * 机械上限（防呆）。
  *

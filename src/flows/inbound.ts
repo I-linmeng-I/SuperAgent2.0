@@ -11,7 +11,7 @@ import type { InboundMessage } from '../domain/message.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
 import { callPlanner } from '../agents/planner.js'
-import { buildRestartPrompt } from './deviation.js'
+import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
 import { buildCreateTaskOps, DEFAULT_WORKER_ROLE } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
@@ -24,6 +24,7 @@ import {
   runWorkerRound,
   type TaskSnapshot,
 } from './worker-report.js'
+import { mergeCharterPatch } from './charter-sync.js'
 import type { CharterExtractRequest, CharterExtractResult } from './charter-sync.js'
 import {
   buildBootstrapWorkflowOp,
@@ -63,6 +64,7 @@ import type { PermissionCheckResult, ProjectChannelStatus } from '../domain/chan
 import type { TaskDirector } from './director.js'
 import type { MaintenanceScheduler } from './maintenance.js'
 import type { WorkerWatchdogLimits } from '../agents/worker.js'
+import type { SettleTaskInput, SettleTaskResult } from './settle.js'
 
 export interface InboundDeps {
   runtime: import('../agents/runtime.js').AgentRuntimePort
@@ -73,6 +75,8 @@ export interface InboundDeps {
   notify: import('./notify.js').Notifier
   director: TaskDirector
   maintenance: MaintenanceScheduler
+  /** 强制结算由装配层注入，避免 inbound 反向持有 merge-decision。 */
+  settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
   readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
   writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
@@ -485,6 +489,36 @@ async function handleCommand(
 
   if (!taskId) return
 
+  if (command.cmd.name === 'force-settle') {
+    if (!deps.settleTask) {
+      await deps.notify.askUser({
+        projectId: msg.projectId,
+        taskId,
+        userId: msg.userId,
+        text: '强制结算未接入，请检查服务装配。',
+      })
+      return
+    }
+    const result = await deps.settleTask({
+      projectId: msg.projectId,
+      taskId,
+      mode: 'card',
+      sourceId: msg.messageId,
+      operatorId: msg.userId,
+      abortWorker: true,
+      rewindLatestWorker: true,
+    })
+    if (result.status === 'failed') {
+      await deps.notify.sendText({
+        projectId: msg.projectId,
+        taskId,
+        sourceId: `force-settle:${msg.messageId}`,
+        text: `强制结算失败：${result.message}`,
+      })
+    }
+    return
+  }
+
   if (command.cmd.name === 'status') {
     const text = await describeStatus(deps, msg.projectId, taskId)
     await deps.notify.sendText({
@@ -851,9 +885,15 @@ export async function rewindWorkerToTurnStart(
  * `gate_result`。校验问题只记流水（`action = '门禁条目被忽略'`），不中断任务、
  * 不打回工人、不重开：那只会烧钱，而且真强制不了。
  */
-async function syncGatesForRound(
-  deps: InboundDeps,
-  msg: InboundMessage,
+export async function syncGatesForRound(
+  deps: Pick<
+    InboundDeps,
+    | 'worktreePathFor'
+    | 'writeChecklist'
+    | 'removeChecklist'
+    | 'transcript'
+  >,
+  msg: Pick<InboundMessage, 'projectId'>,
   taskId: string,
   snapshot: TaskSnapshot,
   turn: { turnSeq: number; createdAt: string },
@@ -1106,7 +1146,7 @@ async function announceWorkflowFallback(
  *
  * 失败**不阻断**结单：产物只是便利，改动已在任务分支上，用户可以自己看。
  */
-async function deliverArtifacts(
+export async function deliverArtifacts(
   deps: Pick<InboundDeps, 'deliverArtifacts'>,
   projectId: string,
   taskId: string,
@@ -1174,7 +1214,7 @@ async function loadSnapshotOrExplain(
  * 看到的「目标」都变成了那句话。指令只该改 `extra`，正文必须原样带回。
  */
 async function currentTaskBody(
-  deps: InboundDeps,
+  deps: Pick<InboundDeps, 'memory'>,
   projectId: string,
   taskId: string,
 ): Promise<string> {
@@ -1197,8 +1237,8 @@ async function currentTaskBody(
  * 导出仅为单测能直接验证「已是真实 id 就不写」，正常调用只走 `continueTask`。
  */
 export async function writeBackWorkerSession(
-  deps: InboundDeps,
-  msg: InboundMessage,
+  deps: Pick<InboundDeps, 'memory' | 'commitOps'>,
+  msg: Pick<InboundMessage, 'projectId'>,
   taskId: string,
   snapshot: TaskSnapshot,
   run: { sessionId: string; turnSeq: number; createdAt: string },
@@ -1243,12 +1283,14 @@ export async function continueTask(
     .catch(reportFailure(deps, msg, taskId, '读取任务章程'))
   // 用户原话必须落 `raw_turns`：`memory-agent` 归纳 `project-position` / 协作约定时
   // 读的就是 `speaker_role = 'user'` 的轮次。原先只在建单时写过一条，后续回话全丢。
+  let userTurn: { turnSeq: number; createdAt: string } | undefined
   if (options.recordUserTurn !== false) {
-    deps.transcript.appendTurn(msg.projectId, taskId, {
+    const appended = deps.transcript.appendTurn(msg.projectId, taskId, {
       sessionId: charterBefore?.worker_session_id ?? `pending-${taskId}`,
       speakerRole: 'user',
       content: text,
     })
+    userTurn = { turnSeq: appended.turnSeq, createdAt: appended.createdAt }
   }
 
   // 用户回话 = 等待结束：把阶段从 `waiting_user` / `blocked` / `reviewing` 拉回 `active`。
@@ -1289,6 +1331,8 @@ export async function continueTask(
   let payload = text
   /** 本 inbound 内连续自交接（`to_agent` 指向本棒自己）的次数，见 `MAX_SELF_HANDOFF` */
   let selfHandoffs = 0
+  /** 本 inbound 内已跑过的复述短轮次数（`RESTART` 分支自增，§7.2） */
+  let restateRounds = 0
 
   for (let round = 1; round <= maxRounds; round += 1) {
     const snapshot = await loadSnapshotOrExplain(deps, msg, taskId)
@@ -1338,6 +1382,11 @@ export async function continueTask(
 
     // ⑩ 首棒之后把真实会话 id 写回章程：后续轮次、`/stop` rewind、审计包都靠它
     await writeBackWorkerSession(deps, msg, taskId, snapshot, run)
+    // 回写必须同步内存快照：本棒后面的 `commitOps` 以 `...snapshot.charter` 为底组
+    // `extra`，不同步就会把刚写进去的真实 id 覆盖回占位值 `pending-<taskId>`。
+    if (run.sessionId) {
+      snapshot.charter = { ...snapshot.charter, worker_session_id: run.sessionId }
+    }
 
     // 门禁同步：工人本轮可能刚写了 gates.json，所以本棒审计就能拿到 gate_result
     const gateSync = await syncGatesForRound(deps, msg, taskId, snapshot, {
@@ -1387,7 +1436,7 @@ export async function continueTask(
         circuit: () => ({
           counters: snapshot.charter.counters,
           nudgeCount: 0,
-          restateRound: 0,
+          restateRound: restateRounds,
         }),
         ...(deps.runGate ? { runGate: deps.runGate } : {}),
         readChecklist: deps.readChecklist,
@@ -1432,6 +1481,7 @@ export async function continueTask(
               taskId,
               charterText: renderCharterText(snapshot),
               userMessage: payload,
+              ...(userTurn && round === 1 ? { userTurnSeq: userTurn.turnSeq } : {}),
               ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
               ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
             })
@@ -1447,8 +1497,9 @@ export async function continueTask(
         body: extracted?.body ?? snapshot.taskBody,
         extra: {
           ...snapshot.charter,
-          // 提炼出的可维护字段（事实 / 非目标 / 偏离模式）先落，再被 flow 独占字段覆盖
-          ...(extracted?.extra ?? {}),
+          // 提炼出的可维护字段（事实 / 非目标 / 偏离模式）：**按 id 合并**，
+          // 模型只返回本轮增量时不能把历史条款覆盖掉（charter-sync.mergeCharterPatch）。
+          ...(extracted ? mergeCharterPatch(snapshot.charter, extracted.extra) : {}),
           counters: audit.counters,
           // 门禁类型由**实际解析出的门禁**反推（planner 不产出它也判不了它）
           gate_types: gateSync.gateTypes,
@@ -1475,7 +1526,8 @@ export async function continueTask(
         counters: audit.counters,
         // 本棒的续跑次数是真的：达上限的已在上面 return，这里只会是 0 或 1
         nudgeCount: run.nudgeCount,
-        restateRound: 0,
+        // 复述轮计数是**自增前**的值：上限 N 恰好允许 N 次（见 `evaluateCircuit` 注释）
+        restateRound: restateRounds,
       },
       deps.limits?.circuit,
     )
@@ -1605,16 +1657,89 @@ export async function continueTask(
         await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
         const entry =
           snapshot.workflow.find((role) => role.isEntry)?.role ?? current
-        await deps.notify.sendText({
-          projectId: msg.projectId,
-          taskId,
-          sourceId: `restart:${taskId}:${round}`,
-          text: buildRestartPrompt({
-            deviationPattern: audit.decision.deviation_pattern ?? '未说明',
-            entryAgent: entry,
-          }),
+        const restartText = buildRestartPrompt({
+          deviationPattern: audit.decision.deviation_pattern ?? '未说明',
+          entryAgent: entry,
         })
-        return
+
+        // 复述短轮（Restate-before-Act，§7.2）：重开后先让工人**只读**复述「目标 + 避坑点」，
+        // 再由 planner 判复述对不对。判对才进执行轮；判错直接转人工，不再空转重开。
+        // 自增放在判定之后：`evaluateCircuit` 的 `restate_round` 用 `>=`，上限 N 恰好允许 N 次。
+        restateRounds += 1
+        const restateRun = await runWorkerRound(
+          { runtime: deps.runtime, transcript: deps.transcript },
+          {
+            projectId: msg.projectId,
+            taskId,
+            worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+            toAgent: entry,
+            userMessage: restartText,
+            memoryText: snapshot.memoryText,
+            charterText: renderCharterText(snapshot),
+            expectedOutput: '只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行',
+            ...(deps.roleBlockFor(entry) ? { roleBlock: deps.roleBlockFor(entry) } : {}),
+            ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
+            ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
+            ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
+            restate: true,
+          },
+        )
+        await writeBackWorkerSession(deps, msg, taskId, snapshot, restateRun)
+
+        if (restateRun.stalled) {
+          await maintainQuietly(deps, msg.projectId, taskId)
+          await deps.notify.askUser({
+            projectId: msg.projectId,
+            taskId,
+            userId: msg.userId,
+            text: `[planner] 复述短轮续跑 ${restateRun.nudgeCount} 次仍未收敛，先停在这里。请给更具体的指令，或发 /reset 重开。`,
+          })
+          return
+        }
+
+        // 复述轮是只读轮：不跑门禁、不读清单，避免拿「没写 gates.json」误判。
+        const restateAudit = await auditRound(
+          {
+            runtime: deps.runtime,
+            transcript: deps.transcript,
+            notify: deps.notify,
+            loadSnapshot: deps.loadSnapshot,
+            circuit: () => ({
+              counters: snapshot.charter.counters,
+              nudgeCount: 0,
+              restateRound: restateRounds,
+            }),
+          },
+          {
+            projectId: msg.projectId,
+            taskId,
+            worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+            action: 'worker',
+            fromAgent: entry,
+            toAgent: entry,
+            workerOutput: restateRun.text,
+            mode: 'audit_restate',
+            restateRound: restateRounds,
+            detail,
+          },
+        )
+
+        const outcome = resolveRestateVerdict(restateAudit.decision.verdict)
+        if (outcome.kind === 'ask_user') {
+          await maintainQuietly(deps, msg.projectId, taskId)
+          await deps.notify.askUser({
+            projectId: msg.projectId,
+            taskId,
+            userId: msg.userId,
+            text: `自动化已暂停：${outcome.reason}。回复「继续」或发 /reset。`,
+          })
+          return
+        }
+
+        // 复述通过：把它当成下一棒的执行输入，接着跑执行轮。
+        input = 'worker'
+        payload = restateRun.text
+        continue
       }
     }
   }

@@ -1,6 +1,6 @@
 # 记忆系统
 
-参考 `HKUDS/DeepTutor` 与 `vectorize-io/hindsight` 的记忆维护机制。状态：**核心层已实现并验证**（`src/memory/` + `src/session/transcript.ts`，13 个测试文件 / 105 用例全绿，见 [test/memory.md](test/memory.md)；业务编排接入与维护触发时机待 `flows/` 落地）。
+参考 `HKUDS/DeepTutor` 与 `vectorize-io/hindsight` 的记忆维护机制。状态：**核心层已实现并验证**（`src/memory/` + `src/session/transcript.ts`，13 个测试文件 / 108 用例全绿，见 [test/memory.md](test/memory.md)；业务编排接入与维护触发时机已随 `flows/` 落地）。
 
 > **实现与收敛说明：** 记忆层核心代码（`src/memory/{index,types,schema,verdict,apply,render,store,read,maintenance}.ts` 与 `src/session/transcript.ts`）已基于 Node 内置 `node:sqlite` 落地并验证。通信层目前仍保留临时方案将话题绑定写入 `data/projects/<id>/memory/active-tasks.md`（见 [framework.md](framework.md) §4.3 `topic-binding-file.ts`）；待 `flows/` 编排层接入后统一收敛为走 `SqliteMemoryStore.commitBatch` 的 `active-tasks` op。
 
@@ -38,7 +38,9 @@
 > **注入是固定的、全条目的。** 范围只由下表决定，`ROLE_VISIBLE_BUCKETS` 钉死。
 > 桶内**所有 `active` 条目全量注入**，绝不按 `applies_to` / `severity` / `origin` 做筛选 ——
 > `applies_to` 只是个渲染出来的判据标签（「这条约束该由谁守」），**不控制谁被注入**。
-> 因为 `router` 读不到两个 `collaboration-*` 桶，`applies_to` 的合法值已收窄为 `planner` / `worker`（见 §6.1）。
+> 因为 `router` 判定归属时需要理解用户怎么协作，所以两个 `collaboration-*` 桶对 `router` 也可见；
+> 但 `applies_to` 回答的是「谁的行为会违反这条约束」，`router` 不写代码、不产出，写 `router` 没有可违反面，
+> 因此合法值仍收窄为 `planner` / `worker`（见 §6.1）。
 > 唯一例外：`active-tasks` 对 `planner` 只渲染当前任务那份（见 §6.5）。
 
 ### L2 · 全局层（跨项目，3 个分区）
@@ -47,13 +49,13 @@
 | :----------------------- | :------------- | :----------: | :----------: | :----------: |
 | `user-profile`         | 用户画像       |      否      | **是** |      否      |
 | `auditor-identity`     | 审计者自我形象 |      否      | **是** |      否      |
-| `collaboration-habits` | 全局协作习惯   |      否      | **是** | **是** |
+| `collaboration-habits` | 全局协作习惯   | **是** | **是** | **是** |
 
 ### L1 · 项目层（每项目一套，4 个分区）
 
 | `bucket`                    | 中文名         | 说明                                                                                                                                                                                                                                                                                               |  项目包工头  |  任务包工头  |     工人     |
 | :---------------------------- | :------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------: | :----------: | :----------: |
-| `collaboration-preferences` | 项目协作习惯   | 用户与该项目之间的独有约定                                                                                                                                                                                                                                                                         |      否      | **是** | **是** |
+| `collaboration-preferences` | 项目协作习惯   | 用户与该项目之间的独有约定                                                                                                                                                                                                                                                                         | **是** | **是** | **是** |
 | `active-tasks`              | 当前活跃任务   | **任务章程 `task-charter`**（每条任务一份）：目标 + 已确认条款清单 + 当前阶段 / 下一棒。**双用途** —— ①项目包工头据它判定新任务 vs 并入旧任务、并决定下一棒；②任务包工头据它做审计的逐条条款对照。工人的「本任务条款」经交接包注入，不读整个分区。字段级设计已定稿（见 §6.1.1） | **是** | **是** |      否      |
 | `calibration`               | 项目的理解校准 | 记**理解偏差**，不是踩坑（例：以为是自然界的石头，实际是石头扫地机器人）；另含一条固定 `entry_key = project-position` 的**项目定位**（见 §6.1.2）                                                                                                                                                                                                                     | **是** | **是** | **是** |
 | `workflow`                  | 项目工作流定义 | 有几个 agent、各自职责、交接链路。每次 handoff 对账重建（见 §8.3）                                                                                                                                                                                                                                                                   |      否      | **是** |      否      |
@@ -196,14 +198,14 @@ CREATE TABLE memory_watermarks (
 | L1   | `workflow`                  | 本项目各工人角色、入口标识、产出要求、交接链路与打回上限。每次 handoff 整桶对账重建：新角色 `add`、内容变化 `supersede`、消失的角色 `invalidate`                    | 从单轮任务要求外推的流程变更（用户未明示调整流程时不得改动任何条目）；单个任务的临时状态或具体需求；工人自述                                       |
 | L1   | `collaboration-preferences` | 本项目独有的**协作方式**（沟通语气、确认边界、汇报流程、反馈形式）；每条一个 facet，用户明确说过（标明 `hard` / `soft`） | **项目技术要求**（技术栈/依赖/组件库/数据库与迁移/部署与容器化/缓存/代码风格与 lint/字段与接口格式/时间与日志格式/导出格式/业务规则与数值阈值/功能取舍）——归工人会话的项目知识库；跨项目通用习惯（归 L2）；一次性任务要求；工人自述；行为推测 |
 | L2   | `user-profile`              | 用户亲口陈述的**描述性**事实与倾向：专长、能力边界、希望被询问还是自主决定（`must_ask` / `auto_decide` / `info`）。**写不成行为指令** | 任何可执行的行为约束（归 `collaboration-habits`，两桶互斥）；项目业务细节、技术选型、代码规范；临时情绪；推测性评价；单次行为外推 |
-| L2   | `collaboration-habits`      | 跨项目通用的**可执行行为约束**与沟通风格：语气、确认流程、汇报时机、禁忌动作（标明 `hard` / `soft`）。须至少两个无关项目成立 | 描述性倾向（归 `user-profile`，两桶互斥）；单项目专属约定（归 L1）；技术选型、代码规范、业务规则；工人自述 |
+| L2   | `collaboration-habits`      | 跨项目通用的**可执行行为约束**与沟通风格：语气、确认流程、汇报时机、禁忌动作（标明 `hard` / `soft`）。须能写成「每次都要 / 每次都不要」；是否跨项目通用由提升时**逐条判断**，不以出现过的项目数为门槛 | 描述性倾向（归 `user-profile`，两桶互斥）；单项目专属约定（归 L1）；技术选型、代码规范、业务规则；工人自述 |
 | L2   | `auditor-identity`          | 审计员硬红线、能力边界、用户 Override 后提炼的审计自省校准。必须是「我该怎么审」的规则 | 具体业务知识、项目代码事实、某次打回的具体内容；对用户技术水平的评价 |
 
 > **`severity` 判定规则**（提示词第 12 条，防「全判 hard」）：`hard` 需同时满足「用户明确下过命令」「违反后需返工」「无合理例外」三条；任一条不满足即 `soft`；拿不准判 `soft`。理由：误判 `hard` 会让审计员据此无据打回（见 §6.1 末尾说明），代价高于误判 `soft`。
 >
 > **`applies_to` 判定规则**（提示词第 13 条，防「一律只填 worker」）：合法值只有 `planner` 与 `worker`。先认清两个角色——`planner` 只管拆解、派活、审计与代言（不写代码），`worker` 才写代码；然后「谁的行为会违反这条约束就填谁」。例：`先给方案再动手` → `[planner]`（工人只执行方案），`不确定先问` → `[planner, worker]`，`注释用中文` → 只填 `worker`。
 >
-> **为什么没有 `router`**：`router`（项目包工头）的可见分区只有 `active-tasks` + `calibration`，读不到两个 `collaboration-*` 桶；而 `applies_to` 又不参与注入筛选，填 `router` 只会产生永远读不到的死数据。写入闸门（`validateExtraForBucket`）直接拒收，`maintenance.normalizeBatch` 会把 LLM 误输出的 `router` 确定性剔除（剔空时回落到 `[planner, worker]`，绝不丢约束）。
+> **为什么没有 `router`**：`router`（项目包工头）现在也能读到两个 `collaboration-*` 桶，但 `applies_to` 回答的是「谁的行为会违反这条约束」；`router` 只判定任务归属，不写代码、不产出、不向用户交付，任何协作约束对它都没有可违反面，而 `applies_to` 又不参与注入筛选，填 `router` 只产生一个无意义的标签。写入闸门（`validateExtraForBucket`）直接拒收，`maintenance.normalizeBatch` 会把 LLM 误输出的 `router` 确定性剔除（剔空时回落到 `[planner, worker]`，绝不丢约束）。
 >
 > **实测**（2026-11-26，`tests/live/memory-growth-probe.ts` 6 会话）：修复前 `applies_to` 只出现 `[worker]` / `[planner,worker]` 两种组合、`router` 零次；修复后出现 4 种组合，`severity` 为 5 hard + 1 soft。该次探针跑在「三角色」旧枚举下，枚举收窄只影响取值集合，判定逻辑未变。详见 [test/memory.md](test/memory.md) §5.4。
 
@@ -408,11 +410,6 @@ export interface MemoryOpBatch {
    - `supersede` 先 `UPDATE` 旧条（`status = 'superseded'`, `superseded_by_key = 新条 entry_key`）释放唯一索引槽位，再 `INSERT` 新条；同 key 变迁故无需外键；新版本 `proof_count` 从本批证据数起算。
    - 同一分区的并发维护串行化：锁键为 `L1::<projectId>::<bucket>::<taskId>`（`update`）、`<scope>::<projectId|_global>::<bucket>::dedup`（瘦身）与 `L2::_global::<targetBucket>::<projectId>`（rollup），**三者互不互斥**。已有 `pending` 任务时合并提交；若当前正在 `processing`，期间新增数据在当前轮结束后自动补跑下一轮，绝不吞增量。跨锁键、跨连接的写入一致性由 `BEGIN IMMEDIATE` + 事务内读快照保证（不依赖锁键）。
    - **L2 游标语义**：`memory_watermarks.cursor_value` 存的是「本项目全部 L1 桶中仍 `active` 的 entry_id 集合」。用来源桶子集调用 rollup 时，游标仍向全量收敛，避免把其它桶的 id 删掉后引发重复送审。
-   - **游标只记「这一轮真的消化过」的候选（2026-12-01 修）**。原先 `nextSeen` 直接取「全项目仍 `active` 的 L1 id」并上一轮 seen 的并集，于是**被 `maxAddsPerCall` 预算截掉的候选**（它们在 `droppedOps` 里，从未进 L2）也被写进游标，下一轮差集把它们当已读滤掉 —— **这条证据永久不再送审，且不留任何痕迹**，是真正的静默记忆丢失。现在两道约束：
-     1. **只保留本源桶仍 `active` 的老 id**（`[...seenIds].filter(id => sourceIds.has(id))`）：跨桶污染与已失效 id 从游标清出，游标随库里真实状态收敛而不是单调膨胀。
-     2. **本轮候选剔除被预算截掉的**：`capAddsPerCall` 除了 `droppedAdds` 计数还返回 **`droppedOps` 原文**，把其中 `source_ref.kind === 'l1_entry'` 的 `entry_id` 收进 `deferredL1Ids`，这些 id **不写进游标**，留给下一轮重新提炼。
-
-     光有计数不够：没有 `droppedOps` 就只知道「丢了几条」，不知道丢的是哪条，修复无从落地。测试：`tests/memory/maintenance-policy.test.ts`。
 
 ### 6.5 渲染规范（内存拼装注入 + Web 面板展示）
 
@@ -444,6 +441,9 @@ export interface MemoryOpBatch {
    - 写入校验禁止旧 `turn_seq` / 更早时间戳的来源覆盖 `updated_at` 更新的 `active` 条目。
 5. **按分区配置 `mission` + 容量水位放 User 消息（保 KV Cache）**：
    - 通用归纳规则放静态 System 前缀；各 `bucket` 的专属 `mission`（记什么 / 禁止记什么）与当前容量水位提示（如 `28/30` 触发优先合并或淘汰）放当轮 User 输入，避免打断前缀缓存。
+   - **判据字段随条目一并投影**（`renderEntryLine`，`src/agents/memory-agent.ts`）：每条 existing 条目除 `key | title | body` 外，还带 `extra` 的判据键（`wrong/right`、`role/is_entry/expected_output/hands_off_to/max_reject_rounds`、`domain/intervention`、`severity/applies_to`、`kind`）与 `updated_at`。
+     不投影的话 §6.6 #3 的「severity / intervention 不同必判 keep」、§8.3 的 workflow 对账、#4 的「旧事实不得覆盖新认知」都没有判定依据，规则形同虚设。
+     走**代码投影**而不是放开 DB 读取：`memory` 角色 `mode: "empty"` 下没有 SQLite 工具（内建只有 `view`/`glob`/`grep` 等，`view` 读 `.db` 只会拿到二进制），放开 `powershell` 等于把任意命令执行交给一个纯文本判决角色。
 
 ## 7. 维护点、硬删与未确认
 
@@ -490,9 +490,13 @@ export interface MemoryOpBatch {
 | L1 证据查不到时 | 判定 | 理由 |
 | --- | --- | --- |
 | 该项目 `memory.db` **已不存在**（`hasProjectDb` 为假，项目被删） | **不可解析** → 可失效 | 源库整体消失，L2 条目已无任何依据，留着就是永久孤儿 |
-| 库还在，但该 `entry_id` 查不到（被 `purgeInactive` 物理删除） | **保守跳过** | 无法区分「提升后清理」（`PROMOTION_INVALIDATION_PREFIX`）与「真的消失了」，宁可漏杀不可错杀 |
+| 库还在、`entry_id` 查不到，但 `memory_op_log` 里有它的 `invalidate` 记录且原因带 `PROMOTION_INVALIDATION_PREFIX` | **视为活着** | 只是被提升后清理掉了，L2 那份就是要保留的 |
+| 库还在、`entry_id` 查不到，`op_log` 的失效原因是其它 | **可失效** | 真的被废弃 / 淘汰了，证据已死 |
+| 库还在、`entry_id` 查不到，`op_log` 里没有任何失效记录（手工改库 / 旧数据） | **保守跳过** | 无从判断，宁可漏杀不可错杀 |
 
-判定只查文件是否存在（`hasProjectDb`），**不创建目录、不建空库** —— 否则 `purgeInactive` 的「对不存在项目返回 `deleted: 0`」会被自己破坏。
+判定只用 `hasProjectDb` 看文件是否存在（**不创建目录、不建空库**），并用 `findLastInvalidationReason`
+从 `memory_op_log` 还原失效原因 —— 这张表只追加、**不随 `purgeInactive` 消失**，是区分
+「提升后清理」与「真废弃」的唯一依据（2026-12-01 补齐：此前一律保守跳过，导致 L2 在正常路径下永远清不掉）。
 
 ### 7.4 提交隔离与预算
 
@@ -509,7 +513,7 @@ export interface MemoryOpBatch {
 - 多主题轮次的候选粒度（一轮 = 一候选 vs 一轮拆多事实）：**待定**。
 - 契约类桶的机制适配（如 `formatCapacityHint` 里的「淘汰」措辞）：**待定**。
 - 渲染的跨桶总量上限（`planner` 可见 7 桶 × 30 条）：**待定**。
-- 去重的跨次记忆（`keptPairs` 每次调用重置、`user-profile` 跨 domain 空转）：**待定**。
+- ~~去重的跨次记忆（`keptPairs` 每次调用重置）~~ —— **已做（2026-12-01）**：改为按 `(scope, projectId, bucket)` 跨调用记忆，见 §7.6。
 - `dedupBucket` / `rollup` 尚未接入 `commitWithIsolation`（仍整批原子）：**未验证**是否需要。
 
 ### 7.6 已知取舍（不是缺陷，但要知道）
@@ -517,7 +521,9 @@ export interface MemoryOpBatch {
 - **每桶独立水位**：同一段对话会被 3 个 L1 桶各送审一次，LLM 成本约 3x。换来的是每桶 prompt 只带本桶 `active` 条目，判决更准。**有意保留。**
 - **两条时间轴**：`add` / `supersede` 的 `createdAt` 取来源轮次时间，`invalidate` 的 `updatedAt` 取墙钟时间；`active-tasks` 按 `updatedAt` 排序、历史链按 `createdAt` 排序，两者不可直接比较。
 - **渲染只给 1 条指针**：`formatCompactRef` 只输出最新一条 `ref:`，`proof_count` 可能远大于 1；要全量证据得读库。
-- **去重覆盖**：`dedupBucket` 的 `keptPairs` 是单次调用内局部变量，重复调用从 i=0 重新问同一对；`maxLlmCalls` 默认 50 时，30 条桶（435 对）一轮只覆盖约 11%。`isObviousKeep` 已把「结构化上必然不同」的对（`user-profile` 跨 domain/intervention、`collaboration-*` 跨 severity）前移到代码层跳过，但**跨次调用重问**仍未解决，**待优化**。
+- **去重覆盖**：`dedupBucket` 的「已问过的对」按 `(scope, projectId, bucket)` **跨调用记忆**（`askedDedupPairs`，2026-12-01）。此前它是单次调用的局部变量，于是每次从 `i=0` 重问前段对：30 条桶（435 对）在 `maxLlmCalls` 默认 50 下一次只覆盖约 11%，且**后段永远轮不到**。现在每次调用从上次停下的位置往后推进，`ceil(对数/预算)` 次调用即可全覆盖，全部问过之后不再烧调用。`isObviousKeep` 仍把「结构化上必然不同」的对前移到代码层；合并成功后清掉涉及该两条的记录（正文已变，旧 `keep` 结论不再可信），单桶集合超过 5000 对时整桶重来。进程重启后清空 = 再问一遍。
+- **记忆归纳用一次性会话**（2026-12-01）：每次 `consolidate` / `dedup` / `prune` 都是新会话（`ephemeral`），不累积历史。换来独立上下文与可控 token（Copilot 会每轮全量重发历史，累积会让成本二次方增长）；代价是失去跨调用 prefix cache，每轮重新付一次静态前缀。
+- **L2 提升不改调用次数**：提升口径改成「逐条判断是否跨项目通用」后，仍复用 `rollupL1ToL2` 既有的一次 `consolidate`，候选本身就是一条 L1 条目，不额外增加 LLM 调用。
 
 ## 8. 来源分区与体积上限（2026-11-26 定稿）
 
@@ -598,10 +604,15 @@ export interface MemoryOpBatch {
 
 **机制**：`rollupL1ToL2` 成功后，被 L2 条目实际引用的 L1 源条目会被 `invalidate`，`invalidated_reason` 以 `PROMOTION_INVALIDATION_PREFIX`（`"promoted to L2 "`）开头。于是只剩 L2 那一份继续渲染。
 
+> **只对「读者集合被覆盖」的路径生效**（`promotionCoversReaders`，`src/memory/maintenance.ts`）：
+> 只有看得到源桶的角色**都**看得到目标 L2 桶时才失效。`collaboration-preferences` → `collaboration-habits` 满足；
+> `calibration` → `user-profile` / `auditor-identity` 不满足（两个 L2 桶只对 `planner` 可见），
+> 失效会让 `router` / `worker` 永久丢掉这条校准，命中 `project-position` 时还会把项目打回初始化闸门。
+
 **两项关键约束**：
 
 1. 只失效**本次送审且确实被 L2 引用了**的 L1 条目；判 `unrelated` / `momentary` 的不动。
-2. `reconcileL2Orphans` 把带该前缀的失效视为「活着」（它就是要保留的那份）；对**已物理删除**的 L1 引用保守跳过 —— 已无法区分「提升后清理」与「真的消失了」，宁可漏杀不可错杀。（项目 `memory.db` **整体被删**是另一档：此时 L2 条目无任何依据，判不可解析并失效，见 §7.3。）
+2. `reconcileL2Orphans` 把带该前缀的失效视为「活着」（它就是要保留的那份）；对**已物理删除**的 L1 引用，改用 `memory_op_log` 里的失效原因判定（带前缀 = 提升后清理、其它原因 = 真废弃、无记录 = 保守跳过，见 §7.3）。
 
 **实测**（6 个会话，`tests/live/memory-growth-probe.ts`）：
 

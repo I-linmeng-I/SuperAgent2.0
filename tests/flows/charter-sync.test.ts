@@ -12,6 +12,7 @@ import type { AgentRuntimePort } from '../../src/agents/runtime.js'
 import {
   buildCharterExtractPrompt,
   extractCharterUpdate,
+  mergeCharterPatch,
 } from '../../src/flows/charter-sync.js'
 import type { RawTurnRecord } from '../../src/session/transcript.js'
 
@@ -122,5 +123,39 @@ describe('CHTR 章程提炼', () => {
     const prompt = buildCharterExtractPrompt(request)
     expect(prompt).toContain('mode=update_charter')
     expect(prompt).toContain('必须支持导出 CSV')
+  })
+
+  it('CHTR-07 提炼包带上本轮用户轮次编号（source_turn 不能靠模型猜）', () => {
+    const prompt = buildCharterExtractPrompt({ ...request, userTurnSeq: 7 })
+    expect(prompt).toContain('#t7')
+    expect(prompt).toContain('source_turn 必须填 7')
+  })
+
+  it('CHTR-08 mergeCharterPatch 按 id 合并，历史条款不丢', () => {
+    const merged = mergeCharterPatch(
+      {
+        confirmed_facts: [
+          { id: 'F1', text: '只改 src/lark/', source_turn: 1, status: 'active' },
+          { id: 'F2', text: '不做本地 merge', source_turn: 2, status: 'active' },
+        ],
+        non_goals: ['不加任务级重试'],
+        deviation_patterns: ['把导出推迟'],
+      },
+      {
+        confirmed_facts: [
+          { id: 'F2', text: '允许本地 merge', source_turn: 3, status: 'active' },
+          { id: 'F3', text: '注释用中文', source_turn: 3, status: 'active' },
+        ],
+        non_goals: ['不做多端同步', '不加任务级重试'],
+      },
+    )
+
+    expect(merged.confirmed_facts).toEqual([
+      { id: 'F1', text: '只改 src/lark/', source_turn: 1, status: 'active' },
+      { id: 'F2', text: '允许本地 merge', source_turn: 3, status: 'active' },
+      { id: 'F3', text: '注释用中文', source_turn: 3, status: 'active' },
+    ])
+    expect(merged.non_goals).toEqual(['不加任务级重试', '不做多端同步'])
+    expect(merged.deviation_patterns).toBeUndefined()
   })
 })

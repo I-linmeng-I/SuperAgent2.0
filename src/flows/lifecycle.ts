@@ -5,7 +5,6 @@
  * `phase` / `counters` / `worker_session_id` 等字段由这里独占维护。
  */
 
-import { HarnessError } from '../domain/errors.js'
 import {
   type ActiveTaskExtra,
   type ConfirmedFact,
@@ -255,11 +254,4 @@ export function buildResetOps(input: ResetInput): MemoryOp[] {
       source_ref: input.sourceRef,
     },
   ]
-}
-
-/** 结单后不允许再推进 */
-export function assertTaskActive(extra: ActiveTaskExtra): void {
-  if (!['active', 'reviewing', 'waiting_user', 'blocked'].includes(extra.phase)) {
-    throw new HarnessError('invalid-options', `task phase "${String(extra.phase)}" is not updatable`)
-  }
 }

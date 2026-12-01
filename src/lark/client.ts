@@ -237,10 +237,27 @@ export class RealLarkBotClient implements LarkBotClient {
       : undefined
 
     if (message.format === 'card') {
-      const cardObj =
-        typeof message.content === 'string'
-          ? (JSON.parse(message.content) as object)
-          : message.content
+      // 卡片内容不是合法 JSON 时不得抛出：解析失败降级为文本发送，避免整条消息丢失
+      // （原先解析在 try 之外，SyntaxError 会直接上抛，createCard / raw-card 两条兜底都不可达）。
+      let cardObj: object
+      try {
+        cardObj =
+          typeof message.content === 'string'
+            ? (JSON.parse(message.content) as object)
+            : message.content
+      } catch {
+        const res = await this.channel.send(
+          message.chatId,
+          {
+            text:
+              typeof message.content === 'string'
+                ? message.content
+                : JSON.stringify(message.content),
+          },
+          sendOpts,
+        )
+        return { messageId: res.messageId }
+      }
 
       if (message.updateMessageId) {
         const entry = this.managedCards.get(message.updateMessageId)

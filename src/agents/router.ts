@@ -5,6 +5,7 @@
  * 边界：只判定归属，不建任务、不发消息、不写记忆。
  */
 
+import { HarnessError } from '../harness/types.js'
 import type { StructuredOutputSchema } from '../harness/types.js'
 import type { ProjectDecision } from './decision.js'
 import type { AgentRuntimePort } from './runtime.js'
@@ -54,5 +55,13 @@ export async function decideProject(
     ...(input.tools ? { tools: input.tools } : {}),
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
   })
-  return PROJECT_DECISION_SCHEMA.parse(JSON.parse(result.text) as unknown)
+  try {
+    return PROJECT_DECISION_SCHEMA.parse(JSON.parse(result.text) as unknown)
+  } catch (error) {
+    // 同 planner：非 JSON 产出必须是 HarnessError，否则重试门禁直接跳过。
+    throw new HarnessError(
+      'invalid-options',
+      `project decision parse failed: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
 }

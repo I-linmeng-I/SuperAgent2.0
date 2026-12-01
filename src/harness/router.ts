@@ -48,6 +48,13 @@ export interface RuntimeRunRequest {
   tools?: readonly string[]
   /** 复述短轮：由规格编译器把工具面收窄为只读 */
   restate?: boolean
+  /**
+   * 一次性会话：每轮新建、不缓存、不写注册表，轮次结束即断开。
+   *
+   * 供无状态判决（`memory`）使用。否则同名 `sessionKey` 会不停累积历史，
+   * 而 Copilot 每轮全量重发历史，成本随调用次数二次方增长。
+   */
+  ephemeral?: boolean
   /** 结构化输出 schema（planner / memory / router 必带） */
   responseSchema?: StructuredOutputSchema
   timeoutMs?: number
@@ -86,6 +93,14 @@ export interface RuntimeRouterOptions {
 interface SessionSlot {
   sessionId: string
   handle: SessionHandle
+  /**
+   * 该句柄是否按「复述短轮」的只读工具面建的。
+   *
+   * 工具面是**会话级**的（`SessionSpec.availableTools`），同一句柄无法中途重新开放。
+   * 复述短轮（`restate: true`，只读）与正式执行轮（全开）必须用不同句柄，否则
+   * `RESTART` 之后的工人会永久停在只读工具面 —— 看得见文件，改不了也跑不了命令。
+   */
+  restate: boolean
 }
 
 interface ProgressTracker {
@@ -113,7 +128,8 @@ export class RuntimeRouter {
   async run(req: RuntimeRunRequest): Promise<RuntimeRunResult> {
     const { handle, sessionId } = await this.acquire(req)
     const tracker: ProgressTracker = { startedAt: this.now(), toolCalls: 0 }
-    this.running.set(req.sessionKey, tracker)
+    // 一次性会话不参与 `progress()`：同名 key 并发时会把彼此的进度串起来
+    if (!req.ephemeral) this.running.set(req.sessionKey, tracker)
     const off = handle.on((event) => {
       if (event.type === 'tool-call') tracker.toolCalls += 1
     })
@@ -145,7 +161,8 @@ export class RuntimeRouter {
       }
     } finally {
       off()
-      this.running.delete(req.sessionKey)
+      if (!req.ephemeral) this.running.delete(req.sessionKey)
+      if (req.ephemeral) await handle.disconnect().catch(() => undefined)
     }
   }
 
@@ -166,11 +183,30 @@ export class RuntimeRouter {
   }
 
   private async acquire(req: RuntimeRunRequest): Promise<SessionSlot> {
-    const cached = this.slots.get(req.sessionKey)
-    if (cached) return cached
-
+    const wantRestate = req.restate === true
     const client = req.role === 'worker' ? this.options.workers : this.options.managers
     const inference = this.options.inferenceFor(req.role)
+
+    // 一次性会话：不查缓存、不写注册表，每轮一条全新会话（无历史）
+    if (req.ephemeral) {
+      const createId = this.options.createSessionId ?? (() => `sess_${randomUUID()}`)
+      const sessionId = createId(req.sessionKey)
+      const handle = await client.createSession(
+        this.options.compileSpec(req, sessionId),
+        inference,
+      )
+      return { sessionId, handle, restate: wantRestate }
+    }
+
+    const cached = this.slots.get(req.sessionKey)
+    if (cached && cached.restate === wantRestate) return cached
+    if (cached) {
+      // 工具面不匹配：丢掉这个句柄（不换会话 id，磁盘状态保留），下一段按新规格
+      // resume。复述轮建的是只读句柄，正式执行轮必须重新拿一个全开的。
+      this.slots.delete(req.sessionKey)
+      await cached.handle.disconnect().catch(() => undefined)
+    }
+
     const known = this.options.registry.find(req.projectId, req.sessionKey)
     // `restart()` 写入的新 id 还没有磁盘会话：直接建，不拿它去 resume
     const fresh = this.pendingNewSessions.delete(`${req.projectId}::${req.sessionKey}`)
@@ -182,7 +218,7 @@ export class RuntimeRouter {
           this.options.compileSpec(req, undefined),
           inference,
         )
-        const slot: SessionSlot = { sessionId: known, handle }
+        const slot: SessionSlot = { sessionId: known, handle, restate: wantRestate }
         this.slots.set(req.sessionKey, slot)
         return slot
       } catch {
@@ -200,7 +236,7 @@ export class RuntimeRouter {
     )
     // 先落盘再发 prompt：崩溃后还能找回这条会话
     this.options.registry.save(req.projectId, req.sessionKey, sessionId)
-    const slot: SessionSlot = { sessionId, handle }
+    const slot: SessionSlot = { sessionId, handle, restate: wantRestate }
     this.slots.set(req.sessionKey, slot)
     return slot
   }

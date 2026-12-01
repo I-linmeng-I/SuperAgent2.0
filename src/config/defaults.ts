@@ -231,3 +231,16 @@ export function normalizeBrowserOpenMode(value: unknown): BrowserOpenMode {
     ? (value as BrowserOpenMode)
     : DEFAULT_BROWSER_OPEN_MODE
 }
+
+/**
+ * 归一化面板端口。
+ *
+ * 必须是 1–65535 的整数；越界 / 小数 / 非数字一律退回默认。
+ * 只做 `typeof === 'number'` 不够：`net.listen(99999)` 会同步抛
+ * `ERR_SOCKET_BAD_PORT`，面板直接起不来且没有降级。
+ */
+export function normalizeWebPort(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535
+    ? value
+    : DEFAULT_WEB_PORT
+}

@@ -2,7 +2,11 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { capAddsPerCall, MemoryMaintenancePipeline } from '../../src/memory/maintenance.js'
+import {
+  capAddsPerCall,
+  MemoryMaintenancePipeline,
+  PROMOTION_INVALIDATION_PREFIX,
+} from '../../src/memory/maintenance.js'
 import { SqliteMemoryStore } from '../../src/memory/store.js'
 import type { MemoryAgentPort, MemoryEntry, MemoryOp } from '../../src/memory/types.js'
 import { translateVerdictsToOps } from '../../src/memory/verdict.js'
@@ -645,6 +649,227 @@ describe('memory/maintenance-policy (预算 / 来源 / 上界 / pruning)', () =>
     const rec = rollupPipeline.reconcileL2Orphans()
     expect(rec.invalidated).toBe(0)
     expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(2)
+  })
+
+  it('MEM-POL-12b: calibration 提升到 user-profile 不失效 L1 源（读者集合未被覆盖）', async () => {
+    transcript.appendTurn('proj-a', 't_1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '这个仓库改为做网页版 X',
+      createdAt: T1,
+    })
+    const seeded = store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'task_lifecycle',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'calibration',
+          entry_key: 'project-position',
+          title: '项目定位',
+          body: '做网页版 X',
+          extra: { wrong: '未知', right: '做网页版 X' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'proj-a',
+            task_id: 't_1',
+            turn_seq: 1,
+            ts: T1,
+          },
+        },
+      ],
+    })
+    expect(seeded.accepted).toBe(true)
+
+    const rollupPipeline = makePipeline({
+      consolidate: vi.fn(async (input: { candidates: Array<{ factId: string }> }) =>
+        JSON.stringify({
+          facts: input.candidates.map((c) => ({
+            fact_id: c.factId,
+            about: '项目领域',
+            kind: 'lasting',
+            existing: [],
+            adds: 'yes',
+            new: [
+              {
+                entry_key: 'web-project',
+                title: '领域：网页',
+                body: '用户在做网页版项目',
+                extra: { domain: 'web', intervention: 'info' },
+              },
+            ],
+          })),
+        }),
+      ),
+    })
+
+    const r = await rollupPipeline.rollupL1ToL2({
+      projectId: 'proj-a',
+      sourceL1Buckets: ['calibration'],
+      targetL2Bucket: 'user-profile',
+    })
+    expect(r.status).toBe('completed')
+    expect(store.listActiveEntries('L2', undefined, 'user-profile')).toHaveLength(1)
+
+    // 关键：calibration 是 router/worker 也读的桶，user-profile 只有 planner 读；
+    // 读者集合不被覆盖 ⇒ L1 源条目必须保持 active，否则项目会被打回初始化闸门。
+    expect(r.l1Invalidated).toBe(0)
+    expect(store.listActiveEntries('L1', 'proj-a', 'calibration')).toHaveLength(1)
+  })
+
+  it('MEM-POL-12c: L1 源被硬删后，op_log 判定「提升后清理」与「真废弃」', async () => {
+    transcript.appendTurn('proj-a', 't_1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '先给方案再动手',
+      createdAt: T1,
+    })
+    const ref = {
+      kind: 'task_turn' as const,
+      project_id: 'proj-a',
+      task_id: 't_1',
+      turn_seq: 1,
+      ts: T1,
+    }
+
+    /** 造一对 L1(prefs) → L2(habits)，返回 L1 的 entry_key */
+    const seedPair = (key: string, title: string, body: string): void => {
+      const l1 = store.commitBatch({
+        scope: 'L1',
+        project_id: 'proj-a',
+        trigger_source: 'task_lifecycle',
+        caller: 'flow',
+        ops: [
+          {
+            op: 'add',
+            bucket: 'collaboration-preferences',
+            entry_key: key,
+            title,
+            body,
+            extra: { severity: 'hard', applies_to: ['planner'] },
+            source_ref: ref,
+          },
+        ],
+      })
+      expect(l1.accepted).toBe(true)
+      const entryId = store
+        .listActiveEntries('L1', 'proj-a', 'collaboration-preferences')
+        .find((e) => e.entryKey === key)!.id
+      const l2 = store.commitBatch({
+        scope: 'L2',
+        trigger_source: 'l2_rollup',
+        caller: 'memory_agent',
+        ops: [
+          {
+            op: 'add',
+            bucket: 'collaboration-habits',
+            entry_key: key,
+            title,
+            body,
+            extra: { severity: 'hard', applies_to: ['planner'] },
+            source_ref: { kind: 'l1_entry', project_id: 'proj-a', entry_id: entryId },
+          },
+        ],
+      })
+      expect(l2.accepted).toBe(true)
+    }
+
+    // A：提升后失效 + 硬删 → 仍算活着，不杀 L2
+    seedPair('promoted-one', '方案先确认', '未获确认前不改文件')
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'l2_rollup',
+      caller: 'memory_agent',
+      ops: [
+        {
+          op: 'invalidate',
+          bucket: 'collaboration-preferences',
+          entry_key: 'promoted-one',
+          reason: `${PROMOTION_INVALIDATION_PREFIX}(survives in L2)`,
+        },
+      ],
+    })
+    store.purgeInactive('L1', { projectId: 'proj-a', bucket: 'collaboration-preferences' })
+    expect(store.listEntries('L1', { projectId: 'proj-a' })).toHaveLength(0)
+
+    const recA = makePipeline().reconcileL2Orphans()
+    expect(recA.invalidated).toBe(0)
+    expect(store.listActiveEntries('L2', undefined, 'collaboration-habits')).toHaveLength(1)
+
+    // B：真废弃 + 硬删 → 证据已死，L2 必须被失效（此前这一步会被保守跳过）
+    seedPair('abandoned-one', '导出格式统一为 JSON', '所有导出都必须是 JSON 对象，不要 CSV')
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'task_close',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'invalidate',
+          bucket: 'collaboration-preferences',
+          entry_key: 'abandoned-one',
+          reason: '用户明确废弃',
+        },
+      ],
+    })
+    store.purgeInactive('L1', { projectId: 'proj-a', bucket: 'collaboration-preferences' })
+
+    const recB = makePipeline().reconcileL2Orphans()
+    expect(recB.invalidated).toBe(1)
+    const remaining = store.listActiveEntries('L2', undefined, 'collaboration-habits')
+    expect(remaining.map((e) => e.entryKey)).toEqual(['promoted-one'])
+  })
+
+  it('MEM-POL-15: L2 提升的任务指令要求逐条判断「是否跨项目通用」', async () => {
+    transcript.appendTurn('proj-a', 't_1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '先给方案再动手',
+      createdAt: T1,
+    })
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'proj-a',
+      trigger_source: 'task_lifecycle',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'calibration',
+          entry_key: 'plan-first',
+          title: '方案先行',
+          body: '用户要求先给方案',
+          extra: { wrong: '直接动手', right: '先给方案' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'proj-a',
+            task_id: 't_1',
+            turn_seq: 1,
+            ts: T1,
+          },
+        },
+      ],
+    })
+
+    const notes: string[] = []
+    const pipeline = makePipeline({
+      consolidate: vi.fn(async (input: { scope: string; taskNote?: string }) => {
+        if (input.scope === 'L2') notes.push(input.taskNote ?? '')
+        return '{"facts":[]}'
+      }),
+    })
+    await pipeline.rollupL1ToL2({
+      projectId: 'proj-a',
+      sourceL1Buckets: ['calibration'],
+      targetL2Bucket: 'user-profile',
+    })
+
+    expect(notes).toHaveLength(1)
+    expect(notes[0]).toContain('跨项目通用')
+    expect(notes[0]).toContain('不要要求它已经在两个以上项目里出现过')
   })
 
   it('MEM-POL-13: L1 条目真被废弃时 reconcile 仍会失效对应 L2 条目', async () => {

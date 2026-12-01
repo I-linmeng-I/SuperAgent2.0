@@ -103,6 +103,9 @@ export function buildSnapshot(source: PanelDataSource, now: number = Date.now())
       createProject:
         typeof source.createProject === 'function' &&
         typeof source.readProjectDefaults === 'function',
+      manageTasks:
+        typeof source.listActiveTasks === 'function' &&
+        typeof source.settleTask === 'function',
     },
   }
 }

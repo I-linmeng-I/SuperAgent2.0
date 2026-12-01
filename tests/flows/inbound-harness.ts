@@ -157,6 +157,7 @@ export interface InboundHarness {
   git: {
     createWorktree: ReturnType<typeof vi.fn>
     commitWorktree: ReturnType<typeof vi.fn>
+    mergeBaseIntoWorktree: ReturnType<typeof vi.fn>
     probeMerge: ReturnType<typeof vi.fn>
     commitMerge: ReturnType<typeof vi.fn>
     abortMerge: ReturnType<typeof vi.fn>
@@ -316,6 +317,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
   const git = {
     createWorktree: vi.fn(async () => worktree),
     commitWorktree: vi.fn(async () => true),
+    mergeBaseIntoWorktree: vi.fn(async () => ({ status: 'clean' as const })),
     probeMerge: vi.fn(async () => ({ status: 'clean' as const })),
     commitMerge: vi.fn(async () => ({ status: 'merged' as const })),
     abortMerge: vi.fn(async () => undefined),

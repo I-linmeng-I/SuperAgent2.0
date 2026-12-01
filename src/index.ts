@@ -37,7 +37,7 @@ import { buildBotAddedMessage } from './flows/bootstrap.js'
 import { compileSessionSpec } from './flows/spec.js'
 import type { TaskSnapshot } from './flows/worker-report.js'
 import { createHarnessClient } from './harness/copilot/index.js'
-import { disabledServersFor } from './harness/mcp.js'
+import { assertManagerMcpGuarded, disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
 import type { McpServerInfo } from './harness/types.js'
 import { parseChecklist } from './flows/gate.js'
@@ -214,23 +214,37 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     servers: McpServerInfo[]
     at: number
     error?: string
-  } = { names: [], servers: [], at: 0 }
+    /** 清单曾经拿不到：包工头的「全禁」已退化为「只禁全局名单」 */
+    degraded: boolean
+  } = { names: [], servers: [], at: 0, degraded: false }
+
+  const MCP_CATALOG_RETRIES = 3
 
   const refreshMcpCatalog = async (
     client: ReturnType<typeof createHarnessClient>,
   ): Promise<McpServerInfo[]> => {
-    try {
-      const servers = await client.listMcpServers()
-      mcpCatalog.servers = servers
-      mcpCatalog.names = servers.map((server) => server.name)
-      mcpCatalog.at = Date.now()
-      delete mcpCatalog.error
-      return servers
-    } catch (error) {
-      mcpCatalog.error = error instanceof Error ? error.message : String(error)
-      console.warn(`[mcp] 清单获取失败，包工头的 MCP 无法全禁：${mcpCatalog.error}`)
-      throw error
+    let lastError: unknown
+    for (let attempt = 0; attempt < MCP_CATALOG_RETRIES; attempt += 1) {
+      try {
+        const servers = await client.listMcpServers()
+        mcpCatalog.servers = servers
+        mcpCatalog.names = servers.map((server) => server.name)
+        mcpCatalog.at = Date.now()
+        mcpCatalog.degraded = false
+        delete mcpCatalog.error
+        return servers
+      } catch (error) {
+        lastError = error
+      }
     }
+    mcpCatalog.error = lastError instanceof Error ? lastError.message : String(lastError)
+    mcpCatalog.degraded = true
+    console.warn(
+      `[mcp] 清单获取失败（已重试 ${MCP_CATALOG_RETRIES} 次），包工头的 MCP 无法全禁：${mcpCatalog.error}`,
+    )
+    // 不 throw：调用方（启动预热 / 面板）不该因为清单拿不到就崩。
+    // 边界由 compileSpec 里的 assertManagerMcpGuarded 兜住。
+    return []
   }
 
   const runtimes = new Map<string, ProjectRuntime>()
@@ -260,6 +274,14 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           ? join(dataDir, '..', '.worktrees', project.id, taskId)
           : undefined
         const taskRoot = taskId ? join(dataDir, 'projects', project.id, taskId) : undefined
+        // 清单拿不到时包工头的「全禁」退化为「只禁全局名单」—— 与其静默放行，
+        // 不如让这类角色直接拒绝开工。
+        assertManagerMcpGuarded({
+          role: req.role,
+          degraded: mcpCatalog.degraded,
+          ...(mcpCatalog.error ? { error: mcpCatalog.error } : {}),
+        })
+
         // 包工头与记忆归纳全禁 MCP；工人按**本项目** project.json 的 workerMcpServers
         // （未设 = 只叠全局禁用）
         const disabledMcpServers = disabledServersFor({
@@ -305,7 +327,13 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       maxTurnChars: modules.memory.maxTurnChars,
       maxLlmCallsPerUpdate: modules.memory.maxLlmCallsPerUpdate,
     })
-    const memory = new FileMemoryPort({ store: memoryStore, pipeline, transcript })
+    const memory = new FileMemoryPort({
+      store: memoryStore,
+      pipeline,
+      transcript,
+      softLimit: modules.memory.bucketSoftLimit,
+      l2WorkerEntryLimit: modules.memory.l2WorkerEntryLimit,
+    })
 
     runtimes.set(project.id, { project, memoryStore, memory, manager, worker, runtime })
   }
@@ -499,6 +527,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       join(dataDir, 'projects', projectId, taskId, 'checklist.md'),
     worktreePathFor: (projectId, taskId) =>
       join(dataDir, '..', '.worktrees', projectId, taskId),
+    removeTaskDir: async (projectId, taskId) => {
+      await rm(join(dataDir, 'projects', projectId, taskId), { recursive: true, force: true })
+    },
     // 工具面按**本任务所属项目**取，多项目同跑时不能用全局默认项目那一套
     toolsFor: (projectId, role) =>
       runtimes.get(projectId)?.project.models[role]?.tools ??
@@ -594,6 +625,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       dataDir,
       // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
       readMcpServers: () => refreshMcpCatalog(primary.worker),
+      listActiveTasks: flows.listActiveTasks,
+      settleTask: flows.settleTask,
+      // 删项目前先关掉该项目的 SQLite 句柄，否则 Windows 上 fs.rm 会因文件被占用失败
+      closeProjectDb: (projectId) => runtimes.get(projectId)?.memoryStore.closeProjectDb(projectId),
     }),
     port: config.global.web.port,
     dataDir,
@@ -634,7 +669,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
               // 只有任务发起人能点（否则群里任何路人都能决定合不合并基线）
               ...(message.userId ? { operatorId: message.userId } : {}),
             })
-            // conflict 表示已打回工人自行解决（通知在 handleMergeDecision 内发出），
+            // conflict 表示已进入共享自动修复；修复后重新发卡，不会在本轮直接结单。
             // 这里只留日志，便于排查「用户点了批准但任务没结单」。
             console.log(
               `[merge] project=${message.projectId} task=${value.taskId} action=${action} ` +
@@ -765,7 +800,47 @@ process.on('uncaughtException', (error) => {
   console.error('[process] uncaughtException', error)
 })
 
-void start().catch((error: unknown) => {
-  console.error('[superagent] 启动失败', error)
-  process.exitCode = 1
+/**
+ * 进程级关停句柄：`start()` 成功后赋值，收到 SIGINT/SIGTERM 时用它优雅收尾。
+ *
+ * 与上面两个「只记录不退出」的 handler 不冲突：uncaughtException / unhandledRejection
+ * 是异常路径，无人机值守场景下宁可不退出；SIGINT/SIGTERM 是用户主动要停，
+ * 必须真正关掉通道与数据库再退出，否则 Windows 上残留句柄会挡住下次启动。
+ */
+let activeShutdown: (() => Promise<void>) | undefined
+let shuttingDown = false
+
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return
+  shuttingDown = true
+  writeProcessLog({ level: 'info', source: 'process', message: `收到 ${signal}，开始优雅关停` })
+  try {
+    await activeShutdown?.()
+  } catch (error) {
+    writeProcessLog({
+      level: 'error',
+      source: 'process',
+      message: `${signal} 关停失败`,
+      detail: serializeError(error),
+    })
+    console.error(`[process] ${signal} 关停失败`, error)
+  }
+  process.exit(0)
+}
+
+process.on('SIGINT', () => {
+  void gracefulShutdown('SIGINT')
 })
+
+process.on('SIGTERM', () => {
+  void gracefulShutdown('SIGTERM')
+})
+
+void start()
+  .then((result) => {
+    activeShutdown = result.shutdown
+  })
+  .catch((error: unknown) => {
+    console.error('[superagent] 启动失败', error)
+    process.exitCode = 1
+  })

@@ -1,0 +1,122 @@
+/**
+ * B4 回归：`RealLarkBotClient.sendMessage` 的卡片内容解析失败不得上抛。
+ *
+ * 原先 `JSON.parse(message.content)` 在 try 之外，非 JSON 字符串会抛 SyntaxError，
+ * `createCard` / `raw-card` 两条兜底都不可达，整条消息直接丢失。
+ * 现在解析失败降级为文本发送。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import { RealLarkBotClient } from '../../src/lark/client.js'
+import type { OutboundMessage } from '../../src/domain/message.js'
+
+interface SendCall {
+  chatId: string
+  payload: Record<string, unknown>
+  opts?: unknown
+}
+
+/** 只实现 sendMessage 卡片路径用到的方法，其余不碰 */
+class FakeChannel {
+  readonly sends: SendCall[] = []
+  readonly created: object[] = []
+  readonly cardUpdates: Array<{ messageId: string; card: object }> = []
+  readonly cardIdUpdates: Array<{ cardId: string; card: object; sequence: number }> = []
+
+  private seq = 0
+
+  async send(chatId: string, payload: Record<string, unknown>, opts?: unknown) {
+    this.sends.push({ chatId, payload, opts })
+    this.seq += 1
+    return { messageId: `om_fake_${this.seq}` }
+  }
+
+  async createCard(card: object) {
+    this.created.push(card)
+    return { cardId: `card_fake_${this.created.length}` }
+  }
+
+  async updateCard(messageId: string, card: object) {
+    this.cardUpdates.push({ messageId, card })
+    return { messageId }
+  }
+
+  async updateCardById(cardId: string, card: object, sequence: number) {
+    this.cardIdUpdates.push({ cardId, card, sequence })
+    return { cardId }
+  }
+}
+
+function makeClient(): { client: RealLarkBotClient; channel: FakeChannel } {
+  const client = new RealLarkBotClient({ appId: 'cli_test', appSecret: 'sec_test' })
+  const channel = new FakeChannel()
+  // 构造器内部自建 channel（无网络动作）；测试直接替换成假实现。
+  ;(client as unknown as { channel: FakeChannel }).channel = channel
+  return { client, channel }
+}
+
+function cardMessage(content: string | object, extra: Partial<OutboundMessage> = {}): OutboundMessage {
+  return {
+    projectId: 'p1',
+    chatId: 'oc_chat',
+    format: 'card',
+    content,
+    ...extra,
+  }
+}
+
+describe('lark/client sendMessage 卡片兜底（B4）', () => {
+  it('B4-1: 非 JSON 字符串内容 → 降级为文本发送，不抛错', async () => {
+    const { client, channel } = makeClient()
+
+    const res = await client.sendMessage(cardMessage('这不是 JSON {{{'))
+
+    expect(res.messageId).toBe('om_fake_1')
+    expect(channel.created).toHaveLength(0)
+    expect(channel.sends).toHaveLength(1)
+    expect(channel.sends[0]?.payload).toEqual({ text: '这不是 JSON {{{' })
+  })
+
+  it('B4-2: 解析失败时仍透传 replyTo / replyInThread 选项', async () => {
+    const { client, channel } = makeClient()
+
+    await client.sendMessage(
+      cardMessage('not json', { replyToMessageId: 'om_parent', replyInThread: true }),
+    )
+
+    expect(channel.sends[0]?.opts).toEqual({ replyTo: 'om_parent', replyInThread: true })
+  })
+
+  it('B4-3: 合法 JSON 字符串 → 走 createCard + cardId 发送', async () => {
+    const { client, channel } = makeClient()
+    const card = { elements: [{ tag: 'markdown', content: 'hi' }] }
+
+    const res = await client.sendMessage(cardMessage(JSON.stringify(card)))
+
+    expect(channel.created).toEqual([card])
+    expect(channel.sends[0]?.payload).toEqual({ cardId: 'card_fake_1' })
+    expect(res.messageId).toBe('om_fake_1')
+  })
+
+  it('B4-4: 对象内容 → 不解析，直接 createCard', async () => {
+    const { client, channel } = makeClient()
+    const card = { elements: [] }
+
+    await client.sendMessage(cardMessage(card))
+
+    expect(channel.created).toEqual([card])
+    expect(channel.sends).toHaveLength(1)
+  })
+
+  it('B4-5: 非 JSON 内容 + updateMessageId → 降级新发文本，不抛错也不静默丢弃', async () => {
+    const { client, channel } = makeClient()
+
+    const res = await client.sendMessage(cardMessage('bad json', { updateMessageId: 'om_old' }))
+
+    expect(res.messageId).toBe('om_fake_1')
+    expect(channel.cardUpdates).toHaveLength(0)
+    expect(channel.cardIdUpdates).toHaveLength(0)
+    expect(channel.sends[0]?.payload).toEqual({ text: 'bad json' })
+  })
+})

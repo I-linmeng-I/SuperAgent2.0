@@ -20,6 +20,7 @@ import {
   DEFAULT_MAX_ADDS_PER_CALL,
   L2_WORKER_ENTRY_LIMIT,
   PROJECT_POSITION_ENTRY_KEY,
+  ROLE_VISIBLE_BUCKETS,
   isContractProfileBucket,
   serializeSourceRefKey,
   type CandidateFact,
@@ -111,6 +112,14 @@ interface BucketSlotState {
 const NON_NEGATIVE_INT_RE = /^\d+$/
 
 /**
+ * 去重「已问过对」集合的单桶上限。
+ *
+ * 30 条桶的全量对数是 435；设 5000 留足余量（≈150 条）。超限说明桶在反复增删，
+ * 旧结论已大面积失真，整桶重来比继续背一个巨大集合更划算。
+ */
+const DEDUP_ASKED_PAIRS_LIMIT = 5_000
+
+/**
  * 因「已被提升到 L2」而失效的 L1 条目，其 `invalidated_reason` 以此前缀开头。
  *
  * 用途：消除 L1/L2 双份（`docs/memory.md` §8.7）。提升后 L1 源条目失效，
@@ -118,9 +127,43 @@ const NON_NEGATIVE_INT_RE = /^\d+$/
  */
 export const PROMOTION_INVALIDATION_PREFIX = 'promoted to L2 '
 
-/** 单条是否属于「提升后失效」 */
-export function isPromotionInvalidation(reason: string | null | undefined): boolean {
-  return typeof reason === 'string' && reason.startsWith(PROMOTION_INVALIDATION_PREFIX)
+/**
+ * L1→L2 提升的补充指令（放在当轮 User 消息，不进静态前缀）。
+ *
+ * 旧口径要求「至少在两个无关项目里重复出现」才算全局习惯，但 `rollupL1ToL2` 是**按项目**
+ * 调用的：模型在任何一次调用里只看得到当前这一个项目的条目，永远无法核实「两个项目」，
+ * 规则只能落成「一律不提升」。现改为逐条判断语义上是否跨项目通用 —— 候选本身就是一跳 L1 条目，
+ * 所以这就是 1-by-1 裁决，不需要额外一次 LLM 调用。
+ */
+const ROLLUP_TASK_NOTE = [
+  '本轮是 L1→L2 提升：逐条判断每条候选是否属于「跨项目通用的协作习惯」。',
+  '只要这条约束搬到另一个完全不同的项目里仍然成立，就判 lasting 并提升（L2 已有等价条目则并入）。',
+  '不要要求它已经在两个以上项目里出现过 —— 本项目里的这一条就是证据。',
+  '只属于本项目的约定（依赖本项目技术栈/业务/团队习惯）判 unrelated，不要提升。',
+].join('')
+
+/**
+ * 提升后能否把 L1 源条目失效 —— 只有「读者集合被 L2 目标桶完全覆盖」才可以。
+ *
+ * 为什么必须有这条闸门：失效 L1 等于把这条记忆从**所有看得到它的角色**里抽走。
+ *
+ * - `collaboration-preferences` → `collaboration-habits`：两者都对 `planner` / `worker`
+ *   可见，L2 还多一个 `router` ⇒ 覆盖，可以失效（双份消除）。
+ * - `calibration` → `user-profile` / `auditor-identity`：`calibration` 是三角色都可见的，
+ *   而两个 L2 桶只对 `planner` 可见 ⇒ **不覆盖**。一旦失效，`router` 与 `worker` 会
+ *   连带丢失这条校准；命中 `project-position` 时 `isProjectInitialized()` 立刻变假，
+ *   已初始化的项目会被重新打回初始化闸门。
+ *
+ * 因此这里按可见矩阵**现算**，不靠调用方自觉。
+ */
+function promotionCoversReaders(
+  sourceBucket: MemoryBucket,
+  targetBucket: MemoryBucket,
+): boolean {
+  for (const visible of Object.values(ROLE_VISIBLE_BUCKETS)) {
+    if (visible.has(sourceBucket) && !visible.has(targetBucket)) return false
+  }
+  return true
 }
 
 function parseStrictTurnWatermark(
@@ -254,6 +297,19 @@ export class MemoryMaintenancePipeline {
   private readonly maxAddsPerCall: number
   private readonly l2WorkerEntryLimit: number
   private readonly bucketLocks = new Map<string, BucketSlotState>()
+  /**
+   * 去重的**跨调用**记忆：已问过 LLM 的 `(left, right)` 对。
+   *
+   * 为什么要留到下一次调用：`maxLlmCalls` 默认 50，而 30 条桶有 435 对，
+   * 每次调用只覆盖约 11%。`keptPairs` 曾经是单次调用的局部变量，于是每次
+   * 都从 `i=0` 重新问同一批前段对 —— 后段永远轮不到，「瘦身」实际上只在前
+   * 段反复空转。
+   *
+   * 语义边界：命中过的对默认不再问（fail-closed = keep）。合并过一侧条目后
+   * 其正文变了，旧的 keep 结论可能已不成立，因此合并成功时把涉及这两条的
+   * 记录一并清掉（合并本身很罕见，代价可控）。进程重启后清空 = 再问一遍。
+   */
+  private readonly askedDedupPairs = new Map<string, Set<string>>()
 
   constructor(options: MaintenanceCoordinatorOptions) {
     this.store = options.store
@@ -578,9 +634,9 @@ export class MemoryMaintenancePipeline {
   /**
    * `applies_to` 收窄（本次决策）：`collaboration-*` 桶只允许 `planner` / `worker`。
    *
-   * `router` 已不在可见矩阵里（见 `ROLE_VISIBLE_BUCKETS`），LLM 仍按旧习惯输出 `router`
-   * 时在此确定性剔除，避免死数据入库；剔空时回落到两个角色（该约束对两位读者都成立，
-   * 保守取全量，绝不丢约束）。
+   * `router` 现在也能读到这两个桶，但它只判定任务归属、不写代码不产出，没有可违反面；
+   * 值集合仍保持两个角色。LLM 仍按旧习惯输出 `router` 时在此确定性剔除，避免死数据入库；
+   * 剔空时回落到两个角色（该约束对两位读者都成立，保守取全量，绝不丢约束）。
    */
   private normalizeBatch(batch: MemoryOpBatch): MemoryOpBatch {
     let changed = false
@@ -656,8 +712,9 @@ export class MemoryMaintenancePipeline {
    * 2. L1 条目**因被提升到 L2 而失效**（`PROMOTION_INVALIDATION_PREFIX`）→ 这不算孤儿，
    *    L2 条目本身就是要保留的那一份。
    *
-   * 保守边界：L1 条目**已不可解析（被 purge）**时不动 L2 —— 已无法区分「被提升后清理」
-   * 与「真的消失了」，宁可漏杀不可错杀。
+   * 保守边界：主表查不到 L1 条目时，用 `memory_op_log` 还原它的失效原因 ——
+   * 带提升前缀视为「活着（已提升）」，其它原因视为「真废弃」；流水里也没有记录
+   * （手工改库 / 旧数据）才保守跳过，宁可漏杀不可错杀。
    */
   reconcileL2Orphans(input?: { bucket?: L2Bucket }): {
     status: 'completed' | 'noop' | 'failed'
@@ -678,13 +735,22 @@ export class MemoryMaintenancePipeline {
           if (ref.kind !== 'l1_entry') continue
           const l1 = this.store.getEntryById('L1', ref.entry_id, ref.project_id)
           if (!l1) {
-            if (this.store.hasProjectDb(ref.project_id)) {
-              // 库还在但条目没了 = 被 purgeInactive 物理删除：无法区分「提升后清理」
-              // 与「真的消失」，保守视为「不能证明已死」
+            // 主表查不到只有两种可能：项目库被整体删了，或条目已被 `purgeInactive` 硬删。
+            if (!this.store.hasProjectDb(ref.project_id)) {
+              // 库已不存在 = 项目被删除，引用确定是死的，继续看其余引用
+              continue
+            }
+            // 库还在：用 `memory_op_log` 还原它为什么被删 —— 流水只追加、不随硬删消失。
+            // 有提升前缀 = 「提升后被清理」，那条 L2 就是要保留的；不是提升原因
+            // = 真的被废弃/淘汰，证据已死。两者以前分不开，只能一律保守跳过，
+            // 于是 L2 在正常路径下永远清不掉。
+            const reason = this.store.findLastInvalidationReason('L1', ref.project_id, ref.entry_id)
+            if (reason === undefined) {
+              // 流水里也没有它的失效记录（手工改库 / 旧数据）：无从判断，保守跳过
               resolvable = false
               break
             }
-            // 库已不存在 = 项目被删除，引用确定是死的，继续看其余引用
+            if (reason.startsWith(PROMOTION_INVALIDATION_PREFIX)) allDead = false
             continue
           }
           const alive =
@@ -737,16 +803,44 @@ export class MemoryMaintenancePipeline {
     maxLlmCalls?: number
   }): Promise<DedupResult> {
     const lockKey = `${input.scope}::${input.projectId ?? '_global'}::${input.bucket}::dedup`
-    return this.enqueueForBucket(lockKey, () => this.runDedupOnce(input))
+    return this.enqueueForBucket(lockKey, () => this.runDedupOnce(input, lockKey))
   }
 
-  private async runDedupOnce(input: {
-    scope: MemoryScope
-    projectId?: string
-    bucket: MemoryBucket
-    maxIterations?: number
-    maxLlmCalls?: number
-  }): Promise<DedupResult> {
+  /** 已问过对的集合（按 scope/project/bucket 隔离） */
+  private askedPairsFor(cacheKey: string): Set<string> {
+    let set = this.askedDedupPairs.get(cacheKey)
+    if (!set) {
+      set = new Set<string>()
+      this.askedDedupPairs.set(cacheKey, set)
+    }
+    // 兜底上限：条目反复増删时集合会无界增长，超了就整桶重来（只是再问一遗）
+    if (set.size > DEDUP_ASKED_PAIRS_LIMIT) {
+      set.clear()
+    }
+    return set
+  }
+
+  /** 合并成功后清掉涉及这两条的记忆（正文已变，旧 keep 结论不再可信） */
+  private forgetPairsTouching(set: Set<string>, ids: readonly string[]): void {
+    const touched = new Set(ids)
+    for (const key of [...set]) {
+      const [leftId, rightId] = key.split('::')
+      if ((leftId && touched.has(leftId)) || (rightId && touched.has(rightId))) {
+        set.delete(key)
+      }
+    }
+  }
+
+  private async runDedupOnce(
+    input: {
+      scope: MemoryScope
+      projectId?: string
+      bucket: MemoryBucket
+      maxIterations?: number
+      maxLlmCalls?: number
+    },
+    cacheKey: string,
+  ): Promise<DedupResult> {
     // B7: active-tasks 不允许走 dedup（由 flows/ 独占生命周期），入口显式拒绝而非伪装 noop
     if (input.bucket === 'active-tasks') {
       return {
@@ -761,7 +855,7 @@ export class MemoryMaintenancePipeline {
 
     const maxIterations = Math.max(1, input.maxIterations ?? DEFAULT_MEMORY_CONFIG.pruneMaxIterations)
     const maxLlmCalls = Math.max(1, input.maxLlmCalls ?? DEFAULT_MEMORY_CONFIG.maxLlmCallsPerUpdate)
-    const keptPairs = new Set<string>()
+    const askedPairs = this.askedPairsFor(cacheKey)
     const rejectedReasons: string[] = []
     let iterationsRun = 0
     let mergesApplied = 0
@@ -791,11 +885,11 @@ export class MemoryMaintenancePipeline {
             if (!right || consumedIds.has(right.id)) continue
 
             const pairKey = `${left.id}::${right.id}`
-            if (keptPairs.has(pairKey)) continue
+            if (askedPairs.has(pairKey)) continue
 
             // 结构化必然 keep：省一次 LLM 调用（user-profile 跨 domain 空转的主因）
             if (isObviousKeep(input.bucket, left, right)) {
-              keptPairs.add(pairKey)
+              askedPairs.add(pairKey)
               continue
             }
 
@@ -816,19 +910,19 @@ export class MemoryMaintenancePipeline {
                 right,
               })
             } catch {
-              keptPairs.add(pairKey)
+              askedPairs.add(pairKey)
               continue
             }
 
             const decision = parseDedupDecision(raw)
             if (decision.action !== 'merge') {
-              keptPairs.add(pairKey)
+              askedPairs.add(pairKey)
               continue
             }
 
             const rightPrimaryRef = right.sourceRefs[0]
             if (!rightPrimaryRef) {
-              keptPairs.add(pairKey)
+              askedPairs.add(pairKey)
               continue
             }
 
@@ -868,9 +962,11 @@ export class MemoryMaintenancePipeline {
               mergesApplied++
               consumedIds.add(left.id)
               consumedIds.add(right.id)
+              // 两侧正文/存活状态已变：涉及它们的旧 keep 结论不再可信
+              this.forgetPairsTouching(askedPairs, [left.id, right.id])
               break
             } else {
-              keptPairs.add(pairKey)
+              askedPairs.add(pairKey)
               rejectedReasons.push(commit.reason)
             }
           }
@@ -1171,6 +1267,7 @@ export class MemoryMaintenancePipeline {
           candidates,
           capacityHint: formatCapacityHint(activeL2.length, this.softLimit),
           maxAdds: this.maxAddsPerCall,
+          taskNote: ROLLUP_TASK_NOTE,
         })
       } catch (err) {
         return {
@@ -1280,6 +1377,7 @@ export class MemoryMaintenancePipeline {
         input.projectId,
         newL1Entries,
         promotedL1,
+        input.targetL2Bucket,
       )
 
       return {
@@ -1324,8 +1422,14 @@ export class MemoryMaintenancePipeline {
     projectId: string,
     candidates: readonly MemoryEntry[],
     promotedIds: ReadonlySet<string>,
+    targetL2Bucket: L2Bucket,
   ): number {
-    const targets = candidates.filter((e) => promotedIds.has(e.id))
+    const targets = candidates.filter(
+      (e) =>
+        promotedIds.has(e.id) &&
+        // 读者集合不被覆盖时**绝不**失效：那会让某些角色永久看不到这条记忆
+        promotionCoversReaders(e.bucket, targetL2Bucket),
+    )
     if (targets.length === 0) return 0
 
     let invalidated = 0

@@ -164,6 +164,15 @@ function rowToOpLog(row: MemoryOpLogRow): MemoryOpLogRecord {
       before = null
     }
   }
+  // 坏一条 payload_json 不得打挂整次 listOpLogs：解析失败降级为 null 并留痕。
+  let payload: MemoryOp | null = null
+  try {
+    payload = JSON.parse(row.payload_json) as MemoryOp
+  } catch {
+    console.warn(
+      `[memory] op_log ${row.op_id} 的 payload_json 解析失败，已降级为 null（opType=${row.op_type}）`,
+    )
+  }
   return {
     opId: row.op_id,
     batchId: row.batch_id,
@@ -172,7 +181,7 @@ function rowToOpLog(row: MemoryOpLogRow): MemoryOpLogRecord {
     entryKey: row.entry_key,
     affectedEntryId: row.affected_entry_id,
     triggerSource: row.trigger_source,
-    payload: JSON.parse(row.payload_json) as MemoryOp,
+    payload,
     before,
     createdAt: row.created_at,
   }
@@ -511,6 +520,36 @@ export class SqliteMemoryStore {
     }
   }
 
+  /**
+   * 某条条目最后一次 `invalidate` 的原因（从 `memory_op_log` 读）。
+   *
+   * 为什么不能只看主表：失效条目会被 `purgeInactive` 硬删，主表就查不到了；
+   * 而 `memory_op_log` 只追加、不随硬删消失，是唯一能区分「提升后被清理」与
+   * 「真的被废弃」的地方。返回 `undefined` = 流水里没有它的失效记录（无从判）。
+   */
+  findLastInvalidationReason(
+    scope: MemoryScope,
+    projectId: string | undefined,
+    entryId: string,
+  ): string | undefined {
+    const db = this.openExistingDb(scope, projectId)
+    if (!db) return undefined
+    const row = db
+      .prepare(
+        `SELECT payload_json FROM memory_op_log
+         WHERE affected_entry_id = ? AND op_type = 'invalidate'
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(entryId) as { payload_json: string } | undefined
+    if (!row) return undefined
+    try {
+      const op = JSON.parse(row.payload_json) as { reason?: unknown }
+      return typeof op.reason === 'string' ? op.reason : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   getWatermark(
     scope: MemoryScope,
     bucket: MemoryBucket,
@@ -584,13 +623,18 @@ export class SqliteMemoryStore {
     try {
       db = this.openDb(batch.scope, batch.project_id)
 
-      const externalErr = this.verifyExternalSourceRefs(batch, options)
-      if (externalErr) {
-        return { accepted: false, reason: externalErr }
-      }
-
       db.exec('BEGIN IMMEDIATE')
       inTx = true
+
+      // 外部溯源校验必须在事务内做：放在 `BEGIN IMMEDIATE` 之前会留下 TOCTOU 窗口
+      // —— 校验通过、另一个连接（结单 / prune）在提交前把源 L1 条目失效，整批就会
+      // 写进一组「已死」的证据指针。
+      const externalErr = this.verifyExternalSourceRefs(batch, options)
+      if (externalErr) {
+        db.exec('ROLLBACK')
+        inTx = false
+        return { accepted: false, reason: externalErr }
+      }
 
       const active = this.queryEntriesFromDb(db, { status: 'active' })
       // 硬删策略下 op_log 需自带旧条正文：变更前快照按 id 索引

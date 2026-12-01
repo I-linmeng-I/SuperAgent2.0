@@ -11,9 +11,6 @@
 
 import type { RewindPoints } from '../harness/types.js'
 
-/** `auto_restart` 计数器上限（§9.1） */
-export const MAX_AUTO_RESTART = 1
-
 export type CaseOneResolution =
   | { kind: 'rewind'; eventId: string }
   | { kind: 'ask_user'; reason: string }

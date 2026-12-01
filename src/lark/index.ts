@@ -148,19 +148,6 @@ interface ProjectRuntime {
   recovering?: Promise<void>
 }
 
-export function formatPermissionAlert(result: PermissionCheckResult): string {
-  if (result.error) {
-    return `[${result.projectId}] 飞书权限检查失败（${result.appId}）：${result.error}`
-  }
-  if (result.ok) {
-    return `[${result.projectId}] 飞书权限检查通过（${result.appId}）。`
-  }
-  const missingList = result.missingRequired
-    .map((s) => `- ${s.scope}（${s.description}）`)
-    .join('\n')
-  return `[${result.projectId}] 飞书应用 ${result.appId} 缺少必要权限，请在飞书开放平台开通并发布版本：\n${missingList}`
-}
-
 /**
  * 通信层总装配：管理多项目 Bot 连接、权限预检、L1 话题路由、附件下载屏障、
  * 繁忙自动插话检测、持久化 FIFO 离线出站队列与状态事件中心。

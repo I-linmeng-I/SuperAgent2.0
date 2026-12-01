@@ -283,7 +283,11 @@ export interface MemoryOpLogRecord {
   entryKey: string
   affectedEntryId: string | null
   triggerSource: MemoryTriggerSource
-  payload: MemoryOp
+  /**
+   * 解析失败时为 null（`payload_json` 坏行不炸整表，见 `rowToOpLog`）。
+   * `opType` 来自独立列，降级后仍能定位流水类型。
+   */
+  payload: MemoryOp | null
   /** 变更前被影响条目的完整快照；add 为 null（无旧条），旧库读出为 undefined */
   before?: MemoryEntrySnapshot | null
   createdAt: string
@@ -354,9 +358,9 @@ export const BUCKET_MISSIONS: Record<MemoryBucket, BucketMission> = {
     bucket: 'collaboration-habits',
     zhName: '全局协作习惯',
     recordWhat:
-      '跨项目通用的**可执行行为约束**与沟通风格：语气、确认流程、汇报时机、禁忌动作（标明 hard / soft）。必须能写成「每次都要 / 每次都不要」，且在至少两个无关项目成立',
+      '跨项目通用的**可执行行为约束**与沟通风格：语气、确认流程、汇报时机、禁忌动作（标明 `hard` / `soft`）。必须能写成「每次都要 / 每次都不要」；是否跨项目通用由提升时逐条判断，**不以出现过的项目数为门槛**',
     forbidWhat:
-      '描述性倾向与实际偏好（归 user-profile，不要两处都记）；单项目专属约定（归 L1）；任何技术选型、代码规范、业务规则；仅在一个项目里出现过的做法；工人自述',
+      '描述性倾向与实际偏好（归 user-profile，不要两处都记）；单项目专属约定（归 L1）；任何技术选型、代码规范、业务规则；工人自述',
   },
   'auditor-identity': {
     scope: 'L2',
@@ -377,8 +381,15 @@ export const BUCKET_MISSIONS: Record<MemoryBucket, BucketMission> = {
  * `applies_to` 只是一个渲染出来的判据标签，告诉读者「这条约束该由谁守」，不控制谁被注入。
  */
 export const ROLE_VISIBLE_BUCKETS: Record<ConsumerRole, ReadonlySet<MemoryBucket>> = {
-  // 项目包工头：只看「有哪些任务」与「我理解错了什么」，全量、全条目
-  router: new Set<MemoryBucket>(['active-tasks', 'calibration']),
+  // 项目包工头：任务路由需要「有哪些任务」「我理解错了什么」，以及用户的协作习惯
+  // —— 判定新开还是并入、决定用哪种语气回话，都依赖这两个 collaboration-* 桶。
+  // 它看不到 `user-profile` / `auditor-identity`（那是审计员与画像）与 `workflow`（本棒分工）。
+  router: new Set<MemoryBucket>([
+    'active-tasks',
+    'calibration',
+    'collaboration-habits',
+    'collaboration-preferences',
+  ]),
   // 任务包工头：7 桶全开；active-tasks 只渲染当前任务那一份（见 render.ts）
   planner: new Set<MemoryBucket>([
     'user-profile',
@@ -400,12 +411,13 @@ export const ROLE_VISIBLE_BUCKETS: Record<ConsumerRole, ReadonlySet<MemoryBucket
 /**
  * `collaboration-*` 桶 `extra.applies_to` 的合法取值。
  *
- * **只有两个角色**：`router` 的可见分区不含这两个桶（见上方 `ROLE_VISIBLE_BUCKETS`），
- * 且生产代码里 `applies_to` 不参与任何注入筛选，所以写 `router` 是永远读不到的
- * 死数据 —— 在写入闸门处直接拒掉。
+ * **只有两个角色**：这两个桶现在 `router` 也读（见上方 `ROLE_VISIBLE_BUCKETS`），但
+ * `applies_to` 回答的是「**谁的行为会违反这条约束**」。`router` 只判定任务归属，
+ * 不写代码、不产出、不向用户交付，任何协作约束对它都没有可违反面 —— 填 `router`
+ * 既不会改变注入（注入范围只由 `ROLE_VISIBLE_BUCKETS` 决定），也是无意义的标签，
+ * 因此在写入闸门处直接拒掉。
  */
 export const COLLAB_APPLIES_TO = ['planner', 'worker'] as const
-export type CollabAppliesTo = (typeof COLLAB_APPLIES_TO)[number]
 export const COLLAB_APPLIES_TO_SET: ReadonlySet<string> = new Set<string>(COLLAB_APPLIES_TO)
 
 /** Per-Fact Verdict 结构（对应 memory.md 提示词输出） */
@@ -485,6 +497,12 @@ export interface MemoryAgentPort {
      * L2 归纳时为空。
      */
     globalEntries?: MemoryEntry[]
+    /**
+     * 本轮补充指令（当前仅 L1→L2 提升用）。
+     *
+     * 放在当轮 User 消息里而不是静态 System 前缀：每轮任务不同，写进前缀会把 KV cache 打到 0。
+     */
+    taskNote?: string
   }): Promise<string>
 
   adjudicateDedup(input: {

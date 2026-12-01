@@ -189,6 +189,21 @@ const L1_ENTRIES: MemoryEntry[] = [
     updatedAt: L1_REF_1.ts,
   },
   {
+    id: 'mem_l1_pref',
+    bucket: 'collaboration-preferences',
+    entryKey: 'no-mock',
+    title: '禁止用 mock 顶替真实判决',
+    body: '单测可以 fake 端口，但评估必须跑真实模型',
+    extra: { severity: 'hard', applies_to: ['planner'] },
+    status: 'active',
+    supersededByKey: null,
+    invalidatedReason: null,
+    proofCount: 1,
+    sourceRefs: [L1_REF_1],
+    createdAt: L1_REF_1.ts,
+    updatedAt: L1_REF_1.ts,
+  },
+  {
     id: 'mem_l1_t1',
     bucket: 'active-tasks',
     entryKey: 't_01',
@@ -247,11 +262,11 @@ describe('memory/render (T1 确定性内存渲染)', () => {
       l1Entries: L1_ENTRIES,
       l2Entries: L2_ENTRIES,
     })
-    // 项目包工头只管「有哪些任务」与「我理解错了什么」
+    // 项目包工头：任务路由需要任务列表与校准，也需要用户的协作习惯
     expect(routerOut).toContain('calibration')
     expect(routerOut).toContain('active-tasks')
-    expect(routerOut).not.toContain('collaboration-habits')
-    expect(routerOut).not.toContain('collaboration-preferences')
+    expect(routerOut).toContain('collaboration-habits')
+    expect(routerOut).toContain('collaboration-preferences')
     expect(routerOut).not.toContain('user-profile')
     expect(routerOut).not.toContain('auditor-identity')
     expect(routerOut).not.toContain('workflow')
@@ -382,6 +397,68 @@ describe('memory/render (T1 确定性内存渲染)', () => {
     })
     expect(plannerOut).toContain('only-worker')
     expect(plannerOut).toContain('only-planner')
+  })
+
+  it('MEM-RND-07: L2 worker 来源条目按 l2WorkerEntryLimit 截断，用户来源全保留', () => {
+    // 构造 3 条 worker 来源 + 1 条 user 来源，同桶（collaboration-habits）
+    const makeWorker = (key: string, severity: 'hard' | 'soft', proof: number): MemoryEntry => ({
+      id: `mem_${key}`,
+      bucket: 'collaboration-habits',
+      entryKey: key,
+      title: key,
+      body: `${key} 正文`,
+      extra: { severity, applies_to: ['worker'] },
+      status: 'active',
+      supersededByKey: null,
+      invalidatedReason: null,
+      proofCount: proof,
+      sourceRefs: [L2_REF],
+      origin: 'worker',
+      createdAt: '2026-11-25T01:00:00.000Z',
+      updatedAt: '2026-11-25T01:00:00.000Z',
+    })
+    const userEntry = makeHabit('user-kept', '用户来源必留', ['worker'])
+
+    const workerA = makeWorker('w-hard', 'hard', 1)
+    const workerB = makeWorker('w-soft-proof3', 'soft', 3)
+    const workerC = makeWorker('w-soft-proof1', 'soft', 1)
+
+    const entries = [workerA, workerB, workerC, userEntry]
+
+    // 默认（不传 l2WorkerEntryLimit）：默认上限 10，3 条 worker 全渲染
+    const defaultOut = renderMemoryForRole({
+      role: 'worker',
+      l1Entries: [],
+      l2Entries: entries,
+    })
+    expect(defaultOut).toContain('w-hard')
+    expect(defaultOut).toContain('w-soft-proof3')
+    expect(defaultOut).toContain('w-soft-proof1')
+    expect(defaultOut).toContain('user-kept')
+
+    // limit=2：worker 只留 hard 优先 + proof_count 高的
+    const limitedOut = renderMemoryForRole({
+      role: 'worker',
+      l1Entries: [],
+      l2Entries: entries,
+      l2WorkerEntryLimit: 2,
+    })
+    expect(limitedOut).toContain('w-hard') // severity=hard 优先
+    expect(limitedOut).toContain('w-soft-proof3') // proof_count=3 次之
+    expect(limitedOut).not.toContain('w-soft-proof1') // proof_count=1 被截
+    expect(limitedOut).toContain('user-kept') // 用户来源不计入上限，全保留
+
+    // limit=0：worker 全部截掉，用户来源仍保留
+    const zeroOut = renderMemoryForRole({
+      role: 'worker',
+      l1Entries: [],
+      l2Entries: entries,
+      l2WorkerEntryLimit: 0,
+    })
+    expect(zeroOut).not.toContain('w-hard')
+    expect(zeroOut).not.toContain('w-soft-proof3')
+    expect(zeroOut).not.toContain('w-soft-proof1')
+    expect(zeroOut).toContain('user-kept')
   })
 })
 

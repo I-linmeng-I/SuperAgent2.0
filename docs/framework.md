@@ -2,7 +2,7 @@
 
 # 代码框架与目录设计
 
-状态：设计已确认；**通信层（`src/lark/` + `src/config/` + `src/domain/`）、执行层 Copilot 封装（`src/harness/`）、记忆层与原版会话（`src/memory/` + `src/session/`）及智能体基础/提示词（`src/agents/{capability,role-block}.ts` + `planner.md`/`memory.md`）已落地并验证**，其余层未实现。
+状态：设计已确认；**通信层（`src/lark/` + `src/config/` + `src/domain/`）、执行层 Copilot 封装（`src/harness/`）、记忆层与原版会话（`src/memory/` + `src/session/`）、智能体基础/提示词（`src/agents/{capability,role-block}.ts` + `planner.md`/`memory.md`）、编排层（`src/flows/` + `src/git/` + `config/resolve.ts` + `src/index.ts`）与 Web 面板（`src/panel/`）已落地并通过离线验证**；尚未跑过真实飞书 + 真实模型的端到端用例。
 
 本文件描述 SuperAgent 2.0 的代码分层、目录结构、每个文件的职责与边界。实现前以本文件与 [architecture.md](architecture.md)、[memory.md](memory.md) 为准；三者冲突时先改文档。
 
@@ -12,12 +12,12 @@
 | --- | --- | --- |
 | `src/lark/` 通信层 | 已完成、已验证 | 单测 17 文件 / 92 用例（含 `bot-added` 单群绑定、`dedup` 查/记分离、`outbox` 死信）；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 5 用例 + `tests/config/scaffold.test.ts` 12 用例（首次启动 bootstrap 判定、脚手架不覆盖） |
-| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`coordinates.ts`、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
+| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
-| `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 9 个文件 / 97 用例通过；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
-| `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 90 文件 / 815 用例（814 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
-| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 4 文件 / 55 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
+| `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 11 个文件 / 134 用例通过（133 通过 + 1 跳过）；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
+| `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（已随 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
+| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 91 文件 / 830 用例（829 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
+| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 11 文件 / 154 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
 
 ## 1. 总原则
 
@@ -58,7 +58,6 @@ SuperAgent2.0/
 │  │
 │  ├─ domain/                 纯类型与词汇，零 IO、零依赖（已实现）
 │  │  ├─ errors.ts            跨层错误基类 HarnessError + 错误码（形状，不含文案）
-│  │  ├─ coordinates.ts       Project / Task / Site 坐标
 │  │  ├─ message.ts           三类消息模型 + 附件清单 + 工人产出格式
 │  │  ├─ channel-status.ts    连接状态 / 权限预检 / 状态事件模型
 │  │  ├─ retry.ts             失败卡片重试载荷 + 幂等门（纯逻辑）
@@ -166,7 +165,7 @@ SuperAgent2.0/
 │  ├─ memory/                op→state→render 快照测试 + 高对抗回归
 │  ├─ lark/                  通信层单测（inbound / routing / outbox / 附件 / 重连等）
 │  ├─ agents/                决策表驱动测试（部分：在 `tests/flows/` 覆盖，未单独建目录）
-│  ├─ git/                   worktree / merge 场景（未建）
+│  ├─ git/                   worktree / merge 场景（已实现，`src/git/index.ts`）
 │  └─ live/                  真实环境探针（飞书 / SDK / rewind / 提示词评测）
 │
 ├─ .worktrees/<projectId>/<taskId>/   任务 git worktree（与 data/ 平级，gitignore）
@@ -234,7 +233,6 @@ SuperAgent2.0/
 | 文件               | 实现内容                                                                                                               | 边界                                      |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
 | `errors.ts` | `HarnessError`（`code` + `message` + `cause`）与 `HarnessErrorCode`；**只统一形状，不含任何文案** | 不 import 任何东西；不管分类、不管重试 |
-| `coordinates.ts` | `Project{id,name,botId}`、`Task{id,projectId,topicId,title}`、`Site{chatId}`；`Coordinates = {project, task?}` | 不含校验逻辑                              |
 | `message.ts`     | `InboundMessage{projectId,topicId?,text,userId,at,attachments,quoted}`；`WorkerReport{agent,nextAgent,summary}`；附件清单类型 | 不负责解析原始事件（那是 `inbound.ts`） |
 | `channel-status.ts` | `BotConnectionStatus`、`BotWsState`、`ChannelHealth`、`ProjectChannelStatus`、`ChannelStateSnapshot`、`ChannelStatusEvent`、`PermissionCheckResult` | 零 IO；只描述形状 |
 | `retry.ts`（已有） | `RetryAction`、`RetryPayload{action,taskId,projectId,retryKey}`、`parseRetryPayload`：失败卡片重试载荷与幂等门 | 纯逻辑；不 import 飞书 SDK、不做 IO；重试动作由调用方执行 |
@@ -739,7 +737,7 @@ stateDiagram-v2
 
 v0 不含 `memory/` 与 `memory-agent`，L1 先用两份手写 md。
 
-> **已完成的子集：** ① 通信层「@bot → 归一化 → 路由 → 话题绑定 → 代发 / 附件」已实现并真实联调，含 `botAdded` 单群绑定（[test/feishu-IO.md](test/feishu-IO.md)）；② 执行层 `src/harness/copilot/`（含失败分类与 Rewind 封装）与 `src/agents/{capability,role-block}.ts` 已实现并通过 9 个单测文件；③ 记忆层 `src/memory/` 与原版会话 `src/session/transcript.ts` 已实现并通过 13 文件 / 105 用例测试（[test/memory.md](test/memory.md)）；④ `planner.md` / `memory.md` 提示词已落盘并通过 36/36 真实 LLM 评测（[test/audit-handoff.md](test/audit-handoff.md)）。尚未开始的是 `harness/router.ts`、`router` / `planner` / `worker` / `memory-agent` 业务壳、`flows/` 编排、worktree 与合并预演。
+> **已完成的子集：** ① 通信层「@bot → 归一化 → 路由 → 话题绑定 → 代发 / 附件」已实现并真实联调，含 `botAdded` 单群绑定（[test/feishu-IO.md](test/feishu-IO.md)）；② 执行层 `src/harness/copilot/`（含失败分类与 Rewind 封装）与 `src/agents/{capability,role-block}.ts` 已实现并通过 11 个单测文件；③ 记忆层 `src/memory/` 与原版会话 `src/session/transcript.ts` 已实现并通过 13 文件 / 108 用例测试（[test/memory.md](test/memory.md)）；④ `planner.md` / `memory.md` 提示词已落盘并通过 36/36 真实 LLM 评测（[test/audit-handoff.md](test/audit-handoff.md)）；⑤ 智能体业务壳（`router` / `planner` / `worker` / `memory-agent`）、`flows/` 编排、`git/` worktree 与合并预演、`harness/router.ts` 均已落地并通过离线测试（`npx vitest run --exclude "tests/live/**"` → 91 文件 / 830 用例），真实飞书 + 真实模型端到端仍为「未验证」。
 
 ## 10. 待决定
 

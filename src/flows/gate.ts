@@ -161,7 +161,7 @@ export function serializeChecklist(input: ChecklistWriteInput): string {
   return withoutHash.replace('lockedHash:', `lockedHash: ${hash}`)
 }
 
-/** 极简 glob：`**` 跨目录，`*` 不跨 `/` */
+/** 极简 glob：`**` 跨目录，`*` 不跨 `/`，`?` 匹配单个非 `/` 字符 */
 export function matchPattern(pattern: string, filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, '/')
   const escaped = pattern
@@ -169,6 +169,7 @@ export function matchPattern(pattern: string, filePath: string): boolean {
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*\*/g, '\u0000')
     .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
     .replace(/\u0000/g, '.*')
   return new RegExp(`^${escaped}$`).test(normalized)
 }

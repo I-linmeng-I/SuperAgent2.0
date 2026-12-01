@@ -46,6 +46,13 @@ export interface AgentRunRequest {
   watchdog?: TurnWatchdog
   /** 复述短轮：工人工具面收窄为只读 */
   restate?: boolean
+  /**
+   * 一次性会话：每轮新建、不缓存、不写会话注册表，轮次结束即断开。
+   *
+   * 用于无状态判决（记忆归纳）：它需要的是「每次调用都只看当次输入」的独立上下文，
+   * 累积历史既会把 token 撑成二次方，也会让不同桶的判决互相污染。
+   */
+  ephemeral?: boolean
 }
 
 export interface AgentRunResult {

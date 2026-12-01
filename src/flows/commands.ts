@@ -27,6 +27,11 @@ export interface CommandSpec {
 export const COMMANDS: readonly CommandSpec[] = [
   { name: 'stop', scope: 'task', description: '中止并回退到本轮开始前' },
   {
+    name: 'force-settle',
+    scope: 'task',
+    description: '中止当前轮次，自动修复基线冲突并重跑门禁后发送合并卡片',
+  },
+  {
     name: 'reset',
     scope: 'task',
     usage: '[plain|hard|all] [purge]',

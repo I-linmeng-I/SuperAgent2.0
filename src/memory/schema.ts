@@ -129,16 +129,33 @@ CREATE TABLE memory_entries_v2 (
   CHECK (status <> 'invalidated' OR invalidated_reason IS NOT NULL)
 );
 `)
+      // 悬空引用必须在这里被“救”下来：v1 的 superseded_by 是指向 id 的外键，
+      // 目标条目被 purgeInactive 物理删除后，子查询只会得到 NULL，而 status 仍是
+      // 'superseded'，直接撞上 CHECK (status <> 'superseded' OR superseded_by_key IS NOT NULL)。
+      // 那会让整笔事务回滚，下次打开再撞一次 —— 记忆库彻底不可用。
+      // 处理：引用已失效的 superseded 行降级为 invalidated 并补原因；
+      //       invalidated 行缺原因时同样补一条，避免撞第二个 CHECK。
       db.exec(`
 INSERT INTO memory_entries_v2 (
   id, bucket, entry_key, title, body, extra_json, status, superseded_by_key,
   invalidated_reason, proof_count, source_refs_json, origin, created_at, updated_at
 )
 SELECT
-  m.id, m.bucket, m.entry_key, m.title, m.body, m.extra_json, m.status,
-  (SELECT e2.entry_key FROM memory_entries e2 WHERE e2.id = m.superseded_by),
-  m.invalidated_reason, m.proof_count, m.source_refs_json, 'user', m.created_at, m.updated_at
+  m.id, m.bucket, m.entry_key, m.title, m.body, m.extra_json,
+  CASE WHEN m.status = 'superseded' AND ref.entry_key IS NULL THEN 'invalidated'
+       ELSE m.status END,
+  CASE WHEN m.status = 'superseded' THEN ref.entry_key ELSE NULL END,
+  CASE
+    WHEN m.status = 'superseded' AND ref.entry_key IS NULL
+      THEN 'superseded_by 指向的条目已不存在（迁移修复）'
+    WHEN m.status = 'invalidated'
+         AND (m.invalidated_reason IS NULL OR trim(m.invalidated_reason) = '')
+      THEN 'invalidated_reason 缺失（迁移修复）'
+    ELSE m.invalidated_reason
+  END,
+  m.proof_count, m.source_refs_json, 'user', m.created_at, m.updated_at
 FROM memory_entries m
+LEFT JOIN memory_entries ref ON ref.id = m.superseded_by
 `)
       db.exec('DROP TABLE memory_entries')
       db.exec('ALTER TABLE memory_entries_v2 RENAME TO memory_entries')
