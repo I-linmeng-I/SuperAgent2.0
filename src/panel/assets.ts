@@ -334,6 +334,12 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 }
 .modal-note { color: var(--text-dim); font-size: 11px; margin-top: 6px; }
 .modal-note.ok { color: var(--ok); }
+.modal-error .fix-hint { margin-top: 8px; font-size: 11px; color: #ffb3ab; }
+.modal-error pre.fix-cmds {
+  margin: 6px 0 8px; padding: 8px 10px; border-radius: 6px; overflow-x: auto;
+  background: rgba(0,0,0,.38); border: 1px solid rgba(248,81,73,.28);
+  color: #ffd7d3; font-family: var(--mono); font-size: 11px; line-height: 1.7; white-space: pre;
+}
 `;
 
 export const PANEL_JS = `
@@ -502,6 +508,29 @@ function textInput(value, placeholder) {
   return input;
 }
 
+// 把错误写进弹层提示框；fix 是非空数组时再渲染成可复制的命令块。
+// 服务端返回的 fix 原本就是给用户照着敲的，原样展示、不做改写。
+function showFormError(errorBox, prefix, message, fix) {
+  errorBox.replaceChildren();
+  errorBox.append(el('div', '', prefix + message));
+  if (Array.isArray(fix) && fix.length) {
+    errorBox.append(el('div', 'fix-hint', '按顺序执行下面的命令修复，然后重新提交：'));
+    errorBox.append(el('pre', 'fix-cmds', fix.join('\n')));
+    const copy = el('button', 'btn', '复制命令');
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(fix.join('\n'));
+        copy.textContent = '已复制';
+      } catch (e) {
+        copy.textContent = '复制失败，请手动选中';
+      }
+      setTimeout(() => { copy.textContent = '复制命令'; }, 1600);
+    });
+    errorBox.append(copy);
+  }
+  errorBox.hidden = false;
+}
+
 function formRow(label, path, control, hint) {
   const row = el('div', 'form-row');
   const lb = el('div', 'flabel', label);
@@ -562,7 +591,12 @@ async function openProjectEditor(row) {
   const form = el('div');
   form.append(
     formRow('项目名称', 'name', nameInput),
-    formRow('仓库路径', 'repoPath', repoInput, '只改配置，不动仓库内容'),
+    formRow(
+      '仓库路径',
+      'repoPath',
+      repoInput,
+      '必须是 git 仓库根目录（不能是它的子目录），且 base 分支已有提交；改动会立即校验',
+    ),
     formRow('base 分支', 'baseBranch', branchInput),
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '留空 = 保持原值'),
@@ -678,14 +712,17 @@ async function openProjectEditor(row) {
         body: JSON.stringify(patch),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      if (!res.ok) {
+        const failure = new Error(data.message || data.error || ('HTTP ' + res.status));
+        failure.fix = data.fix;
+        throw failure;
+      }
       note.className = 'modal-note ok';
       note.textContent = '已保存 · 需重启进程生效';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
-      errorBox.hidden = false;
-      errorBox.textContent = '保存失败：' + err.message;
+      showFormError(errorBox, '保存失败：', err.message, err.fix);
       note.textContent = '';
       saveBtn.disabled = false;
     }
@@ -968,7 +1005,12 @@ async function openProjectCreator() {
   form.append(
     formRow('项目 id', 'id', idInput, '创建后不可改；决定 data/projects/<id> 目录名'),
     formRow('项目名称', 'name', nameInput),
-    formRow('仓库路径', 'repoPath', repoInput, '已有的本地仓库；路径不存在只会被标为「尚未绑定仓库」，不阻断创建'),
+    formRow(
+      '仓库路径',
+      'repoPath',
+      repoInput,
+      '已存在的 git 仓库根目录（不能是它内部子目录）；base 分支必须已有提交，不合格会拒绝创建',
+    ),
     formRow('base 分支', 'baseBranch', branchInput),
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '启动时要能连上飞书；仅测试可填占位值'),
@@ -1079,14 +1121,17 @@ async function openProjectCreator() {
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      if (!res.ok) {
+        const failure = new Error(data.message || data.error || ('HTTP ' + res.status));
+        failure.fix = data.fix;
+        throw failure;
+      }
       note.className = 'modal-note ok';
       note.textContent = '已创建 · 需重启进程生效';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
-      errorBox.hidden = false;
-      errorBox.textContent = '创建失败：' + err.message;
+      showFormError(errorBox, '创建失败：', err.message, err.fix);
       note.textContent = '';
       saveBtn.disabled = false;
     }

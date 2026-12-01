@@ -58,6 +58,17 @@ export interface CommitBatchOptions extends ApplyOptions {
   watermark?: WatermarkAdvance
   /** C6: L2 写入时限定允许引用的 L1 来源分区集合 */
   allowedL1Buckets?: ReadonlySet<L1Bucket>
+  /**
+   * 信任**存量** L1 引用：跳过 `l1_entry` 的存在性 / `active` / 来源桶校验。
+   *
+   * 只用于维护性合并（`dedupBucket`）：它把条目里**已有的** `source_refs` 原样
+   * 搬到合并结果上，不是模型新声明的证据，无需再证明一遍。
+   *
+   * 不跳过就会出真 bug：`collaboration-preferences` → `collaboration-habits`
+   * 提升后 L1 源条目被标 `promoted to L2` 并硬删，于是 L2 条目的每个引用都
+   * 「不存在或非 active」，**该桶的去重合并永远被整批拒绝**。
+   */
+  trustStoredL1Refs?: boolean
   /** 仅用于测试注入：在事务提交前执行钩子（如模拟中途异常验证回滚） */
   beforeCommitHook?: (db: DatabaseSync) => void
 }
@@ -593,6 +604,8 @@ export class SqliteMemoryStore {
           }
         }
       } else if (batch.scope === 'L2' && ref.kind === 'l1_entry') {
+        // 维护性合并搬运的是存量引用（写时就验过），不再重验
+        if (options.trustStoredL1Refs) continue
         const l1Entry = this.getEntryById('L1', ref.entry_id, ref.project_id)
         if (!l1Entry) {
           return `L2 source_ref l1_entry (${ref.project_id}/${ref.entry_id}) not found in L1 memory.db`

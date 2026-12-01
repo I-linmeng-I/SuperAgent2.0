@@ -119,6 +119,10 @@
 | `MEM-POL-14` | `applies_to` 收窄为 `planner`/`worker` | LLM 输出 `[router,worker]` → 存为 `[worker]`；只输出 `[router]` → 剔空后回落为 `[planner,worker]`，绝不产生空数组 | 已验证 |
 | `MEM-DDP-01..04` | dedup 「已问过的对」跨调用记忆 | 第二次调用不再重问第一次问过的对；3 条 = 3 对最多 3 次调用问完、之后零调用；合并后清掉涉及该两条的记忆；不同项目记忆独立 | 已验证 |
 | `MEM-AGT-01..05` | `memory-agent` 输入投影 | 条目带 `extra` 判据（severity/applies_to、is_entry/expected_output/hands_off_to/max_reject_rounds、domain/intervention、wrong/right）与 `updated_at`；dedup 两侧都带；调用走 `ephemeral` | 已验证 |
+| `MEM-L2REF-01` | 提升后 L2 去重仍能合并 | `collaboration-preferences` → `collaboration-habits` 提升使 L1 源条目失效后，`dedupBucket` 仍能 `merge`（`trustStoredL1Refs`） | 已验证 |
+| `MEM-L2REF-02` | 新写入仍强校验引用 | 引用不存在 / 已失效 L1 条目的 `add` 仍被整批拒绝（放开只限维护性合并） | 已验证 |
+| `MEM-ROLLUP-ISO-01` | rollup 提交隔离 | 一条非法 `extra` 的 op 被单独丢弃并进 `isolatedFailures`，其余落库，水位推进 ⇒ 再次 rollup 为 `noop`（不再永久卡死） | 已验证 |
+| `MEM-ROLLUP-ISO-02` | 全合法时仍整批原子 | `appliedCount = 2` 且无 `isolatedFailures` | 已验证 |
 | `MEM-POL-15` | prune 豁免 `calibration.project-position` | 项目定位不送审、不失效，仅有的 1 条保持 active | 已验证 |
 | `MEM-POL-16` | `workflow` 不再支持单条 prune | 返回 `failed`，理由含 `rebuilt atomically`，不调 LLM | 已验证 |
 | `MEM-POL-17` | ⑪ 被 add 预算截掉的 L1 候选不写进游标 | `maxAddsPerCall: 1`、2 条候选 → L2 只落 1 条，游标也只含 1 个 id（且是已落库那条）；被推迟的候选仍 `active` 不在游标内，第二轮被重新提炼、L1 归零 —— **不会静默永久丢失** | 已验证 |

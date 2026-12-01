@@ -98,6 +98,8 @@ export interface RollupL2Result {
   boundEnforced?: number
   /** 本次因成功提升到 L2 而被失效的 L1 源条目数（消除双份） */
   l1Invalidated?: number
+  /** 整批被拒后逐条隔离时被丢弃的 op（其余仍落库、水位照常推进） */
+  isolatedFailures?: IsolatedOpFailure[]
   reason?: string
 }
 
@@ -661,7 +663,12 @@ export class MemoryMaintenancePipeline {
 
   private commitWithIsolation(
     batchInput: MemoryOpBatch,
-    options: { allowedSourceRefKeys?: ReadonlySet<string>; watermark?: WatermarkAdvance },
+    options: {
+      allowedSourceRefKeys?: ReadonlySet<string>
+      allowedL1Buckets?: ReadonlySet<L1Bucket>
+      trustStoredL1Refs?: boolean
+      watermark?: WatermarkAdvance
+    },
   ): {
     accepted: boolean
     appliedCount: number
@@ -677,13 +684,12 @@ export class MemoryMaintenancePipeline {
       return { accepted: false, appliedCount: 0, failures: [], reason: atomic.reason }
     }
 
+    // 逐条提交时不带水位：水位只在全部 op 处理完之后单独推进一次
+    const { watermark, ...perOpOptions } = options
     const failures: IsolatedOpFailure[] = []
     let appliedCount = 0
     for (const op of batch.ops) {
-      const single = this.store.commitBatch(
-        { ...batch, ops: [op] },
-        { allowedSourceRefKeys: options.allowedSourceRefKeys },
-      )
+      const single = this.store.commitBatch({ ...batch, ops: [op] }, perOpOptions)
       if (single.accepted) {
         appliedCount += single.appliedCount
       } else {
@@ -691,11 +697,8 @@ export class MemoryMaintenancePipeline {
       }
     }
 
-    if (options.watermark) {
-      const advanced = this.store.commitBatch(
-        { ...batch, ops: [] },
-        { watermark: options.watermark },
-      )
+    if (watermark) {
+      const advanced = this.store.commitBatch({ ...batch, ops: [] }, { watermark })
       if (!advanced.accepted) {
         return { accepted: false, appliedCount, failures, reason: advanced.reason }
       }
@@ -948,14 +951,21 @@ export class MemoryMaintenancePipeline {
               },
             ]
 
-            const commit = this.store.commitBatch({
-              scope: input.scope,
-              // D1: L2 库是全局库，批次携带 project_id 会被 planMemoryBatch 整批拒绝
-              project_id: input.scope === 'L1' ? input.projectId : undefined,
-              trigger_source: 'maintenance',
-              caller: 'memory_agent',
-              ops,
-            })
+            const commit = this.store.commitBatch(
+              {
+                scope: input.scope,
+                // D1: L2 库是全局库，批次携带 project_id 会被 planMemoryBatch 整批拒绝
+                project_id: input.scope === 'L1' ? input.projectId : undefined,
+                trigger_source: 'maintenance',
+                caller: 'memory_agent',
+                ops,
+              },
+              {
+                // 合并搬运的是**存量**引用，不是模型新声明的证据：`collaboration-habits`
+                // 的 L1 源条目在提升后已按设计失效并硬删，不信任存量引用的话该桶永远合并不了。
+                trustStoredL1Refs: true,
+              },
+            )
 
             if (commit.accepted) {
               mergedThisIter++
@@ -1312,6 +1322,10 @@ export class MemoryMaintenancePipeline {
        * 被 add 预算截掉的候选并没有进 L2（`droppedCount` 里能看到），却仍在
        * `newL1Entries` 里 —— 把它们的 id 也写进游标，等于宣告「这条证据已经提炼完了」，
        * 以后每轮差集都把它们当已读滤掉，记忆静默永久丢失。
+       *
+       * 注意与「逐条隔离时被拒的 op」的区别：那是**模型给不出合法 op**（例如撞了
+       * 正文防重护栏），重试大概率还是同一条坏 op。这类候选计入已消化并出现在
+       * `isolatedFailures` 里 —— 宁可丢一条、也不让一个坏候选永久卡住整个项目的提升。
        */
       const deferredL1Ids = new Set<string>()
       for (const op of droppedOps) {
@@ -1329,7 +1343,7 @@ export class MemoryMaintenancePipeline {
         .filter((id, idx, all) => all.indexOf(id) === idx)
         .sort()
 
-      const commit = this.store.commitBatch(
+      const commit = this.commitWithIsolation(
         {
           scope: 'L2',
           trigger_source: 'l2_rollup',
@@ -1354,7 +1368,8 @@ export class MemoryMaintenancePipeline {
           appliedCount: 0,
           droppedCount,
           seenCount,
-          reason: commit.reason,
+          isolatedFailures: commit.failures,
+          reason: commit.reason ?? undefined,
         }
       }
 
@@ -1388,6 +1403,7 @@ export class MemoryMaintenancePipeline {
         seenCount: nextSeen.length,
         boundEnforced,
         l1Invalidated: promotedInvalidated,
+        ...(commit.failures.length > 0 ? { isolatedFailures: commit.failures } : {}),
       }
     } catch (err) {
       return {

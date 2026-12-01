@@ -1,0 +1,346 @@
+/**
+ * 飞书播报卡片的排版层（纯函数，无 IO、无状态）。
+ *
+ * 为什么要单独一层：**排版决定读不读得下去**。工人原样输出时，改动量、验证
+ * 证据、结论全混在一段文字里，用户得逐行找。这里把三块内容固定成固定顺序、
+ * 固定样式，剩下的只由数据决定：
+ *
+ *   工人正文 → 本轮修改 → 验证 → 判定
+ *
+ * 硬约束（都来自真机试出来的）：
+ * - 飞书卡片**不支持 `<span style>`**，只认 `<font color>`；颜色走 hex。
+ * - 裸 HTML 行会被 Markdown 合并成一段，所以每行前面必须带 `- ` 之类的块标记。
+ * - 代码块内不着色，所以「结论」必须放在代码块**外面**。
+ * - 行数统计只信 git，**不让模型自己数**。
+ */
+
+import type { TaskDecision, Verdict } from '../agents/decision.js'
+import type { FileChangeStat } from '../git/index.js'
+import type { GateOutcome, GateResultSummary } from './gate.js'
+
+/** 播报配色（GitHub 调色板，飞书真实渲染验证过的三色） */
+export const CARD_COLORS = {
+  /** 新增 / 通过 */
+  added: '#5fb862',
+  /** 删除 / 失败 */
+  removed: '#f78381',
+  /** 风险 / 警告 */
+  warn: '#be9e71',
+} as const
+
+/** 判定词中文化：卡片面向用户，不出现 `PASS` / `REJECT` 这类内部枚举 */
+export const VERDICT_CN: Record<Verdict, string> = {
+  PASS: '通过',
+  REJECT: '驳回',
+  UNCERTAIN: '不确定',
+  RESTART: '重做',
+}
+
+/** 命令验证只保留最后这么多行输出 */
+export const COMMAND_OUTPUT_MAX_LINES = 25
+
+const FENCE = '```'
+const SECTION_SEPARATOR = '\n\n---\n\n'
+/** 代码自有的两节要插在这些小节**之前**，保证「正文 → 修改 → 验证 → 待办/风险」顺序 */
+const INSERT_BEFORE_HEADINGS = ['## 待办', '## 风险', '## 进度与判定', '## 本轮修改'] as const
+
+function paint(color: string, text: string): string {
+  return `<font color="${color}">${text}</font>`
+}
+
+/** 取文本最后 `max` 行（去尾部空行；超长则截尾，保留最贴结论的部分） */
+export function tailLines(text: string, max = COMMAND_OUTPUT_MAX_LINES): string[] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  while (lines.length > 0 && lines[lines.length - 1]?.trim() === '') lines.pop()
+  return lines.length <= max ? lines : lines.slice(-max)
+}
+
+/** 路径拆成「文件名 + 目录（带尾斜杠）」，根目录返回空串 */
+export function splitPath(path: string): { name: string; dir: string } {
+  const normalized = path.replace(/\\/g, '/')
+  const index = normalized.lastIndexOf('/')
+  if (index < 0) return { name: normalized, dir: '' }
+  return { name: normalized.slice(index + 1), dir: `${normalized.slice(0, index)}/` }
+}
+
+/** 从工人正文里抽出「文件名 → 一句话简介」映射（抽不到就当没有） */
+export function extractFileSummaries(body: string): Map<string, string> {
+  const summaries = new Map<string, string>()
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = /^\*\*(.+?)\*\*/.exec(lines[index]?.trim() ?? '')
+    if (!match) continue
+    const name = match[1]?.trim()
+    if (!name) continue
+    // 简介是紧随其后的 blockquote 行（允许中间夹空行）
+    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+      const candidate = lines[cursor]?.trim() ?? ''
+      if (candidate === '') continue
+      if (candidate.startsWith('>')) {
+        summaries.set(name, candidate.replace(/^>\s*/, '').trim())
+      }
+      break
+    }
+  }
+  return summaries
+}
+
+/** 删掉工人自己写的某个 `## 小节`（代码要重新渲染同一节） */
+export function stripSection(body: string, title: string): string {
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  const out: string[] = []
+  let skipping = false
+  for (const line of lines) {
+    if (line.trim() === `## ${title}`) {
+      skipping = true
+      continue
+    }
+    if (skipping && /^##\s/.test(line)) skipping = false
+    if (!skipping) out.push(line)
+  }
+  while (out.length > 0 && out[out.length - 1]?.trim() === '') out.pop()
+  return out.join('\n')
+}
+
+/** 把 `block` 插到第一个命中的小节标题之前；没有命中则追加到末尾 */
+export function insertBeforeSections(body: string, block: string, headings: readonly string[]): string {
+  if (!block.trim()) return body
+  const lines = body.replace(/\r\n/g, '\n').split('\n')
+  const index = lines.findIndex((line) => headings.includes(line.trim()))
+  if (index < 0) {
+    return body.trim() ? `${body.trim()}${SECTION_SEPARATOR}${block}` : block
+  }
+  const before = lines.slice(0, index).join('\n').trim()
+  const after = lines.slice(index).join('\n').trim()
+  return [before, block, after].filter((part) => part !== '').join(SECTION_SEPARATOR)
+}
+
+/** 一行改动量：`- **名字** \`目录/\` +N −M`（前导 `- ` 是列表标记，缺了会被并进上一段） */
+export function renderFileLine(file: FileChangeStat, summary?: string): string[] {
+  const { name, dir } = splitPath(file.path)
+  const size = file.binary
+    ? paint(CARD_COLORS.warn, '二进制')
+    : [
+        paint(CARD_COLORS.added, `+${file.insertions}`),
+        paint(CARD_COLORS.removed, `−${file.deletions}`),
+      ].join(' ')
+  const head = [dir ? `**${name}** \`${dir}\`` : `**${name}**`, size].join(' ')
+  const lines = [`- ${head}`]
+  if (summary) {
+    lines.push('', `> ${summary}`)
+  }
+  return lines
+}
+
+/**
+ * `## 本轮修改`。
+ *
+ * 每文件两行：带色的 `+N −M` 一行，加一句简介引用块。**不给全量 diff** ——
+ * 一次几千行的 diff 在卡片里既刷不完也没人读，用户要的是「改了哪些、多大、
+ * 干了什么」。
+ */
+export function renderChangedFiles(
+  files: readonly FileChangeStat[],
+  summaries?: ReadonlyMap<string, string>,
+): string | undefined {
+  if (files.length === 0) return undefined
+  const lines = ['## 本轮修改']
+  for (const file of files) {
+    const { name } = splitPath(file.path)
+    const summary = summaries?.get(name) ?? summaries?.get(file.path)
+    lines.push('', ...renderFileLine(file, summary))
+  }
+  return lines.join('\n')
+}
+
+function renderOutcomeConclusion(outcome: GateOutcome): string {
+  if (outcome.ok) {
+    const code = outcome.exitCode === undefined ? '0' : String(outcome.exitCode)
+    return `- ${paint(CARD_COLORS.added, `✔ 通过（exit ${code}）`)}`
+  }
+  if (outcome.timedOut) return `- ${paint(CARD_COLORS.removed, '✘ 超时')}`
+  const code = outcome.exitCode === undefined || outcome.exitCode === null ? '未知' : String(outcome.exitCode)
+  return `- ${paint(CARD_COLORS.removed, `✘ 失败（exit ${code}）`)}`
+}
+
+function renderCommandOutcome(outcome: GateOutcome): string {
+  const parts: string[] = []
+  if (outcome.command) parts.push(`**验证指令：\`${outcome.command}\`**`)
+  // 无输出的 gate（例如 tsc 通过时一句话不说）不生成空代码块
+  const tail = outcome.outputTail ? tailLines(outcome.outputTail) : []
+  if (tail.length > 0) {
+    parts.push([FENCE + 'cmd', ...tail, FENCE].join('\n'))
+  }
+  parts.push(renderOutcomeConclusion(outcome))
+  return parts.join('\n\n')
+}
+
+/**
+ * 验证节：只有 `### 文件验证` / `### 命令验证` 两个子节，**不套 `## 验证` 总标题**
+ * （多一层标题在飞书里看不出层级，只多一条分隔线和一次视觉跳级）。
+ *
+ * 两类天然分开：`file_exists` 只是「文件在不在」，一行一个文件名就够；
+ * `command_pass` 要看到真跑出来的东西，所以给输出尾部 + 着色结论。
+ * **哪类没有就不出哪一节的标题**，不留空壳。
+ */
+export function renderVerify(outcomes: readonly GateOutcome[]): string | undefined {
+  const files = outcomes.filter((outcome) => outcome.type === 'file_exists')
+  const commands = outcomes.filter((outcome) => outcome.type === 'command_pass')
+  if (files.length === 0 && commands.length === 0) return undefined
+
+  const parts: string[] = []
+  if (files.length > 0) {
+    const lines = ['### 文件验证']
+    for (const outcome of files) {
+      lines.push(`- [${outcome.ok ? 'X' : ' '}] \`${outcome.path ?? '(未指定路径)'}\``)
+    }
+    parts.push(lines.join('\n'))
+  }
+  if (commands.length > 0) {
+    parts.push(['### 命令验证', ...commands.map(renderCommandOutcome)].join('\n\n'))
+  }
+  return parts.join('\n\n---\n\n')
+}
+
+/** 冲突清单里的一行：有 git 统计就带上改动量，没有就只给文件名 */
+function renderConflictLine(path: string, stat?: FileChangeStat): string {
+  if (stat) return renderFileLine(stat)[0] ?? ''
+  const { name, dir } = splitPath(path)
+  return dir ? `- **${name}** \`${dir}\`` : `- **${name}**`
+}
+
+/** 把工人自述的多行说明整体包进引用块，避免其中一行把列表打断 */
+function quoteBlock(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .split('\n')
+    .map((line) => (line.trim() === '' ? '>' : `> ${line}`))
+    .join('\n')
+}
+
+/**
+ * 合并审批卡的正文。
+ *
+ * 顺序固定：已完成 → 冲突（有则先讲）→ 本轮修改 → 验证 → 摘要。
+ * 冲突块沿用 `## 本轮修改` 的同一套文件行，**逐条**列出工人动了哪个文件，
+ * 而不是把 `conflict-resolution.md` 整段原文倒出来 —— 那段是散文，读不出改了哪几个文件。
+ *
+ * 标题、header 配色不在这里决定（header 由 `lark/` 套），本函数只产出正文。
+ */
+export function renderMergeCardBody(input: {
+  taskId: string
+  summary?: string
+  changedFiles?: readonly FileChangeStat[]
+  gates?: readonly GateOutcome[]
+  /**
+   * 文件名 → 一句话简介，来自 `changes.json`（工人显式声明）。
+   *
+   * **优先于 `workerText`**：文件是结构化数据，`workerText` 只是从工人正文里
+   * 正则抽取的兜底（格式一偏就静默抽不到）。两个都没有时卡片只剩裸文件名。
+   */
+  fileSummaries?: ReadonlyMap<string, string>
+  /** 工人最近一轮原文（兜底：只有在没有 `changes.json` 时才用） */
+  workerText?: string
+  conflictFiles?: readonly string[]
+  /** 工人自述的冲突处理说明（`conflict-resolution.md`） */
+  conflictNotes?: string
+}): string {
+  const parts: string[] = [`任务 \`${input.taskId}\` 已完成，请审核合并。`]
+  const changedFiles = input.changedFiles ?? []
+  const summaries =
+    input.fileSummaries && input.fileSummaries.size > 0
+      ? input.fileSummaries
+      : input.workerText
+        ? extractFileSummaries(input.workerText)
+        : undefined
+
+  const conflictFiles = input.conflictFiles ?? []
+  if (conflictFiles.length > 0) {
+    const notes = input.conflictNotes?.trim() ?? ''
+    // 有说明 = 工人动过手；没说明 = 工人没碰。不写「已解决」：合并预演仍是冲突，
+    // 说「已解决」等于替工人背书
+    const head = notes
+      ? '**⚠️ 存在冲突（工人已处理冲突，需在 worktree 内复核）：**'
+      : '**⚠️ 存在冲突（工人尚未处理冲突，需在 worktree 内解决）：**'
+    const stats = new Map(changedFiles.map((file) => [file.path, file]))
+    const lines = [head]
+    for (const path of conflictFiles) {
+      lines.push(renderConflictLine(path, stats.get(path)))
+    }
+    if (notes) lines.push('', quoteBlock(notes))
+    parts.push(lines.join('\n'))
+  }
+
+  const changed = renderChangedFiles(changedFiles, summaries)
+  if (changed) parts.push(changed)
+
+  const verify = renderVerify(input.gates ?? [])
+  if (verify) parts.push(verify)
+
+  const summary = input.summary?.trim() ?? ''
+  if (summary) parts.push(`**摘要**：\n${summary}`)
+
+  return parts.join(SECTION_SEPARATOR)
+}
+
+/**
+ * 一行判定：`**planner 判定：驳回**` —— 违背 F1 · 打回 worker · 理由。
+ *
+ * 判定词中文化，但**依据条款号、去向、偏离模式原文保留** —— 那三个是追溯用的
+ * 坐标，翻译或省略会让后续无法定位。
+ */
+export function renderVerdict(decision: TaskDecision, entryAgent?: string): string {
+  const label = VERDICT_CN[decision.verdict]
+  const extras: string[] = []
+
+  switch (decision.verdict) {
+    case 'PASS':
+      extras.push(decision.to_agent ? `交给 ${decision.to_agent}` : '提议合并')
+      break
+    case 'REJECT':
+      extras.push(`违背 ${decision.cited_fact_ids.length > 0 ? decision.cited_fact_ids.join(',') : '无'}`)
+      extras.push(`打回 ${decision.to_agent ?? '工人'}`)
+      break
+    case 'UNCERTAIN':
+      break
+    case 'RESTART':
+      extras.push(`偏离：${decision.deviation_pattern ?? '未说明'}`)
+      extras.push(`重开回 ${entryAgent ?? decision.to_agent ?? '入口角色'}`)
+      break
+  }
+
+  const reason = decision.reason.trim()
+  if (reason) extras.push(reason)
+  const tail = extras.length > 0 ? ` —— ${extras.join(' · ')}` : ''
+  return `**planner 判定：${label}**${tail}`
+}
+
+/**
+ * 整张播报卡：工人正文 → 本轮修改 → 验证 → 判定。
+ *
+ * 本轮修改 / 验证两节由代码生成（数据来自 git 与门禁执行），工人自己写过的
+ * 同名小节先删掉再重渲染 —— 同一份信息出现两次比不出现更糟。
+ */
+export function renderHandoffCard(input: {
+  body: string
+  decision: TaskDecision
+  gate?: GateResultSummary
+  entryAgent?: string
+}): string {
+  const raw = input.body.replace(/\r\n/g, '\n').trim()
+  const summaries = extractFileSummaries(raw)
+  const body = stripSection(raw, '本轮修改')
+
+  const block = [
+    renderChangedFiles(input.gate?.changedFiles ?? [], summaries),
+    renderVerify(input.gate?.gates ?? []),
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(SECTION_SEPARATOR)
+
+  const merged = insertBeforeSections(body, block, INSERT_BEFORE_HEADINGS)
+  return [merged, renderVerdict(input.decision, input.entryAgent)]
+    .filter((part) => part.trim() !== '')
+    .join(SECTION_SEPARATOR)
+}

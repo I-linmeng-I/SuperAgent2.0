@@ -55,7 +55,7 @@ import { MemoryMaintenancePipeline } from './memory/maintenance.js'
 import { SqliteMemoryStore } from './memory/store.js'
 import { ProjectSessionRegistry } from './session/session-registry.js'
 import { TaskTranscriptStore } from './session/transcript.js'
-import { createGitPort, createGitRunner, listChangedFiles } from './git/index.js'
+import { createGitPort, createGitRunner, diffNumstat, listChangedFiles } from './git/index.js'
 import { getProcessLog, serializeError, type LogEntry, type LogSink } from './log/index.js'
 
 const DATA_DIR = 'data'
@@ -602,6 +602,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     baseBranchFor: (projectId) =>
       runtimes.get(projectId)?.project.baseBranch ?? primary.project.baseBranch,
     listChangedFiles: (worktreePath) => listChangedFiles(gitRunner, worktreePath),
+    diffStat: (worktreePath) => diffNumstat(gitRunner, worktreePath),
     maxRounds: modules.orchestration.inbound.maxRounds,
     gateDefaultTimeoutMs: modules.orchestration.gate.defaultTimeoutMs,
     limits: {

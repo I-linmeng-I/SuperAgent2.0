@@ -7,7 +7,8 @@
  * 3. `UNCERTAIN` / 熔断 / 停滞出口不跑记忆维护 → `project-position` 归纳不出来，
  *    初始化闸门把后续所有消息挡成「只回一句」，项目彻底卡死；
  * 4. 用户回话不重置 `phase` → 一次 `UNCERTAIN` 之后永停 `waiting_user`；
- * 5. 初始化任务结单选合并卡片 → 用户要确认两遍，且文档不并入基线分支。
+ * 5. 初始化任务走另一条旁路（直接并基线、不发卡片）→ 与正式任务不同构，
+ *    卡片上看不到改动/门禁/简介，且合并不可撤销。（2026-12-01 改为完全同构）
  */
 
 import { existsSync, writeFileSync } from 'node:fs'
@@ -129,7 +130,7 @@ describe('CLOSE 阶段恢复', () => {
 })
 
 describe('CLOSE 初始化任务结单', () => {
-  it('CLOSE-06 无冲突直接并入基线并结单，不发合并卡片', async () => {
+  it('CLOSE-06 初始化任务与正式任务同构：发合并卡，不自动合并也不结单', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ verdict: 'PASS', action: '结单', to_agent: null })],
       charter: { bootstrap: true },
@@ -138,39 +139,33 @@ describe('CLOSE 初始化任务结单', () => {
 
     await continueTask(h.deps, msg(), TASK, '三项都确认了')
 
-    // 初始化产出（README / AGENTS.md）必须真的进基线分支，否则下一个任务看不到
-    expect(h.git.commitMerge).toHaveBeenCalledTimes(1)
-    expect(h.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(h.maintenance.onClose).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(h.closeTask).toHaveBeenCalledTimes(1)
-    // 用户已在对话里确认三项，不该再让他点一次卡片
-    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
-    expect(h.notify.sendText).toHaveBeenCalledWith(
+    // 与正式任务同一个出口：等用户点「批准合并」才进基线
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(h.git.commitMerge).not.toHaveBeenCalled()
+    expect(h.git.removeWorktree).not.toHaveBeenCalled()
+    expect(h.maintenance.onClose).not.toHaveBeenCalled()
+    expect(h.closeTask).not.toHaveBeenCalled()
+    // 旁路已删：不再有 `bootstrap-close` 那条特殊播报
+    expect(h.notify.sendText).not.toHaveBeenCalledWith(
       expect.objectContaining({ sourceId: `bootstrap-close:${TASK}` }),
     )
   })
 
-  it('CLOSE-06b 探时干净但原子合并撞上并发冲突 → 退回卡片，不结单', async () => {
-    const h = makeInboundHarness({
-      decisions: [decisionFixture({ verdict: 'PASS', action: '结单', to_agent: null })],
-      charter: { bootstrap: true },
-      entries: { calibration: [memEntry('calibration', 'project-position')] },
-    })
-    // 预演干净，真合并时发现别人已经合了同一段
-    h.git.commitMerge.mockResolvedValueOnce({ status: 'conflict', files: ['AGENTS.md'] })
+  it('CLOSE-06b 初始化任务与正式任务的卡片参数集合完全一致', async () => {
+    const run = async (bootstrap: boolean) => {
+      const h = makeInboundHarness({
+        decisions: [decisionFixture({ verdict: 'PASS', action: '结单', to_agent: null })],
+        ...(bootstrap ? { charter: { bootstrap: true } } : {}),
+      })
+      await continueTask(h.deps, msg(), TASK, '三项都确认了')
+      const card = h.notify.sendMergeCard.mock.calls[0]?.[0] as Record<string, unknown>
+      return Object.keys(card).sort()
+    }
 
-    await continueTask(h.deps, msg(), TASK, '三项都确认了')
-
-    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
-    expect(h.notify.sendMergeCard.mock.calls[0]?.[0]).toMatchObject({
-      conflictFiles: ['AGENTS.md'],
-    })
-    expect(h.git.removeWorktree).not.toHaveBeenCalled()
-    expect(h.maintenance.onClose).not.toHaveBeenCalled()
-    expect(h.closeTask).not.toHaveBeenCalled()
+    expect(await run(true)).toEqual(await run(false))
   })
 
-  it('CLOSE-07 初始化任务合并冲突时退回卡片（带冲突文件），不结单', async () => {
+  it('CLOSE-07 初始化任务合并冲突时照样退回卡片（带冲突文件），不结单', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ verdict: 'PASS', to_agent: null })],
       charter: { bootstrap: true },

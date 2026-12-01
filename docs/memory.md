@@ -501,6 +501,12 @@ export interface MemoryOpBatch {
 ### 7.4 提交隔离与预算
 
 - **提交隔离**（`commitWithIsolation`）：整批原子优先；被拒且 op > 1 条时逐条提交，坏 op 记入 `isolatedFailures` 并单独丢弃，其余落库，水位照常推进。**整批原子与「不被一条坏 op 永久卡住」不可兼得，选择后者。**
+  - **接入范围（2026-12-01 校验）**：`updateL1FromTask`、`rollupL1ToL2`、`reconcileL2Orphans`、`pruneBucket` 走隔离。
+  - **`dedupBucket` 刻意不接**：它的两个 op 是 `merge(left)` + `invalidate(right)`，**语义上必须同生同灭**。隔离后会变成「merge 失败但 invalidate 成功」→ 右边那条被删而内容没并进左边，**真数据丢失**。所以这里保持整批原子，被拒的对记入 `askedDedupPairs` 不再重问（避免无限重烧），失败原因经 `rejectedReasons` 上报。
+  - **rollup 为什么必须接**：整批回滚会把水位一起回滚，下一轮又拿到同一批候选、模型大概率再给同一条坏 op ⇒ 该项目的提升永久卡死。现在坏 op 单独丢弃并出现在 `isolatedFailures` 里，其余照常落库、水位照常推进。
+- **L2 合并的存量引用**（`CommitBatchOptions.trustStoredL1Refs`）：`dedupBucket` 合并时把条目里**已有的** `source_refs` 原样搬到结果上，这不是新声明的证据，因此不再重验 `l1_entry` 的存在性 / `active` / 来源桶。
+  - 不放开就是真 bug：`collaboration-preferences` → `collaboration-habits` 提升后 L1 源条目被标 `promoted to L2` 并硬删，于是该桶每个合并都被 `L2 source_ref ... is not active` 整批拒绝，**去重永远生效不了**（`MEM-L2REF-01` 覆盖）。
+  - 边界：只影响维护性合并；`add` / `supersede` 等新写入仍走完整强校验（`MEM-L2REF-02`）。
 - **`applies_to` 收窄**（`normalizeBatch`，在 `commitWithIsolation` 入口调用）：`collaboration-*` 的合法值只有 `planner` / `worker`；LLM 误输出 `router` 时确定性剔除，剔空则回落为 `[planner, worker]`（约束对两个读者都成立，不丢约束）。写入闸门 `validateExtraForBucket` 同步只接受这两个值。
 - **预算**：`updateL1FromTask` 新增 `maxLlmCalls`（默认 50）；耗尽时返回 `status: 'partial'`，水位停在已消费批次，剩余轮次留待下次触发。
 - **同批同槽冲突**（`verdict.ts`）：同一 fact 既判 `repeats` 又给同名 `new` → 只并证据不覆盖；同批多条事实各自新建同名条目 → 后胜前。两种都不再触发整批拒绝。
@@ -510,11 +516,11 @@ export interface MemoryOpBatch {
 
 - **pruning（低价值淘汰）的适用范围与提问方式：已定（2026-11-28）**。只用于 `calibration`；`collaboration-*` / `user-profile` / `auditor-identity` 等契约画像桶一律拒绝（没有「过期」维度），`workflow` 也拒绝（整桶对账重建），`calibration` 里的 `project-position` 代码层直接豁免。问法是桶专属的（「这条误解是否已被后续对话推翻或细化」），**禁止**问「还有没有价值」。触发：`calibration` 的 `active` 数达软上限时，在 `maintainAfterHandoff` 里跟 dedup 同一时机自动跑一次；手动入口只在 `Flows.pruneBucket`（面板/运维），**不提供聊天指令**。
   - 已修的历史缺陷：提示词要求模型输出 `prune`，而 `verdict.parsePruneDecision` 只认 `invalidate` ⇒ 淘汰永远静默不生效。现两处统一为 `invalidate`（解析器同时兼容 `prune` 别名）。
-- 多主题轮次的候选粒度（一轮 = 一候选 vs 一轮拆多事实）：**待定**。
+- 多主题轮次的候选粒度（一轮 = 一候选 vs 一轮拆多事实）：**待定**。现状：`runUpdateL1Once` 把每个 turn 映射成一个 `CandidateFact`（`fact_id = F<turnSeq>`），单轮文本按 `maxTurnChars`（默认 4000 字）截断；一轮里若包含两个长期事实，只能靠判决里的 `new[]` 数组拆成多条，模型看不到「拆几块」的显式指令。要彻底改需要额外一次分段调用。
 - 契约类桶的机制适配（如 `formatCapacityHint` 里的「淘汰」措辞）：**待定**。
-- 渲染的跨桶总量上限（`planner` 可见 7 桶 × 30 条）：**待定**。
+- 渲染的跨桶总量上限（`planner` 可见 7 桶 × 30 条）：**待定，已量化**。实测（`renderMemoryForRole`，标题 40 + 正文 200 字满编）：`planner` 10 条/桶 = 17,891 字，**30 条/桶 = 52,419 字**，50 条/桶 = 86,779 字（`worker` 约为其 1/2，`router` 约 2/3）。`bucketSoftLimit = 30` 只触发 dedup、不封顶，因此理论上可达 5 万字级别，而交接包还要叠加章程、工人产出（≤3000 字）与角色块。可选修法：渲染层按桶优先级设总字数预算（如 12,000 字）超出就从最不关键的桶整条裁切并标注「已截断」；或在 §8.2 的「用户来源不淘汰」上叠加每桶硬上限。
 - ~~去重的跨次记忆（`keptPairs` 每次调用重置）~~ —— **已做（2026-12-01）**：改为按 `(scope, projectId, bucket)` 跨调用记忆，见 §7.6。
-- `dedupBucket` / `rollup` 尚未接入 `commitWithIsolation`（仍整批原子）：**未验证**是否需要。
+- ~~`dedupBucket` / `rollup` 尚未接入 `commitWithIsolation`~~ —— **已校验（2026-12-01）**：`rollupL1ToL2` 已接入（`MEM-ROLLUP-ISO-01`）；`dedupBucket` 确认**不应**接入（`merge` + `invalidate` 必须原子），改用 `trustStoredL1Refs` 修掉根因，见 §7.4。
 
 ### 7.6 已知取舍（不是缺陷，但要知道）
 

@@ -62,17 +62,17 @@ export interface MergeCardInput {
   projectId: string
   target?: ReplyTarget
   taskId: string
+  /** 卡片标题（header 与消息摘要共用；正文不再重复一遍标题） */
   title: string
-  summary?: string
-  /** 预演冲突时的文件清单；干净合并时为空 */
-  conflictFiles?: string[]
   /**
-   * 工人自述的冲突处理说明（读自 worktree 的 `conflict-resolution.md`）。
+   * 正文 markdown，由 `flows/render-card.ts` 的 `renderMergeCardBody` 渲染好传入。
    *
-   * 用户批准前必须知道「为了能提交动了哪些地方」，否则无法及时发现工人
-   * 为了让冲突消失而乱改代码。
+   * 冲突文件清单、工人冲突处理说明、本轮修改、验证证据、摘要都在里面 ——
+   * 排版属于业务层，通信层只负责套 header 与按钮。
    */
-  conflictNotes?: string
+  body: string
+  /** header 配色：`warning` = 有冲突（橙），缺省蓝 */
+  tone?: 'info' | 'warning'
 }
 
 /** 开新任务并在原消息下建话题的输入 */

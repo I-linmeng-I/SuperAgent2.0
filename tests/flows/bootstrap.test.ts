@@ -212,7 +212,7 @@ describe('BOOT 闸门', () => {
       mention?: { userId: string }
     }
     expect(payload.mention?.userId).toBe('u1')
-    expect(payload.text).toContain('[planner] 判定 UNCERTAIN')
+    expect(payload.text).toContain('**planner 判定：不确定**')
     // 转人工要用工人原文（用户要回答它），不是「我完成了」的那句摘要
     expect(payload.text).not.toContain('我完成了')
     expect(h.notify.askUser).not.toHaveBeenCalled()

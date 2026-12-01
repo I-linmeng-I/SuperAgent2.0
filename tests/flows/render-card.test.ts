@@ -1,0 +1,350 @@
+/**
+ * ORC-CARD. 播报卡片排版层（`src/flows/render-card.ts`）。
+ *
+ * 这一层是纯函数，所以断言可以直接钉死**逐字符**的样式契约：
+ * 颜色 hex、`+N −M` 的 ASCII 符号、`- [X]` 的勾选形态、小节该不该出现。
+ * 真机渲染（`<font>` 与 `- [X]` 到底认不认）属于 live 测试，不在这里。
+ */
+
+import { describe, expect, it } from 'vitest'
+
+import type { TaskDecision } from '../../src/agents/decision.js'
+import type { FileChangeStat } from '../../src/git/index.js'
+import type { GateOutcome } from '../../src/flows/gate.js'
+import {
+  CARD_COLORS,
+  COMMAND_OUTPUT_MAX_LINES,
+  VERDICT_CN,
+  extractFileSummaries,
+  insertBeforeSections,
+  renderChangedFiles,
+  renderHandoffCard,
+  renderVerdict,
+  renderVerify,
+  splitPath,
+  stripSection,
+  tailLines,
+} from '../../src/flows/render-card.js'
+
+const decision = (over: Partial<TaskDecision> = {}): TaskDecision => ({
+  verdict: 'PASS',
+  action: '正常流转',
+  to_agent: 'checker',
+  cited_fact_ids: ['F1', 'F3'],
+  reason: '满足 F1/F3',
+  ...over,
+})
+
+const fileStat = (over: Partial<FileChangeStat> = {}): FileChangeStat => ({
+  path: 'src/panel/assets.ts',
+  insertions: 120,
+  deletions: 8,
+  binary: false,
+  ...over,
+})
+
+const gate = (over: Partial<GateOutcome> = {}): GateOutcome => ({
+  id: 'g1',
+  type: 'command_pass',
+  ok: true,
+  command: 'npm test',
+  exitCode: 0,
+  ...over,
+})
+
+describe('CARD tailLines', () => {
+  it('超过上限只留最后 N 行', () => {
+    const text = Array.from({ length: 40 }, (_, i) => `line-${i + 1}`).join('\n')
+    const tail = tailLines(text)
+    expect(tail).toHaveLength(COMMAND_OUTPUT_MAX_LINES)
+    expect(tail[0]).toBe('line-16')
+    expect(tail[tail.length - 1]).toBe('line-40')
+  })
+
+  it('去掉尾部空行，CRLF 归一', () => {
+    expect(tailLines('a\r\nb\r\n\r\n\r\n')).toEqual(['a', 'b'])
+  })
+
+  it('空串得到空数组', () => {
+    expect(tailLines('')).toEqual([])
+  })
+})
+
+describe('CARD splitPath', () => {
+  it('拆出文件名与带尾斜杠的目录', () => {
+    expect(splitPath('src/panel/assets.ts')).toEqual({ name: 'assets.ts', dir: 'src/panel/' })
+  })
+
+  it('根目录文件不返回目录', () => {
+    expect(splitPath('README.md')).toEqual({ name: 'README.md', dir: '' })
+  })
+
+  it('反斜杠路径按 `/` 归一', () => {
+    expect(splitPath('src\\flows\\gate.ts')).toEqual({ name: 'gate.ts', dir: 'src/flows/' })
+  })
+})
+
+describe('CARD extractFileSummaries', () => {
+  it('抓 `**名字**` 后面紧跟的引用块', () => {
+    const body = ['**README.md** +31 −8', '', '> 补文档', '', '**assets.ts** `src/panel/`', '', '> 加面板资源'].join(
+      '\n',
+    )
+    const summaries = extractFileSummaries(body)
+    expect(summaries.get('README.md')).toBe('补文档')
+    expect(summaries.get('assets.ts')).toBe('加面板资源')
+  })
+
+  it('没有引用块的文件不进映射', () => {
+    expect(extractFileSummaries('**README.md** +31 −8\n\n后面是正文').size).toBe(0)
+  })
+})
+
+describe('CARD stripSection', () => {
+  it('删掉工人自己写的小节，保留前后内容', () => {
+    const body = ['开头', '## 本轮修改', '工人瞎写的改动量', '## 待办', '- [ ] x'].join('\n')
+    const out = stripSection(body, '本轮修改')
+    expect(out).toBe(['开头', '## 待办', '- [ ] x'].join('\n'))
+    expect(out).not.toContain('工人瞎写的改动量')
+  })
+
+  it('小节不存在时原样返回', () => {
+    const body = '开头\n## 待办\n- [ ] x'
+    expect(stripSection(body, '本轮修改')).toBe(body)
+  })
+})
+
+describe('CARD insertBeforeSections', () => {
+  it('插到第一个命中标题之前', () => {
+    const out = insertBeforeSections('正文\n## 待办\n- [ ] x', '## 验证\n- ok', ['## 待办', '## 风险'])
+    expect(out).toBe('正文\n\n---\n\n## 验证\n- ok\n\n---\n\n## 待办\n- [ ] x')
+  })
+
+  it('没有命中标题时追加到末尾', () => {
+    expect(insertBeforeSections('正文', '## 验证', ['## 待办'])).toBe('正文\n\n---\n\n## 验证')
+  })
+
+  it('空块不改变正文', () => {
+    expect(insertBeforeSections('正文', '   ', ['## 待办'])).toBe('正文')
+  })
+})
+
+describe('CARD renderChangedFiles', () => {
+  it('文件名加粗 + 目录反引号 + 着色统计', () => {
+    const out = renderChangedFiles([fileStat()])
+    expect(out).toBe(
+      [
+        '## 本轮修改',
+        '',
+        '- **assets.ts** `src/panel/` ' +
+          `<font color="${CARD_COLORS.added}">+120</font> ` +
+          `<font color="${CARD_COLORS.removed}">−8</font>`,
+      ].join('\n'),
+    )
+  })
+
+  it('根目录文件不出现空反引号', () => {
+    const out = renderChangedFiles([fileStat({ path: 'README.md', insertions: 31, deletions: 0 })])
+    expect(out).toContain('**README.md** <font')
+    expect(out).not.toContain('``')
+  })
+
+  it('有简介时追加引用块', () => {
+    const summaries = new Map([['assets.ts', '加面板资源']])
+    expect(renderChangedFiles([fileStat()], summaries)).toContain('\n\n> 加面板资源')
+  })
+
+  it('二进制文件不报行数', () => {
+    const out = renderChangedFiles([fileStat({ path: 'a.png', binary: true })])
+    expect(out).toContain(`<font color="${CARD_COLORS.warn}">二进制</font>`)
+    expect(out).not.toContain('+0')
+  })
+
+  it('无改动时不生成小节', () => {
+    expect(renderChangedFiles([])).toBeUndefined()
+  })
+})
+
+describe('CARD renderVerify', () => {
+  it('没有任何门禁时整节不出现', () => {
+    expect(renderVerify([])).toBeUndefined()
+  })
+
+  it('只有文件验证时不出现命令验证标题', () => {
+    const out = renderVerify([
+      gate({ type: 'file_exists', path: 'README.md', command: undefined }),
+      gate({ type: 'file_exists', path: 'src/panel/assets.ts', command: undefined }),
+    ])
+    expect(out).toContain('### 文件验证')
+    expect(out).toContain('- [X] `README.md`')
+    expect(out).toContain('- [X] `src/panel/assets.ts`')
+    expect(out).not.toContain('### 命令验证')
+  })
+
+  it('文件缺失时方括号留空', () => {
+    expect(renderVerify([gate({ type: 'file_exists', path: 'x.ts', ok: false })])).toContain('- [ ] `x.ts`')
+  })
+
+  it('只有命令验证时不出现文件验证标题', () => {
+    const out = renderVerify([gate()])
+    expect(out).toContain('### 命令验证')
+    expect(out).not.toContain('### 文件验证')
+  })
+
+  it('命令输出进 cmd 代码块，结论在块外着色', () => {
+    const out = renderVerify([gate({ outputTail: 'Test Files  91 passed\n      Tests  829 passed' })])
+    expect(out).toContain('**验证指令：`npm test`**')
+    expect(out).toContain('```cmd\nTest Files  91 passed\n      Tests  829 passed\n```')
+    // 结论必须在代码块之后（代码块内不着色）
+    expect(out.indexOf(`<font color="${CARD_COLORS.added}">✔ 通过（exit 0）</font>`)).toBeGreaterThan(
+      out.indexOf('```cmd'),
+    )
+  })
+
+  it('无输出的 gate 不生成空代码块', () => {
+    const out = renderVerify([gate({ command: 'npm run tsc' })])
+    expect(out).toContain('**验证指令：`npm run tsc`**')
+    expect(out).not.toContain('```cmd')
+    expect(out).toContain('✔ 通过（exit 0）')
+  })
+
+  it('失败与超时都着红色', () => {
+    const failed = renderVerify([gate({ ok: false, exitCode: 2, command: 'npm test' })])
+    expect(failed).toContain(`<font color="${CARD_COLORS.removed}">✘ 失败（exit 2）</font>`)
+    const timedOut = renderVerify([gate({ ok: false, timedOut: true })])
+    expect(timedOut).toContain(`<font color="${CARD_COLORS.removed}">✘ 超时</font>`)
+  })
+
+  it('两类都存在时文件验证在前，节间用分隔线', () => {
+    const out = renderVerify([gate({ type: 'file_exists', path: 'a.ts' }), gate()])
+    expect(out!.indexOf('### 文件验证')).toBeLessThan(out!.indexOf('### 命令验证'))
+    expect(out).toContain('\n\n---\n\n')
+  })
+})
+
+describe('CARD renderVerdict', () => {
+  it('四种判定都中文化', () => {
+    expect(Object.keys(VERDICT_CN)).toEqual(['PASS', 'REJECT', 'UNCERTAIN', 'RESTART'])
+    expect(renderVerdict(decision({ verdict: 'PASS' }))).toContain('**planner 判定：通过**')
+    expect(renderVerdict(decision({ verdict: 'REJECT', to_agent: 'writer' }))).toContain(
+      '**planner 判定：驳回**',
+    )
+    expect(renderVerdict(decision({ verdict: 'UNCERTAIN' }))).toContain('**planner 判定：不确定**')
+    expect(renderVerdict(decision({ verdict: 'RESTART', to_agent: 'writer' }))).toContain(
+      '**planner 判定：重做**',
+    )
+  })
+
+  it('PASS 带去向，无去向时提议合并', () => {
+    expect(renderVerdict(decision())).toBe('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')
+    expect(renderVerdict(decision({ to_agent: null }))).toContain('提议合并')
+  })
+
+  it('REJECT 保留条款号原文（追溯坐标不翻译）', () => {
+    const out = renderVerdict(
+      decision({ verdict: 'REJECT', to_agent: 'writer', cited_fact_ids: ['NG2'], reason: '越界' }),
+    )
+    expect(out).toBe('**planner 判定：驳回** —— 违背 NG2 · 打回 writer · 越界')
+  })
+
+  it('REJECT 无引用条款时写「无」', () => {
+    expect(renderVerdict(decision({ verdict: 'REJECT', cited_fact_ids: [] }))).toContain('违背 无')
+  })
+
+  it('UNCERTAIN 只带理由', () => {
+    expect(renderVerdict(decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待你拍板' }))).toBe(
+      '**planner 判定：不确定** —— 待你拍板',
+    )
+  })
+
+  it('RESTART 保留偏离模式，回退目标优先用 entryAgent', () => {
+    const out = renderVerdict(
+      decision({ verdict: 'RESTART', to_agent: 'checker', deviation_pattern: '理解偏了', reason: '重来' }),
+      'worker',
+    )
+    expect(out).toContain('偏离：理解偏了')
+    expect(out).toContain('重开回 worker')
+  })
+
+  it('理由为空时不留空分隔', () => {
+    expect(renderVerdict(decision({ verdict: 'PASS', to_agent: 'checker', reason: '' }))).toBe(
+      '**planner 判定：通过** —— 交给 checker',
+    )
+  })
+})
+
+describe('CARD renderHandoffCard', () => {
+  const body = [
+    '## [worker]',
+    '',
+    '记事本走纯前端。',
+    '',
+    '**README.md**',
+    '',
+    '> 补文档',
+    '',
+    '---',
+    '',
+    '## 待办',
+    '',
+    '- [ ] Ping 路线未定',
+  ].join('\n')
+
+  it('段落顺序：正文 → 本轮修改 → 验证 → 待办 → 判定', () => {
+    const out = renderHandoffCard({
+      body,
+      decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待拍板' }),
+      gate: {
+        status: 'pass',
+        passedKinds: ['command_pass'],
+        changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
+        gates: [gate({ outputTail: 'ok' })],
+      },
+    })
+
+    // 验证节只有 `### 文件验证` / `### 命令验证` 两个子标题，不再有 `## 验证` 总标题
+    const order = ['## [worker]', '## 本轮修改', '### 命令验证', '## 待办', '**planner 判定：不确定**']
+    let last = -1
+    for (const marker of order) {
+      const index = out.indexOf(marker)
+      expect(index).toBeGreaterThan(last)
+      last = index
+    }
+  })
+
+  it('工人自己写的同名小节先删掉再重渲染（不出现两次）', () => {
+    const withStale = `${body}\n\n## 本轮修改\n\n工人乱数的 +9999`
+    const out = renderHandoffCard({
+      body: withStale,
+      decision: decision(),
+      gate: { status: 'pass', passedKinds: [], changedFiles: [fileStat()], gates: [] },
+    })
+    expect(out).not.toContain('+9999')
+    expect(out.match(/## 本轮修改/g)).toHaveLength(1)
+  })
+
+  it('工人写的简介被搬到代码生成的文件行下', () => {
+    const out = renderHandoffCard({
+      body,
+      decision: decision(),
+      gate: {
+        status: 'pass',
+        passedKinds: [],
+        changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
+      },
+    })
+    expect(out).toContain('> 补文档')
+  })
+
+  it('没有门禁明细时只有正文与判定', () => {
+    const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
+    expect(out).toContain('## [worker]')
+    expect(out).not.toContain('## 本轮修改')
+    expect(out).not.toContain('## 验证')
+    expect(out.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
+  })
+
+  it('正文里的 CRLF 被归一，不留 \\r', () => {
+    const out = renderHandoffCard({ body: '## [worker]\r\n\r\n做完了', decision: decision() })
+    expect(out).not.toContain('\r')
+  })
+})

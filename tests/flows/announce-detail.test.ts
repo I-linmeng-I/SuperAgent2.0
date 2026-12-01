@@ -67,7 +67,7 @@ describe('ORC-ANN-01 full 与 compact 的差别只在 PASS 的细节', () => {
       gate: { status: 'pass', passedKinds: ['command_pass'] },
       detail: 'compact',
     })
-    expect(line).toBe('[planner] PASS · 交给 checker')
+    expect(line).toBe('[planner] 通过 · 交给 checker')
   })
 
   it('未指定 detail 时等价于 full（缺省不静默降噪）', () => {
@@ -95,7 +95,7 @@ describe('ORC-ANN-03 handoff 消息结构不变', () => {
     const parts = text.split('\n---\n')
     expect(parts).toHaveLength(2)
     expect(parts[0]).toContain('[writer]')
-    expect(parts[1]).toBe('[planner] PASS · 交给 checker')
+    expect(parts[1]).toBe('[planner] 通过 · 交给 checker')
   })
 })
 

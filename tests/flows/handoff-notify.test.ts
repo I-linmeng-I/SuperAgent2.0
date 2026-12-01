@@ -106,7 +106,7 @@ describe('ORC-HANDOFF 交接包', () => {
 })
 
 describe('合并播报（§5）', () => {
-  it('工人行与审计行合成一条，--- 分隔', () => {
+  it('工人行与判定行合成一条，--- 分隔', () => {
     const text = formatHandoffMessage({
       workerLine: formatWorkerLine({
         agent: 'writer',
@@ -116,9 +116,10 @@ describe('合并播报（§5）', () => {
       decision: decision(),
       gate: { status: 'pass', passedKinds: ['command_pass'] },
     })
-    expect(text.split('\n---\n').length).toBe(2)
+    expect(text.split('\n\n---\n\n').length).toBe(2)
     expect(text.startsWith('[writer] 我完成了：')).toBe(true)
-    expect(text).toContain('[planner] 判定 PASS · 依据 F1,F3 · 交给 checker')
+    expect(text).toContain('**planner 判定：通过**')
+    expect(text).toContain('交给 checker')
   })
 
   it('REJECT / UNCERTAIN / RESTART 三套模板', () => {
@@ -126,11 +127,11 @@ describe('合并播报（§5）', () => {
       formatAuditLine({
         decision: decision({ verdict: 'REJECT', to_agent: 'writer', cited_fact_ids: ['NG2'], reason: '越界' }),
       }),
-    ).toBe('[planner] 判定 REJECT · 违背 NG2 · 打回 writer · 越界')
+    ).toBe('[planner] 判定 驳回 · 违背 NG2 · 打回 writer · 越界')
 
     expect(
       formatAuditLine({ decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '冲突' }) }),
-    ).toBe('[planner] 判定 UNCERTAIN · 需你确认：冲突')
+    ).toBe('[planner] 判定 不确定 · 需你确认：冲突')
 
     expect(
       formatAuditLine({
@@ -166,10 +167,11 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待确认' }),
     })
 
-    expect(text.startsWith('**[worker]**')).toBe(true)
+    expect(text.startsWith('## [worker]')).toBe(true)
     expect(text).toContain('这个项目是什么、给谁用，请确认')
     expect(text).not.toContain('我完成了')
-    expect(text).toContain('[planner] 判定 UNCERTAIN · 需你确认：待确认')
+    expect(text).toContain('**planner 判定：不确定**')
+    expect(text).toContain('待确认')
   })
 
   it('sendHandoff 带 mention 时走 @ 通道，同一 handoffSeq 不重发', async () => {
@@ -250,7 +252,7 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       text: '还差 **三项** 没确认：\n\n1. 项目定位\n2. 工作流\n3. 协作约定',
     })
 
-    expect(block.startsWith('**[worker]**')).toBe(true)
+    expect(block.startsWith('## [worker]')).toBe(true)
     expect(block).toContain('**三项**')
     expect(block).toContain('1. 项目定位')
   })

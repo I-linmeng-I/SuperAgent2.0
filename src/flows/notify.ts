@@ -10,12 +10,15 @@
  */
 
 import type { TaskDecision } from '../agents/decision.js'
+import type { MergeCardInput } from '../domain/ports.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import { FAILURE_KIND_LABELS, type HarnessFailure } from '../harness/failures.js'
-import type { GateResultSummary } from './gate.js'
+import type { FileChangeStat } from '../git/index.js'
+import type { GateOutcome, GateResultSummary } from './gate.js'
 import type { TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
+import { VERDICT_CN, renderHandoffCard, renderMergeCardBody } from './render-card.js'
 
 /** `sendFailure` 的入参。 */
 export interface FailureReport {
@@ -24,6 +27,35 @@ export interface FailureReport {
   /** 失败场景描述（面向用户的中文短语，例：`/stop 中止工人`） */
   scene: string
   failure: HarnessFailure
+}
+
+/**
+ * 合并审批卡的入参：**业务数据进，正文由本层渲染**。
+ *
+ * 与 `MergeCardInput`（`domain/ports.ts`）的区别：那个是渲染完的壳（`body` +
+ * `tone`），这里放渲染前的原料（改动量、门禁结果、工人原文）。
+ */
+export interface MergeCardParams {
+  projectId: string
+  taskId: string
+  title: string
+  summary?: string
+  /** 预演冲突时的文件清单；干净合并时为空 */
+  conflictFiles?: readonly string[]
+  /** 工人自述的冲突处理说明（`conflict-resolution.md`） */
+  conflictNotes?: string
+  /** 本轮改动量（读自 git numstat） */
+  changedFiles?: readonly FileChangeStat[]
+  /** 门禁结果（用来出「文件验证」「命令验证」） */
+  gates?: readonly GateOutcome[]
+  /**
+   * 文件名 → 一句话简介，来自 `changes.json`。
+   *
+   * 比 `workerText` 可靠：那是从工人正文里正则抽的，格式一偏就静默抽不到。
+   */
+  fileSummaries?: ReadonlyMap<string, string>
+  /** 工人最近一轮原文（兜底：没有 `fileSummaries` 时才用） */
+  workerText?: string
 }
 
 /** 只依赖通信层里实际用到的几个方法，便于测试换 fake */
@@ -43,15 +75,7 @@ export interface NotifyLarkPort {
     /** 缺省 `text`；`markdown` 走飞书富文本（保留粗体 / 列表 / 代码块） */
     format?: 'text' | 'markdown'
   }): Promise<void>
-  sendMergeCard(input: {
-    projectId: string
-    taskId: string
-    title: string
-    summary?: string
-    prUrl?: string
-    conflictFiles?: string[]
-    conflictNotes?: string
-  }): Promise<void>
+  sendMergeCard(input: MergeCardInput): Promise<void>
 }
 
 /** 工人摘要（`compact` 档一行）的字数上限 */
@@ -104,7 +128,7 @@ export function formatWorkerBlock(input: {
     chars.length <= max
       ? chars.join('')
       : `${chars.slice(0, max).join('')}\n\n[…已截断，完整原文见 raw_turn.db]`
-  return `**[${input.agent}]**\n\n${body}`
+  return `## [${input.agent}]\n\n${body}`
 }
 
 export function formatGateSummary(gate?: GateResultSummary): string {
@@ -129,26 +153,33 @@ export function formatAuditLine(input: {
   const cited = d.cited_fact_ids.length > 0 ? d.cited_fact_ids.join(',') : '无'
   const gate = formatGateSummary(input.gate)
   const compact = input.detail === 'compact'
+  // 判定词面向用户，两档都中文化（`VERDICT_CN` 与排版卡同一份表）
+  const label = VERDICT_CN[d.verdict]
 
   switch (d.verdict) {
     case 'PASS': {
       const next = d.to_agent ? `交给 ${d.to_agent}` : '提议合并'
       return compact
-        ? `[planner] PASS · ${next}`
-        : `[planner] 判定 PASS · 依据 ${cited} · ${next} · ${gate}`
+        ? `[planner] ${label} · ${next}`
+        : `[planner] 判定 ${label} · 依据 ${cited} · ${next} · ${gate}`
     }
     case 'REJECT':
       // REJECT 的 reason 是用户唯一的拦截点说明，两档都保留
-      return `[planner] 判定 REJECT · 违背 ${cited} · 打回 ${d.to_agent ?? '工人'} · ${d.reason}`
+      return `[planner] 判定 ${label} · 违背 ${cited} · 打回 ${d.to_agent ?? '工人'} · ${d.reason}`
     case 'UNCERTAIN':
-      return `[planner] 判定 UNCERTAIN · 需你确认：${d.reason}`
+      return `[planner] 判定 ${label} · 需你确认：${d.reason}`
     case 'RESTART':
-      return `[planner] 判定 RESTART · 偏离：${d.deviation_pattern ?? '未说明'} · 重开回 ${input.entryAgent ?? d.to_agent ?? '入口角色'}`
+      return `[planner] 判定 ${label} · 偏离：${d.deviation_pattern ?? '未说明'} · 重开回 ${input.entryAgent ?? d.to_agent ?? '入口角色'}`
   }
 }
 
 /**
- * 一次 handoff 的合并消息：工人块/行 + 分隔线 + 审计行，**一条**，不拆两条（§5）。
+ * 一次 handoff 的合并消息：**一条**，不拆两条（§5）。
+ *
+ * `full` 档走排版卡（`renderHandoffCard`）：工人正文 → 本轮修改 → 验证 → 判定。
+ * 改动量与验证证据由代码生成，工人原文只提供叙述部分。
+ *
+ * `compact` 档只留「一行去向」，不铺排版：用户自己会切档，长播报连他自己都会跳过。
  *
  * `workerBlock` / `workerText` 提供时用**工人原文**代替 60 字摘要：
  * 用户要靠原文判断审计结论对不对，摘要只用于 `compact` 档。
@@ -165,7 +196,15 @@ export function formatHandoffMessage(input: {
   workerText?: string
 }): string {
   const head = input.workerBlock ?? input.workerText ?? input.workerLine
-  return `${head}\n---\n${formatAuditLine(input)}`
+  if (input.detail === 'compact') {
+    return `${head}\n---\n${formatAuditLine(input)}`
+  }
+  return renderHandoffCard({
+    body: head,
+    decision: input.decision,
+    ...(input.gate ? { gate: input.gate } : {}),
+    ...(input.entryAgent ? { entryAgent: input.entryAgent } : {}),
+  })
 }
 
 export interface NotifyDeps {
@@ -401,21 +440,30 @@ export class Notifier {
     })
   }
 
-  async sendMergeCard(input: {
-    projectId: string
-    taskId: string
-    title: string
-    summary?: string
-    conflictFiles?: string[]
-    conflictNotes?: string
-  }): Promise<void> {
+  /**
+   * 发合并审批卡。
+   *
+   * 正文在这里现算（`renderMergeCardBody`），通信层只拿到套好 header 所需的
+   * `title` / `tone` / `body` —— `lark/` 不认识「本轮修改」「门禁」这些业务概念。
+   */
+  async sendMergeCard(input: MergeCardParams): Promise<void> {
+    const body = renderMergeCardBody({
+      taskId: input.taskId,
+      ...(input.summary ? { summary: input.summary } : {}),
+      ...(input.changedFiles ? { changedFiles: input.changedFiles } : {}),
+      ...(input.gates ? { gates: input.gates } : {}),
+      ...(input.fileSummaries ? { fileSummaries: input.fileSummaries } : {}),
+      ...(input.workerText ? { workerText: input.workerText } : {}),
+      ...(input.conflictFiles ? { conflictFiles: input.conflictFiles } : {}),
+      ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
+    })
+
     await this.deps.lark.sendMergeCard({
       projectId: input.projectId,
       taskId: input.taskId,
       title: input.title,
-      ...(input.summary ? { summary: input.summary } : {}),
-      ...(input.conflictFiles ? { conflictFiles: input.conflictFiles } : {}),
-      ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
+      body,
+      ...(input.conflictFiles && input.conflictFiles.length > 0 ? { tone: 'warning' as const } : {}),
     })
   }
 }

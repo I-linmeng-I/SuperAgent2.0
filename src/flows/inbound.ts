@@ -46,6 +46,11 @@ import {
 } from './bootstrap.js'
 import { removeGatesFile, syncGatesFromWorktree, writeEmptyGatesFile } from './gates-file.js'
 import {
+  readChangesFile,
+  removeChangesFile,
+  writeEmptyChangesFile,
+} from './changes-file.js'
+import {
   readArtifactsFile,
   removeArtifactsFile,
   writeEmptyArtifactsFile,
@@ -58,6 +63,7 @@ import {
 } from './conflict-resolution.js'
 import { allocateWebPort } from './port-alloc.js'
 import { type GateResultSummary, type GateRunInput } from './gate.js'
+import type { FileChangeStat } from '../git/index.js'
 import { PROJECT_POSITION_ENTRY_KEY, type MemoryOp, type SourceRef } from '../memory/index.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import type { PermissionCheckResult, ProjectChannelStatus } from '../domain/channel-status.js'
@@ -94,6 +100,12 @@ export interface InboundDeps {
    */
   extractCharter?: (request: CharterExtractRequest) => Promise<CharterExtractResult | undefined>
   runGate?: (input: GateRunInput) => Promise<{ summary: GateResultSummary; tampered: boolean }>
+  /**
+   * 工作目录相对基线的逐文件改动量（`git diff --numstat`）。
+   *
+   * 合并卡的「本轮修改」靠它出 `+N −M`；缺省时该节不出现（不伪造数据）。
+   */
+  diffStat?: (worktreePath: string) => Promise<FileChangeStat[]>
   /** 任务话题的建/并入（`lark.openTaskTopic` / `relayUserMessageToTask`） */
   taskTopic: {
     open(input: {
@@ -248,70 +260,6 @@ function reportFailure(
   }
 }
 
-
-/**
- * 初始化任务结单（**不发合并卡片**，docs/test/e2e-real.md `E2E-R-03`）。
- *
- * 与常规任务的两处差别：
- * 1. 用户已经在对话里确认了三项结论，再点一次卡片等于让同一个人确认两遍；
- * 2. 但文档**必须**真的并进基线分支 —— 初始化的产出就是 `README` / `AGENTS.md`，
- *    留在 `task/<tid>` 分支上等于下一个任务的 worktree 里看不到它，初始化白跑。
- *
- * 合并冲突时不硬合：退回合并卡片（带冲突文件清单）交人工处理。
- *
- * 返回 `true` = 已经处理完（调用方 `return`）；不会返回 `false`。
- */
-async function closeBootstrapTask(
-  deps: InboundDeps,
-  msg: InboundMessage,
-  taskId: string,
-): Promise<true> {
-  const probe = await deps.git.probeMerge(msg.projectId, taskId)
-  if (probe.status === 'conflict') {
-    await deps.notify.sendMergeCard({
-      projectId: msg.projectId,
-      taskId,
-      title: `初始化任务 ${taskId} 待合并（有冲突）`,
-      conflictFiles: probe.files,
-    })
-    return true
-  }
-
-  // 探时干净 → 原子合并。并发下仍可能冲突（别人先合了），兜底同样退回卡片。
-  const merged = await deps.git.commitMerge(msg.projectId, taskId)
-  if (merged.status === 'conflict') {
-    await deps.notify.sendMergeCard({
-      projectId: msg.projectId,
-      taskId,
-      title: `初始化任务 ${taskId} 待合并（有冲突）`,
-      conflictFiles: merged.files,
-    })
-    return true
-  }
-  await deps.git.removeWorktree(msg.projectId, taskId)
-  // 先补归纳（读 transcript）再关任务：`project-position` 就是这一步写进去的
-  await deps.maintenance.onClose(msg.projectId, taskId)
-  await deps.memory.closeTask({
-    projectId: msg.projectId,
-    taskId,
-    reason: '初始化完成（项目定位 / 工作流 / 协作约定已确认并落盘）',
-  })
-
-  // 关完再核一次闸门判据：记忆归纳失败时 `project-position` 仍会缺，
-  // 那样下一条消息会重新进初始化 —— 用户有权知道这是记忆降级，不是他做错了。
-  const initialized = isProjectInitialized(
-    await deps.memory.listActive('L1', msg.projectId, 'calibration'),
-  )
-  await deps.notify.sendText({
-    projectId: msg.projectId,
-    taskId,
-    sourceId: `bootstrap-close:${taskId}`,
-    text: initialized
-      ? '[初始化] 初始化完成：三项结论已确认并落盘，文档已并入基线分支，本任务结单。下一条消息按正式任务处理。'
-      : '[初始化] 三项结论已确认并落盘，文档已并入基线分支，本任务结单。注意：项目定位还没归纳进记忆（记忆归纳降级了），下一条消息可能会再要求初始化一次。',
-  })
-  return true
-}
 
 /**
  * 入口处理。
@@ -1011,11 +959,20 @@ async function createTask(
         : '[planner] 收到，开始拆解这条任务。',
     title: title.slice(0, 40),
   })
-  await deps.git.createWorktree(msg.projectId, taskId, deps.baseBranchFor(msg.projectId))
+  // 建 worktree 是任务的地基：失败必须通知到人，否则用户只看到「开始拆解」然后永远没下文。
+  // 通知完仍要抛出去 —— 后面写 gates.json / artifacts.json 都依赖这个目录。
+  try {
+    await deps.git.createWorktree(msg.projectId, taskId, deps.baseBranchFor(msg.projectId))
+  } catch (error) {
+    await reportFailure(deps, msg, taskId, '建单时创建任务 worktree')(error)
+    throw error
+  }
   // 空 gates.json 由代码写入（零 LLM）：工人有东西可覆盖，「空」也是显式语义（= 无门禁）
   await writeEmptyGatesFile(deps.worktreePathFor(msg.projectId, taskId))
   // 空 artifacts.json 同理：工人有东西可覆盖，「空」= 本任务不回传产物
   await writeEmptyArtifactsFile(deps.worktreePathFor(msg.projectId, taskId))
+  // 空 changes.json 同理：工人有东西可覆盖，「空」= 本卡片不列文件简介
+  await writeEmptyChangesFile(deps.worktreePathFor(msg.projectId, taskId))
 
   // 网页端口在建单时分配（零 LLM）：排除其他活跃任务已登记的端口与真在监听的端口，
   // 工人按它监听，用户在飞书里点 127.0.0.1:<port>。池子满了就不注入，任务照常跑。
@@ -1604,32 +1561,41 @@ export async function continueTask(
 
         if (!audit.decision.to_agent) {
           const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
-          // 产物清单与冲突说明必须在提交前读出来：它们自身不进任务分支
+          // 产物清单、冲突说明、文件简介必须在提交前读出来：它们自身不进任务分支
           const artifacts = await readArtifactsFile(worktreePath)
           const conflictNotes = await readConflictResolutionFile(worktreePath)
+          const changes = await readChangesFile(worktreePath)
           // 先把工人改动落到 task/<tid> 分支，否则合并预演看不到任何内容
-          // 提议合并前删掉 gates.json / artifacts.json / conflict-resolution.md（零 LLM）：
-          // 别让它们被 `git add -A` 带进任务分支
+          // 提议合并前删掉 gates.json / artifacts.json / changes.json /
+          // conflict-resolution.md（零 LLM）：别让它们被 `git add -A` 带进任务分支
           await removeGatesFile(worktreePath)
           await removeArtifactsFile(worktreePath)
+          await removeChangesFile(worktreePath)
           await removeConflictResolutionFile(worktreePath)
           await deps.git.commitWorktree(
             msg.projectId,
             taskId,
             `task(${taskId}): ${audit.decision.action}`,
           )
-          // 初始化任务不走卡片：用户已经在对话里确认过结论，直接并入基线并结单
-          if (snapshot.charter.bootstrap === true) {
-            await closeBootstrapTask(deps, msg, taskId)
-            return
-          }
+          // 初始化任务与正式任务同一个出口：同样发合并卡，等用户点「批准合并」。
+          // 卡片正文里没有验证节，是因为初始化剧本确实没有门禁（`runGates` 无
+          // active gate 时不会产出 `summary.gates`），不是走了另一条渲染分支。
           const probe = await deps.git.probeMerge(msg.projectId, taskId)
+          // 改动量优先用门禁执行时算出的那份，没有门禁就退回直接读 numstat
+          const changedFiles =
+            audit.summary.changedFiles ??
+            (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
           await deps.notify.sendMergeCard({
             projectId: msg.projectId,
             taskId,
             title: `任务 ${taskId} 待合并`,
             ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
             ...(conflictNotes ? { conflictNotes } : {}),
+            ...(changedFiles.length > 0 ? { changedFiles } : {}),
+            ...(audit.summary.gates ? { gates: audit.summary.gates } : {}),
+            // changes.json 有内容就用它（结构化）；空则靠 workerText 兜底
+            ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
+            workerText: run.text,
           })
           // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
           await deliverArtifacts(deps, msg.projectId, taskId, artifacts)

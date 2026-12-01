@@ -1,0 +1,26 @@
+﻿{
+  "web": {
+    "port": 4321
+  },
+  "defaultProjectId": "default-assistant",
+  "providers": {
+    "teamorouter": {
+      "baseUrl": "https://api.teamorouter.com/v1",
+      "type": "openai",
+      "apiKey": "sk-teamo-f203db831daf79ccdba7c147632eaac72d0f96795e940d90"
+    }
+  },
+  "models": [
+    {
+      "id": "deepseek-pro",
+      "displayName": "deepseek-pro",
+      "provider": "teamorouter"
+    },
+    {
+      "id": "deepseek-flash",
+      "displayName": "deepseek-flash",
+      "provider": "teamorouter"
+    }
+  ]
+}
+

@@ -13,6 +13,7 @@ import { promises as fs } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 
+import { checkRepoReady, createGitRunner, type RepoCheckResult } from '../git/index.js'
 import { maskSecret } from './settings.js'
 
 /** 四个角色，顺序与 `docs/framework.md` §4.1 一致 */
@@ -31,16 +32,36 @@ export const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high'] as 
 export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
 
 /** 错误分类，服务端据此映射 HTTP 状态码 */
-export type ProjectEditErrorCode = 'not_found' | 'invalid' | 'conflict' | 'forbidden'
+export type ProjectEditErrorCode =
+  | 'not_found'
+  | 'invalid'
+  | 'conflict'
+  | 'forbidden'
+  /** 仓库不可用（不是仓库 / 在别的仓库里 / base 分支不存在）；带 `fix` 命令 */
+  | 'repo_invalid'
 
 export class ProjectEditError extends Error {
   readonly code: ProjectEditErrorCode
+  /** 可复制执行的修复命令（`repo_invalid` 时提供） */
+  readonly fix?: string[]
 
-  constructor(code: ProjectEditErrorCode, message: string) {
+  constructor(code: ProjectEditErrorCode, message: string, fix?: string[]) {
     super(message)
     this.name = 'ProjectEditError'
     this.code = code
+    if (fix && fix.length > 0) this.fix = fix
   }
+}
+
+/** 仓库校验注入点（测试替掉真 git） */
+export type RepoCheck = (input: {
+  repoPath: string
+  baseBranch: string
+}) => Promise<RepoCheckResult>
+
+export interface ProjectWriteOptions {
+  /** 缺省用真 git；测试可注入 */
+  checkRepo?: RepoCheck
 }
 
 export interface ProjectRoleEditView {
@@ -125,6 +146,36 @@ function assertNonEmpty(value: unknown, label: string): string {
     throw new ProjectEditError('invalid', `${label} 不能为空`)
   }
   return value.trim()
+}
+
+/**
+ * 仓库可用性硬校验。
+ *
+ * 不合格就拒绝写入 —— 因为后续建单靠 `git worktree add -B task/x <base>`，仓库
+ * 不可用时任务会话能建起来但永远拿不到 worktree，用户只看到「开始拆解」然后没下文。
+ * 这里挡住并给出可复制的修复命令。
+ */
+async function assertRepoReady(
+  dataDir: string,
+  input: { repoPath: string; baseBranch: string },
+  options: ProjectWriteOptions,
+): Promise<void> {
+  const checkRepo: RepoCheck =
+    options.checkRepo ??
+    ((target) =>
+      checkRepoReady(createGitRunner(), {
+        repoPath: target.repoPath,
+        baseBranch: target.baseBranch,
+        // dataDir 一定存在，用它探 git 是否安装（repoPath 可能不存在）
+        probeCwd: dataDir,
+      }))
+  const result = await checkRepo(input)
+  if (result.ok) return
+  throw new ProjectEditError(
+    'repo_invalid',
+    result.message ?? '仓库不可用',
+    result.fix,
+  )
 }
 
 async function readJsonFile(filePath: string, notFoundMessage: string): Promise<Record<string, unknown>> {
@@ -304,14 +355,26 @@ export async function saveProjectEdit(
   dataDir: string,
   projectId: string,
   patch: ProjectEditPatch,
+  options: ProjectWriteOptions = {},
 ): Promise<ProjectEditView> {
   const id = assertSafeProjectId(projectId)
   const filePath = projectFileOf(dataDir, id)
   const raw = await readJsonFile(filePath, `项目 "${id}" 不存在`)
 
+  const prevRepoPath = typeof raw.repoPath === 'string' ? raw.repoPath.trim() : ''
+  const prevBaseBranch = typeof raw.baseBranch === 'string' ? raw.baseBranch.trim() : ''
+  let nextRepoPath = prevRepoPath
+  let nextBaseBranch = prevBaseBranch
+
   if (patch.name !== undefined) raw.name = assertNonEmpty(patch.name, '项目名称')
-  if (patch.repoPath !== undefined) raw.repoPath = assertNonEmpty(patch.repoPath, '仓库路径')
-  if (patch.baseBranch !== undefined) raw.baseBranch = assertNonEmpty(patch.baseBranch, 'base 分支')
+  if (patch.repoPath !== undefined) {
+    nextRepoPath = assertNonEmpty(patch.repoPath, '仓库路径')
+    raw.repoPath = nextRepoPath
+  }
+  if (patch.baseBranch !== undefined) {
+    nextBaseBranch = assertNonEmpty(patch.baseBranch, 'base 分支')
+    raw.baseBranch = nextBaseBranch
+  }
 
   if (patch.appId !== undefined) {
     const appId = assertNonEmpty(patch.appId, '机器人 appId')
@@ -373,6 +436,12 @@ export async function saveProjectEdit(
     raw.models = current
   }
 
+  // 只在仓库绑定真的发生变化时校验：改 appSecret / 模型时不该因为仓库临时不可用
+  // （外接盘没插、路径挪了）而连带写不进去。校验也放在写盘前、廉价校��之后。
+  if (nextRepoPath !== prevRepoPath || nextBaseBranch !== prevBaseBranch) {
+    await assertRepoReady(dataDir, { repoPath: nextRepoPath, baseBranch: nextBaseBranch }, options)
+  }
+
   await writeJsonAtomic(filePath, raw)
   return readProjectEditView(dataDir, id)
 }
@@ -391,7 +460,12 @@ export interface ProjectRoleCreateInput {
 export interface ProjectCreateInput {
   id: string
   name: string
-  /** 被接管仓库的绝对路径；面板不校验它是否真的存在（与「尚未绑定仓库」语义一致） */
+  /**
+   * 被接管仓库的绝对路径。
+   *
+   * 创建时**硬校验**：必须是存在的 git 仓库根目录、`baseBranch` 能解析成提交；
+   * 不合格直接拒绝（错误码 `repo_invalid`，附修复命令）。
+   */
   repoPath: string
   baseBranch: string
   appId: string
@@ -453,6 +527,7 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
 export async function createProjectConfig(
   dataDir: string,
   input: ProjectCreateInput,
+  options: ProjectWriteOptions = {},
 ): Promise<ProjectEditView> {
   if (!isRecord(input)) {
     throw new ProjectEditError('invalid', '请求体必须是对象')
@@ -504,6 +579,10 @@ export async function createProjectConfig(
     if (reasoning) roleConfig.reasoning = reasoning
     models[role] = roleConfig
   }
+
+  // 仓库硬校验放在最后：先报配置错（用户自己能改），再报外部依赖错。
+  // 不合格就拒绝创建，不留下一个跑不起来、只能重启救的项目配置。
+  await assertRepoReady(dataDir, { repoPath, baseBranch }, options)
 
   await writeJsonAtomic(filePath, {
     id,

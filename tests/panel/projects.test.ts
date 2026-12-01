@@ -4,10 +4,15 @@
  * 覆盖：
  * - 读视图：`appSecret` 打码、`isDefault` 标记、可选 provider / model 来源。
  * - 写：逐字段校验、`reasoning` 白名单、`appId` 跨项目查重、`appSecret` 空串=不改、保留未知字段。
+ * - 仓库硬校验：不是仓库 / 在别的仓库里 / base 分支不存在 → `repo_invalid` 且带 `fix` 命令。
  * - 删：默认项目拒绝、不存在拒绝、只删配置目录不动仓库。
  * - HTTP：504/404/403/409/400 语义与 `capabilities.editProjects`。
+ *
+ * 仓库夹具是**真 git 仓库**（`git init` + 一次空提交 + `dev` 分支），不 mock：
+ * 被测的正是「这台机器上的 git 到底认不认这个目录」。
  */
 
+import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -30,6 +35,20 @@ const SECRET = 'iEzWZ1IejZPrNbCDXNh1zbf6tKgU5pvY'
 
 let dataDir: string
 let repoDir: string
+
+/** 在 `cwd` 跑一条真 git 命令（测试夹具专用） */
+function git(cwd: string, args: string[]): void {
+  execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true })
+}
+
+/** 造一个可用的仓库夹具：`main` 有提交，另有 `dev` 分支 */
+function initRepo(dir: string): void {
+  git(dir, ['init'])
+  // 老版本 git 没有 `init -b`，直接改 HEAD 指向更稳
+  git(dir, ['symbolic-ref', 'HEAD', 'refs/heads/main'])
+  git(dir, ['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'init'])
+  git(dir, ['branch', 'dev'])
+}
 
 async function writeProject(id: string, overrides: Record<string, unknown> = {}): Promise<void> {
   const dir = path.join(dataDir, 'projects', id)
@@ -68,6 +87,7 @@ async function readRaw(id: string): Promise<Record<string, unknown>> {
 beforeEach(async () => {
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sa2-projects-'))
   repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sa2-repo-'))
+  initRepo(repoDir)
   await fs.writeFile(
     path.join(dataDir, 'config.json'),
     `${JSON.stringify(
@@ -204,11 +224,15 @@ describe('createProjectConfig', () => {
   const baseInput = {
     id: 'p3',
     name: '新项目',
-    repoPath: 'D:/SourceCode/new-repo',
+    repoPath: '',
     baseBranch: 'main',
     appId: 'cli_p3',
     appSecret: 'secret-p3',
   }
+  beforeEach(() => {
+    // repoPath 只能用运行时实际路径，模块顶层取不到
+    baseInput.repoPath = repoDir
+  })
 
   it('写完整配置，模型按登记表解析 provider', async () => {
     const view = await createProjectConfig(dataDir, {
@@ -264,6 +288,76 @@ describe('createProjectConfig', () => {
     expect(defaults.availableProviders).toEqual(['teamorouter'])
     expect(defaults.availableModels).toEqual(['deepseek-flash', 'deepseek-pro'])
     expect(defaults.modelProviders['deepseek-pro']).toBe('teamorouter')
+  })
+
+  it('不是 git 仓库就拒绝创建，并给出 git init 修复命令', async () => {
+    const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'sa2-plain-'))
+    try {
+      const error = await createProjectConfig(dataDir, { ...baseInput, repoPath: plain }).catch(
+        (err: unknown) => err as ProjectEditError,
+      )
+      expect(error).toBeInstanceOf(ProjectEditError)
+      expect(error.code).toBe('repo_invalid')
+      expect(error.message).toContain('不是 git 仓库')
+      expect(error.fix?.[0]).toContain('init')
+      // 拒绝即不落盘
+      await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
+    } finally {
+      await fs.rm(plain, { recursive: true, force: true })
+    }
+  })
+
+  it('路径在另一个仓库内部（子目录）也拒绝', async () => {
+    const nested = path.join(repoDir, 'packages', 'inner')
+    await fs.mkdir(nested, { recursive: true })
+    const error = await createProjectConfig(dataDir, { ...baseInput, repoPath: nested }).catch(
+      (err: unknown) => err as ProjectEditError,
+    )
+    expect(error).toBeInstanceOf(ProjectEditError)
+    expect(error.code).toBe('repo_invalid')
+    expect(error.message).toContain('另一个 git 仓库')
+    await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
+  })
+
+  it('base 分支不存在就拒绝，并给出建分支命令', async () => {
+    const error = await createProjectConfig(dataDir, {
+      ...baseInput,
+      baseBranch: 'release-9',
+    }).catch((err: unknown) => err as ProjectEditError)
+    expect(error).toBeInstanceOf(ProjectEditError)
+    expect(error.code).toBe('repo_invalid')
+    expect(error.message).toContain('release-9')
+    expect(error.fix?.some((cmd) => cmd.includes('branch release-9'))).toBe(true)
+  })
+
+  it('路径不存在就拒绝', async () => {
+    const error = await createProjectConfig(dataDir, {
+      ...baseInput,
+      repoPath: path.join(repoDir, 'no-such-dir'),
+    }).catch((err: unknown) => err as ProjectEditError)
+    expect(error.code).toBe('repo_invalid')
+    expect(error.message).toContain('不存在')
+  })
+})
+
+describe('saveProjectEdit 的仓库校验', () => {
+  it('改到非 git 目录就拒绝，且配置文件不变', async () => {
+    const plain = await fs.mkdtemp(path.join(os.tmpdir(), 'sa2-plain-'))
+    try {
+      const before = await readRaw('p2')
+      await expect(
+        saveProjectEdit(dataDir, 'p2', { repoPath: plain }),
+      ).rejects.toMatchObject({ code: 'repo_invalid' })
+      expect(await readRaw('p2')).toEqual(before)
+    } finally {
+      await fs.rm(plain, { recursive: true, force: true })
+    }
+  })
+
+  it('仓库绑定没变时不校验（改名字不被坏仓库路线挡住）', async () => {
+    await writeProject('p2', { repoPath: path.join(repoDir, 'ghost') })
+    const view = await saveProjectEdit(dataDir, 'p2', { name: '只改名' })
+    expect(view.name).toBe('只改名')
   })
 })
 

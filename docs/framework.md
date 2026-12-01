@@ -16,7 +16,7 @@
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 11 个文件 / 134 用例通过（133 通过 + 1 跳过）；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（已随 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 91 文件 / 830 用例（829 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务不发卡片直接并入基线结单）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
+| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 91 文件 / 830 用例（829 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务与正式任务同构结单：同样发合并卡、同样等批准）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → 结单后经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
 | `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 11 文件 / 154 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
 
 ## 1. 总原则
@@ -356,6 +356,23 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 | `worktree.ts` | `add`：从 `baseBranch` 切到 `.worktrees/<id>/<taskId>`（与 `data/` 平级）；`remove`：只删该 worktree，保留 `<taskId>/raw_turn.db` | 不合并不改分支内容 |
 | `merge.ts`    | `probeMerge`：`merge --no-ff --no-commit` 预演，**干净与冲突都** `merge --abort`（不留暂存区）；`commitMerge`：原子 `merge --no-ff -m`，返回 `{status:'merged'}` 或 `{status:'conflict', files}` | 不自行决定冲突解法 |
 
+**git 是硬前置，不是可选能力。** v0 的全部任务隔离都建立在 `git worktree` 上（一个任务 = 一条 `task/<taskId>` 分支 + 一个 worktree），仓库不可用就没有「任务」这个概念。因此**建项目 / 改项目时就要拒掉**，不能等到建单才炸。
+
+校验器 `checkRepoReady`（`src/git/index.ts`）逐项判定，失败时给出 `RepoProblem` 与可复制执行的修复命令：
+
+| `RepoProblem` | 含义 | 下发修复命令 |
+| --- | --- | --- |
+| `git-missing` | `git --version` 跑不通 | — （先装 git） |
+| `path-missing` | `repoPath` 指向的目录不存在 | — |
+| `not-a-repo` | 目录存在但不是 git 仓库 | `git init` + 首次提交 + `branch -M <baseBranch>` |
+| `nested-repo` | 该目录在**另一个**仓库内部 | 同上 |
+| `no-base-branch` | 仓库还没有任何提交（`HEAD` 不可解析），或 `baseBranch` 无法解析成 commit | 无提交时同上；有提交时 `branch --list` + `branch <baseBranch>` |
+
+- **为什么 `nested-repo` 要单独拒**：git 命令一律以 `cwd = repoPath` 执行。目录若只是外层仓库的子目录，命令照样成功，但 worktree 与提交会落进**外层仓库** —— 静默污染别人的库。这种「能跑但不能用」必须在这里拦掉。
+- **只校验会变的部分**：改项目时仅当 `repoPath` 或 `baseBranch` 真的变了才校验，否则仓库临时不可用会挡住改 appSecret / 换模型这类无关操作。
+- **错误码 `repo_invalid`**：面板返回 400 + `{ code, message, fix[] }`，页面渲染成命令块 +「复制命令」按钮。校验器纯函数式注入 `GitRunner`，单测不需要真仓库（`tests/git/repo-check.test.ts`）。
+- **建单侧兜底**：即便如此，`createWorktree` 仍然可能失败（磁盘满、分支被占）。这条失败会经 `reportFailure` 转到 `Notifier.sendFailure`（场景「建单时创建任务 worktree」），不会静默。
+
 ### 4.7 memory（记忆的写通道、存储与维护管道，已实现）
 
 | 文件 | 实现内容 | 边界 |
@@ -552,7 +569,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 {
   "id": "<projectId>",
   "name": "<项目名>",
-  "repoPath": "<被接管仓库的绝对路径>",
+  "repoPath": "<被接管仓库的绝对路径，必须是 git 仓库根目录>",
   "appId": "<飞书 app id>",
   "appSecret": "<飞书 app secret>",
   "baseBranch": "main",
@@ -581,7 +598,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 - `capabilities`：per harness × per role 的**全 allow-list**（未列出 = 禁用，`["*"]` 才全放，角色缺省 fail closed）。各 harness 能否兑现、不支持时如何降级，见 [harness-capabilities.md](harness-capabilities.md)。
 - `memory` 角色**有工具**，与其它三个角色一致；差别只是它必须产出 op。
 
-> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `maxTokens` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`reasoning` 经 `config/resolve.ts` → `ModelSpec.reasoningEffort` → `harness/copilot/options.ts` 写进会话选项，同时在模型级声明 `capabilities.supports.reasoningEffort = true`（BYOK 模型不声明的话 SDK 会丢掉这个值）。链路已实测（`none` / `minimal` / `high` 均被 provider 接受，且**不**是单轮耗时主因，冷启动才是 —— 见 [test/harness-byok.md](test/harness-byok.md)）。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
+> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；**仓库可用性（非 git / 非仓库根 / `baseBranch` 不可解析）不在 `config/project.ts` 里判**，而在面板建 / 改项目时经 `checkRepoReady` 硬校验并返回 `repo_invalid`，见 §4.6；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `maxTokens` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`reasoning` 经 `config/resolve.ts` → `ModelSpec.reasoningEffort` → `harness/copilot/options.ts` 写进会话选项，同时在模型级声明 `capabilities.supports.reasoningEffort = true`（BYOK 模型不声明的话 SDK 会丢掉这个值）。链路已实测（`none` / `minimal` / `high` 均被 provider 接受，且**不**是单轮耗时主因，冷启动才是 —— 见 [test/harness-byok.md](test/harness-byok.md)）。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
 
 另有一个已落地的可选块：
 

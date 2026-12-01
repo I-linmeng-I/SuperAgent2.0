@@ -9,120 +9,62 @@ import type {
 } from '../domain/ports.js'
 import type { OutboundMessage } from '../domain/message.js'
 
-/**
- * 构造 CardKit 2.0 合并审批卡片（批准 / 打回 / 驳回，附冲突文件清单）。
- */
-export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
-  const elements: Record<string, unknown>[] = [
-    {
-      tag: 'markdown',
-      content: `**任务完成审核**\n任务 \`${input.taskId}\` 已完成，请审核合并。\n\n**标题**：${input.title}`,
-    },
-  ]
-
-  if (input.summary) {
-    elements.push({
-      tag: 'markdown',
-      content: `**摘要**：\n${input.summary}`,
-    })
-  }
-
-  if (input.conflictFiles && input.conflictFiles.length > 0) {
-    elements.push({
-      tag: 'markdown',
-      content: `**⚠️ 存在冲突（需在 worktree 内解决）**：\n${input.conflictFiles.map((f) => `- \`${f}\``).join('\n')}`,
-    })
-  }
-
-  // 工人自述的冲突处理说明：用户要靠它判断工人是不是为了能提交而乱改
-  if (input.conflictNotes && input.conflictNotes.trim()) {
-    elements.push({
-      tag: 'markdown',
-      content: `**为了能提交，做了这些修改**：\n${input.conflictNotes.trim()}`,
-    })
-  }
-
-  elements.push({ tag: 'hr' })
-
-  elements.push({
-    tag: 'column_set',
-    flex_mode: 'none',
-    horizontal_spacing: 'small',
-    columns: [
+function decisionButton(
+  input: MergeCardInput,
+  action: 'approve' | 'rework' | 'reject',
+  label: string,
+  type: 'primary' | 'default' | 'danger',
+): Record<string, unknown> {
+  return {
+    tag: 'column',
+    width: 'auto',
+    elements: [
       {
-        tag: 'column',
-        width: 'auto',
-        elements: [
+        tag: 'button',
+        text: { tag: 'plain_text', content: label },
+        type,
+        behaviors: [
           {
-            tag: 'button',
-            text: { tag: 'plain_text', content: '批准合并' },
-            type: 'primary',
-            behaviors: [
-              {
-                type: 'callback',
-                value: {
-                  action: 'approve',
-                  taskId: input.taskId,
-                  projectId: input.projectId,
-                },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        tag: 'column',
-        width: 'auto',
-        elements: [
-          {
-            tag: 'button',
-            text: { tag: 'plain_text', content: '打回返工' },
-            type: 'default',
-            behaviors: [
-              {
-                type: 'callback',
-                value: {
-                  action: 'rework',
-                  taskId: input.taskId,
-                  projectId: input.projectId,
-                },
-              },
-            ],
-          },
-        ],
-      },
-      {
-        tag: 'column',
-        width: 'auto',
-        elements: [
-          {
-            tag: 'button',
-            text: { tag: 'plain_text', content: '直接驳回' },
-            type: 'danger',
-            behaviors: [
-              {
-                type: 'callback',
-                value: {
-                  action: 'reject',
-                  taskId: input.taskId,
-                  projectId: input.projectId,
-                },
-              },
-            ],
+            type: 'callback',
+            value: { action, taskId: input.taskId, projectId: input.projectId },
           },
         ],
       },
     ],
-  })
+  }
+}
+
+/**
+ * 构造 CardKit 2.0 合并审批卡片（批准 / 打回 / 驳回）。
+ *
+ * 正文**整块由 `flows/render-card.ts` 的 `renderMergeCardBody` 渲染好再传进来**：
+ * `lark/` 不认识「本轮修改」「门禁」这类业务概念，只负责套 header 与按钮。
+ * 标题只出现在 header 一处 —— 正文再抄一遍就是同一句话说两次。
+ */
+export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
+  const elements: Record<string, unknown>[] = [
+    { tag: 'markdown', content: input.body },
+    { tag: 'hr' },
+    {
+      tag: 'column_set',
+      flex_mode: 'none',
+      horizontal_spacing: 'small',
+      columns: [
+        decisionButton(input, 'approve', '批准合并', 'primary'),
+        decisionButton(input, 'rework', '打回返工', 'default'),
+        decisionButton(input, 'reject', '直接驳回', 'danger'),
+      ],
+    },
+  ]
 
   return {
     schema: '2.0',
     config: {
-      summary: { content: `任务 ${input.taskId} 待合并` },
+      summary: { content: input.title },
     },
     header: {
-      title: { tag: 'plain_text', content: `任务 ${input.taskId} 待合并` },
-      template: input.conflictFiles?.length ? 'orange' : 'blue',
+      title: { tag: 'plain_text', content: input.title },
+      template: input.tone === 'warning' ? 'orange' : 'blue',
     },
     body: { elements },
   }

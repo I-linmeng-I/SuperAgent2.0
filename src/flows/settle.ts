@@ -1,10 +1,11 @@
-import { parseChecklist } from './gate.js'
+import { parseChecklist, type GateResultSummary } from './gate.js'
 import { readArtifactsFile, removeArtifactsFile } from './artifacts-file.js'
 import {
   readConflictResolutionFile,
   removeConflictResolutionFile,
 } from './conflict-resolution.js'
 import { removeGatesFile } from './gates-file.js'
+import { readChangesFile, removeChangesFile } from './changes-file.js'
 import {
   deliverArtifacts,
   rewindWorkerToTurnStart,
@@ -65,6 +66,7 @@ export type SettleTaskDeps = Pick<
   | 'toolsFor'
   | 'roleBlockFor'
   | 'deliverArtifacts'
+  | 'diffStat'
   | 'limits'
 > & {
   /**
@@ -137,26 +139,34 @@ async function runRepairRound(
   return undefined
 }
 
+/**
+ * 复核门禁。
+ *
+ * `summary` 必须带出去 —— 合并卡要靠它出「文件验证」「命令验证」与「本轮修改」
+ * 的改动量，丢掉就只剩一句空话。没有门禁清单的任务返回空对象（不是失败）。
+ */
 async function runCurrentGates(
   deps: SettleTaskDeps,
   input: SettleTaskInput,
-): Promise<SettleTaskResult | undefined> {
+): Promise<{ blocked?: SettleTaskResult; summary?: GateResultSummary }> {
   const raw = await deps.readChecklist(input.projectId, input.taskId)
-  if (!raw) return undefined
-  if (!deps.runGate) return failed('任务存在门禁清单，但门禁执行器未接入。')
+  if (!raw) return {}
+  if (!deps.runGate) {
+    return { blocked: failed('任务存在门禁清单，但门禁执行器未接入。') }
+  }
   const gate = await deps.runGate({
     // 必须解析修复后的最新原文，不能复用修复前的 snapshot。
     checklist: parseChecklist(raw),
     worktreePath: deps.worktreePathFor(input.projectId, input.taskId),
   })
   if (gate.tampered) {
-    return failed('门禁清单 lockedHash 校验失败，未提交、未发卡。')
+    return { blocked: failed('门禁清单 lockedHash 校验失败，未提交、未发卡。') }
   }
   if (gate.summary.status === 'fail') {
     const detail = gate.summary.detail ? `：${gate.summary.detail}` : ''
-    return failed(`门禁未通过${detail}，未提交、未发卡。`)
+    return { blocked: failed(`门禁未通过${detail}，未提交、未发卡。`) }
   }
-  return undefined
+  return { summary: gate.summary }
 }
 
 async function finishDecision(
@@ -242,13 +252,20 @@ export function createSettleTask(
         }
 
         const gates = await runCurrentGates(deps, input)
-        if (gates) return gates
+        if (gates.blocked) return gates.blocked
 
         const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
+        // 无门禁的任务拿不到 summary.changedFiles，退回直接读 git numstat
+        const changedFiles =
+          gates.summary?.changedFiles ??
+          (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
+        const gateOutcomes = gates.summary?.gates ?? []
         const artifacts = await readArtifactsFile(worktreePath)
         const conflictNotes = await readConflictResolutionFile(worktreePath)
+        const changes = await readChangesFile(worktreePath)
         removeGatesFile(worktreePath)
         await removeArtifactsFile(worktreePath)
+        await removeChangesFile(worktreePath)
         await removeConflictResolutionFile(worktreePath)
         await deps.git.commitWorktree(
           input.projectId,
@@ -277,6 +294,9 @@ export function createSettleTask(
           title: `任务 ${input.taskId} 待合并`,
           summary: '已完成基线对齐、冲突检查与门禁复核，请决定是否合入。',
           ...(conflictNotes ? { conflictNotes } : {}),
+          ...(changedFiles.length > 0 ? { changedFiles } : {}),
+          ...(gateOutcomes.length > 0 ? { gates: gateOutcomes } : {}),
+          ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
         })
         await deliverArtifacts(deps, input.projectId, input.taskId, artifacts)
         return { status: 'card', message: '已重新发送合并卡片，请再次决定。' }

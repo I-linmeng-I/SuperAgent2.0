@@ -7,7 +7,8 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
 
@@ -354,6 +355,102 @@ export async function listChangedFiles(
     })
 }
 
+/**
+ * 单文件改动统计（`git diff --numstat` 的一行）。
+ *
+ * 播报里的 `+N −M` 只从这里来，**不由模型生成** —— 模型数不准行数，
+ * 而用户拿这两个数字判断「这次改动有多大」，错一个数量级就失去意义。
+ */
+export interface FileChangeStat {
+  /** worktree 相对路径（`/` 分隔） */
+  path: string
+  insertions: number
+  deletions: number
+  /** 二进制文件：numstat 报 `-`，行数无意义 */
+  binary: boolean
+}
+
+/** 把 `git` 输出的路径统一成 `/` 分隔并去掉包裹引号 */
+function normalizeGitPath(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/^"(.*)"$/, '$1')
+}
+
+/** 解析一行 `numstat`；格式不合法返回 `undefined`（宁缺不错） */
+function parseNumstatLine(line: string): FileChangeStat | undefined {
+  const trimmed = line.replace(/\r$/, '')
+  if (!trimmed.trim()) return undefined
+  const firstTab = trimmed.indexOf('\t')
+  const secondTab = trimmed.indexOf('\t', firstTab + 1)
+  if (firstTab < 0 || secondTab < 0) return undefined
+  const rawInsertions = trimmed.slice(0, firstTab)
+  const rawDeletions = trimmed.slice(firstTab + 1, secondTab)
+  const path = normalizeGitPath(trimmed.slice(secondTab + 1))
+  if (!path) return undefined
+  const binary = rawInsertions === '-' || rawDeletions === '-'
+  return {
+    path,
+    insertions: binary ? 0 : Number.parseInt(rawInsertions, 10) || 0,
+    deletions: binary ? 0 : Number.parseInt(rawDeletions, 10) || 0,
+    binary,
+  }
+}
+
+/** 未跟踪文件的行数（`git diff` 看不到它们，按「全是新增」折算） */
+function countFileLines(absolutePath: string): number {
+  try {
+    const content = readFileSync(absolutePath, 'utf8')
+    if (content === '') return 0
+    const lines = content.split('\n')
+    // 末尾换行不算一行
+    if (lines[lines.length - 1] === '') lines.pop()
+    return lines.length
+  } catch {
+    // 目录 / 无权限 / 二进制 → 不猜，记 0
+    return 0
+  }
+}
+
+/**
+ * worktree 相对 HEAD 的逐文件改动统计（播报「本轮修改」的数据源）。
+ *
+ * 两块拼起来：`diff --numstat HEAD` 覆盖已跟踪文件（含已暂存），
+ * `status --porcelain` 的 `??` 覆盖工人本轮新建、git 还不认识的文件。
+ * `--no-renames`：改名在 numstat 里是 `a => b`，解析歧义大；记成两条更稳。
+ *
+ * 任何一步失败都降级成「少几行」而不是抛错 —— 播报排版不该拖垮任务。
+ */
+export async function diffNumstat(
+  runner: GitRunner,
+  worktree: string,
+): Promise<FileChangeStat[]> {
+  const stats = new Map<string, FileChangeStat>()
+
+  const diff = await runner(['diff', '--numstat', '--no-renames', 'HEAD'], { cwd: worktree })
+  if (diff.code === 0) {
+    for (const line of diff.stdout.split('\n')) {
+      const parsed = parseNumstatLine(line)
+      if (parsed) stats.set(parsed.path, parsed)
+    }
+  }
+
+  const status = await runner(['status', '--porcelain', '--untracked-files=all'], { cwd: worktree })
+  if (status.code === 0) {
+    for (const line of status.stdout.split('\n')) {
+      if (!line.startsWith('?? ')) continue
+      const path = normalizeGitPath(line.slice(3))
+      if (!path || path.endsWith('/') || stats.has(path)) continue
+      stats.set(path, {
+        path,
+        insertions: countFileLines(join(worktree, path)),
+        deletions: 0,
+        binary: false,
+      })
+    }
+  }
+
+  return [...stats.values()].sort((a, b) => a.path.localeCompare(b.path))
+}
+
 export interface GitPortLike {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
@@ -418,4 +515,124 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
       })
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// 仓库可用性校验（建项目 / 改项目时硬校验）
+// ---------------------------------------------------------------------------
+
+/** 仓库不可用的具体原因（面板据此给修复命令） */
+export type RepoProblem =
+  | 'git-missing'
+  | 'path-missing'
+  | 'not-a-repo'
+  | 'nested-repo'
+  | 'no-base-branch'
+
+export interface RepoCheckResult {
+  ok: boolean
+  problem?: RepoProblem
+  /** 给人看的一句话；`ok` 时省略 */
+  message?: string
+  /** 可直接复制执行的修复命令；`git-missing` / `path-missing` 为空数组 */
+  fix?: string[]
+}
+
+/** 路径比较：绝对化 + Windows 大小写不敏感 + 去掉尾分隔符 */
+function samePath(a: string, b: string): boolean {
+  const norm = (value: string): string => {
+    const abs = resolve(value).replace(/[\\/]+$/, '')
+    return process.platform === 'win32' ? abs.toLowerCase() : abs
+  }
+  return norm(a) === norm(b)
+}
+
+/** 把目录变成可用仓库的四条命令（在任意目录可复制粘贴执行） */
+function initFix(repoPath: string, baseBranch: string): string[] {
+  const at = `git -C "${repoPath}"`
+  return [
+    `${at} init`,
+    `${at} add -A`,
+    `${at} commit -m "init"`,
+    `${at} branch -M ${baseBranch}`,
+  ]
+}
+
+/**
+ * 判定一个路径能否作为项目仓库：git 可用 / 目录存在 / 自己是仓库根 /
+ * `baseBranch` 能解析成一个提交。
+ *
+ * 为什么要 `toplevel == repoPath`：git 命令一律以 `cwd = repoPath` 执行，
+ * 若该目录只是**另一个仓库的子目录**，命令照样成功，但 worktree 与提交会落到
+ * 外层仓库里 —— 静默污染别人的仓库。这种「能跑但不能用」必须在这里拒掉。
+ */
+export async function checkRepoReady(
+  runner: GitRunner,
+  input: { repoPath: string; baseBranch: string; probeCwd?: string },
+): Promise<RepoCheckResult> {
+  const repoPath = input.repoPath.trim()
+  const baseBranch = input.baseBranch.trim()
+
+  // probeCwd 得是**确定存在**的目录（repoPath 可能不存在，用它探不到 git 是否安装）
+  const version = await runner(['--version'], { cwd: input.probeCwd ?? process.cwd() })
+  if (version.code !== 0) {
+    return {
+      ok: false,
+      problem: 'git-missing',
+      message: '找不到可用的 git（`git --version` 执行失败），本系统的任务隔离依赖 git',
+      fix: [],
+    }
+  }
+
+  if (!existsSync(repoPath)) {
+    return {
+      ok: false,
+      problem: 'path-missing',
+      message: `仓库路径不存在：${repoPath}`,
+      fix: [],
+    }
+  }
+
+  const toplevel = await runner(['rev-parse', '--show-toplevel'], { cwd: repoPath })
+  if (toplevel.code !== 0) {
+    return {
+      ok: false,
+      problem: 'not-a-repo',
+      message: `不是 git 仓库：${repoPath}`,
+      fix: initFix(repoPath, baseBranch),
+    }
+  }
+
+  const root = toplevel.stdout.trim()
+  if (root && !samePath(root, repoPath)) {
+    return {
+      ok: false,
+      problem: 'nested-repo',
+      message: `该目录在另一个 git 仓库内（外层仓库：${root}），任务 worktree 会落进外层仓库`,
+      fix: initFix(repoPath, baseBranch),
+    }
+  }
+
+  const base = await runner(['rev-parse', '--verify', '--quiet', `${baseBranch}^{commit}`], {
+    cwd: repoPath,
+  })
+  if (base.code !== 0) {
+    const head = await runner(['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: repoPath })
+    if (head.code !== 0) {
+      return {
+        ok: false,
+        problem: 'no-base-branch',
+        message: `仓库还没有任何提交，无法从 ${baseBranch} 切出任务分支`,
+        fix: initFix(repoPath, baseBranch),
+      }
+    }
+    return {
+      ok: false,
+      problem: 'no-base-branch',
+      message: `分支 ${baseBranch} 不存在`,
+      fix: [`git -C "${repoPath}" branch --list`, `git -C "${repoPath}" branch ${baseBranch}`],
+    }
+  }
+
+  return { ok: true }
 }

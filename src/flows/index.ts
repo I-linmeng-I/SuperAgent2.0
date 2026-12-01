@@ -20,6 +20,7 @@ import { TaskDirector } from './director.js'
 import { FileMemoryPort } from './memory-port.js'
 import { runGates, type GateResultSummary, type GateRunInput } from './gate.js'
 import type { CommandPort, GitPort, MemoryPort, TranscriptPort } from './ports.js'
+import type { FileChangeStat } from '../git/index.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import { checkPhaseTransition } from './task-state.js'
 import type { AgentRuntimePort } from '../agents/runtime.js'
@@ -94,6 +95,8 @@ export interface FlowsOptions {
   enableGates?: boolean
   /** git 层提供：worktree 相对 HEAD 的变更文件（供 `git_diff` 门禁） */
   listChangedFiles?: (worktreePath: string) => Promise<string[]>
+  /** git 层提供：逐文件改动统计（`git/index.ts` 的 `diffNumstat`），供播报「本轮修改」 */
+  diffStat?: (worktreePath: string) => Promise<FileChangeStat[]>
   maxRounds?: number
   /** 编排运行参数（来自 `data/orchestration.json`） */
   limits?: InboundDeps['limits']
@@ -163,6 +166,7 @@ export function createFlows(options: FlowsOptions): Flows {
             ...(options.gateDefaultTimeoutMs !== undefined
               ? { defaultTimeoutMs: options.gateDefaultTimeoutMs }
               : {}),
+            ...(options.diffStat ? { diffStat: options.diffStat } : {}),
           },
           input,
         )
@@ -216,6 +220,8 @@ export function createFlows(options: FlowsOptions): Flows {
       }
     },
     ...(runGate ? { runGate } : {}),
+    // 合并卡的「本轮修改」在无门禁时也要有改动量，所以这里单独转发
+    ...(options.diffStat ? { diffStat: options.diffStat } : {}),
     ...(options.extractCharter ? { extractCharter: options.extractCharter } : {}),
     taskTopic: options.taskTopic,
     baseBranchFor: options.baseBranchFor,

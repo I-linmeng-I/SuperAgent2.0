@@ -98,8 +98,8 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 | 编号 | 操作 | 断言 |
 | :--- | :--- | :--- |
 | `E2E-R-01` | 把 bot 拉进测试群 → 收到一句「[已加群] …已绑定仓库 …/尚未绑定可用仓库…」（**不建任务**）→ 在群内（话题外）@bot「开始吧」 | 第一条消息才建初始化任务并开话题；首条消息以 `[初始化]` 开头（**不是** `[planner]`）；`project.json.larkChatId` 写入该群 |
-| `E2E-R-02` | 分两轮回答：项目定位 → 工作流（如"先 writer 再 checker"）；协作约定可选，提到就写 | 每轮 `raw_turns` 有 user 轮 + worker 轮；`handoff_logs` 每轮 1 行；`memory.db` 最终：`calibration.project-position` 为 `active`、`workflow` 有 ≥2 条**真实角色**（不是 `worker` 占位���；若用户主动提到协作习惯，`collaboration-preferences` 应 ≥1 条 `severity=hard` |
-| `E2E-R-03` | 初始化结单 | **不发 merge card**（用户已在对话里确认三项，不再让他点第二遍）；`task/<tid>` 的文档改动直接并入基线分支（README / AGENTS.md 出现在基线上）、`active-tasks` 该条转 `invalidated` 并物理删除、`counters` 全 0、`deviation_patterns` 空；话题内出现「[初始化] 初始化完成…」；`.worktrees/<pid>/<tid>/` 已删 |
+| `E2E-R-02` | 分两轮回答：项目定位 → 工作流（如"先 writer 再 checker"）；协作约定可选，提到就写 | 每轮 `raw_turns` 有 user 轮 + worker 轮；`handoff_logs` 每轮 1 行；`memory.db` 最终：`calibration.project-position` 为 `active`、`workflow` 有 ≥2 条**真实角色**（不是 `worker` 占位）；若用户主动提到协作习惯，`collaboration-preferences` 应 ≥1 条 `severity=hard` |
+| `E2E-R-03` | 初始化结单 | **发 merge card，与正式任务完全同构**（title `任务 <tid> 待合并`、带 `## 本轮修改`、有冲突则带冲突块；验证节不出现，因为初始化剧本没有门禁）；**不自动合并**：卡还没点时 `git log` 基线无新 commit、`active-tasks` 仍是 `active`；点「批准合并」后 → `task/<tid>` 的文档改动并入基线分支（README / AGENTS.md 出现在基线上）、`active-tasks` 该条转 `invalidated` 并物理删除、`counters` 全 0、`deviation_patterns` 空、`.worktrees/<pid>/<tid>/` 已删、话题内出现「[planner] 已合并并清理 worktree，任务结单。」 |
 | `E2E-R-04` | 把同一 bot 再拉进**另一个群** | 回一句拒绝；不建第二个初始化任务；`larkChatId` 不变 |
 
 > 若 `E2E-R-02` 只得到 `worker` 占位条目 ⇒ 归纳链断了（`workflow` 已无代码对账兜底），直接判 FAIL 并停跑。

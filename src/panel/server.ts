@@ -124,7 +124,12 @@ function writeSse(res: ServerResponse, payload: unknown): void {
   res.write(`event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`)
 }
 
-/** 项目编辑错误 → HTTP 语义（404 / 403 / 409 / 400） */
+/**
+ * 项目编辑错误 → HTTP 语义（404 / 403 / 409 / 400）
+ *
+ * `repo_invalid` 走 400，并额外带上 `fix[]`（可复制执行的修复命令），
+ * 前端把命令原样列出来，用户不用自己猜 `git init` 该在哪跑。
+ */
 function sendProjectError(res: ServerResponse, error: unknown): void {
   if (error instanceof ProjectEditError) {
     const status =
@@ -135,7 +140,12 @@ function sendProjectError(res: ServerResponse, error: unknown): void {
           : error.code === 'conflict'
             ? 409
             : 400
-    sendJson(res, status, { ok: false, error: error.code, message: error.message })
+    sendJson(res, status, {
+      ok: false,
+      error: error.code,
+      message: error.message,
+      ...(error.fix ? { fix: error.fix } : {}),
+    })
     return
   }
   sendJson(res, 500, {

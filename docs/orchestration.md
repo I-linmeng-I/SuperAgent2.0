@@ -270,9 +270,9 @@ interface TranscriptPort {
 
 **触发链**（全部现成接口，零新增协议）：
 
-1. 面板建档 → 写 `data/projects/<id>/project.json`（飞书、模型等）。
+1. 面板建档 → 写 `data/projects/<id>/project.json`（飞书、模型等）。**仓库不合格在这里就被拒**：非 git 仓库 / 不是仓库根目录 / `baseBranch` 解析不出，一律 `repo_invalid` 并附可复制的修复命令（校验项见 [framework.md](framework.md) §4.6），不留到建单时才炸。
 2. 用户把 bot 拉进群 → `im.chat.member.bot.added_v1` → `LarkCommLayer` 写 `project.json.larkChatId`，然后调业务回调。
-3. 业务回调 **只回一句**：已绑定仓库 X / 尚未绑定仓库（`repoPath` 不存在或不是 git 仓库）。**不建任务** —— 因此先建项目还是先拉群都不会卡住，误拉群也不需要踢掉重来。
+3. 业务回调 **只回一句**：已绑定仓库 X / 尚未绑定仓库（`repoPath` 不存在或不是 git 仓库）。**不建任务** —— 因此先建项目还是先拉群都不会卡住，误拉群也不需要踢掉重来。这句话是**回执文案**，不是门禁：真正的仓库校验发生在第 1 步的建档，回执这里只看目录与 `.git` 是否存在。
 
 初始化任务由**第一条普通消息**触发：`flows/inbound.ts` 在指令短路之后插入闸门。
 
@@ -303,7 +303,7 @@ interface TranscriptPort {
 | :--- | :--- | :--- |
 | `workflow` | 已存在 | **默认条目**（见下） |
 | `gate_types` | 按需 `git_diff` / `command_pass` | `[]`，`gate_result.status = "none"` |
-| 结单 | 提议合并，发 merge card | **不发 merge card**：`planner` 判 `PASS + to_agent = null` 后直接 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-11-30 落地；冲突时退回卡片，不硬合） |
+| 结单 | 提议合并，发 merge card | **与正式任务完全同构**：同样发 merge card（同一个 `title` 模板、同一组参数）、同样等用户点「批准合并」；点后 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-12-01 撤销初始化旁路）。差异只在**数据**：无门禁 ⇒ 验证节自然不出现 |
 | `trigger_source` | `task_lifecycle` | **`bootstrap`** |
 | 产出 | 业务结果 | 仓库文档（定位 / 分工 / 协作约定）+ `project-position` → `workflow` → `collaboration-preferences` |
 
@@ -947,6 +947,8 @@ gates:
 
 硬规则：**任何异常分支都必须落到上表某一项**。`flows/` 内禁止 `catch {}` 静默吞错；未分类异常统一走 R1（`FailureKind = 'unknown'`）并打 `console.error` 存档。
 
+**R6 已接线**（2026-12-01）：`flows/inbound.ts` 建单时的 `git.createWorktree` 包在 `try/catch` 里，失败先 `reportFailure(deps, msg, taskId, '建单时创建任务 worktree')` 报到人，再原样抛出（后续写 `gates.json` / `artifacts.json` 都依赖该目录）。测试：`tests/flows/worktree-failure.test.ts`。
+
 **指令落地的失败也一样要通知到人**（2026-12-01 补，⑨）。原先 `commitOps` /
 `runtime.abort` / `runtime.restart` / `memory.readCharter` 的失败一律
 `.catch(() => undefined)` 吞掉：编排层自己看得见异常，用户那边只看到「发了指令毫无反应」
@@ -1255,7 +1257,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 ### S2 单任务闭环（全 fake 端口）
 
-交付：`director`、`inbound`、`worker-report`、`lifecycle`、`notify`、`flow_effects` 落库。初始化任务（§3.3）复用同一套，不新增文件，差异只在 `bootstrap` 参数与结单分支。
+交付：`director`、`inbound`、`worker-report`、`lifecycle`、`notify`、`flow_effects` 落库。初始化任务（§3.3）复用同一套，不新增文件，差异只在 `bootstrap` 参数（**结单已无独立分支**，与正式任务同一出口）。
 
 | 编号 | 断言 |
 | --- | --- |
@@ -1294,13 +1296,15 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CLOSE-01` | 审计包在本棒输入来自用户时**同时**含 `<user_message>` 与 `<worker_output>`；续棒不含 `<user_message>`（`tests/flows/task-closure.test.ts` CLOSE-01/02） |
 | `ORC-CLOSE-02` | `UNCERTAIN` / 熔断 / 停滞 / 等待用户四个出口都调 `maintenance.afterHandoff`（各出口原先是裸 `return`，`project-position` 因此永远归纳不出来，项目卡在初始化闸门） |
 | `ORC-CLOSE-03` | 用户回话把 `waiting_user` / `blocked` / `reviewing` 拉回 `active`，不靠 `/reset` |
-| `ORC-CLOSE-04` | 初始化任务 `PASS + to_agent = null` → 不发 merge card，`commitMerge` → `removeWorktree` → `onClose` → `closeTask`；冲突退回卡片 |
+| `ORC-CLOSE-04` | 初始化任务 `PASS + to_agent = null` → **与正式任务同一出口**：发 merge card（`title` 与参数集合完全相同）、不自动合并；点「批准合并」后 `commitMerge` → `removeWorktree` → `onClose` → `closeTask`。冲突退回带 `conflictFiles` 的卡片（`tests/flows/task-closure.test.ts` CLOSE-06/06b/07） |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 
 > **状态（2026-11-29）：已落地（离线 fake 闭环）。** `ORC-CHARTER-01/02`、`ORC-DEV-01..03`、`ORC-CMD-01..06`、`ORC-CIRCUIT-01..06`、`ORC-HANDOFF-01..05`、`IDM-01..03` 已有单测；`ORC-BOOT-01..08` 已有离线用例（`tests/flows/bootstrap.test.ts`）；`ORC-IN-*` / `ORC-LOOP-*` 的端到端断言需真实模型 + 飞书，仍**未验证**（见 [test/e2e-real.md](test/e2e-real.md)）。
 >
-> **2026-11-30 补：`ORC-CLOSE-01..04` 已落地**（`tests/flows/task-closure.test.ts` 10 例），修的是「任务永远结不了单」：审计包不带用户原话 + 章程 `confirmed_facts` 永不落盘 + 非 PASS 出口不跑记忆维护 + 用户回话不重置 `phase` + 初始化结单也走合并卡片。
+> **2026-11-30 补：`ORC-CLOSE-01..04` 已落地**（`tests/flows/task-closure.test.ts`），修的是「任务永远结不了单」：审计包不带用户原话 + 章程 `confirmed_facts` 永不落盘 + 非 PASS 出口不跑记忆维护 + 用户回话不重置 `phase`。
+>
+> **2026-12-01 再修：初始化结单完全同构**（`CLOSE-06/06b/07`）—— 原先初始化任务有旁路 `closeBootstrapTask`（自动并基线、只传 `conflictFiles`、卡片只有首行 + 冲突块），已删除；现与正式任务走同一段 `sendMergeCard`。
 
 ### S3 git 与门禁（真实 git 临时仓库）
 
