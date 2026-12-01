@@ -1,4 +1,0 @@
-﻿OK  C:\Users\linmeng\AppData\Roaming\Code\User\mcp.json
-OK  C:\Users\linmeng\.copilot\mcp-config.json
-cwd=d:\SourceCode\SuperAgent2.0
-userKeys=markdownify

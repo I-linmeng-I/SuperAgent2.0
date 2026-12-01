@@ -1,0 +1,6 @@
+﻿LOGDIR=C:\Users\linmeng\AppData\Roaming\Code\logs\20261201T221703
+FILES=47
+### C:\Users\linmeng\AppData\Roaming\Code\logs\20261201T221703\window2\exthost\eamodio.gitlens\GitLens.log
+  L42: 2026-12-01 22:18:12.382 [warning] [   80 →    de] VSCodeMcpHostProvider.provideMcpServerDefinitions({"isCancellationRequested":false}) returned [{"label":"GitKraken","command":"c:\\Users\\linmeng\\AppData\\Roaming\\Code\\User\\globalStorage\\eamodio.gitlens\\gk.exe","args":["mcp","--host=vscode","--source=gitlens","--scheme=vscode"],"env":"<env:@5465>","version":"3.1.80","cwd":{"$mid":1,"path":"/C:/Users/linmeng/AppData/Roaming/Code/User/globalStorage/eamodio.gitlens","scheme":"vscode-userdata"}}] [*4146ms] (slow)
+### C:\Users\linmeng\AppData\Roaming\Code\logs\20261201T221703\window3\exthost\eamodio.gitlens\GitLens.log
+  L31: 2026-12-01 22:18:13.681 [warning] [   80 →    df] VSCodeMcpHostProvider.provideMcpServerDefinitions({"isCancellationRequested":false}) returned [{"label":"GitKraken","command":"c:\\Users\\linmeng\\AppData\\Roaming\\Code\\User\\globalStorage\\eamodio.gitlens\\gk.exe","args":["mcp","--host=vscode","--source=gitlens","--scheme=vscode"],"env":"<env:@5465>","version":"3.1.80","cwd":{"$mid":1,"path":"/C:/Users/linmeng/AppData/Roaming/Code/User/globalStorage/eamodio.gitlens","scheme":"vscode-userdata"}}] [*4697ms] (slow)
