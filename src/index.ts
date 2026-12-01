@@ -26,6 +26,10 @@ import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
 import { buildInference } from './config/resolve.js'
 import { createFlows, type Flows } from './flows/index.js'
 import { createCommandPort } from './flows/exec.js'
+import {
+  createProgressStore,
+  type ChatCompletion,
+} from './flows/progress-file.js'
 import { FileMemoryPort } from './flows/memory-port.js'
 import { parseWorkflow } from './flows/lifecycle.js'
 import {
@@ -422,6 +426,50 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     await rm(path, { force: true })
   }
 
+  /**
+   * 任务级进度（`progress.json`，落在任务目录里、worktree 之外）。
+   *
+   * 放在 worktree 外有两个理由：①不让它被 `git add -A` 带进任务分支；
+   * ②它要跨轮活到结单，而 worktree 在合并后就会被清掉。
+   */
+  const progress = createProgressStore((projectId, taskId) =>
+    join(dataDir, 'projects', projectId, taskId),
+  )
+
+  /**
+   * 裸 HTTP 补全（OpenAI 兼容 `/chat/completions`）。
+   *
+   * 只用于一件事：已完成条目超过上限时合并同类项。所以刻意**不走** agent / 会话 /
+   * 工具面 —— 那要起一轮带系统提示词的会话，既慢又容易把「压缩几句中文」办成别的事。
+   * 模型取项目**默认角色**（`models.router`）：不给工人另配一个模型，
+   * 也不借用 `memory` 角色的提示词。请求体只有 `model` + `messages`，
+   * 不传 reasoning / temperature —— 纯格式化，开思考只会更贵更慢、JSON 更容易写歪。
+   */
+  const chatCompletion: ChatCompletion = async ({ projectId, messages, timeoutMs }) => {
+    const spec = buildInference(config.global, resolveProject(projectId).project, ['router'])
+    const provider = spec.providers[0]
+    const model = spec.models[0]
+    if (!provider || !model) throw new Error(`项目 ${projectId} 未配置 router 模型`)
+    if (provider.type !== undefined && provider.type !== 'openai') {
+      throw new Error(`provider "${provider.name}" 不是 openai 兼容类型（type=${provider.type}）`)
+    }
+    const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
+        ...provider.headers,
+      },
+      body: JSON.stringify({ model: model.wireModel ?? model.id, messages }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) throw new Error(`chat/completions 返回 ${response.status}`)
+    const payload = (await response.json()) as {
+      choices?: readonly { message?: { content?: string } }[]
+    }
+    return payload.choices?.[0]?.message?.content ?? ''
+  }
+
   const loadSnapshot = async (projectId: string, taskId: string): Promise<TaskSnapshot> => {
     const rt = runtimes.get(projectId)
     if (!rt) throw new Error(`unknown project "${projectId}"`)
@@ -528,13 +576,25 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     readChecklist,
     writeChecklist,
     removeChecklist,
+    progress,
+    chatCompletion,
     checkpointPath: (projectId, taskId) =>
       join(dataDir, 'projects', projectId, taskId, 'checklist.md'),
     worktreePathFor: (projectId, taskId) =>
       join(dataDir, '..', '.worktrees', projectId, taskId),
     removeTaskDir: async (projectId, taskId) => {
-      await rm(join(dataDir, 'projects', projectId, taskId), { recursive: true, force: true })
+      // 先关 raw_turn.db：句柄还在时 Windows 上 `rm` 报 EBUSY（SQLite 不共享 DELETE）。
+      transcript.closeTask(projectId, taskId)
+      await rm(join(dataDir, 'projects', projectId, taskId), {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      })
     },
+    // 结单时摘掉 active-tasks.md 里的绑定：那份 md 是 planner 判定
+    // 「新任务 vs 并入旧任务」的依据，不清等于把已结任务永久当活跃任务。
+    removeTaskBinding: (projectId, taskId) => lark.removeTaskBinding(projectId, taskId),
     // 工具面按**本任务所属项目**取，多项目同跑时不能用全局默认项目那一套
     toolsFor: (projectId, role) =>
       runtimes.get(projectId)?.project.models[role]?.tools ??
@@ -701,6 +761,13 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
                 ...serializeError(error),
               },
             })
+            /*
+             * 必须上抛：卡片失败若不抛，`lark/index.ts` 会把它当处理成功记账，
+             * 同一个按钮的后续点击（去重键不含 event_id）在 TTL 内全被丢弃 ——
+             * 用户点一次失败后就再也点不动。失败卡片已由 `handleMergeDecision`
+             * 内部 `sendFailure` 发出，这里只是让去重表不记账。
+             */
+            throw error
           }
         }
         return

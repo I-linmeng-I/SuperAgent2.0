@@ -255,6 +255,19 @@ export class RuntimeRouter {
     return { sessionId }
   }
 
+  /**
+   * 只释放句柄：不换 sessionId、不写注册表，下次 `acquire` 会 resume 同一个会话。
+   *
+   * 结单前腾目录用：工人会话的 MCP 子进程 cwd 就是 worktree，Windows 上不先断开
+   * 就删不掉（`disconnect` 会连带终止子进程，见 `tests/live/mcp-release-probe.ts`）。
+   */
+  async release(sessionKey: string): Promise<void> {
+    const slot = this.slots.get(sessionKey)
+    if (!slot) return
+    this.slots.delete(sessionKey)
+    await slot.handle.disconnect().catch(() => undefined)
+  }
+
   async abort(sessionKey: string): Promise<void> {
     const slot = this.slots.get(sessionKey)
     if (!slot) return

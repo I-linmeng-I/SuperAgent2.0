@@ -21,3 +21,6 @@ Thumbs.db
 
 # 私人学习用架构草图（不进仓库）
 docs/private/
+
+# Hindsight MCP 项目级配置（含本机绝对路径，不进仓库）
+.mcp.json

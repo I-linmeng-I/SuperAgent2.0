@@ -36,8 +36,27 @@ export interface MergeDecisionDeps {
    *
    * 含 `raw_turn.db` / `checklist.md` / `attachfile/` / `flow_effects` —— 任务已作废，
    * 不留残骸。可选：缺省时只删 worktree（与旧行为一致）。
+   *
+   * **由 `handleMergeDecision` 在所有写入之后调用**：记账与播报都会 `openDb` 重建
+   * `raw_turn.db`，在分支里删完再记账等于把目录又建回来。
    */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 结单时把任务从 L1 `active-tasks.md` 摘掉。
+   *
+   * 那份 md 是项目包工头判定「新任务 vs 并入旧任务」的依据：不清就等于把已结的
+   * 任务永远当成活跃任务。可选：缺省时 md 不动（旧行为）。
+   */
+  removeTaskBinding?: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 删 worktree / 任务目录前释放该任务的常驻会话（工人 + 审计）。
+   *
+   * 必须的：工人会话的 MCP 子进程 cwd 就是 worktree，Windows 上目录被当 cwd 占着时
+   * `git worktree remove --force` 也删不掉；`disconnect` 会连带终止子进程
+   * （实测 `tests/live/mcp-release-probe.ts`）。释放失败不得阻断结单 —— 退化成旧行为，
+   * 由 `removeWorktree` 自己报错。
+   */
+  releaseSessions?: (projectId: string, taskId: string) => Promise<void>
   loadCharter: (projectId: string, taskId: string) => Promise<ActiveTaskExtra | undefined>
   /** 打回后把任务推回 active 的补丁提交（`flows/` 独占字段） */
   patchCharter: (
@@ -173,7 +192,11 @@ export async function handleMergeDecision(
   // 先查账：同一张卡片的同一个动作已经做完，直接回放结果，不再动 git。
   const done = deps.transcript.getEffect(input.projectId, input.taskId, effectKey)
   const replayed = done ? replayMergeResult(done.payload) : undefined
-  if (replayed) return replayed
+  if (replayed) {
+    // 上次记账成功但删目录失败（目录被占用 / 进程重启）：重放时补删，不重复播报
+    await dropRejectedTaskDir(deps, input, replayed)
+    return replayed
+  }
 
   let result: MergeDecisionResult
   try {
@@ -209,7 +232,24 @@ export async function handleMergeDecision(
       // 不该把已完成的动作报成失败
     }
   }
+
+  /*
+   * 删任务目录必须是最后一件事：本轮记账和播报的 `markEffect` 都会 `openDb`，
+   * 一旦排在前面，目录连同刚写好的 raw_turn.db 会被原样重建回来 ——
+   * 用户看到的就是「说已清理，文件全在」。
+   */
+  await dropRejectedTaskDir(deps, input, result)
   return result
+}
+
+/** 驳回终态收尾：删整个任务目录（其它出口不动目录） */
+async function dropRejectedTaskDir(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+  result: MergeDecisionResult,
+): Promise<void> {
+  if (result.outcome !== 'rejected' || !deps.removeTaskDir) return
+  await deps.removeTaskDir(input.projectId, input.taskId)
 }
 
 const ACTION_LABELS: Record<MergeAction, string> = {
@@ -253,6 +293,9 @@ async function closeAsMerged(
   input: MergeDecisionInput,
   text: string,
 ): Promise<MergeDecisionResult> {
+  // 先腾出目录再删：会话还在，worktree 就是它的 cwd。释放失败退化成旧行为，
+  // 由 `removeWorktree` 自己报错，不在这里静默丢掉整次结单。
+  await deps.releaseSessions?.(input.projectId, input.taskId).catch(() => undefined)
   await deps.git.removeWorktree(input.projectId, input.taskId)
   await deps.maintenance?.onClose(input.projectId, input.taskId)
   await deps.memory.closeTask({
@@ -260,6 +303,7 @@ async function closeAsMerged(
     taskId: input.taskId,
     reason: '用户批准合并',
   })
+  await deps.removeTaskBinding?.(input.projectId, input.taskId)
   await deps.notify.sendText({
     projectId: input.projectId,
     taskId: input.taskId,
@@ -303,6 +347,8 @@ async function runMergeDecision(
 
     case 'reject': {
       await deps.git.abortMerge(input.projectId)
+      // 同 `closeAsMerged`：任务目录也要删（审计会话 cwd = 任务目录）
+      await deps.releaseSessions?.(input.projectId, input.taskId).catch(() => undefined)
       await deps.git.removeWorktree(input.projectId, input.taskId)
       await deps.maintenance?.onClose(input.projectId, input.taskId)
       await deps.memory.closeTask({
@@ -310,13 +356,12 @@ async function runMergeDecision(
         taskId: input.taskId,
         reason: '用户驳回合并',
       })
-      // 顺序不可颠倒：先关任务（记忆层还读得到目录），再删整个任务目录
-      await deps.removeTaskDir?.(input.projectId, input.taskId)
+      await deps.removeTaskBinding?.(input.projectId, input.taskId)
       await deps.notify.sendText({
         projectId: input.projectId,
         taskId: input.taskId,
         sourceId: `merge-reject:${input.taskId}`,
-        text: '[planner] 已驳回，worktree 与任务目录已清理，任务结单。',
+        text: '[planner] 已驳回，任务结单。worktree 与任务目录随后清理。',
       })
       return { outcome: 'rejected', taskClosed: true }
     }

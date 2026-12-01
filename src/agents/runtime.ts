@@ -72,6 +72,11 @@ export interface AgentRunResult {
 export interface AgentRuntimePort {
   run(req: AgentRunRequest): Promise<AgentRunResult>
   abort(sessionKey: string): Promise<void>
+  /**
+   * 释放会话句柄但不换 id（磁盘会话可原样 resume）。可选：结单腾目录用，
+   * 不实现则跳过 —— 非 Windows 或没有 MCP 子进程时无所谓。
+   */
+  release?(sessionKey: string): Promise<void>
   listRewindPoints(projectId: string, sessionKey: string): Promise<RewindPoints>
   rewind(
     projectId: string,

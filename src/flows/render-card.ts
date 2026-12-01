@@ -44,8 +44,14 @@ export const COMMAND_OUTPUT_MAX_LINES = 25
 
 const FENCE = '```'
 const SECTION_SEPARATOR = '\n\n---\n\n'
-/** 代码自有的两节要插在这些小节**之前**，保证「正文 → 修改 → 验证 → 待办/风险」顺序 */
-const INSERT_BEFORE_HEADINGS = ['## 待办', '## 风险', '## 进度与判定', '## 本轮修改'] as const
+/** 代码自有的几节要插在这些小节**之前**，保证「正文 → 修改 → 验证 → 进度/风险」顺序 */
+const INSERT_BEFORE_HEADINGS = [
+  '## 任务进度',
+  '## 待办',
+  '## 风险',
+  '## 进度与判定',
+  '## 本轮修改',
+] as const
 
 function paint(color: string, text: string): string {
   return `<font color="${color}">${text}</font>`
@@ -343,20 +349,27 @@ export function renderVerdict(decision: TaskDecision, entryAgent?: string): stri
 }
 
 /**
- * `## 待办`：每条一个 `- [ ]`，空则 `- [ ] 无`。
+ * `## 任务进度`：已完成的 `- [x]` 在前，未完成的 `- [ ]` 在后，全空则 `- [ ] 无`。
  *
- * 条目来自 `status.json` 的 `todos`（工人只填字符串，前缀由这里加）。
- * 空数组**照样出这一节**：卡片模板里它有固定位置，用户扫一眼就知道
- * 「这一轮没有遗留」，而不是怀疑工人漏写了。
+ * `done` 来自任务级 `progress.json`（代码跨轮累积），`todos` 来自本轮
+ * `status.json` 的 `todos`（工人只填字符串，前缀由这里加）。
+ *
+ * 之所以把两者合到一节：工人填的才是「这一轮」，用户要看的是「这个任务
+ * 一共走到哪了」——分开摆会让已完成条目随轮次消失。空数组**照样出这一节**：
+ * 卡片模板里它有固定位置，用户扫一眼就知道「还没有进展」，而不是怀疑工人漏写。
  */
-export function renderTodos(todos: readonly string[]): string {
-  const lines = ['## 待办', '']
-  if (todos.length === 0) lines.push('- [ ] 无')
-  else for (const todo of todos) lines.push(`- [ ] ${todo}`)
+export function renderProgress(done: readonly string[], todos: readonly string[]): string {
+  const lines = ['## 任务进度', '']
+  if (done.length === 0 && todos.length === 0) {
+    lines.push('- [ ] 无')
+    return lines.join('\n')
+  }
+  for (const item of done) lines.push(`- [x] ${item}`)
+  for (const item of todos) lines.push(`- [ ] ${item}`)
   return lines.join('\n')
 }
 
-/** `## 风险`：每条一个 `- ⚠️`，空则 `- ⚠️ 无`（同 `renderTodos` 的理由） */
+/** `## 风险`：每条一个 `- ⚠️`，空则 `- ⚠️ 无`（同 `renderProgress` 的理由） */
 export function renderRisks(risks: readonly string[]): string {
   const lines = ['## 风险', '']
   if (risks.length === 0) lines.push('- ⚠️ 无')
@@ -365,11 +378,11 @@ export function renderRisks(risks: readonly string[]): string {
 }
 
 /**
- * 整张播报卡：工人正文 → 本轮修改 → 验证 → 待办 → 风险 → 判定。
+ * 整张播报卡：工人正文 → 本轮修改 → 验证 → 任务进度 → 风险 → 判定。
  *
- * 本轮修改 / 验证两节由代码生成（数据来自 git 与门禁执行），待办 / 风险同样
- * 由代码渲染（数据来自 `status.json`）。工人写过的同名小节先删掉再重渲染 ——
- * 同一份信息出现两次比不出现更糟。
+ * 本轮修改 / 验证两节由代码生成（数据来自 git 与门禁执行），任务进度 / 风险
+ * 同样由代码渲染（数据来自 `progress.json` 与 `status.json`）。工人写过的同名
+ * 小节先删掉再重渲染 —— 同一份信息出现两次比不出现更糟。
  *
  * 文件简介的**优先级与合并卡同一口径**：`changes.json`（结构化）> 从工人正文
  * 正则抽取（兜底）。原来这里只有兜底，于是同一份 `changes.json` 在合并卡上有
@@ -382,7 +395,9 @@ export function renderHandoffCard(input: {
   entryAgent?: string
   /** 文件名 → 一句话简介，来自 `changes.json`；优先于从 `body` 正则抽取 */
   fileSummaries?: ReadonlyMap<string, string>
-  /** 待办条目，来自 `status.json`；缺省与空数组同义（渲染成「无」） */
+  /** 已完成条目，来自 `progress.json`（跨轮累积）；缺省与空数组同义 */
+  done?: readonly string[]
+  /** 仍未完成条目，来自本轮 `status.json`；缺省与空数组同义 */
   todos?: readonly string[]
   /** 风险条目，来自 `status.json`；缺省与空数组同义（渲染成「无」） */
   risks?: readonly string[]
@@ -392,8 +407,9 @@ export function renderHandoffCard(input: {
     input.fileSummaries && input.fileSummaries.size > 0
       ? input.fileSummaries
       : extractFileSummaries(raw)
-  // 这四节由代码重渲染，工人若还写了同名小节先剥掉（其余正文原样投递）
+  // 这几节由代码重渲染，工人若还写了同名小节先剥掉（其余正文原样投递）
   let body = stripSection(raw, '本轮修改')
+  body = stripSection(body, '任务进度')
   body = stripSection(body, '待办')
   body = stripSection(body, '风险')
 
@@ -401,7 +417,7 @@ export function renderHandoffCard(input: {
   const block = [
     renderChangedFiles(input.gate?.changedFiles ?? [], summaries, false),
     renderVerify(input.gate?.gates ?? [], false),
-    renderTodos(input.todos ?? []),
+    renderProgress(input.done ?? [], input.todos ?? []),
     renderRisks(input.risks ?? []),
   ]
     .filter((part): part is string => Boolean(part))

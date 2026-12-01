@@ -590,4 +590,16 @@ export class TaskTranscriptStore implements TranscriptReadPort {
     }
     this.dbs.clear()
   }
+
+  /**
+   * 关掉单个任务的库句柄。删任务目录前必须调：Windows 上 SQLite 不共享 DELETE，
+   * 句柄还在时 `rm` 直接 EBUSY。下次用到会重新打开。
+   */
+  closeTask(projectId: string, taskId: string): void {
+    const dbPath = this.resolveDbPath(projectId, taskId)
+    const db = this.dbs.get(dbPath)
+    if (!db) return
+    this.dbs.delete(dbPath)
+    db.close()
+  }
 }

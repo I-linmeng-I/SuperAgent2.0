@@ -43,6 +43,10 @@ export interface FlowsOptions {
   /** 任务快照（章程 + workflow + 注入文本 + checklist） */
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
   readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
+  /** 任务级进度存取（`progress.json`，落在任务目录、worktree 之外） */
+  progress?: InboundDeps['progress']
+  /** 裸 HTTP 补全（已完成条目超限时合并用） */
+  chatCompletion?: InboundDeps['chatCompletion']
   writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
   /** 门禁被清空时删掉 `checklist.md` */
   removeChecklist: (projectId: string, taskId: string) => Promise<void>
@@ -76,6 +80,12 @@ export interface FlowsOptions {
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
   /** 合并被驳回时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachfile/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 结单时把任务从 L1 `active-tasks.md` 摘掉。
+   *
+   * 不清就等于把已结的任务永久当成活跃任务（planner 据此判定「新任务 vs 并入旧任务」）。
+   */
+  removeTaskBinding?: (projectId: string, taskId: string) => Promise<void>
   /** 任务话题的建/并入（生产实现接 `lark.openTaskTopic` / `relayUserMessageToTask`） */
   taskTopic: {
     open(input: {
@@ -198,6 +208,8 @@ export function createFlows(options: FlowsOptions): Flows {
     },
     loadSnapshot: options.loadSnapshot,
     readChecklist: options.readChecklist,
+    ...(options.progress ? { progress: options.progress } : {}),
+    ...(options.chatCompletion ? { chatCompletion: options.chatCompletion } : {}),
     writeChecklist: options.writeChecklist,
     removeChecklist: options.removeChecklist,
     checkpointPath: options.checkpointPath,
@@ -242,8 +254,15 @@ export function createFlows(options: FlowsOptions): Flows {
     transcript: options.transcript,
     notify,
     maintenance,
+    // 结单删目录前先释放该任务的常驻会话：工人会话的 MCP 子进程 cwd 就是 worktree，
+    // Windows 上不先断开，`git worktree remove --force` 照样被拒。
+    releaseSessions: async (projectId, taskId) => {
+      await options.runtime.release?.(`worker:${projectId}/${taskId}`)
+      await options.runtime.release?.(`review:${projectId}/${taskId}`)
+    },
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
           ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),
+          ...(options.removeTaskBinding ? { removeTaskBinding: options.removeTaskBinding } : {}),
           loadCharter: (projectId, taskId) => options.memory.readCharter(projectId, taskId),
           patchCharter: async (projectId, taskId, patch) => {
             const charter = await options.memory.readCharter(projectId, taskId)

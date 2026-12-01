@@ -68,24 +68,36 @@ describe('BOOT 初始化判定', () => {
 })
 
 describe('BOOT 剧本', () => {
-  it('覆盖三件事与「文档是产出」', () => {
+  it('覆盖两件事与「文档是产出」', () => {
     expect(BOOTSTRAP_SCRIPT).toContain('项目定位')
     expect(BOOTSTRAP_SCRIPT).toContain('工作流')
-    expect(BOOTSTRAP_SCRIPT).toContain('协作约定')
     // 2026-11-30：从「文档只是辅助、不新建文件」改成「文档是初始化的正式产出」
     expect(BOOTSTRAP_SCRIPT).toContain('文档是初始化的正式产出')
     expect(BOOTSTRAP_SCRIPT).toContain('不推倒重来')
-    expect(BOOTSTRAP_SCRIPT).toContain('初始化完成')
   })
 
-  it('三步分开写、每轮只做一步：不允许一次问完，也不允许被催就先干活', () => {
+  it('协作约定不单独成步、不主动问：只有被动记录的规则', () => {
+    expect(BOOTSTRAP_SCRIPT).toContain('协作约定不单独成步、不主动问')
+    // 用户没提协作习惯时不许为此专门发一轮问题
+    expect(BOOTSTRAP_SCRIPT).not.toContain('第 3 步')
+    expect(BOOTSTRAP_SCRIPT).not.toContain('把三步走完')
+  })
+
+  it('两步分开写、每轮只做一步：不允许一次问完，也不允许被催就先干活', () => {
     expect(BOOTSTRAP_SCRIPT).toContain('第 1 步')
     expect(BOOTSTRAP_SCRIPT).toContain('第 2 步')
-    expect(BOOTSTRAP_SCRIPT).toContain('第 3 步')
     expect(BOOTSTRAP_SCRIPT).toContain('每轮只做一步')
-    expect(BOOTSTRAP_SCRIPT).toContain('把三步走完')
+    expect(BOOTSTRAP_SCRIPT).toContain('两步走完')
     // 旧剧情的「先给最小工作流、然后照常干」必须消失 —— 它让工人直接开干
     expect(BOOTSTRAP_SCRIPT).not.toContain('然后照常干')
+  })
+
+  it('正文只管负向约束：不许要求工人复述进度或列改动文件（卡片已渲染）', () => {
+    expect(BOOTSTRAP_SCRIPT).toContain('不要复述卡片已经渲染的内容')
+    // 旧剧本要求「每轮结尾复述三项各到哪一步」「最后一句列出改动了哪些文件」，
+    // 与卡片重复，且把正文催成流水账。
+    expect(BOOTSTRAP_SCRIPT).not.toContain('复述三项')
+    expect(BOOTSTRAP_SCRIPT).not.toContain('列出你改动了哪些文件')
   })
 
   it('初始化期间不提及用户的具体业务请求（2026-11-30：工人复述了 hello.txt）', () => {

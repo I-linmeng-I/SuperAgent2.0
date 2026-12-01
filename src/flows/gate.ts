@@ -259,9 +259,10 @@ export async function runGates(
   // 「本轮修改」的数字与门禁结论同源取一次；取失败降级为「不显示」，绝不因为
   // 统计不到行数就让任务判失败。
   //
-  // 排除编排中间文件：`gates.json` / `artifacts.json` / `changes.json` 是工人按
-  // 约定写给编排层的通信文件，不是「本轮修改」。不过滤就会让播报卡与合并卡的
-  // 「本轮修改」里混进两三个 `+N −0` 的噪声，真正改的代码被挤下去。
+  // 排除编排中间文件：`gates.json` / `artifacts.json` / `changes.json` /
+  // `status.json` 是工人按约定写给编排层的通信文件，不是「本轮修改」。不过滤
+  // 就会让播报卡与合并卡的「本轮修改」里混进几个 `+N −0` 的噪声，真正改的
+  // 代码被挤下去。
   const changedFiles = deps.diffStat
     ? (await deps.diffStat(input.worktreePath).catch(() => [] as FileChangeStat[])).filter(
         (file) => !isOrchestrationFile(file.path),
@@ -342,8 +343,8 @@ export async function runGates(
       }
       case 'git_diff': {
         const changed = (await deps.listChangedFiles(input.worktreePath)).filter(
-          // `gates.json` / `artifacts.json` / `changes.json` 是本编排层自己的
-          // 中间文件，不算「改动范围」
+          // `gates.json` / `artifacts.json` / `changes.json` / `status.json` 是本
+          // 编排层自己的中间文件，不算「改动范围」
           (file) => !isOrchestrationFile(file),
         )
         const bad = changed.filter((file) => {

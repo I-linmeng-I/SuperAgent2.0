@@ -61,6 +61,7 @@ export type SettleTaskDeps = Pick<
   | 'readChecklist'
   | 'writeChecklist'
   | 'removeChecklist'
+  | 'progress'
   | 'worktreePathFor'
   | 'commitOps'
   | 'runGate'
@@ -271,6 +272,8 @@ export function createSettleTask(
         await removeArtifactsFile(worktreePath)
         await removeChangesFile(worktreePath)
         await removeStatusFile(worktreePath)
+        // `progress.json` 在任务目录（worktree 之外），与另四个编排文件同批清。
+        await deps.progress?.remove(input.projectId, input.taskId)
         await removeConflictResolutionFile(worktreePath)
         await deps.git.commitWorktree(
           input.projectId,

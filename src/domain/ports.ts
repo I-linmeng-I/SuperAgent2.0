@@ -186,6 +186,12 @@ export interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort 
     taskId: string,
     hash: string,
   ): Promise<AttachmentBundleManifest | undefined>
+  /**
+   * 结单时把任务从 L1 `active-tasks.md` 摘掉（按任务反查话题，找不到就什么都不做）。
+   *
+   * 不改就会把已结任务永久当成活跃任务：planner 用它判定「新任务 vs 并入旧任务」。
+   */
+  removeTaskBinding(projectId: string, taskId: string): Promise<void>
 }
 
 

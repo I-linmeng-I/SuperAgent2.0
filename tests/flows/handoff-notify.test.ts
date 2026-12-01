@@ -106,7 +106,7 @@ describe('ORC-HANDOFF 交接包', () => {
 })
 
 describe('合并播报（§5）', () => {
-  it('工人行与判定行合成一条，--- 分隔，待办 / 风险夹在中间', () => {
+  it('工人行与判定行合成一条，--- 分隔，任务进度 / 风险夹在中间', () => {
     const text = formatHandoffMessage({
       workerLine: formatWorkerLine({
         agent: 'writer',
@@ -119,11 +119,27 @@ describe('合并播报（§5）', () => {
     // 一条消息：以工人行开头、以判定行收尾，中间用 `---` 分段
     expect(text.startsWith('[writer] 我完成了：')).toBe(true)
     expect(text.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
-    expect(text).toContain('\n\n---\n\n## 待办')
+    expect(text).toContain('\n\n---\n\n## 任务进度')
     // 两节恒定出现（没填就是「无」），且都在判定之前
-    expect(text).toContain('## 待办\n\n- [ ] 无')
+    expect(text).toContain('## 任务进度\n\n- [ ] 无')
     expect(text).toContain('## 风险\n\n- ⚠️ 无')
     expect(text.indexOf('## 风险')).toBeLessThan(text.indexOf('**planner 判定'))
+  })
+
+  it('done 渲染成 - [x] 并排在 - [ ] 之前', () => {
+    const text = formatHandoffMessage({
+      workerLine: formatWorkerLine({
+        agent: 'writer',
+        nextAgent: 'checker',
+        summary: '收口了',
+      }),
+      decision: decision(),
+      done: ['接了报错分支'],
+      todos: ['映射表没建'],
+    })
+    expect(text).toContain('- [x] 接了报错分支')
+    expect(text).toContain('- [ ] 映射表没建')
+    expect(text.indexOf('- [x] 接了报错分支')).toBeLessThan(text.indexOf('- [ ] 映射表没建'))
   })
 
   it('REJECT / UNCERTAIN / RESTART 三套模板', () => {

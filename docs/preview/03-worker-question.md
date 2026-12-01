@@ -45,9 +45,7 @@
 
 ## [worker]
 
-三项都确认完了：项目定位 / 工作流 / 协作约定都已落盘到 `README.md` 与 `docs/orchestration.md`。
-
-最后一句：本轮改了 `README.md`、`docs/orchestration.md`。
+初始化两项都收尾了：项目定位与工作流都已落盘到 `README.md` 与 `AGENTS.md`。
 
 ---
 

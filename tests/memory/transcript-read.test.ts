@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -137,5 +137,29 @@ describe('session/transcript + memory/read (T2 原版会话与下钻读通道)',
 
     const afterRaw = JSON.stringify(transcript.listTurns('proj-a', 't_1'))
     expect(afterRaw).toBe(beforeRaw)
+  })
+
+  it('MEM-TRN-04: closeTask 释放单任务句柄后任务目录可删，再次写入能重开', () => {
+    transcript.appendTurn('proj-a', 't_1', {
+      sessionId: 'sess_1',
+      speakerRole: 'user',
+      content: '第一轮',
+    })
+    const firstDbPath = transcript.resolveDbPath('proj-a', 't_1')
+
+    transcript.closeTask('proj-a', 't_1')
+    // 句柄已释放：Windows 上这一步才不会 EBUSY
+    rmSync(join(tmpDir, 'projects', 'proj-a', 't_1'), { recursive: true, force: true })
+    expect(existsSync(firstDbPath)).toBe(false)
+
+    // 缓存已清 → 下次写入重新建库
+    const again = transcript.appendTurn('proj-a', 't_1', {
+      sessionId: 'sess_2',
+      speakerRole: 'user',
+      content: '重新开始',
+    })
+    expect(again.turnSeq).toBe(1)
+    // 关掉不存在的任务不抛
+    expect(() => transcript.closeTask('proj-a', 't_missing')).not.toThrow()
   })
 })

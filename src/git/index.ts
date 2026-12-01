@@ -8,6 +8,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync, readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
@@ -116,15 +117,25 @@ export async function removeWorktree(
     }
   }
   await runner(['worktree', 'prune'], { cwd: input.repoPath })
+  /*
+   * git 只清自己认得的登记，**不保证目录空了**：Windows 上目录里还有被占用的
+   * 文件时 `worktree remove` 会半途退出，登记被 prune 掉、目录留下空壳。
+   * 这里兜底删，删不掉就抛错 —— 不能播报「已清理」之后留一堆垃圾。
+   */
+  await rm(input.worktree, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 }
 
-/** git 报「这个 worktree 不在了」的几种说法（英文 / 中文 locale 都要认） */
+/**
+ * git 报「这个 worktree 不在了」的几种说法（英文 / 中文 locale 都要认）。
+ *
+ * 只认专门说「没有这个 worktree」的文案：`no such file or directory` 太宽，
+ * 目录里的锁文件读不到也会这么报，放过去就等于吞掉真失败。
+ */
 function isMissingWorktree(stderr: string): boolean {
   const text = stderr.toLowerCase()
   return (
-    text.includes('is not a working tree') ||
     text.includes('not a working tree') ||
-    text.includes('no such file or directory') ||
+    text.includes('does not exist') ||
     text.includes('不是有效的工作区') ||
     text.includes('不存在的工作区')
   )

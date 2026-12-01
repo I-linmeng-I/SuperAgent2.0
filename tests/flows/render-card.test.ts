@@ -21,7 +21,7 @@ import {
   renderHandoffCard,
   renderMergeCardBody,
   renderRisks,
-  renderTodos,
+  renderProgress,
   renderVerdict,
   renderVerify,
   splitPath,
@@ -275,15 +275,23 @@ describe('CARD renderVerdict', () => {
   })
 })
 
-describe('CARD renderTodos / renderRisks', () => {
-  it('无待办渲染成一条「无」，不是空节', () => {
-    expect(renderTodos([])).toBe('## 待办\n\n- [ ] 无')
+describe('CARD renderProgress / renderRisks', () => {
+  it('既无已完成也无待办 → 一条「无」，不是空节', () => {
+    expect(renderProgress([], [])).toBe('## 任务进度\n\n- [ ] 无')
   })
 
-  it('每条待办一行 unchecked 复选框，顺序保持传入顺序', () => {
-    expect(renderTodos(['还差一步', '映射表没建'])).toBe(
-      '## 待办\n\n- [ ] 还差一步\n- [ ] 映射表没建',
+  it('已完成在前（- [x]），未完成在后（- [ ]），各自保持传入顺序', () => {
+    expect(renderProgress(['接了报错分支', '补了两个用例'], ['还差一步', '映射表没建'])).toBe(
+      '## 任务进度\n\n- [x] 接了报错分支\n- [x] 补了两个用例\n- [ ] 还差一步\n- [ ] 映射表没建',
     )
+  })
+
+  it('只有已完成时不出「无」', () => {
+    expect(renderProgress(['全做完了'], [])).toBe('## 任务进度\n\n- [x] 全做完了')
+  })
+
+  it('只有未完成时也不出「无」', () => {
+    expect(renderProgress([], ['还差一步'])).toBe('## 任务进度\n\n- [ ] 还差一步')
   })
 
   it('无风险渲染成一条「无」', () => {
@@ -296,7 +304,7 @@ describe('CARD renderTodos / renderRisks', () => {
 })
 
 describe('CARD renderHandoffCard', () => {
-  // 工人正文：只有散文。待办 / 风险不写在这里，走 `status.json`。
+  // 工人正文：只有散文。任务进度 / 风险不写在这里，走 `status.json`。
   const body = [
     '## [worker]',
     '',
@@ -307,7 +315,7 @@ describe('CARD renderHandoffCard', () => {
     '> 补文档',
   ].join('\n')
 
-  it('段落顺序：正文 → 本轮修改 → 验证 → 待办 → 风险 → 判定', () => {
+  it('段落顺序：正文 → 本轮修改 → 验证 → 任务进度 → 风险 → 判定', () => {
     const out = renderHandoffCard({
       body,
       decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待拍板' }),
@@ -317,6 +325,7 @@ describe('CARD renderHandoffCard', () => {
         changedFiles: [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })],
         gates: [gate({ outputTail: 'ok' })],
       },
+      done: ['接入报错分支'],
       todos: ['Ping 路线未定'],
       risks: ['选 B 要改入口'],
     })
@@ -326,7 +335,7 @@ describe('CARD renderHandoffCard', () => {
       '## [worker]',
       '## 本轮修改',
       '### 命令验证',
-      '## 待办',
+      '## 任务进度',
       '## 风险',
       '**planner 判定：不确定**',
     ]
@@ -336,21 +345,27 @@ describe('CARD renderHandoffCard', () => {
       expect(index).toBeGreaterThan(last)
       last = index
     }
+    // 已完成的勾在前，未完成的在后
+    expect(out.indexOf('- [x] 接入报错分支')).toBeLessThan(out.indexOf('- [ ] Ping 路线未定'))
     expect(out).toContain('- [ ] Ping 路线未定')
     expect(out).toContain('- ⚠️ 选 B 要改入口')
   })
 
-  it('没给 todos / risks 时两节都渲染成「无」（不是省略）', () => {
+  it('没给 done / todos / risks 时两节都渲染成「无」（不是省略）', () => {
     const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
-    expect(out).toContain('## 待办\n\n- [ ] 无')
+    expect(out).toContain('## 任务进度\n\n- [ ] 无')
     expect(out).toContain('## 风险\n\n- ⚠️ 无')
   })
 
-  it('工人仍在正文里写了 ## 待办 / ## 风险 → 先剥掉再重渲染，各只出现一次', () => {
+  it('工人仍在正文里写了 ## 任务进度 / ## 待办 / ## 风险 → 先剥掉再重渲染，各只出现一次', () => {
     const stale = [
       body,
       '',
       '---',
+      '',
+      '## 任务进度',
+      '',
+      '- [x] 工人自己写的进度',
       '',
       '## 待办',
       '',
@@ -364,15 +379,19 @@ describe('CARD renderHandoffCard', () => {
     const out = renderHandoffCard({
       body: stale,
       decision: decision(),
+      done: ['代码给的已完成'],
       todos: ['代码给的待办'],
       risks: [],
     })
 
     // 工人那份被剥掉，只留代码渲染的版本
+    expect(out).not.toContain('工人自己写的进度')
     expect(out).not.toContain('工人自己写的待办')
     expect(out).not.toContain('工人自己写的风险')
-    expect(out.match(/## 待办/g)).toHaveLength(1)
+    expect(out.match(/## 任务进度/g)).toHaveLength(1)
     expect(out.match(/## 风险/g)).toHaveLength(1)
+    expect(out).not.toContain('## 待办')
+    expect(out).toContain('- [x] 代码给的已完成')
     expect(out).toContain('- [ ] 代码给的待办')
     expect(out).toContain('- ⚠️ 无')
   })
@@ -401,13 +420,13 @@ describe('CARD renderHandoffCard', () => {
     expect(out).toContain('> 补文档')
   })
 
-  it('没有门禁明细时没有本轮修改与验证，但待办 / 风险仍在判定之前', () => {
+  it('没有门禁明细时没有本轮修改与验证，但任务进度 / 风险仍在判定之前', () => {
     const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
     expect(out).toContain('## [worker]')
     expect(out).not.toContain('## 本轮修改')
     expect(out).not.toContain('## 验证')
     expect(out.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
-    expect(out.indexOf('## 待办')).toBeLessThan(out.indexOf('**planner 判定'))
+    expect(out.indexOf('## 任务进度')).toBeLessThan(out.indexOf('**planner 判定'))
   })
 
   it('正文里的 CRLF 被归一，不留 \\r', () => {

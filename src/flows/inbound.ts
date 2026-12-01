@@ -51,6 +51,7 @@ import {
   writeEmptyChangesFile,
 } from './changes-file.js'
 import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
+import type { ChatCompletion, ProgressStore } from './progress-file.js'
 import {
   readArtifactsFile,
   removeArtifactsFile,
@@ -86,6 +87,10 @@ export interface InboundDeps {
   settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
   readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
+  /** 任务级进度存取（`progress.json`）；装配层不给则卡片只显本轮待办 */
+  progress?: ProgressStore
+  /** 裸 HTTP 补全（合并已完成条目用）；不给则超限时直接截断 */
+  chatCompletion?: ChatCompletion
   writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
   /** 门禁被清空时删掉 `checklist.md`（否则会一直跑上一轮的命令） */
   removeChecklist: (projectId: string, taskId: string) => Promise<void>
@@ -514,7 +519,7 @@ async function handleCommand(
       taskId,
       sourceId: `reinit:${msg.messageId}`,
       text: target
-        ? '已重置初始化状态。下一条消息会重新进入初始化（项目定位 → 工作流 → 协作约定）。'
+        ? '已重置初始化状态。下一条消息会重新进入初始化（项目定位 → 工作流）。'
         : '当前项目尚未初始化，无需重置。',
     })
     return
@@ -1400,6 +1405,8 @@ export async function continueTask(
         }),
         ...(deps.runGate ? { runGate: deps.runGate } : {}),
         readChecklist: deps.readChecklist,
+        ...(deps.progress ? { progress: deps.progress } : {}),
+        ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
       },
       {
         projectId: msg.projectId,

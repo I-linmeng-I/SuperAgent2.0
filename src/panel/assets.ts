@@ -148,23 +148,6 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
   background: var(--bg-elev);
 }
 .gear:hover { color: var(--text); border-color: var(--accent); }
-/* 顶栏里的「重启服务」是 <button>：浏览器默认样式会带上自己的字体与光标 */
-button.gear { cursor: pointer; font-family: inherit; }
-button.gear:hover:not(:disabled) { color: var(--text); border-color: var(--accent); }
-button.gear:disabled { opacity: .55; cursor: progress; }
-
-/* ---------- 重启遮罩 ---------- */
-.restart-overlay {
-  position: fixed; inset: 0; z-index: 60; display: flex;
-  align-items: center; justify-content: center; background: rgba(1, 4, 9, .72);
-}
-.restart-card {
-  padding: 18px 26px; border-radius: 12px; text-align: center;
-  background: var(--bg-elev); border: 1px solid var(--border);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, .55);
-}
-.restart-title { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-.restart-body { font-size: 12px; color: var(--text-dim); }
 
 /* ---------- 指令页（/help） ---------- */
 .help-panel {
@@ -735,7 +718,7 @@ async function openProjectEditor(row) {
         throw failure;
       }
       note.className = 'modal-note ok';
-      note.textContent = '已保存 · 点右上「↻ 重启服务」生效';
+      note.textContent = '已保存 · 需重启进程生效';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
@@ -1144,7 +1127,7 @@ async function openProjectCreator() {
         throw failure;
       }
       note.className = 'modal-note ok';
-      note.textContent = '已创建 · 点右上「↻ 重启服务」生效';
+      note.textContent = '已创建 · 需重启进程生效';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
@@ -1436,7 +1419,7 @@ function bootSettings() {
   const h1 = document.querySelector('header h1');
   if (h1) h1.textContent = 'SuperAgent 设置';
   const sub = document.querySelector('header .sub');
-  if (sub) sub.textContent = '写入 data/*.json · 保存后点右上「↻ 重启服务」生效（代码改动仍需 npm start）';
+  if (sub) sub.textContent = '写入 data/*.json · 保存后需重启进程生效';
   const summary = document.getElementById('summary');
   if (summary) summary.hidden = true;
   const projects = document.getElementById('projects');
@@ -1845,7 +1828,7 @@ function bootSettings() {
       if (!res.ok) throw new Error(data.message || data.error || 'HTTP ' + res.status);
       await load();
       hint.className = 'save-hint ok';
-      hint.textContent = '已保存 · 点右上「↻ 重启服务」生效';
+      hint.textContent = '已保存 · 需重启进程生效';
     } catch (err) {
       hint.className = 'save-hint bad';
       hint.textContent = '保存失败：' + err.message;
@@ -1880,106 +1863,15 @@ function bootHelp() {
     helpLink.href = '/';
     helpLink.textContent = '← 观察面';
   }
-  // 指令页没有服务可重启，这个按钮只会让人误点
-  const restartBtn = document.getElementById('restart');
-  if (restartBtn) restartBtn.hidden = true;
-}
-
-/* ---------- 一键重启 ----------
- * 后端是同一个进程：重启会重新读 data/*.json 与角色提示词，
- * 但**不会重新加载模块代码** —— 改了 .ts / 面板样式仍需手动重跑 npm start。
- */
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function showRestartOverlay() {
-  if (document.getElementById('restart-overlay')) return;
-  const box = document.createElement('div');
-  box.className = 'restart-overlay';
-  box.id = 'restart-overlay';
-  const card = document.createElement('div');
-  card.className = 'restart-card';
-  const title = document.createElement('div');
-  title.className = 'restart-title';
-  title.textContent = '服务重启中…';
-  const body = document.createElement('div');
-  body.className = 'restart-body';
-  body.textContent = '正在重新读取配置，完成后本页会自动刷新。';
-  card.append(title, body);
-  box.append(card);
-  document.body.append(box);
-}
-
-function clearRestartOverlay() {
-  const box = document.getElementById('restart-overlay');
-  if (box) box.remove();
-}
-
-async function waitForRestart() {
-  // 先等旧服务真的退出：端口没释放前 /api/state 可能还能应答
-  await sleep(1500);
-  const deadline = Date.now() + 60000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch('/api/state', { cache: 'no-store' });
-      if (res.ok) {
-        location.reload();
-        return;
-      }
-    } catch (err) {
-      /* 服务还在起，继续等 */
-    }
-    await sleep(700);
-  }
-  clearRestartOverlay();
-  if (confirm('60 秒内没等到服务回来。\\n\\n点「确定」强制刷新，或去终端窗口看日志。')) {
-    location.reload();
-  }
-}
-
-async function doRestart(btn) {
-  const sure = confirm(
-    '重启后端服务？\\n\\n' +
-      '· 会重新读取 data/*.json 与角色提示词\\n' +
-      '· 飞书连接断开后自动重连\\n' +
-      '· 正在执行的工人轮次会被中断\\n' +
-      '· 本页随后自动刷新\\n\\n' +
-      '注意：改了代码 / 面板样式仍需手动重跑 npm start。',
-  );
-  if (!sure) return;
-  btn.disabled = true;
-  btn.textContent = '↻ 重启中…';
-  showRestartOverlay();
-  try {
-    const res = await fetch('/api/restart', { method: 'POST' });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      clearRestartOverlay();
-      btn.disabled = false;
-      btn.textContent = '↻ 重启服务';
-      alert('重启失败：' + (data.message || data.error || 'HTTP ' + res.status));
-      return;
-    }
-  } catch (err) {
-    /* 服务可能在响应出网前就断了：继续等它回来 */
-  }
-  await waitForRestart();
-}
-
-function bootRestartButton() {
-  const btn = document.getElementById('restart');
-  if (!btn) return;
-  btn.addEventListener('click', () => void doRestart(btn));
 }
 
 const normalizedPath = location.pathname.replace(/\\/+$/, '');
 if (normalizedPath === '/settings') {
   bootSettings();
-  bootRestartButton();
 } else if (normalizedPath === '/help') {
   bootHelp();
 } else {
   connect();
-  bootRestartButton();
 }
 watchAssetVersion();
 `;
@@ -2000,11 +1892,10 @@ export const PANEL_HTML = `<!doctype html>
       <div class="sub">
         <span><span id="link-dot" class="dot off"></span> <span id="link-text">连接中</span></span>
         <span id="generated">—</span>
-        <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 / 重启服务 · 指令入口只有飞书</span>
+        <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 · 指令入口只有飞书</span>
       </div>
     </div>
     <div class="header-actions">
-      <button class="gear" id="restart" type="button" title="重新读取 data/*.json 与角色提示词（不重新加载代码）">↻ 重启服务</button>
       <a class="gear" id="help" href="/help">? 指令</a>
       <a class="gear" id="gear" href="/settings">⚙ 设置</a>
     </div>

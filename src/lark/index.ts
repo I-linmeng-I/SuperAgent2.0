@@ -645,6 +645,12 @@ export class LarkCommLayer implements LarkPort {
     return this.topicBindings.getBindingByTask(projectId, taskId)
   }
 
+  /** 结单收尾：把任务从 `active-tasks.md` 摘掉，否则 planner 永远当它是活跃任务 */
+  async removeTaskBinding(projectId: string, taskId: string): Promise<void> {
+    const binding = await this.topicBindings.getBindingByTask(projectId, taskId)
+    if (binding) await this.topicBindings.removeBinding(binding.topicId)
+  }
+
   getStatus(projectId: string): ProjectChannelStatus | undefined {
     return this.statusHub.getStatus(projectId)
   }

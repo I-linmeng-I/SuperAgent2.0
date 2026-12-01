@@ -1,10 +1,10 @@
 /**
- * ORC-SFILE-01..08：`status.json` 的机械校验（工人填「待办」与「风险」）。
+ * ORC-SFILE-01..07：`status.json` 的机械校验（工人填「本轮完成」「待办」与「风险」）。
  *
  * 核心不变量与 `gates.json` / `changes.json` 一致：单条不合法只丢那一条并记问题，
  * 其余照用；整份文件坏掉就退化成两节「无」，**绝不因此重开任务**。
  * 这里同时守住「工人只填字符串」这条约定 —— 前缀、空值写法、顺序全由
- * `renderTodos` / `renderRisks` 加。
+ * `renderProgress` / `renderRisks` 加。
  */
 
 import { existsSync, mkdtempSync, promises as fsp, rmSync } from 'node:fs'
@@ -41,8 +41,8 @@ afterAll(() => {
 
 describe('ORC-SFILE-01 空 / 坏 JSON 一律「都没写」且不抛错', () => {
   it('空字符串与 undefined', () => {
-    expect(parseStatusFile('')).toEqual({ todos: [], risks: [], problems: [] })
-    expect(parseStatusFile(undefined)).toEqual({ todos: [], risks: [], problems: [] })
+    expect(parseStatusFile('')).toEqual({ todos: [], done: [], risks: [], problems: [] })
+    expect(parseStatusFile(undefined)).toEqual({ todos: [], done: [], risks: [], problems: [] })
   })
 
   it('坏 JSON → 空 + 一条问题', () => {
@@ -145,23 +145,70 @@ describe('ORC-SFILE-05 上限：条数与单条字数', () => {
   })
 })
 
+describe('ORC-SFILE-07 `done`：这一棒做完了什么（与 todos 分离）', () => {
+  it('三个字段各归各位，互不串联', () => {
+    const result = parseStatusFile(
+      JSON.stringify({
+        done: ['接了报错分支', '补了两个异常用例'],
+        todos: ['工作流映射表还没建'],
+        risks: ['若最终选 B，入口要改成分派器'],
+      }),
+    )
+    expect(result.done).toEqual(['接了报错分支', '补了两个异常用例'])
+    expect(result.todos).toEqual(['工作流映射表还没建'])
+    expect(result.risks).toEqual(['若最终选 B，入口要改成分派器'])
+    expect(result.problems).toEqual([])
+  })
+
+  it('只写了 done，todos / risks 按空', () => {
+    const result = parseStatusFile('{"done":["收口了"]}')
+    expect(result.done).toEqual(['收口了'])
+    expect(result.todos).toEqual([])
+    expect(result.risks).toEqual([])
+  })
+
+  it(`done 超过 ${STATUS_FILE_LIMITS.maxDone} 条只留前 ${STATUS_FILE_LIMITS.maxDone} 条`, () => {
+    const many = Array.from({ length: STATUS_FILE_LIMITS.maxDone + 3 }, (_, i) => `完成 ${i}`)
+    const result = parseStatusFile(JSON.stringify({ done: many }))
+    expect(result.done).toHaveLength(STATUS_FILE_LIMITS.maxDone)
+    expect(result.done[0]).toBe('完成 0')
+    expect(result.problems.some((p) => p.includes('done 超过'))).toBe(true)
+  })
+
+  it('done 里的非字符串条目被丢弃，问题里点名 done[i]', () => {
+    const result = parseStatusFile('{"done":["留下",null,"也留下"]}')
+    expect(result.done).toEqual(['留下', '也留下'])
+    expect(result.problems).toHaveLength(1)
+    expect(result.problems[0]).toContain('done[1]')
+  })
+
+  it('done 不是数组 → 按空 + 一条问题，todos 照用', () => {
+    const result = parseStatusFile('{"done":"做完了","todos":["还差一步"]}')
+    expect(result.done).toEqual([])
+    expect(result.todos).toEqual(['还差一步'])
+    expect(result.problems[0]).toContain('done 不是数组')
+  })
+})
+
 describe('ORC-SFILE-06 磁盘：建单写空 / 读完删掉 / 文件不存在不抛错', () => {
-  it('文件不存在 → 两个空数组，不记问题、不抛错', async () => {
+  it('文件不存在 → 三个空数组，不记问题、不抛错', async () => {
     const dir = makeTempRoot()
     await expect(readStatusFile(dir)).resolves.toEqual({
       todos: [],
+      done: [],
       risks: [],
       problems: [],
     })
   })
 
-  it('写空文件后读回来是「都没写」（显式语义），且内容带两个空数组', async () => {
+  it('写空文件后读回来是「都没写」（显式语义），且内容带三个空数组', async () => {
     const dir = makeTempRoot()
     await writeEmptyStatusFile(dir)
     const raw = await fsp.readFile(join(dir, STATUS_FILE_NAME), 'utf8')
-    expect(JSON.parse(raw)).toEqual({ todos: [], risks: [] })
+    expect(JSON.parse(raw)).toEqual({ todos: [], done: [], risks: [] })
     await expect(readStatusFile(dir)).resolves.toEqual({
       todos: [],
+      done: [],
       risks: [],
       problems: [],
     })

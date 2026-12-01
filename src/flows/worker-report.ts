@@ -36,6 +36,7 @@ import {
 import { parseChecklist, type GateResultSummary, type GateRunInput, type Checklist } from './gate.js'
 import { readChangesFile } from './changes-file.js'
 import { readStatusFile } from './status-file.js'
+import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
 import type { AgentRuntimePort, TranscriptPort } from './ports.js'
 import type { WorkflowFallbackReason } from './workflow-resolve.js'
@@ -255,6 +256,10 @@ export interface AuditRoundDeps {
   runGate?: (input: GateRunInput) => Promise<{ summary: GateResultSummary; tampered: boolean }>
   /** `checklist.md` 原文读取（供门禁） */
   readChecklist?: (projectId: string, taskId: string) => Promise<string | undefined>
+  /** 任务级进度存取（`progress.json`）；不提供则不累积，卡片只显本轮待办 */
+  progress?: ProgressStore
+  /** 裸 HTTP 补全（合并已完成条目用）；不提供则超限时直接截断 */
+  chatCompletion?: ChatCompletion
   circuit: (projectId: string, taskId: string) => CircuitState
 }
 
@@ -444,6 +449,22 @@ export async function auditRound(
   // 工人没写就是空数组 → 卡片渲染成「无」，与「没想起来写」区分开的是建单时那份空文件。
   const status = await readStatusFile(input.worktreePath)
 
+  // 已完成的条目由代码跨轮累积到任务级 `progress.json`（worktree 外）：
+  // 工人每轮只报「这一棒做完了什么」，累积起来用户才看得到任务的全貌。
+  // 累积失败/超限合并失败都不阻塞播报 —— 最差是历史少几条。
+  let done: readonly string[] = []
+  if (deps.progress) {
+    const recorded = await recordProgress({
+      store: deps.progress,
+      projectId: input.projectId,
+      taskId: input.taskId,
+      roundDone: status.done,
+      roundTodos: status.todos,
+      ...(deps.chatCompletion === undefined ? {} : { chat: deps.chatCompletion }),
+    })
+    done = recorded.snapshot.done
+  }
+
   await deps.notify.sendHandoff({
     projectId: input.projectId,
     taskId: input.taskId,
@@ -456,6 +477,7 @@ export async function auditRound(
       ...(input.detail === undefined ? {} : { detail: input.detail }),
       ...(workerBlock === undefined ? {} : { workerBlock }),
       ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
+      ...(done.length > 0 ? { done } : {}),
       todos: status.todos,
       risks: status.risks,
     }),

@@ -106,7 +106,8 @@ src/flows/
 ├─ handoff.ts          交接包拼装（纯函数）+ injectRoleBlock
 ├─ gate.ts             checklist 解析 / 哈希锁定 / 执行 / 结果结构
 ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出，不来自配置）
-├─ status-file.ts      `status.json` 读写 + 机械校验（待办 / 风险由工人填）
+├─ status-file.ts      `status.json` 读写 + 机械校验（本轮完成 / 待办 / 风险由工人填）
+├─ progress-file.ts    任务级 `progress.json` 跨轮累积 `done` + 超限合并（裸 HTTP 一次补全，失败降级截断）
 ├─ task-state.ts       任务阶段词表与转移断言（`PHASES` / `canTransition`）
 ├─ exec.ts             CommandPort 实现（spawn、超时、输出截断、拒绝通道）
 ├─ circuit.ts          计数器 + 三情况分流（纯函数）
@@ -267,7 +268,7 @@ interface TranscriptPort {
 
 ### 3.3 初始化任务（新建项目的第一个任务）
 
-新建项目后不能直接开工：此刻既没有 `project-position`，也没有 `workflow`。用**一个任务**把它们和协作约定一次聊清，形态与正式任务完全一致（同一个状态机、同一条交接流程），差别集中在下方表格的几行参数上，不新增任何接口。
+新建项目后不能直接开工：此刻既没有 `project-position`，也没有 `workflow`。用**一个任务**把它们聊清（用户主动提到协作约定就顺带记下），形态与正式任务完全一致（同一个状态机、同一条交接流程），差别集中在下方表格的几行参数上，不新增任何接口。
 
 **触发链**（全部现成接口，零新增协议）：
 
@@ -306,7 +307,7 @@ interface TranscriptPort {
 | `gate_types` | 按需 `git_diff` / `command_pass` | `[]`，`gate_result.status = "none"` |
 | 结单 | 提议合并，发 merge card | **与正式任务完全同构**：同样发 merge card（同一个 `title` 模板、同一组参数）、同样等用户点「批准合并」；点后 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-12-01 撤销初始化旁路）。差异只在**数据**：无门禁 ⇒ 验证节自然不出现 |
 | `trigger_source` | `task_lifecycle` | **`bootstrap`** |
-| 产出 | 业务结果 | 仓库文档（定位 / 分工 / 协作约定）+ `project-position` → `workflow` → `collaboration-preferences` |
+| 产出 | 业务结果 | 仓库文档（定位 / 分工，协作约定可选）+ `project-position` → `workflow` →（可选）`collaboration-preferences` |
 
 **默认 workflow**（由 `flows/lifecycle.ts` 的 `buildCreateTaskOps({ bootstrap: true })` 产出，未经用户确认的临时定义）：
 
@@ -327,7 +328,9 @@ interface TranscriptPort {
 
 **分工**：初始化对话的工人是 `coding-agent` 全开的工人会话（cwd 就是被接管仓库，读 `.github/agents/*.md` / `AGENTS.md` / DSH profile 都是它自己的事，编排层不扫描、不注入文件）；`planner` 仍只做接线与审计，不产出业务内容。
 
-**严格三步、每轮只做一步**（`BOOTSTRAP_SCRIPT`）：第 1 步项目定位 → 第 2 步工作流 → 第 3 步协作约定，每步都以「把问题抛给用户并停下」结束。
+**严格两步、每轮只做一步**（`BOOTSTRAP_SCRIPT`）：第 1 步项目定位 → 第 2 步工作流，每步都以「把问题抛给用户并停下」结束。
+
+**协作约定不单独成步、不主动问（2026-12-02 修正）**：旧的第 3 步要求专门发一轮问用户「有什么协作约定」，用户明明没话说也要被问一次，纯属加流程。现行剧本改为**被动记录**：用户自己提到协作习惯（回复语言、是否先给方案再动手、验证与汇报要求等）就顺手写进 AGENTS.md 的协作约定段（与第 2 步同一份文件）；用户没提就**不写、不问**。协作约定本身也从「结单条件」里移除 —— 它是可选产出，不是待办。
 
 **初始化期间用户的业务请求一律搁置（2026-11-30 修正）**：用户在触发初始化的那条消息里常常顺带提出具体活（「顺便建个 hello.txt」）。旧剧本要求工人回一句「还差 <哪一项> 没确认，确认完就开工」—— 结果工人把业务请求复述一遍，用户看到「为什么它知道我要建 hello.txt」。现行剧本改为：**不执行、不提及、不复述、不评价、也不承诺「确认完就做」**，只说还差哪一项、下一步问什么。
 
@@ -338,12 +341,12 @@ interface TranscriptPort {
 - 初始化任务第一轮投递固定输入 `BOOTSTRAP_FIRST_INPUT`（「开始初始化。本轮只做第 1 步：项目定位。」），用户原话不进 `userMessage`；
 - 章程 `body` 固定为 `BOOTSTRAP_TASK_BODY`，否则它经 `renderCharterText` 的「目标：」进入审计提示词；
 - 用户原话仍逐字落 `raw_turn.db`，记忆归纳照常能读到；
-- **后续轮次**仍然投递用户原话 —— 它们是用户对第 1/2/3 步问题的回答，不投递就没法确认。
+- **后续轮次**仍然投递用户原话 —— 它们是用户对第 1/2 步问题的回答，不投递就没法确认。
 
 **文档是初始化的正式产出（2026-11-30 修正）**。旧剧本写的是「文档只是辅助，只有用户明确要求才写文件」，结果是初始化全程纯口头问答，仓库里留不下任何东西，下一个任务仍要重新猜项目定位。现行剧本改为：
 
 - 现有文档（README / AGENTS.md / CLAUDE.md / `.github/agents/*.md`）是**基线**：先读，保留有用内容，补充缺失、修正错误；**不推倒重来、不删既有事实**。
-- 每一步用户确认后**立即落盘**：第 1 步补 README 项目简介（或新建定位说明），第 2 步写 AGENTS.md 的分工段，第 3 步写同一份 AGENTS.md 的协作约定段（不另起文档）。
+- 每一步用户确认后**立即落盘**：第 1 步补 README 项目简介（或新建定位说明），第 2 步写 AGENTS.md 的分工段；协作约定若用户提到，写进同一份 AGENTS.md（不另起文档）。
 - 用户已经明确交代的结论（如「这个仓库改为做网页版 X」）直接采用，不再让用户重复。
 - 「不产出业务内容」仍然有效 —— 它约束的是业务代码与功能，写文档不算。
 
@@ -353,18 +356,18 @@ interface TranscriptPort {
 | :--- | :--- | :--- |
 | 项目定位 | `calibration`，`entry_key = project-position` | 代码（默认 workflow）建占位；**真实内容由 `memory-agent` 归纳** |
 | 工作流 | `workflow`，`entry_key = role` | 同上：代码只能建 `worker` 占位，**真实角色由 `memory-agent` 归纳** |
-| 协作约定 | `collaboration-preferences` | `memory-agent` |
+| 协作约定 | `collaboration-preferences` | `memory-agent`（可选：用户提到才有） |
 
 > ⚠️ **`workflow` 只有一条写入路径：LLM 归纳（`updateL1FromTask('workflow')`）。**
 > 代码层对账 `planWorkflowRebuild` 已于 2026-11-28 废弃（用户决定）：它当初存在只是因为
 > LLM 归纳还没实现，现在两者冲突，只保留能听懂用户自然语言的那一条。
 > 初始化任务的产出方式不变 —— 仍是「用户说的话 → 归纳 → 条目」。
 
-**结单条件**：三样都有 active 条目，且 `planner` 判 `PASS`。缺任何一样判 `UNCERTAIN` @ 用户，不自行编造。结单后下一个普通任务：若 `workflow` 里仍是初始化占位（`expected_output` 等于 `BOOTSTRAP_SCRIPT`），建单时由代码 `supersede` 成通用默认单角色流程（`isBootstrapPlaceholderWorkflow` / `buildUniversalDefaultWorkflowOp`），避免剧本污染后续任务的审计口径；用户已定义真实角色时不受影响。
+**结单条件**：**两项**（项目定位 + 工作流）都有 active 条目，且 `planner` 判 `PASS`。协作约定不在结单条件里 —— 用户不提就没有这一条，不算缺项。缺任一项判 `UNCERTAIN` @ 用户，不自行编造。结单后下一个普通任务：若 `workflow` 里仍是初始化占位（`expected_output` 等于 `BOOTSTRAP_SCRIPT`），建单时由代码 `supersede` 成通用默认单角色流程（`isBootstrapPlaceholderWorkflow` / `buildUniversalDefaultWorkflowOp`），避免剧本污染后续任务的审计口径；用户已定义真实角色时不受影响。
 
 **开场消息**由业务侧拼装，不在通信层写死：
 
-> `[初始化] 这是初始化任务：没有门禁，先定三件事 —— 项目定位 → 工作流 → 协作约定。每确认一项就落盘成文档；确认完成前不产出业务功能。`
+> `[初始化] 这是初始化任务：没有门禁，先定两件事 —— 项目定位 → 工作流。每确认一项就落盘成文档；确认完成前不产出业务功能。`
 
 前缀固定为 `[初始化]`，**不借用 `[planner]`**：它不是审计判决，只是任务开场；用 `[planner]` 会让用户把开场误读成一次 `PASS`。
 
@@ -533,7 +536,7 @@ interface TranscriptPort {
 ```markdown
 **[worker]**
 
-还差 **项目定位 / 工作流 / 协作约定** 三项没确认，本轮只做第 1 步：
+还差 **项目定位 / 工作流** 两项没确认，本轮只做第 1 步：
 
 1. 项目定位：这个项目是什么、给谁用、走什么路线 …… 这样理解对吗？
 
@@ -1378,7 +1381,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `E2E-06` | 冲突合并 → 卡片带冲突文件 → 打回 |
 | `E2E-07` | `/stop` → 回退 + 等用户；`/reset` → 新会话重开 |
 | `E2E-08` | 纯讨论任务（`gate_types=['none']`）完整结单 |
-| `E2E-09` | 新建项目 → 拉 bot 进群 → 初始化任务自动开启，聊完三件事后 `memory.db` 有 `project-position` + 真实 `workflow` 角色条目 + 协作约定 |
+| `E2E-09` | 新建项目 → 拉 bot 进群 → 初始化任务自动开启，聊完两件事后 `memory.db` 有 `project-position` + 真实 `workflow` 角色条目（用户提到协作约定时才有 `collaboration-preferences`） |
 | `E2E-10` | 初始化结单后紧接着提一个真实任务，`planner` 能按新归纳的 `workflow` 正确派活（不返回默认 `assistant` 占位） |
 
 验收：真实飞书群，逐项人工核对消息与 `raw_turn.db` / `memory.db` 落盘。**同一 App 只能一条长连接**，探针不得与生产进程同时跑。

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | `src/lark/` 通信层 | 已完成、已验证 | 单测 17 文件 / 92 用例（含 `bot-added` 单群绑定、`dedup` 查/记分离、`outbox` 死信）；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 5 用例 + `tests/config/scaffold.test.ts` 12 用例（首次启动 bootstrap 判定、脚手架不覆盖） |
-| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`status.ts`（`status.json` 类型与机械上限）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
+| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`status.ts`（`status.json` 类型与机械上限：`done` / `todos` / `risks`）、`progress.ts`（任务级 `progress.json` 快照与合并上限）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 11 个文件 / 134 用例通过（133 通过 + 1 跳过）；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（已随 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
@@ -138,7 +138,8 @@ SuperAgent2.0/
 │  │  ├─ handoff.ts           交接包拼装（纯函数）+ 角色块
 │  │  ├─ gate.ts              checklist 锁定、解析与执行
 │  │  ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出）
-│  │  ├─ status-file.ts      `status.json` 读写 + 机械校验（待办 / 风险由工人填）
+│  │  ├─ status-file.ts      `status.json` 读写 + 机械校验（本轮完成 / 待办 / 风险由工人填）
+│  │  ├─ progress-file.ts    任务级 `progress.json` 跨轮累积 + 超限合并（裸 HTTP，降级截断）
 │  │  ├─ artifacts-file.ts   `artifacts.json` 读写 + 机械校验（产物由工人声明）
 │  │  ├─ port-alloc.ts       网页类任务本地端口分配（池 4400–4499，排除已占）
 │  │  ├─ task-state.ts       任务阶段词表与转移断言

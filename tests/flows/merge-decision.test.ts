@@ -27,10 +27,16 @@ interface Fakes {
     removeWorktree: ReturnType<typeof vi.fn>
   }
   memory: { closeTask: ReturnType<typeof vi.fn> }
+  transcript: {
+    recordEffect: ReturnType<typeof vi.fn>
+    getEffect: ReturnType<typeof vi.fn>
+  }
   notify: { sendText: ReturnType<typeof vi.fn> }
   maintenance: { onClose: ReturnType<typeof vi.fn> }
   resetGatesFile: ReturnType<typeof vi.fn>
   removeTaskDir: ReturnType<typeof vi.fn>
+  removeTaskBinding: ReturnType<typeof vi.fn>
+  releaseSessions: ReturnType<typeof vi.fn>
   patchCharter: ReturnType<typeof vi.fn>
 }
 
@@ -56,12 +62,14 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
   const maintenance = { onClose: vi.fn(async () => true) }
   const resetGatesFile = vi.fn(async () => undefined)
   const removeTaskDir = vi.fn(async () => undefined)
+  const removeTaskBinding = vi.fn(async () => undefined)
+  const releaseSessions = vi.fn(async () => undefined)
   const patchCharter = vi.fn(async () => undefined)
 
   // ⑧ 合并幂等：内存版 effect 账本，与真实 `TranscriptStore` 语义一致
   const effects = new Map<string, { kind: string; payload: Record<string, unknown> }>()
-  const transcript = {
-    recordEffect: (
+  const recordEffect = vi.fn(
+    (
       _p: string,
       _t: string,
       e: { effectKey: string; kind: string; payload: Record<string, unknown> },
@@ -70,11 +78,12 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
       effects.set(e.effectKey, { kind: e.kind, payload: e.payload })
       return 'applied' as const
     },
-    getEffect: (_p: string, _t: string, key: string) => {
-      const entry = effects.get(key)
-      return entry ? { ...entry, createdAt: '' } : undefined
-    },
-  }
+  )
+  const getEffect = vi.fn((_p: string, _t: string, key: string) => {
+    const entry = effects.get(key)
+    return entry ? { ...entry, createdAt: '' } : undefined
+  })
+  const transcript = { recordEffect, getEffect }
 
   const deps = {
     git,
@@ -84,7 +93,7 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     loadCharter: vi.fn(async () => undefined),
     patchCharter,
     ...(withOptional
-      ? { maintenance, resetGatesFile, removeTaskDir }
+      ? { maintenance, resetGatesFile, removeTaskDir, removeTaskBinding, releaseSessions }
       : {}),
   } as unknown as MergeDecisionDeps
 
@@ -92,10 +101,13 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     deps,
     git,
     memory,
+    transcript: { recordEffect, getEffect },
     notify,
     maintenance,
     resetGatesFile,
     removeTaskDir,
+    removeTaskBinding,
+    releaseSessions,
     patchCharter,
   }
 }
@@ -129,6 +141,89 @@ describe('MD-01 批准：干净合并 → 删 worktree + 结单', () => {
     // 成功路径不碰冲突出口
     expect(f.git.abortMerge).not.toHaveBeenCalled()
     expect(f.resetGatesFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('MD-01b 结单前先释放会话：worktree / 任务目录不被占用', () => {
+  it('批准：先释放会话，再删 worktree', async () => {
+    const f = makeFakes()
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'approve' })
+
+    expect(f.releaseSessions).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.releaseSessions.mock.invocationCallOrder[0]).toBeLessThan(
+      f.git.removeWorktree.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+  })
+
+  it('驳回：同样先释放会话，再删 worktree 与任务目录', async () => {
+    const f = makeFakes()
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'reject' })
+
+    expect(f.releaseSessions.mock.invocationCallOrder[0]).toBeLessThan(
+      f.git.removeWorktree.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
+  })
+
+  it('释放失败不阻断结单：退化成旧行为，由 removeWorktree 报错', async () => {
+    const f = makeFakes()
+    f.releaseSessions.mockRejectedValueOnce(new Error('disconnect failed'))
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.memory.closeTask).toHaveBeenCalled()
+  })
+})
+
+describe('MD-01c 结单收尾：先摘活跃任务绑定，最后才删任务目录', () => {
+  it('批准：摘绑定排在播报之前', async () => {
+    const f = makeFakes()
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'approve' })
+
+    expect(f.removeTaskBinding).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.removeTaskBinding.mock.invocationCallOrder[0]).toBeLessThan(
+      f.notify.sendText.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+  })
+
+  it('驳回：同样摘绑定，且删目录排在播报之后（记账会重建目录）', async () => {
+    const f = makeFakes()
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'reject' })
+
+    expect(f.removeTaskBinding).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.notify.sendText.mock.invocationCallOrder[0]).toBeLessThan(
+      f.removeTaskDir.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+  })
+
+  it('驳回：记账之后才删目录（否则 recordEffect 的 openDb 会把目录重建回来）', async () => {
+    const f = makeFakes()
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'reject' })
+
+    expect(f.transcript.recordEffect.mock.invocationCallOrder[0]).toBeLessThan(
+      f.removeTaskDir.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+  })
+
+  it('重放：上次记账成功但删目录失败 → 重放时补删，不重复播报', async () => {
+    const f = makeFakes()
+    const input = { projectId: PROJECT, taskId: TASK, action: 'reject' as const }
+
+    await handleMergeDecision(f.deps, input)
+    f.removeTaskDir.mockClear()
+    f.notify.sendText.mockClear()
+
+    const second = await handleMergeDecision(f.deps, input)
+
+    expect(second).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.notify.sendText).not.toHaveBeenCalled()
+    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
   })
 })
 
