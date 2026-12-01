@@ -107,8 +107,14 @@ description: 工人（在任务 worktree 内产出）
 ```json
 {
     "changes": [
-        { "path": "src/flows/gate.ts", "summary": "git_diff 门禁把 changes.json 也算作自家中间文件排除掉" },
-        { "path": "src/domain/changes.ts", "summary": "新增 changes.json 的文件名与条数上限常量" }
+        {
+            "path": "src/flows/gate.ts",
+            "summary": "git_diff 门禁把 changes.json 也算作自家中间文件排除掉"
+        },
+        {
+            "path": "src/domain/changes.ts",
+            "summary": "新增 changes.json 的文件名与条数上限常量"
+        }
     ]
 }
 ```
