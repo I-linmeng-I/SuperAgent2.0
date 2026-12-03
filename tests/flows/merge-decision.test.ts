@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { handleMergeDecision } from '../../src/flows/merge-decision.js'
 import type { MergeDecisionDeps } from '../../src/flows/merge-decision.js'
+import type { MemoryEntry } from '../../src/memory/index.js'
 
 const PROJECT = 'proj-md'
 const TASK = 'task-md'
@@ -23,15 +24,25 @@ interface Fakes {
   git: {
     probeMerge: ReturnType<typeof vi.fn>
     commitMerge: ReturnType<typeof vi.fn>
+    commitBaselineChanges: ReturnType<typeof vi.fn>
+    discardBaselineChanges: ReturnType<typeof vi.fn>
     abortMerge: ReturnType<typeof vi.fn>
     removeWorktree: ReturnType<typeof vi.fn>
   }
-  memory: { closeTask: ReturnType<typeof vi.fn> }
+  memory: {
+    closeTask: ReturnType<typeof vi.fn>
+    listActive: ReturnType<typeof vi.fn>
+    commitBatch: ReturnType<typeof vi.fn>
+  }
   transcript: {
     recordEffect: ReturnType<typeof vi.fn>
     getEffect: ReturnType<typeof vi.fn>
   }
-  notify: { sendText: ReturnType<typeof vi.fn> }
+  notify: {
+    sendText: ReturnType<typeof vi.fn>
+    sendFailure: ReturnType<typeof vi.fn>
+    sendBaselineCard: ReturnType<typeof vi.fn>
+  }
   maintenance: { onClose: ReturnType<typeof vi.fn> }
   resetGatesFile: ReturnType<typeof vi.fn>
   removeTaskDir: ReturnType<typeof vi.fn>
@@ -50,19 +61,43 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
   const git = {
     probeMerge: vi.fn(async () => ({ status: 'clean' as const })),
     commitMerge: vi.fn(async () => ({ status: 'merged' as const })),
+    commitBaselineChanges: vi.fn(async () => true),
+    discardBaselineChanges: vi.fn(async () => true),
     abortMerge: vi.fn(async () => undefined),
     removeWorktree: vi.fn(async () => undefined),
   }
-  const memory = { closeTask: vi.fn(async () => undefined) }
+  // 默认没有任何 active 记忆条目：驳回普通任务时 `resetBootstrapPosition` 因此不会提交任何 op
+  const memory = {
+    closeTask: vi.fn(async () => undefined),
+    listActive: vi.fn(async () => [] as unknown as MemoryEntry[]),
+    commitBatch: vi.fn(async () => ({
+      accepted: true as const,
+      batchId: 'batch-md',
+      appliedCount: 1,
+      entries: [] as unknown as MemoryEntry[],
+    })),
+  }
+  /*
+   * ⑥ 播报依赖话题绑定：真实 `sendToTask` 靠 binding 定位话题，摘了就发不出去。
+   * 让 fake 也这样，任何「先摘绑定再播报」的顺序回归都会当场炸。
+   */
+  const topicBinding = { present: true }
   const notify = {
-    sendText: vi.fn(async () => 'sent' as const),
+    sendText: vi.fn(async () => {
+      if (!topicBinding.present) throw new Error('topic binding not found')
+      return 'sent' as const
+    }),
     // ⑨ 失败可见性：`handleMergeDecision` 统一兜住异常并通知
     sendFailure: vi.fn(async () => undefined),
+    // 基线工作区脏时的自助卡片
+    sendBaselineCard: vi.fn(async () => undefined),
   }
   const maintenance = { onClose: vi.fn(async () => true) }
   const resetGatesFile = vi.fn(async () => undefined)
   const removeTaskDir = vi.fn(async () => undefined)
-  const removeTaskBinding = vi.fn(async () => undefined)
+  const removeTaskBinding = vi.fn(async () => {
+    topicBinding.present = false
+  })
   const releaseSessions = vi.fn(async () => undefined)
   const patchCharter = vi.fn(async () => undefined)
 
@@ -92,8 +127,9 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     notify,
     loadCharter: vi.fn(async () => undefined),
     patchCharter,
+    releaseSessions,
     ...(withOptional
-      ? { maintenance, resetGatesFile, removeTaskDir, removeTaskBinding, releaseSessions }
+      ? { maintenance, resetGatesFile, removeTaskDir, removeTaskBinding }
       : {}),
   } as unknown as MergeDecisionDeps
 
@@ -181,25 +217,48 @@ describe('MD-01b 结单前先释放会话：worktree / 任务目录不被占用'
   })
 })
 
-describe('MD-01c 结单收尾：先摘活跃任务绑定，最后才删任务目录', () => {
-  it('批准：摘绑定排在播报之前', async () => {
+describe('MD-01c 结单收尾：先播报、再摘活跃任务绑定，最后删任务目录', () => {
+  it('批准：播报排在摘绑定之前（绑定是投递定位依据）', async () => {
     const f = makeFakes()
     await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'approve' })
 
     expect(f.removeTaskBinding).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(f.removeTaskBinding.mock.invocationCallOrder[0]).toBeLessThan(
-      f.notify.sendText.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    expect(f.notify.sendText.mock.invocationCallOrder[0]).toBeLessThan(
+      f.removeTaskBinding.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
     )
   })
 
-  it('驳回：同样摘绑定，且删目录排在播报之后（记账会重建目录）', async () => {
+  it('驳回：同样先播报再摘绑定', async () => {
     const f = makeFakes()
     await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'reject' })
 
     expect(f.removeTaskBinding).toHaveBeenCalledWith(PROJECT, TASK)
     expect(f.notify.sendText.mock.invocationCallOrder[0]).toBeLessThan(
+      f.removeTaskBinding.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+    // 删目录仍在播报之后：本轮记账的 openDb 会把目录重建回来
+    expect(f.notify.sendText.mock.invocationCallOrder[0]).toBeLessThan(
       f.removeTaskDir.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
     )
+  })
+
+  it('播报投递失败不阻断结单：改用 sendFailure 报到人', async () => {
+    const f = makeFakes()
+    // 绑定已经在别处摘掉（卡片重投 / 连点）：`sendToTask` 必然抛
+    f.notify.sendText.mockRejectedValueOnce(new Error('topic binding not found'))
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'reject',
+    })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.notify.sendFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: PROJECT, taskId: TASK }),
+    )
+    expect(f.removeTaskBinding).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
   })
 
   it('驳回：记账之后才删目录（否则 recordEffect 的 openDb 会把目录重建回来）', async () => {
@@ -224,6 +283,65 @@ describe('MD-01c 结单收尾：先摘活跃任务绑定，最后才删任务目
     expect(second).toEqual({ outcome: 'rejected', taskClosed: true })
     expect(f.notify.sendText).not.toHaveBeenCalled()
     expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
+  })
+
+  it('删任务目录失败不把已驳回报成失败：结论照旧，留待重放清理', async () => {
+    const f = makeFakes()
+    f.removeTaskDir.mockRejectedValueOnce(new Error('EBUSY: resource busy or locked'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'reject',
+    })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.notify.sendFailure).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})
+
+describe('MD-01d 结单清 worktree 失败：降级告警，不阻断结单', () => {
+  it('批准：removeWorktree 抛错仍结单，播报不谎称已清理', async () => {
+    const f = makeFakes()
+    f.git.removeWorktree.mockRejectedValueOnce(
+      new Error('EBUSY: resource busy or locked, rmdir'),
+    )
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    // 合并已经发生，不能因为目录删不掉就报失败
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.memory.closeTask).toHaveBeenCalled()
+    expect(f.notify.sendFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: PROJECT, taskId: TASK }),
+    )
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).not.toContain('worktree 已清理')
+    expect(text).toContain('请手动删除')
+  })
+
+  it('驳回：目录被残留进程锁住 → 照样结单、照样删任务目录', async () => {
+    const f = makeFakes()
+    f.git.removeWorktree.mockRejectedValueOnce(new Error('permission denied'))
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'reject',
+    })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.notify.sendFailure).toHaveBeenCalled()
+    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).not.toContain('worktree 已清理')
   })
 })
 
@@ -610,4 +728,330 @@ describe('MD-09 只有任务发起人能点合并卡片', () => {
     expect(result).toEqual({ outcome: 'merged', taskClosed: true })
   })
 })
+
+/**
+ * 「初始化完成」的唯一判据是 L2 `calibration.project-position` 是否 active，与任务状态无关。
+ * 这条在初始化对话**中途**就落盘、早于结单，所以驳回只关单会把它留在 active ——
+ * 项目从此永久判定已初始化，下一条消息被当成普通任务（真实 bug）。
+ */
+describe('MD-10 驳回初始化任务：本次初始化作废', () => {
+  function withBootstrapCharter(f: Fakes): void {
+    ;(f.deps.loadCharter as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+      bootstrap: true,
+    })
+  }
+
+  /** 让 `project-position` 真的存在（invalidate 对非 active 条目返回 accepted:false）。 */
+  function withPosition(f: Fakes): void {
+    f.memory.listActive.mockResolvedValue([
+      {
+        bucket: 'project-memory',
+        entryKey: 'project-position',
+        status: 'active',
+      } as unknown as MemoryEntry,
+    ])
+  }
+
+  const rejectInput = {
+    projectId: PROJECT,
+    taskId: TASK,
+    action: 'reject' as const,
+    sourceId: 'om_card_20',
+  }
+
+  it('驳回初始化任务 → 撤销 project-position，下一条消息重新进初始化', async () => {
+    const f = makeFakes()
+    withBootstrapCharter(f)
+    withPosition(f)
+
+    const result = await handleMergeDecision(f.deps, rejectInput)
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.memory.listActive).toHaveBeenCalledWith('L1', PROJECT, 'project-memory')
+    expect(f.memory.commitBatch).toHaveBeenCalledTimes(1)
+    const batch = f.memory.commitBatch.mock.calls[0]?.[0]
+    expect(batch).toMatchObject({
+      scope: 'L1',
+      project_id: PROJECT,
+      trigger_source: 'task_close',
+      caller: 'flow',
+    })
+    // 无 source_ref：这是编排层自己的决定，不是某一轮对话的产物
+    expect(batch?.ops).toEqual([
+      {
+        op: 'invalidate',
+        bucket: 'project-memory',
+        entry_key: 'project-position',
+        reason: '初始化任务被用户驳回',
+      },
+    ])
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('初始化状态已重置')
+  })
+
+  it('重置排在结单之后、播报之前（结单先落，才谈得上撤销）', async () => {
+    const f = makeFakes()
+    withBootstrapCharter(f)
+    withPosition(f)
+
+    await handleMergeDecision(f.deps, rejectInput)
+
+    const closeOrder = f.memory.closeTask.mock.invocationCallOrder[0]
+    const resetOrder = f.memory.commitBatch.mock.invocationCallOrder[0]
+    const announceOrder = f.notify.sendText.mock.invocationCallOrder[0]
+    expect(closeOrder).toBeLessThan(resetOrder)
+    expect(resetOrder).toBeLessThan(announceOrder)
+  })
+
+  it('驳回普通任务 → 完全不碰记忆（不得动项目定位）', async () => {
+    const f = makeFakes()
+    ;(f.deps.loadCharter as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+      initiator_user_id: 'ou_owner',
+    })
+
+    const result = await handleMergeDecision(f.deps, { ...rejectInput, sourceId: 'om_card_21' })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.memory.listActive).not.toHaveBeenCalled()
+    expect(f.memory.commitBatch).not.toHaveBeenCalled()
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).not.toContain('初始化状态已重置')
+  })
+
+  it('初始化任务但 project-position 已不在 → 不提交空批次、照常结单', async () => {
+    const f = makeFakes()
+    withBootstrapCharter(f)
+
+    const result = await handleMergeDecision(f.deps, { ...rejectInput, sourceId: 'om_card_22' })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.memory.commitBatch).not.toHaveBeenCalled()
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).not.toContain('初始化状态已重置')
+  })
+
+  it('撤销失败 → 报到人，但结单结论不被改写', async () => {
+    const f = makeFakes()
+    withBootstrapCharter(f)
+    withPosition(f)
+    f.memory.commitBatch.mockRejectedValueOnce(new Error('db locked'))
+
+    const result = await handleMergeDecision(f.deps, { ...rejectInput, sourceId: 'om_card_23' })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+    expect(f.notify.sendFailure).toHaveBeenCalledTimes(1)
+    expect(f.notify.sendFailure.mock.calls[0]?.[0]?.scene).toContain('重置初始化状态')
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).not.toContain('初始化状态已重置')
+  })
+
+  it('撤销失败且报到人也失败 → 仍静默结单，不抛错', async () => {
+    const f = makeFakes()
+    withBootstrapCharter(f)
+    withPosition(f)
+    f.memory.commitBatch.mockRejectedValueOnce(new Error('db locked'))
+    f.notify.sendFailure.mockRejectedValueOnce(new Error('topic binding not found'))
+
+    const result = await handleMergeDecision(f.deps, { ...rejectInput, sourceId: 'om_card_24' })
+
+    expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
+  })
+})
+
+describe('MD-11 基线工作区脏：发自助卡（提交 / 丢弃后合并）', () => {
+  const blockedProbe = {
+    status: 'blocked' as const,
+    files: ['README.md'],
+    detail: 'error: Your local changes to the following files would be overwritten by merge',
+  }
+
+  it('批准遇 blocked → 发基线卡，不结单、不记账（处理完还能再点）', async () => {
+    const f = makeFakes()
+    f.git.probeMerge.mockResolvedValue(blockedProbe)
+    const input = {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve' as const,
+      sourceId: 'om_card_b1',
+    }
+
+    const result = await handleMergeDecision(f.deps, input)
+
+    expect(result).toEqual({ outcome: 'blocked', taskClosed: false })
+    expect(f.notify.sendBaselineCard).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      taskId: TASK,
+      files: ['README.md'],
+      detail: blockedProbe.detail,
+    })
+    expect(f.notify.sendFailure).not.toHaveBeenCalled()
+    expect(f.git.commitMerge).not.toHaveBeenCalled()
+    expect(f.maintenance.onClose).not.toHaveBeenCalled()
+    expect(f.transcript.recordEffect).not.toHaveBeenCalled()
+
+    // 同一张卡片的同一次点击不得被当成已完成：用户处理完基线必须能再走一遍
+    const again = await handleMergeDecision(f.deps, input)
+    expect(again).toEqual({ outcome: 'blocked', taskClosed: false })
+  })
+
+  it('「提交基线改动并合并」→ 先提交再合并结单', async () => {
+    const f = makeFakes()
+    // 基线提交后探针干净 → 直接合并
+    f.git.probeMerge.mockResolvedValue({ status: 'clean' as const })
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'commit-baseline',
+      sourceId: 'om_card_b2',
+    })
+
+    expect(f.git.commitBaselineChanges).toHaveBeenCalledWith(PROJECT, expect.stringContaining(TASK))
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK)
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('已把基线工作区的改动提交到基线')
+  })
+
+  it('用户自己处理过（工作区已干净）→ 点同一个按钮直接合并，不报错', async () => {
+    const f = makeFakes()
+    f.git.commitBaselineChanges.mockResolvedValueOnce(false)
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'commit-baseline',
+      sourceId: 'om_card_b3',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('已经是干净的')
+  })
+
+  it('「丢弃基线改动并合并」→ 丢弃后合并结单', async () => {
+    const f = makeFakes()
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'discard-baseline',
+      sourceId: 'om_card_b4',
+    })
+
+    expect(f.git.discardBaselineChanges).toHaveBeenCalledWith(PROJECT)
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('已丢弃基线工作区的未提交改动')
+  })
+
+  it('处理完基线仍被挡（例如未跟踪文件）→ 再发一次基线卡，不结单', async () => {
+    const f = makeFakes()
+    f.git.discardBaselineChanges.mockResolvedValueOnce(false)
+    f.git.probeMerge.mockResolvedValueOnce(blockedProbe)
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'discard-baseline',
+      sourceId: 'om_card_b5',
+    })
+
+    expect(result).toEqual({ outcome: 'blocked', taskClosed: false })
+    expect(f.notify.sendBaselineCard).toHaveBeenCalledTimes(1)
+  })
+})
+
+/**
+ * 结单 / 打回都是人工介入点：结论不能沉在话题里没人看。
+ * 收件人优先级 = 点卡片的人 → 建单时记下的发起人 → 都没有则不 @（不猜）。
+ */
+describe('MD-12 结单与打回播报 @ 用户', () => {
+  it('批准结单：@ 操作人，并提示可以去实际仓库确认', async () => {
+    const f = makeFakes()
+
+    await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      sourceId: 'om_card_m12',
+      operatorId: 'ou_owner',
+    })
+
+    const sent = f.notify.sendText.mock.calls[0]?.[0] as {
+      mention?: { userId: string }
+      text: string
+    }
+    expect(sent.mention).toEqual({ userId: 'ou_owner' })
+    expect(sent.text).toContain('可以到实际仓库确认效果')
+  })
+
+  it('调用方没带操作人 → 退到章程里的发起人', async () => {
+    const f = makeFakes()
+    ;(f.deps.loadCharter as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+      initiator_user_id: 'ou_initiator',
+    })
+
+    await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      sourceId: 'om_card_m13',
+    })
+
+    const sent = f.notify.sendText.mock.calls[0]?.[0] as { mention?: { userId: string } }
+    expect(sent.mention).toEqual({ userId: 'ou_initiator' })
+  })
+
+  it('旧任务既没操作人也没发起人 → 不带 mention，保持旧投递', async () => {
+    const f = makeFakes()
+
+    await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      sourceId: 'om_card_m14',
+    })
+
+    const sent = f.notify.sendText.mock.calls[0]?.[0] as { mention?: unknown }
+    expect(sent.mention).toBeUndefined()
+  })
+
+  it('驳回结单：同样 @ 操作人', async () => {
+    const f = makeFakes()
+
+    await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'reject',
+      sourceId: 'om_card_m15',
+      operatorId: 'ou_owner',
+    })
+
+    const rejectCall = f.notify.sendText.mock.calls.find(
+      (call) => (call[0] as { sourceId: string }).sourceId === `merge-reject:${TASK}`,
+    )
+    expect(rejectCall?.[0]).toMatchObject({ mention: { userId: 'ou_owner' } })
+  })
+
+  it('打回：先播报一声并 @ 用户（不结单，随后等工人返工）', async () => {
+    const f = makeFakes()
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'rework',
+      sourceId: 'om_card_m16',
+      operatorId: 'ou_owner',
+    })
+
+    expect(result).toEqual({ outcome: 'rework', taskClosed: false })
+    const ack = f.notify.sendText.mock.calls.find(
+      (call) => (call[0] as { sourceId: string }).sourceId === 'merge-rework-ack:om_card_m16',
+    )
+    expect(ack?.[0]).toMatchObject({ mention: { userId: 'ou_owner' } })
+    expect((ack?.[0] as { text: string }).text).toContain('已打回返工')
+  })
+})
+
 

@@ -1,7 +1,7 @@
 # 09 · 产物回传
 
-> **何时出现**：工人这一轮在 `artifacts.json` 里声明了要直接给你看的文件，且任务结单通过校验。
-> **谁产出**：`src/flows/artifacts-file.ts` 读 `artifacts.json` → 代码校验 → 结单后 `Notifier.sendArtifact`。
+> **何时出现**：工人这一棒在 `artifacts.json` 里声明了要直接给你看的文件 —— **每棒结束就发**，不用等任务结单。
+> **谁产出**：`src/flows/artifacts-file.ts` 读 `artifacts.json` → 代码校验 → `Notifier.sendArtifact`。
 > **关键事实**：工人**不自己发消息**，只声明文件；发不发、怎么发由编排层决定。
 
 ---

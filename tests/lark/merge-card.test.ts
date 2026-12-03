@@ -159,4 +159,24 @@ describe('buildMergeCard', () => {
     // 不再有旧的独立说明块标题
     expect(texts[0]).not.toContain('**为了能提交，做了这些修改**：')
   })
+
+  it('MERGE-CARD-09 buttons 覆盖默认三按钮：基线自助卡按给定顺序与文案渲染', () => {
+    const card = buildMergeCard(
+      baseInput({
+        tone: 'warning',
+        buttons: [
+          { action: 'commit-baseline', label: '提交基线改动并合并', type: 'primary' },
+          { action: 'discard-baseline', label: '丢弃基线改动并合并', type: 'danger' },
+        ],
+      }),
+    )
+
+    expect(buttonActions(card)).toEqual(['commit-baseline', 'discard-baseline'])
+    const columnSet = elementsOf(card).find((el) => el.tag === 'column_set')
+    const buttons = (columnSet?.columns ?? []).map(
+      (column) => (column.elements ?? [])[0] as { text: { content: string }; type: string },
+    )
+    expect(buttons.map((b) => b.text.content)).toEqual(['提交基线改动并合并', '丢弃基线改动并合并'])
+    expect(buttons.map((b) => b.type)).toEqual(['primary', 'danger'])
+  })
 })

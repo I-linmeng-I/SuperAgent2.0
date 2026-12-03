@@ -23,7 +23,7 @@ export const HANDOFF_LIMITS: HandoffLimits = {
   workerHead: 2000,
   workerTail: 1000,
   userMessage: 4000,
-  total: 8000,
+  total: 14000,
 }
 
 /** 头 + 标记 + 尾；超长时保留头尾，中间标已截断 */
@@ -160,14 +160,6 @@ function compressToBudget(prompt: string, input: HandoffInput, over: number): st
     const shrunk = truncateMiddle(input.workerOutput, 500, 300, '[…压缩以适配总量上限]')
     text = text.replace(truncateMiddle(input.workerOutput, HANDOFF_LIMITS.workerHead, HANDOFF_LIMITS.workerTail), shrunk)
     notes.push('压缩 <worker_output>')
-  }
-  if ([...text].length > HANDOFF_LIMITS.total) {
-    const memory = input.memoryText.trim()
-    if (memory) {
-      const shrunk = truncateMiddle(memory, 900, 300, '[…压缩以适配总量上限]')
-      text = text.replace(memory, shrunk)
-      notes.push('压缩记忆注入')
-    }
   }
   if ([...text].length > HANDOFF_LIMITS.total) {
     const charter = input.charterText.trim()

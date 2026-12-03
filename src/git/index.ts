@@ -12,6 +12,7 @@ import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
+import { reapProcessesUnder } from './reap.js'
 
 const run = promisify(execFile)
 
@@ -97,32 +98,89 @@ export async function addWorktree(
   )
 }
 
+/** 占用类失败的退避重试：每次翻倍的基准间隔（毫秒） */
+const BLOCKED_DELETE_RETRIES = 5
+
 /** 删任务 worktree；`<taskId>/raw_turn.db` 在 `data/` 下，不受影响 */
 export async function removeWorktree(
   runner: GitRunner,
-  input: { repoPath: string; worktree: string },
-): Promise<void> {
-  const result = await runner(['worktree', 'remove', '--force', input.worktree], {
-    cwd: input.repoPath,
-  })
-  if (result.code !== 0) {
-    /*
-     * worktree 已经不在（用户手删了 / 上一次结单删过 / 卡片重投）→ 不是失败。
-     *
-     * 以前这里一律抛错，结果是任务已合并却卡在「结单」这一步：用户再点一次
-     * 「批准」，git 回 "is not a working tree"，任务永远关不掉。
+  input: {
+    repoPath: string
+    worktree: string
+    /** 占用类失败的重试基准间隔；生产走默认，测试调 0 好跑 */
+    retryDelayMs?: number
+    /**
+     * 首次删除前回收占用该目录的进程；由 `createGitPort` 传入。
+     * 不传就不回收 —— 纯 git 操作的测试不该被外部进程扫描牵连。
      */
-    if (!isMissingWorktree(result.stderr)) {
-      throw new HarnessError('runtime', `git worktree remove failed: ${result.stderr.trim()}`)
-    }
+    reap?: (dir: string) => Promise<number[]>
+  },
+): Promise<void> {
+  const retryDelayMs = input.retryDelayMs ?? 300
+  const remove = (): Promise<GitResult> =>
+    runner(['worktree', 'remove', '--force', input.worktree], { cwd: input.repoPath })
+
+  /*
+   * 先杀再删。退避重试只等得及「正在退出」的进程，等不了还活着的 —— 工人起在
+   * 别的端口的 dev server 不在 `web_port` 回收范围内，不先杀就是等到天荒地老。
+   * 杀不掉也继续往下走：删不掉的目录不许卡住结单。
+   */
+  if (input.reap) await input.reap(input.worktree).catch(() => [])
+
+  let result = await remove()
+  /*
+   * 占用/权限类失败要退避重试：调用方刚 `disconnect()` 掉会话，会话拉起的 MCP
+   * 子进程（cwd 就是这个 worktree）退出是异步的，第一次删常常正好撞在窗口里 ——
+   * 用户看到的就是「Permission denied，请手动删」。等它退完再删。
+   */
+  for (let i = 1; result.code !== 0 && isBlockedDelete(result.stderr) && i <= BLOCKED_DELETE_RETRIES; i++) {
+    await sleep(retryDelayMs * i)
+    result = await remove()
+  }
+  if (result.code !== 0 && !isMissingWorktree(result.stderr) && !isBlockedDelete(result.stderr)) {
+    // worktree 已经不在（用户手删了 / 上一次结单删过 / 卡片重投）→ 不是失败，见下
+    throw new HarnessError('runtime', `git worktree remove failed: ${result.stderr.trim()}`)
   }
   await runner(['worktree', 'prune'], { cwd: input.repoPath })
   /*
    * git 只清自己认得的登记，**不保证目录空了**：Windows 上目录里还有被占用的
    * 文件时 `worktree remove` 会半途退出，登记被 prune 掉、目录留下空壳。
-   * 这里兜底删，删不掉就抛错 —— 不能播报「已清理」之后留一堆垃圾。
+   * 这里兜底删 —— 试到这一步还没抛错就说明只是「删不掉」，自己删干净更省事；
+   * 真删不掉才抛，不能播报「已清理」之后留一堆垃圾。
    */
-  await rm(input.worktree, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  try {
+    // 重试次数小：git 那边已经退避试过好几轮，到这儿还锁着基本就是真占用了，
+    // 再耗十几秒只是让点卡片的人等（Node 的 rm 重试是指数退避）。
+    await rm(input.worktree, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  } catch (error) {
+    if (existsSync(input.worktree)) {
+      throw new HarnessError('runtime', `git worktree remove failed: ${(error as Error).message}`)
+    }
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(done, ms)
+  })
+}
+
+/**
+ * 「目录被占用 / 没权限写」的说法（英文 / 中文 locale 都认）。
+ *
+ * 只认这一类：其余 git 失败（`index.lock` 读不到之类）照旧立刻抛 —— 那不是删不掉，
+ * prune 掉登记反而会掩盖真问题。
+ */
+function isBlockedDelete(stderr: string): boolean {
+  const text = stderr.toLowerCase()
+  return (
+    text.includes('permission denied') ||
+    text.includes('unable to delete') ||
+    text.includes('being used by another process') ||
+    text.includes('拒绝访问') ||
+    text.includes('另一个程序正在使用') ||
+    text.includes('无法删除')
+  )
 }
 
 /**
@@ -191,6 +249,13 @@ export type MergeProbe =
   /** 分支已经在 base 里了（`Already up to date`），没有可合的东西 */
   | { status: 'up-to-date' }
   | { status: 'conflict'; files: string[] }
+  /**
+   * 基线工作区有未提交改动，git 拒绝合并 —— **不是内容冲突**。
+   *
+   * 需要用户先决定「提交」还是「丢弃」这些改动（`commitBaselineChanges` /
+   * `discardBaselineChanges`），再合并。`files` 来自 `git status --porcelain`。
+   */
+  | { status: 'blocked'; files: string[]; detail: string }
 
 /**
  * 预演合并：`merge --no-ff --no-commit`。
@@ -202,6 +267,12 @@ export type MergeProbe =
  * 退出码 0 **不等于**「有东西可合」：分支已经合过时 git 只说一句
  * "Already up to date" 也返回 0。靠 `MERGE_HEAD` 判断 —— 真正待提交的合并一定会
  * 写下 `MERGE_HEAD`，up-to-date 时不会。这样不依赖 git 的输出语言。
+ *
+ * 退出码非 0 **也不等于**冲突：基线工作区有未提交改动（「Your local changes would be
+ * overwritten」）、ref 不存在等都会失败，且同样没写 `MERGE_HEAD`、没有 unmerged 条目。
+ * 把它当冲突会让上层白跑一轮「自动修复」（worktree 里根本无冲突），还把真实原因吞成
+ * 「未列出文件」。只有 `MERGE_HEAD` 或 unmerged 条目才算冲突；「工作区脏」单独返回
+ * `blocked` 让用户选择提交还是丢弃；其余情况如实抛错。
  */
 export async function probeMerge(
   runner: GitRunner,
@@ -218,15 +289,114 @@ export async function probeMerge(
     return pending.code === 0 ? { status: 'clean' } : { status: 'up-to-date' }
   }
 
-  const conflicts = await runner(['diff', '--name-only', '--diff-filter=U'], {
-    cwd: input.repoPath,
-  })
-  const files = conflicts.stdout
+  const outcome = await conflictOutcome(runner, input.repoPath)
+  await runner(['merge', '--abort'], { cwd: input.repoPath })
+  if (outcome) return { status: 'conflict', files: outcome }
+  const dirty = await dirtyFiles(runner, input.repoPath)
+  if (dirty.length > 0) {
+    return { status: 'blocked', files: dirty, detail: mergeFailureDetail(merged) }
+  }
+  throw new HarnessError(
+    'runtime',
+    `git merge ${input.branch} refused (not a conflict): ${mergeFailureDetail(merged)}`,
+  )
+}
+
+/**
+ * 基线工作区未提交的路径（含未跟踪）。
+ *
+ * `git status --porcelain` 不随 locale 变化、也不需要解析 git 的错误文案；
+ * 它在「merge 失败但不是冲突」时就是「谁挡住了合并」的答案。
+ */
+async function dirtyFiles(runner: GitRunner, cwd: string): Promise<string[]> {
+  const status = await runner(['status', '--porcelain'], { cwd })
+  if (status.code !== 0) return []
+  return status.stdout
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-  await runner(['merge', '--abort'], { cwd: input.repoPath })
-  return { status: 'conflict', files }
+    .map((line) => {
+      // 形如 ` M a.txt` / `?? b.txt` / `R  old.txt -> new.txt`
+      const path = line.slice(line.indexOf(' ') + 1).trim()
+      const renamed = path.split(' -> ')
+      return (renamed[1] ?? renamed[0])!.trim()
+    })
+    .filter(Boolean)
+}
+
+/**
+ * 把基线工作区的未提交改动原样提交（用户点「提交基线改动并合并」）。
+ *
+ * 工作区已经干净（用户自己处理过 / 上次已提交）→ 返回 `false`，调用方直接继续合并。
+ * 未跟踪文件也一并提交：它们同样会让 `git merge` 拒绝。
+ */
+export async function commitBaselineChanges(
+  runner: GitRunner,
+  input: { repoPath: string; message: string },
+): Promise<boolean> {
+  const status = await runner(['status', '--porcelain'], { cwd: input.repoPath })
+  if (status.code !== 0) {
+    throw new HarnessError('runtime', `git status failed: ${status.stderr.trim()}`)
+  }
+  if (!status.stdout.trim()) return false
+  const added = await runner(['add', '-A'], { cwd: input.repoPath })
+  if (added.code !== 0) {
+    throw new HarnessError('runtime', `git add in baseline failed: ${added.stderr.trim()}`)
+  }
+  const commit = await runner(['commit', '-m', input.message], { cwd: input.repoPath })
+  if (commit.code !== 0) {
+    throw new HarnessError(
+      'runtime',
+      `git commit in baseline failed: ${commit.stderr.trim() || commit.stdout.trim()}`,
+    )
+  }
+  return true
+}
+
+/**
+ * 丢弃基线工作区的未提交改动（用户点「丢弃基线改动并合并」）。
+ *
+ * 只处理**已跟踪**文件（含暂存区）；未跟踪的新文件不删 —— 那可能是用户刚要的东西，
+ * 自动删除代价太大。没有已跟踪改动 → 返回 `false`（未跟踪文件挡路时要用户自己清理）。
+ */
+export async function discardBaselineChanges(
+  runner: GitRunner,
+  input: { repoPath: string },
+): Promise<boolean> {
+  const status = await runner(['status', '--porcelain'], { cwd: input.repoPath })
+  if (status.code !== 0) {
+    throw new HarnessError('runtime', `git status failed: ${status.stderr.trim()}`)
+  }
+  const tracked = status.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('??'))
+  if (tracked.length === 0) return false
+  const restored = await runner(['restore', '--source=HEAD', '--staged', '--worktree', '--', '.'], {
+    cwd: input.repoPath,
+  })
+  if (restored.code !== 0) {
+    throw new HarnessError('runtime', `git restore in baseline failed: ${restored.stderr.trim()}`)
+  }
+  return true
+}
+
+function mergeFailureDetail(result: { stdout: string; stderr: string; code: number }): string {
+  return result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`
+}
+
+/**
+ * merge 失败后判定是否为内容冲突：返回冲突文件；`undefined` = 不是冲突。
+ *
+ * `MERGE_HEAD` 是 git 写下的「待提交合并」证据，unmerged 条目是「哪些文件未解决」。
+ * 两者都没有就说明 merge 根本没开始（工作区脏 / ref 不对），不是冲突。
+ */
+async function conflictOutcome(runner: GitRunner, cwd: string): Promise<string[] | undefined> {
+  const files = await unmergedFiles(runner, cwd)
+  if (files.length > 0) return files
+  const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd })
+  // 二进制 / modify-delete 之类偶有 MERGE_HEAD 存在却列不出文件，仍按冲突处理。
+  return pending.code === 0 ? [] : undefined
 }
 
 async function unmergedFiles(runner: GitRunner, cwd: string): Promise<string[]> {
@@ -297,12 +467,15 @@ export type MergeCommitResult =
   /** 合并命令成功但 HEAD 没动 —— 分支已在 base 里，不是「刚合完」 */
   | { status: 'up-to-date' }
   | { status: 'conflict'; files: string[] }
+  /** 同 `MergeProbe`：基线工作区有未提交改动，合并被 git 拒绝（不是冲突） */
+  | { status: 'blocked'; files: string[]; detail: string }
 
 /**
  * 原子合并：`git merge --no-ff -m <message> <branch>`。
  *
  * 不再依赖 `probeMerge` 留下的暂存区（预演已 abort），自己完成整笔合并。
  * 冲突不抛错 —— 并发下「预演时干净、提交时冲突」是正常竞态，交给上层打回工人。
+ * 「基线工作区有未提交改动」返回 `blocked`，由用户选择提交还是丢弃后重试。
  *
  * up-to-date 与「真的合了」必须分开：`git merge` 在无东西可合时同样退出 0。
  * 用合并前后 `HEAD` 是否变化来判断，不解析 git 的本地化输出。
@@ -324,15 +497,18 @@ export async function commitMerge(
     return { status: 'merged' }
   }
 
-  const conflicts = await runner(['diff', '--name-only', '--diff-filter=U'], {
-    cwd: input.repoPath,
-  })
-  const files = conflicts.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const outcome = await conflictOutcome(runner, input.repoPath)
   await runner(['merge', '--abort'], { cwd: input.repoPath })
-  return { status: 'conflict', files }
+  if (outcome) return { status: 'conflict', files: outcome }
+  const dirty = await dirtyFiles(runner, input.repoPath)
+  if (dirty.length > 0) {
+    return { status: 'blocked', files: dirty, detail: mergeFailureDetail(result) }
+  }
+  // 同 `probeMerge`：ref 不对之类不是冲突，不能伪装成冲突。
+  throw new HarnessError(
+    'runtime',
+    `git merge ${input.branch} refused (not a conflict): ${mergeFailureDetail(result)}`,
+  )
 }
 
 export async function abortMerge(runner: GitRunner, input: { repoPath: string }): Promise<void> {
@@ -468,6 +644,10 @@ export interface GitPortLike {
   mergeBaseIntoWorktree(projectId: string, taskId: string, baseBranch: string): Promise<MergeProbe>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
+  /** 提交基线工作区的未提交改动；已经干净返回 false */
+  commitBaselineChanges(projectId: string, message: string): Promise<boolean>
+  /** 丢弃基线工作区的未提交改动（仅已跟踪文件）；已经干净返回 false */
+  discardBaselineChanges(projectId: string): Promise<boolean>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
 }
@@ -477,6 +657,8 @@ export interface GitPortOptions {
   dataRoot: string
   /** 任务 → 被接管仓库路径 */
   repoPathFor: (projectId: string) => string
+  /** 删 worktree 前回收占用进程；默认真实现，测试可注入 */
+  reap?: (dir: string) => Promise<number[]>
 }
 
 /** 生产实现：把上面几个函数接成 `GitPort` */
@@ -516,6 +698,12 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
         message: `Merge ${taskBranch(taskId)}`,
       })
     },
+    commitBaselineChanges(projectId, message) {
+      return commitBaselineChanges(runner, { repoPath: options.repoPathFor(projectId), message })
+    },
+    discardBaselineChanges(projectId) {
+      return discardBaselineChanges(runner, { repoPath: options.repoPathFor(projectId) })
+    },
     abortMerge(projectId) {
       return abortMerge(runner, { repoPath: options.repoPathFor(projectId) })
     },
@@ -523,6 +711,7 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
       return removeWorktree(runner, {
         repoPath: options.repoPathFor(projectId),
         worktree: wt(projectId, taskId),
+        reap: options.reap ?? reapProcessesUnder,
       })
     },
   }

@@ -18,7 +18,12 @@ import type { FileChangeStat } from '../git/index.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 import type { TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
-import { VERDICT_CN, renderHandoffCard, renderMergeCardBody } from './render-card.js'
+import {
+  VERDICT_CN,
+  renderBaselineCardBody,
+  renderHandoffCard,
+  renderMergeCardBody,
+} from './render-card.js'
 
 /** `sendFailure` 的入参。 */
 export interface FailureReport {
@@ -27,6 +32,11 @@ export interface FailureReport {
   /** 失败场景描述（面向用户的中文短语，例：`/stop 中止工人`） */
   scene: string
   failure: HarnessFailure
+  /**
+   * 提供时改用 `@用户` 通道：失败是**要人处理**的事，不 @ 就等于发进群里没人看。
+   * 缺省沿用任务话题投递（无 @）。
+   */
+  mention?: { userId: string; userName?: string }
 }
 
 /**
@@ -294,13 +304,19 @@ export class Notifier {
     return 'sent'
   }
 
-  /** 单条文本（章程变更 / 指令回执）；`sourceId` 由调用方给出，保证可重放 */
+  /**
+   * 单条文本（章程变更 / 指令回执）；`sourceId` 由调用方给出，保证可重放。
+   *
+   * `mention` 提供时改用 `@用户` 通道投递**同一条**文本 —— 指令结果、结单结论这类
+   * 「要人看一眼」的播报不 @ 就沉在话题里。
+   */
   async sendText(input: {
     projectId: string
     taskId: string
     sourceId: string
     ordinal?: number
     text: string
+    mention?: { userId: string; userName?: string }
   }): Promise<SendOutcome> {
     const ordinal = input.ordinal ?? 0
     const effectKey = computeEffectKey({
@@ -314,12 +330,23 @@ export class Notifier {
       return 'duplicate'
     }
 
-    await this.deps.lark.sendToTask({
-      projectId: input.projectId,
-      taskId: input.taskId,
-      format: 'markdown',
-      content: input.text,
-    })
+    if (input.mention) {
+      await this.deps.lark.askUser({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        userId: input.mention.userId,
+        ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
+        text: input.text,
+        format: 'markdown',
+      })
+    } else {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'markdown',
+        content: input.text,
+      })
+    }
     this.markEffect(input.projectId, input.taskId, effectKey, 'charter-write', {
       sourceId: input.sourceId,
       ordinal,
@@ -407,13 +434,25 @@ export class Notifier {
       `任务：\`${input.taskId}\`　项目：\`${input.projectId}\``,
       `原因：${reason}`,
     ]
+    const content = lines.join('\n')
     try {
-      await this.deps.lark.sendToTask({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        format: 'markdown',
-        content: lines.join('\n'),
-      })
+      if (input.mention) {
+        await this.deps.lark.askUser({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          userId: input.mention.userId,
+          ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
+          text: content,
+          format: 'markdown',
+        })
+      } else {
+        await this.deps.lark.sendToTask({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          format: 'markdown',
+          content,
+        })
+      }
     } catch {
       // 通知本身就是最后一道兜底，不能再抛（见方法注释）
     }
@@ -476,6 +515,33 @@ export class Notifier {
       title: input.title,
       body,
       ...(input.conflictFiles && input.conflictFiles.length > 0 ? { tone: 'warning' as const } : {}),
+    })
+  }
+
+  /**
+   * 发「基线工作区待处理」卡：git 因基线脏拒绝合并时，让用户选提交还是丢弃。
+   *
+   * 不是审批卡 —— 按钮换成两个自助选项，回复同一个任务，点了就继续合并。
+   */
+  async sendBaselineCard(input: {
+    projectId: string
+    taskId: string
+    files: readonly string[]
+    detail?: string
+  }): Promise<void> {
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      title: `任务 ${input.taskId} 待合并：基线工作区有未提交改动`,
+      body: renderBaselineCardBody({
+        files: input.files,
+        ...(input.detail ? { detail: input.detail } : {}),
+      }),
+      tone: 'warning',
+      buttons: [
+        { action: 'commit-baseline', label: '提交基线改动并合并', type: 'primary' },
+        { action: 'discard-baseline', label: '丢弃基线改动并合并', type: 'danger' },
+      ],
     })
   }
 }

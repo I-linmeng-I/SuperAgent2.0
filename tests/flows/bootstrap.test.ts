@@ -48,7 +48,7 @@ function msg(over: Partial<InboundMessage> = {}): InboundMessage {
 }
 
 const POSITION = () =>
-  memEntry('calibration', 'project-position', {
+  memEntry('project-memory', 'project-position', {
     wrong: '项目定位尚未成文',
     right: '自动化工厂',
   })
@@ -60,9 +60,9 @@ describe('BOOT 初始化判定', () => {
 
   it('没有条目 / 只有其他 key / 已 superseded → 未初始化', () => {
     expect(isProjectInitialized([])).toBe(false)
-    expect(isProjectInitialized([memEntry('calibration', 'other-key')])).toBe(false)
+    expect(isProjectInitialized([memEntry('project-memory', 'other-key')])).toBe(false)
     expect(
-      isProjectInitialized([memEntry('calibration', 'project-position', {}, 'superseded')]),
+      isProjectInitialized([memEntry('project-memory', 'project-position', {}, 'superseded')]),
     ).toBe(false)
   })
 })
@@ -182,7 +182,7 @@ describe('BOOT 闸门', () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ to_agent: null, action: '结单' })],
       routerDecision: { decision: 'create', title: '查天气' },
-      entries: { calibration: [POSITION()] },
+      entries: { 'project-memory': [POSITION()] },
     })
 
     const outcome = await handleInbound(h.deps, msg({ text: '帮我查天气' }))
@@ -261,7 +261,7 @@ describe('BOOT 闸门', () => {
       decisions: [decisionFixture({ to_agent: null, action: '结单' })],
       routerDecision: { decision: 'create', title: '查天气' },
       entries: {
-        calibration: [POSITION()],
+        'project-memory': [POSITION()],
         workflow: [
           memEntry('workflow', 'worker', {
             role: 'worker',
@@ -291,7 +291,7 @@ describe('BOOT /reinit', () => {
   it('已初始化：把 project-position 置为 invalidated 并回执', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture()],
-      entries: { calibration: [POSITION()] },
+      entries: { 'project-memory': [POSITION()] },
     })
 
     const outcome = await handleInbound(h.deps, msg({ text: '/reinit', taskId: TASK }))
@@ -300,7 +300,7 @@ describe('BOOT /reinit', () => {
     const invalidate = h.ops.find((op) => op.op === 'invalidate')
     expect(invalidate).toBeDefined()
     if (invalidate && invalidate.op === 'invalidate') {
-      expect(invalidate.bucket).toBe('calibration')
+      expect(invalidate.bucket).toBe('project-memory')
       expect(invalidate.entry_key).toBe('project-position')
       expect(invalidate.source_ref?.kind).toBe('task_turn')
     }
@@ -339,3 +339,4 @@ describe('BOOT botAdded 回执', () => {
     expect(text).toContain('面板')
   })
 })
+

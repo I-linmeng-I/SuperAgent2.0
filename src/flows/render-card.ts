@@ -317,6 +317,36 @@ export function renderMergeCardBody(input: {
 }
 
 /**
+ * 「基线工作区待处理」卡的正文。
+ *
+ * 与合并卡不同，这张卡不是审批：它只讲清楚「谁挡住了合并」和两个自助选项 ——
+ * 只贴 git 原文等于把问题丢回给用户，用户要的是「我该点哪个」。
+ */
+export function renderBaselineCardBody(input: {
+  files: readonly string[]
+  detail?: string
+}): string {
+  const list =
+    input.files.length > 0
+      ? input.files.map((path) => `- \`${path}\``).join('\n')
+      : '- （git 未列出文件）'
+  const parts = [
+    '**⚠️ 合并被拒绝：基线工作区有未提交改动**（不是代码冲突）。',
+    `以下改动会被本任务的合并覆盖：\n${list}`,
+    [
+      '**请选择一个处理方式**：',
+      '- **提交基线改动并合并**：先把这些改动提交到基线分支，再合并本任务。',
+      '- **丢弃基线改动并合并**：丢弃这些未提交改动（已跟踪文件），再合并本任务。未跟踪的新文件不会被删除。',
+      '',
+      '你也可以自己在仓库里提交或丢弃这些改动，然后点「提交基线改动并合并」—— 工作区已经干净时会直接合并。',
+    ].join('\n'),
+  ]
+  const detail = input.detail?.trim()
+  if (detail) parts.push(`**git 原始报错**：\n\`\`\`\n${detail}\n\`\`\``)
+  return parts.join(SECTION_SEPARATOR)
+}
+
+/**
  * 一行判定：`**planner 判定：驳回**` —— 违背 F1 · 打回 worker · 理由。
  *
  * 判定词中文化，但**依据条款号、去向、偏离模式原文保留** —— 那三个是追溯用的

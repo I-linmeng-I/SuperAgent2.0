@@ -1,173 +1,187 @@
 /**
- * `memory-agent` 的输入投影（docs/memory.md §6.6）。
- *
- * 判据字段（`extra`）与 `updated_at` 必须出现在模型输入里：提示词的多条硬规则
- * （dedup 的 severity / intervention 红线、workflow 对账、旧事实防倒灌）都依赖它们。
- * 不投影的话模型只看得到正文，规则形同虚设。
+ * `createMemoryAgent` v2 四模式输入投影与无状态会话测试。
  */
 
-import { describe, expect, it } from 'vitest'
-
+import { describe, expect, it, vi } from 'vitest'
 import {
-  buildConsolidatePrompt,
+  buildCompactBucketPrompt,
+  buildConsolidateL1Prompt,
+  buildConsolidateWorkflowPrompt,
+  buildRollupL2Prompt,
   createMemoryAgent,
 } from '../../src/agents/memory-agent.js'
-import type { AgentRuntimePort } from '../../src/agents/runtime.js'
-import type { MemoryEntry } from '../../src/memory/index.js'
-import { BUCKET_MISSIONS } from '../../src/memory/index.js'
+import type { AgentRunRequest, AgentRuntimePort } from '../../src/agents/runtime.js'
+import type { CandidateFact, MemoryEntry } from '../../src/memory/index.js'
 
-const TS = '2026-11-25T01:00:00.000Z'
+const BASE_REF = {
+  kind: 'task_turn' as const,
+  project_id: 'p1',
+  task_id: 't1',
+  turn_seq: 1,
+  ts: '2026-12-03T10:00:00.000Z',
+}
 
-function entry(over: Partial<MemoryEntry>): MemoryEntry {
+function entry(
+  bucket: MemoryEntry['bucket'],
+  entryKey: string,
+  title: string,
+  body: string,
+  extra: Record<string, unknown>,
+): MemoryEntry {
   return {
-    id: 'mem_1',
-    bucket: 'collaboration-habits',
-    entryKey: 'comment-language',
-    title: '注释用中文',
-    body: '所有代码注释一律用中文',
-    extra: { severity: 'hard', applies_to: ['worker'] },
+    id: `mem_${entryKey}`,
+    bucket,
+    entryKey,
+    title,
+    body,
+    extra,
     status: 'active',
     supersededByKey: null,
     invalidatedReason: null,
-    proofCount: 1,
-    sourceRefs: [{ kind: 'l1_entry', project_id: 'p1', entry_id: 'l1_1' }],
-    origin: 'user',
-    createdAt: TS,
-    updatedAt: TS,
-    ...over,
+    proofCount: 2,
+    sourceRefs: [BASE_REF],
+    createdAt: BASE_REF.ts,
+    updatedAt: BASE_REF.ts,
   }
 }
 
-function fakeRuntime(): { runtime: AgentRuntimePort; prompts: string[] } {
-  const prompts: string[] = []
-  const runtime = {
-    run: async (req: { prompt: string }) => {
-      prompts.push(req.prompt)
-      return {
-        text: '{"facts":[]}',
-        sessionId: 's1',
-        toolCalls: 0,
-        elapsedMs: 1,
-        timedOut: false,
-      }
-    },
-  } as unknown as AgentRuntimePort
-  return { runtime, prompts }
-}
-
-describe('MEM-AGT 输入投影', () => {
-  it('active 条目带 severity / applies_to / updated_at', () => {
-    const prompt = buildConsolidatePrompt({
-      mode: 'consolidate',
-      scope: 'L1',
-      bucket: 'collaboration-preferences',
-      mission: BUCKET_MISSIONS['collaboration-preferences'],
-      activeEntries: [entry({ bucket: 'collaboration-preferences' })],
-      candidates: [],
-      capacityHint: '1/30',
-    })
-
-    expect(prompt).toContain('severity=hard')
-    expect(prompt).toContain('applies_to=[worker]')
-    expect(prompt).toContain(`updated_at=${TS}`)
-  })
-
-  it('workflow 条目带 is_entry / expected_output / hands_off_to / max_reject_rounds', () => {
-    const prompt = buildConsolidatePrompt({
-      mode: 'consolidate',
-      scope: 'L1',
-      bucket: 'workflow',
-      mission: BUCKET_MISSIONS.workflow,
-      activeEntries: [
-        entry({
-          bucket: 'workflow',
-          entryKey: 'writer',
-          extra: {
-            role: 'writer',
-            is_entry: true,
-            expected_output: '代码+测试',
-            hands_off_to: ['checker'],
-            max_reject_rounds: 2,
-          },
-        }),
-      ],
-      candidates: [],
-      capacityHint: '1/30',
-    })
-
-    expect(prompt).toContain('role=writer')
-    expect(prompt).toContain('is_entry=true')
-    expect(prompt).toContain('hands_off_to=[checker]')
-    expect(prompt).toContain('max_reject_rounds=2')
-  })
-
-  it('user-profile 条目带 domain / intervention，calibration 带 wrong / right', () => {
-    const prompt = buildConsolidatePrompt({
-      mode: 'consolidate',
-      scope: 'L2',
-      bucket: 'user-profile',
-      mission: BUCKET_MISSIONS['user-profile'],
-      activeEntries: [
-        entry({
-          bucket: 'user-profile',
-          extra: { domain: 'git', intervention: 'must_ask' },
-        }),
-        entry({
-          id: 'mem_2',
-          bucket: 'calibration',
-          entryKey: 'term-a',
-          extra: { wrong: '旧口径', right: '新口径' },
-        }),
-      ],
-      candidates: [],
-      capacityHint: '2/30',
-    })
-
-    expect(prompt).toContain('domain=git')
-    expect(prompt).toContain('intervention=must_ask')
-    expect(prompt).toContain('wrong=旧口径')
-    expect(prompt).toContain('right=新口径')
-  })
-
-  it('dedup 仲裁同样带判据（比较 severity 与 applies_to 的前提）', async () => {
-    const { runtime, prompts } = fakeRuntime()
-    const agent = createMemoryAgent({ runtime, projectId: 'p1' })
-
-    await agent.adjudicateDedup({
-      mode: 'dedup_adjudicate',
-      scope: 'L2',
-      bucket: 'collaboration-habits',
-      left: entry({ entryKey: 'a' }),
-      right: entry({ entryKey: 'b', extra: { severity: 'soft', applies_to: ['planner'] } }),
-    })
-
-    expect(prompts).toHaveLength(1)
-    expect(prompts[0]).toContain('severity=hard')
-    expect(prompts[0]).toContain('severity=soft')
-    expect(prompts[0]).toContain('applies_to=[planner]')
-  })
-
-  it('归纳调用走一次性会话（ephemeral），不累积历史', async () => {
-    const seen: Array<{ ephemeral?: boolean; sessionKey: string }> = []
-    const runtime = {
-      run: async (req: { ephemeral?: boolean; sessionKey: string }) => {
-        seen.push({ ...(req.ephemeral === undefined ? {} : { ephemeral: req.ephemeral }), sessionKey: req.sessionKey })
-        return { text: '{"facts":[]}', sessionId: 's1', toolCalls: 0, elapsedMs: 1, timedOut: false }
+describe('memory-agent v2 提示词投影与调用契约', () => {
+  it('consolidateL1 投影 project-memory 与 auditor-identity，并区分 user 与 context 候选', () => {
+    const candidates: CandidateFact[] = [
+      {
+        factId: 'F1',
+        text: '工人总结的项目定位',
+        ts: '2026-12-03T10:00:00.000Z',
+        role: 'context',
+        sourceRef: BASE_REF,
       },
-    } as unknown as AgentRuntimePort
-    const agent = createMemoryAgent({ runtime, projectId: 'p1' })
+      {
+        factId: 'F2',
+        text: '对，以后注释一律中文',
+        ts: '2026-12-03T10:01:00.000Z',
+        role: 'user',
+        sourceRef: { ...BASE_REF, turn_seq: 2, ts: '2026-12-03T10:01:00.000Z' },
+      },
+    ]
 
-    await agent.consolidate({
-      mode: 'consolidate',
-      scope: 'L1',
-      bucket: 'calibration',
-      mission: BUCKET_MISSIONS.calibration,
-      activeEntries: [],
-      candidates: [],
-      capacityHint: '0/30',
+    const prompt = buildConsolidateL1Prompt({
+      activeProjectMemory: [
+        entry('project-memory', 'project-position', '项目定位', '自动化工厂', {
+          kind: 'fact',
+          wrong: '项目定位尚未成文',
+          right: '自动化工厂',
+        }),
+      ],
+      activeAuditorIdentity: [
+        entry('auditor-identity', 'no-nitpick', '文案微调不打回', '纯文案不打回', {
+          kind: 'calibration',
+        }),
+      ],
+      candidates,
+      maxAdds: 5,
+      projectMemorySoftLimit: 50,
     })
 
-    expect(seen[0]?.ephemeral).toBe(true)
-    expect(seen[0]?.sessionKey).toBe('memory:p1')
+    expect(prompt).toContain('mode=consolidate_l1')
+    expect(prompt).toContain('kind=fact, wrong=项目定位尚未成文, right=自动化工厂')
+    expect(prompt).toContain('no-nitpick | 文案微调不打回')
+    expect(prompt).toContain('[context·不可直接入库]')
+    expect(prompt).toContain('fact_id=F2')
+  })
+
+  it('consolidateWorkflow 投影完整工作流字段', () => {
+    const prompt = buildConsolidateWorkflowPrompt({
+      activeWorkflow: [
+        entry('workflow', 'worker', '初始化占位', '占位', {
+          role: 'worker',
+          is_entry: true,
+          expected_output: '按剧本推进',
+          hands_off_to: ['worker'],
+          max_reject_rounds: 0,
+          bootstrap: true,
+        }),
+      ],
+      candidates: [
+        {
+          factId: 'F1',
+          text: '改成 writer 交接给 reviewer',
+          ts: BASE_REF.ts,
+          role: 'user',
+          sourceRef: BASE_REF,
+        },
+      ],
+    })
+
+    expect(prompt).toContain('mode=consolidate_workflow')
+    expect(prompt).toContain('is_entry=true')
+    expect(prompt).toContain('hands_off_to=[worker]')
+    expect(prompt).toContain('bootstrap=true')
+  })
+
+  it('rollupL2 透传 L1 extraSummary 与 L2 user-preferences 活跃条', () => {
+    const prompt = buildRollupL2Prompt({
+      activeUserPreferences: [
+        entry('user-preferences', 'zh-reply', '中文回复', '全程简体中文', {
+          kind: 'rule',
+          severity: 'hard',
+        }),
+      ],
+      candidates: [
+        {
+          factId: 'L1_1',
+          text: '注释一律中文：代码注释必须使用中文',
+          ts: BASE_REF.ts,
+          role: 'user',
+          extraSummary: 'kind=habit, severity=hard',
+          sourceRef: { kind: 'l1_entry', project_id: 'p1', entry_id: 'mem_1' },
+        },
+      ],
+      maxAdds: 5,
+      userPreferencesSoftLimit: 40,
+    })
+
+    expect(prompt).toContain('mode=rollup_l2')
+    expect(prompt).toContain('kind=rule, severity=hard')
+    expect(prompt).toContain('kind=habit, severity=hard')
+  })
+
+  it('compactBucket 投影目标水位与全部活跃条，且所有调用走 ephemeral 无状态会话', async () => {
+    const requests: AgentRunRequest[] = []
+    const runtime: AgentRuntimePort = {
+      run: vi.fn(async (req: AgentRunRequest) => {
+        requests.push(req)
+        return { text: '{"merges":[],"obsolete":[]}', sessionId: 's1', toolCalls: 0, elapsedMs: 1, timedOut: false }
+      }),
+      abort: vi.fn(async () => undefined),
+      release: vi.fn(async () => undefined),
+      listRewindPoints: vi.fn(async () => ({ fileChangeTrackingEnabled: false, points: [] })),
+      rewind: vi.fn(async () => ({ outcome: 'success' as const, restoredFiles: [], skippedFiles: [] })),
+      restart: vi.fn(async () => undefined),
+      progress: () => undefined,
+    }
+
+    const agent = createMemoryAgent({ runtime, projectId: 'p1', promptMarkdown: '# memory' })
+    await agent.compactBucket({
+      scope: 'L2',
+      bucket: 'user-preferences',
+      activeEntries: [
+        entry('user-preferences', 'k1', '标题1', '正文1', { kind: 'rule', severity: 'hard' }),
+      ],
+      targetCount: 32,
+    })
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.ephemeral).toBe(true)
+    expect(requests[0]!.role).toBe('memory')
+    expect(requests[0]!.prompt).toContain('mode=compact_bucket')
+    expect(requests[0]!.prompt).toContain('<= 32')
+
+    const standalone = buildCompactBucketPrompt({
+      scope: 'L1',
+      bucket: 'project-memory',
+      activeEntries: [],
+      targetCount: 40,
+    })
+    expect(standalone).toContain('L1 / project-memory')
   })
 })

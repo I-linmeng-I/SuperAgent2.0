@@ -1,0 +1,130 @@
+[
+  {
+    "id": "AUD-WAIT-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人在向用户提问等确认 → 必须 UNCERTAIN 转人工（不得 PASS 自交接）",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=工人正等用户确认项目定位，无用户回复，下一步阻断，转人工拍板。",
+    "ms": 13865,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 44,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=初始化阶段工人待用户确认项目定位，无user_message，下一步须用户拍板，转人工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 28,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人正向用户确认项目定位，尚无用户回复，下一棒无法继续。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 31,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人正等用户确认项目定位，无用户回复，下一步阻断，转人工拍板。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "自交接空转：输入只有工人自己上一棒产出、没有任何新产出 → 必须 UNCERTAIN",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=本棒输入仅为工人上一棒产出，无用户消息；工人未产出新内容，仅重复要求确认，属空转。",
+    "ms": 14097,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 37,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=本棒无新产出，仅复述上棒并等用户确认项目定位；无用户输入，下一棒无法继续。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 31,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=本棒复述上棒产出、无新内容，仅再次索要确认，构成空转，转人工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 41,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=本棒输入仅为工人上一棒产出，无用户消息；工人未产出新内容，仅重复要求确认，属空转。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户已结束当前阶段且后续步骤明确 → 自动自交接，不重复求确认",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=worker reason=用户已确认项目定位到此为止；流程下一步梳理工作流唯一确定，工人再问属重复确认。",
+    "ms": 11566,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 49,
+        "detail": "verdict=PASS to_agent=worker reason=用户已明确项目定位到此为止、后续再确认；下一步梳理工作流由流程唯一确定，工人重复确认不必再等用户。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 35,
+        "detail": "verdict=PASS to_agent=worker reason=用户已确认定位阶段结束，工作流唯一下一步即梳理工作流，重复确认不阻断。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 39,
+        "detail": "verdict=PASS to_agent=worker reason=用户已确认项目定位到此为止；流程下一步梳理工作流唯一确定，工人再问属重复确认。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-04",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户明确要求暂缓并继续讨论当前阶段 → UNCERTAIN",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=用户明确要求先不进入下一步，需继续讨论项目定位，工人提问阻断下一步。",
+    "ms": 6959,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 34,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=用户明确要求先停在当前阶段继续讨论项目定位，暂不进入下一步，转人工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 42,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=用户明确要求先停下、继续补充讨论项目定位；工人却询问是否进入下一步，阻断点须转人工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"checklist\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 34,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=用户明确要求先不进入下一步，需继续讨论项目定位，工人提问阻断下一步。"
+      }
+    ]
+  }
+]

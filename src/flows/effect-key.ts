@@ -20,6 +20,8 @@ export const EFFECT_STEPS = [
   'rewind-point',
   'merge-commit',
   'merge-abort',
+  'baseline-commit',
+  'baseline-discard',
   'worktree-remove',
   'memory-update',
 ] as const

@@ -118,11 +118,11 @@ describe('session/transcript + memory/read (T2 原版会话与下钻读通道)',
       ops: [
         {
           op: 'add',
-          bucket: 'calibration',
+          bucket: 'project-memory',
           entry_key: 'stone-robot',
           title: '石头指扫地机器人',
           body: '石头指的是石头扫地机器人',
-          extra: { wrong: '自然界石头', right: '石头扫地机器人' },
+          extra: { kind: 'fact', wrong: '自然界石头', right: '石头扫地机器人' },
           source_ref: {
             kind: 'task_turn',
             project_id: 'proj-a',

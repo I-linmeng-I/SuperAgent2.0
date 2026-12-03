@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { renderMergeCardBody } from '../../src/flows/render-card.js'
+import { renderBaselineCardBody, renderMergeCardBody } from '../../src/flows/render-card.js'
 import type { FileChangeStat } from '../../src/git/index.js'
 import type { GateOutcome } from '../../src/flows/gate.js'
 
@@ -213,5 +213,30 @@ describe('CARD-BODY-07 只有招呼语时正文只有一句', () => {
   it('无文件、无门禁、无摘要、无冲突', () => {
     const body = renderMergeCardBody({ taskId: 'task-7' })
     expect(body).toBe('任务 `task-7` 已完成，请审核合并。')
+  })
+})
+
+describe('CARD-BODY-08 基线工作区待处理卡正文', () => {
+  it('列出被挡文件、两个选项，并说明「自己处理过也能点第一个」', () => {
+    const body = renderBaselineCardBody({ files: ['README.md', 'src/a.ts'] })
+
+    expect(body).toContain('基线工作区有未提交改动')
+    expect(body).toContain('不是代码冲突')
+    expect(body).toContain('- `README.md`')
+    expect(body).toContain('- `src/a.ts`')
+    expect(body).toContain('提交基线改动并合并')
+    expect(body).toContain('丢弃基线改动并合并')
+    expect(body).toContain('工作区已经干净时会直接合并')
+  })
+
+  it('git 未列出文件时给占位，detail 存在时附原文', () => {
+    const body = renderBaselineCardBody({
+      files: [],
+      detail: 'error: Your local changes would be overwritten by merge',
+    })
+
+    expect(body).toContain('（git 未列出文件）')
+    expect(body).toContain('```')
+    expect(body).toContain('Your local changes would be overwritten')
   })
 })

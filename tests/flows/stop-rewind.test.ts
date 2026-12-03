@@ -13,9 +13,17 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { computeEffectKey } from '../../src/flows/effect-key.js'
-import { rewindWorkerToTurnStart } from '../../src/flows/inbound.js'
+import { handleInbound, interruptedWorkerRoundRewindPoint, rewindWorkerToTurnStart } from '../../src/flows/inbound.js'
 import { runWorkerRound } from '../../src/flows/worker-report.js'
 import { TaskTranscriptStore } from '../../src/session/transcript.js'
+import type { InboundMessage } from '../../src/domain/message.js'
+import {
+  PROJECT,
+  TASK,
+  charterFixture,
+  makeInboundHarness,
+  memEntry,
+} from './inbound-harness.js'
 import { makeFakeRuntime } from './fakes.js'
 
 const tempRoots: string[] = []
@@ -121,6 +129,103 @@ describe('ORC-STOP-02 回退成功', () => {
   })
 })
 
+describe('ORC-STOP-06 回退目标只认「在飞的那一轮」', () => {
+  type ResolverDeps = Parameters<typeof interruptedWorkerRoundRewindPoint>[0]
+
+  function resolverDeps(input: {
+    recorded?: string
+    latest?: string
+    hasWorkerTurn?: boolean
+    throws?: boolean
+  }): ResolverDeps {
+    return {
+      runtime: {
+        listRewindPoints: async () => {
+          if (input.throws) throw new Error('no session slot')
+          return {
+            fileChangeTrackingEnabled: true,
+            points:
+              input.latest === undefined
+                ? []
+                : [
+                    {
+                      eventId: input.latest,
+                      userMessage: '',
+                      timestamp: '2026-12-02T00:00:00.000Z',
+                      canRestoreFiles: true,
+                      fileCount: 0,
+                      turnChangedFiles: false,
+                      linesAdded: 0,
+                      linesRemoved: 0,
+                      isAutopilotContinuation: false,
+                    },
+                  ],
+          }
+        },
+      },
+      transcript: {
+        lastWorkerTurn:
+          input.hasWorkerTurn === false
+            ? () => undefined
+            : () => ({ turnSeq: 6, createdAt: '2026-12-02T00:00:00.000Z' }),
+        getEffect: () =>
+          input.recorded === undefined
+            ? undefined
+            : {
+                kind: 'rewind-point',
+                payload: { eventId: input.recorded },
+                createdAt: '2026-12-02T00:00:00.000Z',
+              },
+      },
+    } as unknown as ResolverDeps
+  }
+
+  it('会话里最新的点比上一棒记录的点新 → 退在飞的那一轮（不是上一棒）', async () => {
+    const target = await interruptedWorkerRoundRewindPoint(
+      resolverDeps({ recorded: 'evt_turn6', latest: 'evt_in_flight' }),
+      'p1',
+      't-stop-001',
+    )
+    expect(target).toBe('evt_in_flight')
+  })
+
+  it('最新点就是上一棒记录的点（空闲）→ 不退，保住已完成轮的产出', async () => {
+    const target = await interruptedWorkerRoundRewindPoint(
+      resolverDeps({ recorded: 'evt_turn6', latest: 'evt_turn6' }),
+      'p1',
+      't-stop-001',
+    )
+    expect(target).toBeUndefined()
+  })
+
+  it('已完成轮没有回退点记录 → 无法确认新旧，不退', async () => {
+    const target = await interruptedWorkerRoundRewindPoint(
+      resolverDeps({ latest: 'evt_somewhere' }),
+      'p1',
+      't-stop-001',
+    )
+    expect(target).toBeUndefined()
+  })
+
+  it('还没有任何工人轮次 → 最新的点就是在飞那一轮', async () => {
+    const target = await interruptedWorkerRoundRewindPoint(
+      resolverDeps({ hasWorkerTurn: false, latest: 'evt_first' }),
+      'p1',
+      't-stop-001',
+    )
+    expect(target).toBe('evt_first')
+  })
+
+  it('会话拿不到（进程重启 / 无 slot）→ 不退，不抛错', async () => {
+    const target = await interruptedWorkerRoundRewindPoint(
+      resolverDeps({ recorded: 'evt_turn6', latest: 'evt_in_flight', throws: true }),
+      'p1',
+      't-stop-001',
+    )
+    expect(target).toBeUndefined()
+  })
+})
+
 describe('ORC-STOP-03 回退失败不静默', () => {
   it('outcome 非 success → 提示失败原因并建议 /reset', async () => {
     const runtime = makeFakeRuntime()
@@ -183,5 +288,140 @@ describe('ORC-STOP-03 回退失败不静默', () => {
 
     expect(result.rewound).toBe(false)
     expect(result.note).toContain('还没有可回退的轮次')
+  })
+})
+
+describe('ORC-STOP-07 `/stop` 先回执再干活', () => {
+  function msg(text: string): InboundMessage {
+    return {
+      kind: 'message',
+      projectId: PROJECT,
+      isDefaultRoute: false,
+      text,
+      attachments: [],
+      userId: 'u1',
+      at: 0,
+      chatId: 'oc_1',
+      messageId: 'om_9',
+      chatMode: 'group',
+      mentionedBot: true,
+      deliveryMode: 'normal',
+      taskId: TASK,
+    }
+  }
+
+  function harness() {
+    return makeInboundHarness({
+      entries: {
+        'active-tasks': [
+          { ...memEntry('active-tasks', TASK, charterFixture()), body: '把 outbox 的重排做完' },
+        ],
+      },
+      lastWorkerTurn: { turnSeq: 3, createdAt: '2026-01-01T00:00:03.000Z' },
+    })
+  }
+
+  function sentIds(h: ReturnType<typeof harness>): string[] {
+    return h.notify.sendText.mock.calls.map(
+      (call) => (call[0] as { sourceId: string }).sourceId,
+    )
+  }
+
+  it('回执排在最前：abort / 排队 / 回退再慢，用户也不会看不到反应', async () => {
+    const h = harness()
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    const ids = sentIds(h)
+    expect(ids[0]).toBe('stop-ack:om_9')
+    expect(ids).toContain('stop:om_9')
+  })
+
+  it('回执本身发不出去（话题绑定已摘）也不吞掉这次 /stop：回退结果照发', async () => {
+    const h = harness()
+    h.notify.sendText.mockRejectedValueOnce(new Error('topic binding with chatId not found'))
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    expect(h.notify.sendFailure).toHaveBeenCalled()
+    expect(sentIds(h)).toContain('stop:om_9')
+  })
+})
+
+/**
+ * 指令结果与失败都是「要人看一眼」的播报：发指令的那个人必须被叫到，
+ * 否则 /stop 回退完、/status 出结果，用户只会在群里翻半天。
+ */
+describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
+  function msg(text: string): InboundMessage {
+    return {
+      kind: 'message',
+      projectId: PROJECT,
+      isDefaultRoute: false,
+      text,
+      attachments: [],
+      userId: 'u1',
+      senderName: '张三',
+      at: 0,
+      chatId: 'oc_1',
+      messageId: 'om_9',
+      chatMode: 'group',
+      mentionedBot: true,
+      deliveryMode: 'normal',
+      taskId: TASK,
+    }
+  }
+
+  function harness() {
+    return makeInboundHarness({
+      entries: {
+        'active-tasks': [
+          { ...memEntry('active-tasks', TASK, charterFixture()), body: '把 outbox 的重排做完' },
+        ],
+      },
+      lastWorkerTurn: { turnSeq: 3, createdAt: '2026-01-01T00:00:03.000Z' },
+    })
+  }
+
+  it('/stop 的回执与回退结果都 @ 发送者', async () => {
+    const h = harness()
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    for (const call of h.notify.sendText.mock.calls) {
+      expect(call[0]).toMatchObject({
+        mention: { userId: 'u1', userName: '张三' },
+      })
+    }
+  })
+
+  it('/status 结果 @ 发送者', async () => {
+    const h = harness()
+
+    await handleInbound(h.deps, msg('/status'))
+
+    expect(h.notify.sendText.mock.calls[0]?.[0]).toMatchObject({
+      sourceId: 'status:om_9',
+      mention: { userId: 'u1' },
+    })
+  })
+
+  it('/help 也 @ 发送者', async () => {
+    const h = harness()
+
+    await handleInbound(h.deps, msg('/help'))
+
+    expect(h.notify.askUser.mock.calls[0]?.[0]).toMatchObject({ userId: 'u1' })
+  })
+
+  it('失败播报同样 @ 发送者', async () => {
+    const h = harness()
+    h.notify.sendText.mockRejectedValueOnce(new Error('topic binding not found'))
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    expect(h.notify.sendFailure.mock.calls[0]?.[0]).toMatchObject({
+      mention: { userId: 'u1' },
+    })
   })
 })

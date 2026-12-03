@@ -146,7 +146,7 @@ describe('未初始化期间的单任务闸门', () => {
       decisions: [decisionFixture({ to_agent: null, action: '结单' })],
       routerDecision: { decision: 'create', title: '查天气' },
       entries: {
-        calibration: [memEntry('calibration', 'project-position', { wrong: 'x', right: 'y' })],
+        'project-memory': [memEntry('project-memory', 'project-position', { wrong: 'x', right: 'y' })],
       },
     })
 
@@ -156,3 +156,4 @@ describe('未初始化期间的单任务闸门', () => {
     expect(h.routerPrompts).toHaveLength(1)
   })
 })
+

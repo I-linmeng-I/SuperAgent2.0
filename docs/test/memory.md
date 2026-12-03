@@ -29,10 +29,10 @@
 | `MEM-APL-02` | 槽位唯一与同批冲突 | `add` 撞已有 `active` key 拒绝；`merge`/`supersede`/`invalidate` 未命中 `active` 拒绝；同批先改后删同一 key 拒绝；同批 `invalidate(old)` + `add(new)` 允许 | 已验证 |
 | `MEM-APL-03` | 引用池白名单与跨层隔离 | L1 仅接受 `task_turn` 且须命中本批 `project_id` 与允许引用池；L2 仅接受 `l1_entry` 且须命中允许引用池 | 已验证 |
 | `MEM-APL-04` | 格式与长度红线 | `title > 40`、`body > 200`、含 `# ` 标题 / `` ``` `` 代码块 / 非法换行符（`\n`/`\r`/`\u2028`/`\u2029`）、非法 `entry_key` 全部拒绝 | 已验证 |
-| `MEM-APL-05` | 7 分区 `extra_json` 契约 | 每个 bucket 校验必填字段与合法枚举，缺字段或非法枚举拒绝；`collaboration-*` 的 `applies_to` 只接受 `planner`/`worker`，写 `router` 直接拒 | 已验证 |
+| `MEM-APL-05` | 7 分区 `extra_json` 契约 | 每个 bucket 校验必填字段与合法枚举，缺字段或非法枚举拒绝；`collaboration-*` 只要求 `severity`，旧 `applies_to` 写入时被确定性剥离 | 已验证 |
 | `MEM-APL-06` | 归一化文本防重与防旧事实倒灌 | 归一化后正文与已有 `active` 完全一致的 `add` 被拦截；`source_ref.ts` 早于目标 `updated_at` 的覆盖被拦截 | 已验证 |
 | `MEM-APL-07` | 模式限制与 `active-tasks` 分权 | `maintenance` 批次禁用 `add`；非 `flow`/`manual` 调用方修改 `active-tasks` 代码独占字段整批拒绝 | 已验证 |
-| `MEM-APL-08` | 换措辞的同一条防分裂 | 同 `severity` + 同 `applies_to` 且标题相似 ≥0.5、正文相似 ≥0.35 → 拒 `add` 并提示 `use merge instead of add`；仅标题像而正文不同、或 `severity`/`applies_to` 不同 → 放行 | 已验证 |
+| `MEM-APL-08` | 换措辞的同一条防分裂 | 同 `severity` 且标题相似 ≥0.5、正文相似 ≥0.35 → 拒 `add` 并提示 `use merge instead of add`；仅标题像而正文不同、或 `severity` 不同 → 放行 | 已验证 |
 | `MEM-APL-09` | `planWorkflowRebuild` 对账 | 未变角色不产 op、变更走 `supersede`、新角色 `add`、消失角色 `invalidate`；产出的 op 整批可过写闸门 | 已验证 |
 | `MEM-APL-10` | `planWorkflowRebuild` 前置校验 | 入口角色不为恰好一个、角色名重复或非法 → 直接抛错（输入由代码产出，不做容错） | 已验证 |
 | `MEM-APL-11` | 项目定位正文上限 | `calibration` 中 `entry_key = project-position` 的正文 > 150 字拒绝，≤ 150 字放行 | 已验证 |
@@ -46,7 +46,7 @@
 | `MEM-RND-03` | `active-tasks` 按消费者裁切 | `router` 只见全量摘要；`planner` 只见当前任务章程（`confirmed_facts`/`non_goals`/`gate_types`/`deviation_patterns`）+ 可选 `checklist.md`；`worker` 不见整个分区 | 已验证 |
 | `MEM-RND-04` | 精简引用标记与水住提示 | **仅 `calibration` 输出 `ref:`**；契约/画像/工作流只给正文与 `extra` 判据；接近软上限时附带水住提示 | 已验证 |
 | `MEM-RND-05` | 注入边界与转义 | 整段包 `<memory_entries>` 并前置不可信数据声明；正文里的 `<memory_entries>` / `</memory_entries>` 被转义；空结果不包边界 | 已验证 |
-| `MEM-RND-06` | `applies_to` 不参与筛选 | 一条 `applies_to=[worker]`、一条 `[planner]`：`worker` 与 `planner` 都能看到两条，证明注入范围只由桶决定 | 已验证 |
+| `MEM-RND-06` | 注入范围只由桶决定 | 同桶两条约束对 `worker` 与 `planner` 都可见，证明注入范围只由桶决定，不按条目筛选 | 已验证 |
 
 ---
 
@@ -116,9 +116,9 @@
 | `MEM-POL-11` | dedup 结构化快路 | `user-profile` 跨 domain 的一对不调 LLM（`isObviousKeep`） | 已验证 |
 | `MEM-POL-12` | L2 提升后失效 L1 源条目 | 双份消除；失效原因带 `promoted to L2` 前缀；`reconcileL2Orphans` 不误杀 | 已验证 |
 | `MEM-POL-13` | 真实废弃仍被回收 | L1 以非提升原因失效时，`reconcileL2Orphans` 正常失效对应 L2 条目 | 已验证 |
-| `MEM-POL-14` | `applies_to` 收窄为 `planner`/`worker` | LLM 输出 `[router,worker]` → 存为 `[worker]`；只输出 `[router]` → 剔空后回落为 `[planner,worker]`，绝不产生空数组 | 已验证 |
+| `MEM-POL-14` | `applies_to` 写入时剥离 | LLM 输出含 `applies_to` 的 `extra` → 落库后仅剩 `severity`，不报错、不丢约束 | 已验证 |
 | `MEM-DDP-01..04` | dedup 「已问过的对」跨调用记忆 | 第二次调用不再重问第一次问过的对；3 条 = 3 对最多 3 次调用问完、之后零调用；合并后清掉涉及该两条的记忆；不同项目记忆独立 | 已验证 |
-| `MEM-AGT-01..05` | `memory-agent` 输入投影 | 条目带 `extra` 判据（severity/applies_to、is_entry/expected_output/hands_off_to/max_reject_rounds、domain/intervention、wrong/right）与 `updated_at`；dedup 两侧都带；调用走 `ephemeral` | 已验证 |
+| `MEM-AGT-01..06` | `memory-agent` 输入投影 | 条目带 `extra` 判据（severity、is_entry/expected_output/hands_off_to/max_reject_rounds、domain/intervention、wrong/right）与 `updated_at`；候选行带 `ts`，可与 `updated_at` 对齐判定旧事实；dedup 两侧都带；调用走 `ephemeral` | 已验证 |
 | `MEM-L2REF-01` | 提升后 L2 去重仍能合并 | `collaboration-preferences` → `collaboration-habits` 提升使 L1 源条目失效后，`dedupBucket` 仍能 `merge`（`trustStoredL1Refs`） | 已验证 |
 | `MEM-L2REF-02` | 新写入仍强校验引用 | 引用不存在 / 已失效 L1 条目的 `add` 仍被整批拒绝（放开只限维护性合并） | 已验证 |
 | `MEM-ROLLUP-ISO-01` | rollup 提交隔离 | 一条非法 `extra` 的 op 被单独丢弃并进 `isolatedFailures`，其余落库，水位推进 ⇒ 再次 rollup 为 `noop`（不再永久卡死） | 已验证 |
@@ -204,20 +204,20 @@
 - 最终 7 条记忆全部是协作方式：`ask-when-uncertain`、`comment-in-chinese`、`minimal-implementation-first`、`propose-plan-before-executing`、`run-lint-before-report`、`variable-names-in-english`、`self-review-before-pr`。
 - 传入的 36 句发言中，`Vue3 / Element Plus / Alembic / Docker / Redis / Pinia / pytest / APScheduler / .env / 覆盖率 80% / 500 行分页 / UTC / 周五 18 点 / 导出 Word / 连接池 10 / OpenAPI / decimal 金额` 全部被正确丢弃。
 
-### 5.4 `severity` 与 `applies_to` 实测（2026-11-26）
+### 5.4 `severity` 实测与 `applies_to` 废弃（2026-11-26 / 2026-12-03）
 
-首次实测发现**两个真实缺口**，均已修复并复测：
+首次实测发现两个真实缺口，均已修复并复测：
 
 | 缺口 | 现象 | 修复 |
 | :--- | :--- | :--- |
 | 全判 `hard` | 6/6 条目全 `hard`，无区分度 | 提示词第 12 条：`hard` 需同时满足「明确命令 / 违反需返工 / 无合理例外」三条 |
-| `applies_to` 只含 `worker` | 模型不知道 `router`/`planner`/`worker` 各是干什么的（提示词从未定义），所以只会填 `worker` | 提示词第 13 条：定义三个角色的职责（当时三角色都合法）+ 「谁的行为会违反这条约束就填谁」 |
+| `applies_to` 只含 `worker` | 模型不知道 `router`/`planner`/`worker` 各是干什么的（提示词从未定义），所以只会填 `worker` | 提示词第 13 条（**已于 2026-12-03 删除**） |
 
 **修复前**（4 会话）：3 hard + 1 soft；`applies_to` 仅 `[worker]` 与 `[planner,worker]`，**`router` 出现 0 次**。
 
-**修复后**（6 会话）：
+**修复后**（6 会话，历史基线）：
 
-| 条目 | severity | applies_to | 是否合理 |
+| 条目 | severity | applies_to（已废弃） | 是否合理 |
 | :--- | :-: | :--- | :-: |
 | `ask-user-when-unsure` | hard | `[router,planner,worker]` | ✅ 三者都可能遇到不确定 |
 | `code-comments-in-chinese` | hard | `[worker]` | ✅ 只有写代码的人会违反 |
@@ -226,8 +226,8 @@
 | `run-lint-before-reporting` | hard | `[worker]` | ✅ |
 | `self-review-before-pr` | hard | `[worker]` | ✅ |
 
-结论：**severity 5 hard + 1 soft，`applies_to` 出现 3 种不同组合且 `router` 正常现身**，两个判定都真正生效而不是摆设。
+结论：**severity 5 hard + 1 soft，两个判定都真正生效而不是摆设。**
 
-> **口径变更（2026-11-26 后）**：`router` 的可见分区曾收敛为 `active-tasks` + `calibration`，`applies_to` 因此收窄为 `planner` / `worker`。**2026-12-01 起 `router` 重新可见两个 `collaboration-*` 桶**（任务路由需要理解用户怎么协作），但 `applies_to` 仍只收两个值 —— 它问的是「谁的行为会违反这条约束」，`router` 只判定归属、不写代码不产出，没有可违反面。上表是**更早的历史基线**，取值集合以 `COLLAB_APPLIES_TO` 为准。
+> **`applies_to` 已废弃（2026-12-03）**：用户明确要求「所有协作约束对所有人（项目包工头与工人）都生效，不存在指定读者」。`collaboration-*` 的 `extra` 只保留 `severity`；提示词第 13 条整段删除，`COLLAB_APPLIES_TO` 常量移除，写入闸门与 `normalizeBatch` 均确定性剥离旧字段，旧库由一次性脚本清洗后删除。防分裂判据也随之变为「同 `severity` + 标题相似」，原先`applies_to` 不同即放行的宽松路径不再存在。上表仅作历史基线。
 
 **已改（2026-12-01）**：`collaboration-habits` 的「至少两个无关项目重复才算全局」不再作为门槛 —— `rollupL1ToL2` 是按项目调用的，模型看不到其他项目，该规则只能落成「一律不提升」。现改为提升时**逐条判断是否跨项目通用**（`ROLLUP_TASK_NOTE`，`src/memory/maintenance.ts`），回归见 `MEM-POL-15`。

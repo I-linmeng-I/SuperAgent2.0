@@ -329,8 +329,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       store: memoryStore,
       transcriptReader: transcript,
       agent,
-      softLimit: modules.memory.bucketSoftLimit,
-      l2WorkerEntryLimit: modules.memory.l2WorkerEntryLimit,
+      projectMemorySoftLimit: modules.memory.projectMemorySoftLimit,
+      userPreferencesSoftLimit: modules.memory.userPreferencesSoftLimit,
+      auditorIdentitySoftLimit: modules.memory.auditorIdentitySoftLimit,
       maxAddsPerCall: modules.memory.maxAddsPerCall,
       maxTurnsPerBatch: modules.memory.maxTurnsPerBatch,
       maxTurnChars: modules.memory.maxTurnChars,
@@ -340,8 +341,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       store: memoryStore,
       pipeline,
       transcript,
-      softLimit: modules.memory.bucketSoftLimit,
-      l2WorkerEntryLimit: modules.memory.l2WorkerEntryLimit,
+      onQueueError: (job, err) => {
+        console.error(`[memory-queue] job=${job.kind} failed`, err)
+      },
     })
 
     runtimes.set(project.id, { project, memoryStore, memory, manager, worker, runtime })
@@ -366,9 +368,23 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     return rt
   }
 
+  /*
+   * `abort` / `release` 只有 sessionKey、没有 projectId（sessionKey 形如
+   * `worker:<projectId>/<taskId>`），按「谁有就谁做」遍历：各自 router 里没有
+   * 这个 slot 时是空操作，遍历幂等。
+   *
+   * `release` 不能漏：`flows` 结单前靠它断开工人会话。缺了它，SDK 拉起的 MCP
+   * 子进程会继续以 worktree 为 cwd，Windows 上 `git worktree remove --force`
+   * 必然 Permission denied。
+   */
+  const eachRuntime = async (act: (rt: ProjectRuntime) => Promise<void>): Promise<void> => {
+    for (const rt of runtimes.values()) await act(rt)
+  }
+
   const multiRuntime: AgentRuntimePort = {
     run: (req) => resolveProject(req.projectId).runtime.run(req),
-    abort: (sessionKey) => primary.runtime.abort(sessionKey),
+    abort: (sessionKey) => eachRuntime((rt) => rt.runtime.abort(sessionKey)),
+    release: (sessionKey) => eachRuntime((rt) => rt.runtime.release(sessionKey)),
     listRewindPoints: (projectId, sessionKey) =>
       resolveProject(projectId).runtime.listRewindPoints(projectId, sessionKey),
     rewind: (projectId, sessionKey, eventId, mode) =>
@@ -400,8 +416,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     maintainOnClose: (projectId, taskId) =>
       resolveProject(projectId).memory.maintainOnClose(projectId, taskId),
     maintainOnStartup: (projectId) => resolveProject(projectId).memory.maintainOnStartup(projectId),
-    pruneBucket: (p) =>
-      resolveProject(p.projectId ?? primary.project.id).memory.pruneBucket(p),
+    compactBucket: (p) =>
+      resolveProject(p.projectId ?? primary.project.id).memory.compactBucket(p),
   }
 
   const readChecklist = async (projectId: string, taskId: string): Promise<string | undefined> => {
@@ -499,6 +515,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       ...(checklistMarkdown ? { checklistMarkdown } : {}),
       ...(overridden ? { omitBuckets: ['workflow' as const] } : {}),
     })
+    const workerMemoryText = await rt.memory.renderFor('worker', {
+      projectId,
+    })
     return {
       charter,
       taskTitle: entry?.title ?? '',
@@ -508,6 +527,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         ? { workflowFallback: resolved.reasons }
         : {}),
       memoryText,
+      workerMemoryText,
       ...(checklistMarkdown
         ? { checklistMarkdown, checklist: parseChecklist(checklistMarkdown) }
         : {}),
@@ -728,7 +748,11 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           | undefined
         const action = value?.action
         if (
-          (action === 'approve' || action === 'reject' || action === 'rework') &&
+          (action === 'approve' ||
+            action === 'reject' ||
+            action === 'rework' ||
+            action === 'commit-baseline' ||
+            action === 'discard-baseline') &&
           typeof value?.taskId === 'string'
         ) {
           try {

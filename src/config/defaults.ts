@@ -9,10 +9,12 @@
 
 /** L1/L2 常驻记忆的运行参数 */
 export interface MemoryConfig {
-  /** 单桶活跃条目软上限（达上限要求 LLM 并入而非新建） */
-  bucketSoftLimit: number
-  /** 每轮喂给工人的 L2 强制条目数上限 */
-  l2WorkerEntryLimit: number
+  /** `project-memory`（L1）活跃条目软上限（超过触发单次整桶整理） */
+  projectMemorySoftLimit: number
+  /** `user-preferences`（L2）活跃条目软上限（超过触发单次整桶整理） */
+  userPreferencesSoftLimit: number
+  /** `auditor-identity`（L2）活跃条目软上限（超过触发单次整桶整理） */
+  auditorIdentitySoftLimit: number
   /** 单次记忆更新最多新建条目数 */
   maxAddsPerCall: number
   /** 记忆更新按轮次分批的批大小 */
@@ -21,8 +23,6 @@ export interface MemoryConfig {
   maxTurnChars: number
   /** 单次记忆更新允许的 LLM 调用上限 */
   maxLlmCallsPerUpdate: number
-  /** 单桶 prune（价值仲裁）最大迭代轮数 */
-  pruneMaxIterations: number
   /** SQLite busy 等待毫秒数 */
   sqliteBusyTimeoutMs: number
 }
@@ -114,13 +114,13 @@ export interface ModuleConfigs {
 }
 
 export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
-  bucketSoftLimit: 30,
-  l2WorkerEntryLimit: 10,
+  projectMemorySoftLimit: 50,
+  userPreferencesSoftLimit: 40,
+  auditorIdentitySoftLimit: 20,
   maxAddsPerCall: 5,
   maxTurnsPerBatch: 20,
-  maxTurnChars: 4000,
-  maxLlmCallsPerUpdate: 50,
-  pruneMaxIterations: 3,
+  maxTurnChars: 3000,
+  maxLlmCallsPerUpdate: 20,
   sqliteBusyTimeoutMs: 5000,
 }
 

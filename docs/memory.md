@@ -36,11 +36,9 @@
 ## 3. 两层分区与上下文注入边界
 
 > **注入是固定的、全条目的。** 范围只由下表决定，`ROLE_VISIBLE_BUCKETS` 钉死。
-> 桶内**所有 `active` 条目全量注入**，绝不按 `applies_to` / `severity` / `origin` 做筛选 ——
-> `applies_to` 只是个渲染出来的判据标签（「这条约束该由谁守」），**不控制谁被注入**。
-> 因为 `router` 判定归属时需要理解用户怎么协作，所以两个 `collaboration-*` 桶对 `router` 也可见；
-> 但 `applies_to` 回答的是「谁的行为会违反这条约束」，`router` 不写代码、不产出，写 `router` 没有可违反面，
-> 因此合法值仍收窄为 `planner` / `worker`（见 §6.1）。
+> 桶内**所有 `active` 条目全量注入**，绝不按 `severity` / `origin` 做筛选。
+> 协作约束一律对读者全量适用，不按角色标注（`applies_to` 已废弃）。
+> 因为 `router` 判定归属时需要理解用户怎么协作，所以两个 `collaboration-*` 桶对 `router` 也可见。
 > 唯一例外：`active-tasks` 对 `planner` 只渲染当前任务那份（见 §6.5）。
 
 ### L2 · 全局层（跨项目，3 个分区）
@@ -183,8 +181,8 @@ CREATE TABLE memory_watermarks (
 | `active-tasks`              |   必填   | 见下方 §6.1.1（任务章程，含路由坐标、已确认事实 `confirmed_facts`、非目标 `non_goals`、门禁类型、熔断计数与偏离模式）         |
 | `workflow`                  |   必填   | `{ "role": "writer", "is_entry": true, "expected_output": "本棒产出要求", "hands_off_to": ["checker"], "max_reject_rounds": 2 }`。`entry_key = role`；整桶只由 `updateL1FromTask('workflow')` 的 LLM 归纳维护（见 §8.3） |
 | `user-profile`              |   必填   | `{ "domain": "领域名", "intervention": "must_ask \| auto_decide \| info" }`                                                        |
-| `collaboration-habits`      |   必填   | `{ "severity": "hard \| soft", "applies_to": ["planner", "worker"] }`                                                   |
-| `collaboration-preferences` |   必填   | `{ "severity": "hard \| soft", "applies_to": ["planner", "worker"] }`                                                   |
+| `collaboration-habits`      |   必填   | `{ "severity": "hard \| soft" }`                                                   |
+| `collaboration-preferences` |   必填   | `{ "severity": "hard \| soft" }`                                                   |
 | `auditor-identity`          |   必填   | `{ "kind": "redline \| boundary \| calibration" }`                                                                                 |
 
 > 说明：`collaboration-habits` / `collaboration-preferences` 中仅 `severity = "hard"` 条目可被审计员作为 `REJECT` 引用条款，`soft` 仅作风格引导、禁止单独触发打回。`user-profile` 中 `intervention = "must_ask"` 直接触发灰区 `UNCERTAIN` @ 用户，`auto_decide` 授权自主决断。
@@ -203,11 +201,7 @@ CREATE TABLE memory_watermarks (
 
 > **`severity` 判定规则**（提示词第 12 条，防「全判 hard」）：`hard` 需同时满足「用户明确下过命令」「违反后需返工」「无合理例外」三条；任一条不满足即 `soft`；拿不准判 `soft`。理由：误判 `hard` 会让审计员据此无据打回（见 §6.1 末尾说明），代价高于误判 `soft`。
 >
-> **`applies_to` 判定规则**（提示词第 13 条，防「一律只填 worker」）：合法值只有 `planner` 与 `worker`。先认清两个角色——`planner` 只管拆解、派活、审计与代言（不写代码），`worker` 才写代码；然后「谁的行为会违反这条约束就填谁」。例：`先给方案再动手` → `[planner]`（工人只执行方案），`不确定先问` → `[planner, worker]`，`注释用中文` → 只填 `worker`。
->
-> **为什么没有 `router`**：`router`（项目包工头）现在也能读到两个 `collaboration-*` 桶，但 `applies_to` 回答的是「谁的行为会违反这条约束」；`router` 只判定任务归属，不写代码、不产出、不向用户交付，任何协作约束对它都没有可违反面，而 `applies_to` 又不参与注入筛选，填 `router` 只产生一个无意义的标签。写入闸门（`validateExtraForBucket`）直接拒收，`maintenance.normalizeBatch` 会把 LLM 误输出的 `router` 确定性剔除（剔空时回落到 `[planner, worker]`，绝不丢约束）。
->
-> **实测**（2026-11-26，`tests/live/memory-growth-probe.ts` 6 会话）：修复前 `applies_to` 只出现 `[worker]` / `[planner,worker]` 两种组合、`router` 零次；修复后出现 4 种组合，`severity` 为 5 hard + 1 soft。该次探针跑在「三角色」旧枚举下，枚举收窄只影响取值集合，判定逻辑未变。详见 [test/memory.md](test/memory.md) §5.4。
+> **`applies_to` 已废弃**（2026-12-03）：协作约束不再区分读者，`collaboration-*` 只保留 `severity`。所有约束对 `router` / `planner` / `worker` 一体适用；旧数据由一次性清洗移除，写入闸门（`stripDeprecatedExtra`）也会确定性剥离。历史实测基线见 [test/memory.md](test/memory.md) §5.4。
 
 #### 6.1.1 `active-tasks`（任务章程）细化契约与分权维护
 
@@ -416,7 +410,7 @@ export interface MemoryOpBatch {
 - **不落盘 `.md`**。给 LLM 注入时由纯函数从对应 L1 / L2 `memory.db` 实时查询并拼装确定性文本；Web 面板直接读 L1 / L2 `memory.db` 渲染（可复用 DeepTutor 渲染逻辑，支持查看/编辑与手机端访问）。
 - **过滤**：仅输出 `status = 'active'`。
 - **排序**：`active-tasks` 按真实 UTC epoch 降序（同毫秒按 `entry_key ASC`）；其余 6 个分区按 `entry_key ASC` 固定排序。
-- **判据字段显式输出**：6 个非任务桶均渲染 `extra` 判据字段（`wrong/right`、`role/hands_off_to/max_reject_rounds`、`severity/applies_to`、`domain/intervention`、`kind`），确保 `hard/soft` 与 `must_ask/auto_decide` 在 prompt 中生效。
+- **判据字段显式输出**：6 个非任务桶均渲染 `extra` 判据字段（`wrong/right`、`role/hands_off_to/max_reject_rounds`、`severity`、`domain/intervention`、`kind`），确保 `hard/soft` 与 `must_ask/auto_decide` 在 prompt 中生效。
 - **按消费者裁切渲染（`active-tasks`）**：
   - 注入**项目包工头（`router`）**：只渲染所有 `active` 任务的 `task_id + title + body + phase`（低 token，专供路由）。
   - 注入**任务包工头（`planner`）**：只渲染**当前任务**的 `body + confirmed_facts(F1..Fn) + non_goals + gate_types + deviation_patterns`，并以 `<task_checklist_data>` 数据边界包裹转义后的 `<taskId>/checklist.md` 原文。
@@ -441,9 +435,10 @@ export interface MemoryOpBatch {
    - 写入校验禁止旧 `turn_seq` / 更早时间戳的来源覆盖 `updated_at` 更新的 `active` 条目。
 5. **按分区配置 `mission` + 容量水位放 User 消息（保 KV Cache）**：
    - 通用归纳规则放静态 System 前缀；各 `bucket` 的专属 `mission`（记什么 / 禁止记什么）与当前容量水位提示（如 `28/30` 触发优先合并或淘汰）放当轮 User 输入，避免打断前缀缓存。
-   - **判据字段随条目一并投影**（`renderEntryLine`，`src/agents/memory-agent.ts`）：每条 existing 条目除 `key | title | body` 外，还带 `extra` 的判据键（`wrong/right`、`role/is_entry/expected_output/hands_off_to/max_reject_rounds`、`domain/intervention`、`severity/applies_to`、`kind`）与 `updated_at`。
+   - **判据字段随条目一并投影**（`renderEntryLine`，`src/agents/memory-agent.ts`）：每条 existing 条目除 `key | title | body` 外，还带 `extra` 的判据键（`wrong/right`、`role/is_entry/expected_output/hands_off_to/max_reject_rounds`、`domain/intervention`、`severity`、`kind`）与 `updated_at`。
      不投影的话 §6.6 #3 的「severity / intervention 不同必判 keep」、§8.3 的 workflow 对账、#4 的「旧事实不得覆盖新认知」都没有判定依据，规则形同虚设。
      走**代码投影**而不是放开 DB 读取：`memory` 角色 `mode: "empty"` 下没有 SQLite 工具（内建只有 `view`/`glob`/`grep` 等，`view` 读 `.db` 只会拿到二进制），放开 `powershell` 等于把任意命令执行交给一个纯文本判决角色。
+   - **候选事实行带 `ts`**（`renderCandidates`）：与 existing 行的 `updated_at` 对齐，模型才能判断「候选是否早于已有认知」并落实 §6.6 #4 的防倒灌规则；代码层 `checkNotOlderThanExisting` 仍作硬兜底。
 
 ## 7. 维护点、硬删与未确认
 
@@ -507,7 +502,7 @@ export interface MemoryOpBatch {
 - **L2 合并的存量引用**（`CommitBatchOptions.trustStoredL1Refs`）：`dedupBucket` 合并时把条目里**已有的** `source_refs` 原样搬到结果上，这不是新声明的证据，因此不再重验 `l1_entry` 的存在性 / `active` / 来源桶。
   - 不放开就是真 bug：`collaboration-preferences` → `collaboration-habits` 提升后 L1 源条目被标 `promoted to L2` 并硬删，于是该桶每个合并都被 `L2 source_ref ... is not active` 整批拒绝，**去重永远生效不了**（`MEM-L2REF-01` 覆盖）。
   - 边界：只影响维护性合并；`add` / `supersede` 等新写入仍走完整强校验（`MEM-L2REF-02`）。
-- **`applies_to` 收窄**（`normalizeBatch`，在 `commitWithIsolation` 入口调用）：`collaboration-*` 的合法值只有 `planner` / `worker`；LLM 误输出 `router` 时确定性剔除，剔空则回落为 `[planner, worker]`（约束对两个读者都成立，不丢约束）。写入闸门 `validateExtraForBucket` 同步只接受这两个值。
+- **`applies_to` 已废弃**（2026-12-03）：协作约束一律对读者全量适用，`collaboration-*` 只保留 `severity`。写入闸门（`apply.ts` 的 `stripDeprecatedExtra`）确定性剥离旧字段，`maintenance.normalizeBatch` 同步清理，合并时只取更严格 `severity`。
 - **预算**：`updateL1FromTask` 新增 `maxLlmCalls`（默认 50）；耗尽时返回 `status: 'partial'`，水位停在已消费批次，剩余轮次留待下次触发。
 - **同批同槽冲突**（`verdict.ts`）：同一 fact 既判 `repeats` 又给同名 `new` → 只并证据不覆盖；同批多条事实各自新建同名条目 → 后胜前。两种都不再触发整批拒绝。
 - **工人自述**：`CandidateFact.speakerRole` 传入提示词，`worker` 轮次一律判 `momentary` 不入库。

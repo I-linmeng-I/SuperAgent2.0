@@ -10,7 +10,9 @@ import { readChangesFile, removeChangesFile } from './changes-file.js'
 import { removeStatusFile } from './status-file.js'
 import {
   deliverArtifacts,
-  rewindWorkerToTurnStart,
+  deliverRoundArtifacts,
+  interruptedWorkerRoundRewindPoint,
+  rewindWorkerToEvent,
   syncGatesForRound,
   writeBackWorkerSession,
   type InboundDeps,
@@ -139,6 +141,14 @@ async function runRepairRound(
   await writeBackWorkerSession(deps, input, input.taskId, snapshot, run)
   if (run.stalled) return failed('冲突修复轮停滞，未提交、未发卡。')
   await syncGatesForRound(deps, input, input.taskId, snapshot, run)
+  // 修复轮也是一棒：这一棒的截图照样立刻回传
+  await deliverRoundArtifacts(
+    deps,
+    input.projectId,
+    input.taskId,
+    worktreePath,
+    `repair:${run.turnSeq}`,
+  )
   return undefined
 }
 
@@ -193,6 +203,9 @@ async function finishDecision(
   if (decision.outcome === 'conflict') {
     return failed('提交时基线再次变化并产生冲突，请重试；未结单。')
   }
+  if (decision.outcome === 'blocked') {
+    return failed('基线工作区有未提交改动，git 拒绝合并；请到合并卡片处理后再试。')
+  }
   return failed('最终决定未完成，请检查任务状态。')
 }
 
@@ -213,13 +226,20 @@ export function createSettleTask(
       }
       return await deps.director.run(input.taskId, async () => {
         if (input.rewindLatestWorker) {
-          const turn = await deps.transcript.lastWorkerTurn(input.projectId, input.taskId)
-          if (turn) {
-            const rewind = await rewindWorkerToTurnStart(
+          // 目标必须是**被中止的那一轮**。拿 `lastWorkerTurn` 去回退会退到上一棒
+          // 已完成轮的起点，把上一棒的产出一起删掉（见
+          // `interruptedWorkerRoundRewindPoint` 的注释）；宁可退回 undefined 不退。
+          const eventId = await interruptedWorkerRoundRewindPoint(
+            deps,
+            input.projectId,
+            input.taskId,
+          )
+          if (eventId !== undefined) {
+            const rewind = await rewindWorkerToEvent(
               deps,
               input.projectId,
               input.taskId,
-              turn.turnSeq,
+              eventId,
             )
             if (!rewind.rewound) return failed(rewind.note)
           }
@@ -285,6 +305,12 @@ export function createSettleTask(
         if (probe.status === 'conflict') {
           return failed(
             `最终合并检查仍有冲突（${probe.files.join('、') || '未列出文件'}），未发卡、未结单。`,
+          )
+        }
+        if (probe.status === 'blocked') {
+          // 基线脏不是冲突：重跑一轮工人修复解决不了，如实说明由用户处理。
+          return failed(
+            `基线工作区有未提交改动（${probe.files.join('、') || '未列出文件'}），git 拒绝合并，未发卡、未结单。`,
           )
         }
 

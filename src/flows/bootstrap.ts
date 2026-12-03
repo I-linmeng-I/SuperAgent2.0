@@ -76,7 +76,7 @@ export const BOOTSTRAP_WORKFLOW_TITLE = '初始化流程（临时定义）'
 export function isProjectInitialized(entries: readonly MemoryEntry[]): boolean {
   return entries.some(
     (entry) =>
-      entry.bucket === 'calibration' &&
+      entry.bucket === 'project-memory' &&
       entry.status === 'active' &&
       entry.entryKey === PROJECT_POSITION_ENTRY_KEY,
   )

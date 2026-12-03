@@ -73,10 +73,8 @@ export interface CreateTaskInput {
   workerSessionId: string
   title: string
   body: string
-  checklistPath: string
-  gateTypes: readonly string[]
   sourceRef: SourceRef
-  /** 初始化任务：`gate_types = []` + 默认 workflow */
+  /** 初始化任务：默认占位 workflow */
   bootstrap?: boolean
   /** 已有真实 workflow 时传 true，不再写默认条目 */
   hasWorkflow: boolean
@@ -104,8 +102,6 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
     next_step: '',
     confirmed_facts: [],
     non_goals: [],
-    gate_types: [...input.gateTypes],
-    checklist_path: input.checklistPath,
     counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
     deviation_patterns: [],
     ...(input.workflowOverride ? { workflow_override: input.workflowOverride } : {}),

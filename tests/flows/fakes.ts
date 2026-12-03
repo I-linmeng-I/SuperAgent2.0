@@ -220,6 +220,9 @@ export function makeFakeRuntime(script: readonly FakeRuntimeTurn[] = []): FakeRu
     async abort(): Promise<void> {
       // no-op
     },
+    async release(): Promise<void> {
+      // no-op
+    },
     async listRewindPoints(): Promise<RewindPoints> {
       return { fileChangeTrackingEnabled: false, points: [] }
     },

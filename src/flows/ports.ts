@@ -12,11 +12,11 @@ import type {
   ActiveTaskExtra,
   CandidateFact,
   CommitBatchResult,
+  CompactBucketResult,
   ConsumerRole,
   MemoryBucket,
   MemoryEntry,
   MemoryOpBatch,
-  PruneResult,
 } from '../memory/index.js'
 import type {
   AppendHandoffLogInput,
@@ -65,6 +65,8 @@ export type MergeProbe =
   | { status: 'clean' }
   | { status: 'up-to-date' }
   | { status: 'conflict'; files: string[] }
+  /** 基线工作区有未提交改动，git 拒绝合并（不是内容冲突），需用户先提交或丢弃 */
+  | { status: 'blocked'; files: string[]; detail: string }
 
 /**
  * 原子合并的结果。冲突不抛错：并发下「预演时干净、提交时冲突」是正常竞态，
@@ -76,6 +78,7 @@ export type MergeCommitResult =
   | { status: 'merged' }
   | { status: 'up-to-date' }
   | { status: 'conflict'; files: string[] }
+  | { status: 'blocked'; files: string[]; detail: string }
 
 export interface GitPort {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
@@ -85,6 +88,10 @@ export interface GitPort {
   mergeBaseIntoWorktree(projectId: string, taskId: string, baseBranch: string): Promise<MergeProbe>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
+  /** 提交基线工作区的未提交改动（「提交基线改动并合并」）；已经干净返回 false */
+  commitBaselineChanges(projectId: string, message: string): Promise<boolean>
+  /** 丢弃基线工作区的未提交改动（「丢弃基线改动并合并」）；已经干净返回 false */
+  discardBaselineChanges(projectId: string): Promise<boolean>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
 }
@@ -122,7 +129,7 @@ export interface MemoryPort {
     triggerSource?: 'task_lifecycle' | 'bootstrap'
   }): Promise<void>
   closeTask(p: { projectId: string; taskId: string; reason: string }): Promise<void>
-  /** 每轮 handoff 后的 L1 归纳（顺序见 §11.4） */
+  /** 异步入队增量归纳（后台单写者队列，非阻塞） */
   maintainAfterHandoff(
     projectId: string,
     taskId: string,
@@ -130,21 +137,13 @@ export interface MemoryPort {
   ): Promise<void>
   maintainOnClose(projectId: string, taskId: string): Promise<void>
   maintainOnStartup(projectId: string): Promise<void>
-  /**
-   * 单条有效性仲裁（`calibration` 专用，`memory.md` §7.5）。
-   *
-   * 两个调用点共用这一个入口：
-   * 1. 自动：`maintainAfterHandoff` 里 calibration 达软上限后（与 dedup 同一时机）；
-   * 2. 手动：Web 面板按需触发（**不**提供聊天指令，避免用户用一句话批量删记忆）。
-   *
-   * 契约/画像类桶与 `workflow` 一律返回 `failed`（它们没有「过期」维度）。
-   */
-  pruneBucket(p: {
+  /** 手动触发整桶整理（面板/运维用） */
+  compactBucket(p: {
     scope: 'L1' | 'L2'
     projectId?: string
-    bucket: string
-    maxLlmCalls?: number
-  }): Promise<PruneResult>
+    bucket: Exclude<MemoryBucket, 'active-tasks' | 'workflow'>
+    force?: boolean
+  }): Promise<CompactBucketResult>
 }
 
 /**

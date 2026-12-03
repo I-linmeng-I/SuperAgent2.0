@@ -4,6 +4,7 @@ import { computeEffectKey } from '../../src/flows/effect-key.js'
 import { serializeChecklist } from '../../src/flows/gate.js'
 import type { SettleTaskResult } from '../../src/flows/settle.js'
 import { createSettleTask } from '../../src/flows/settle.js'
+import type { RewindPoint } from '../../src/harness/types.js'
 import {
   makeInboundHarness,
   PROJECT,
@@ -30,6 +31,27 @@ function seedRewindPoint(harness: InboundHarness, turnSeq = 7, eventId = 'evt_be
     }),
     kind: 'rewind-point',
     payload: { eventId },
+  })
+}
+
+function rewindPoint(eventId: string): RewindPoint {
+  return {
+    eventId,
+    userMessage: '',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    canRestoreFiles: true,
+    fileCount: 1,
+    turnChangedFiles: true,
+    linesAdded: 1,
+    linesRemoved: 0,
+    isAutopilotContinuation: false,
+  }
+}
+
+function seedSessionPoints(harness: InboundHarness, ...eventIds: string[]): void {
+  vi.mocked(harness.deps.runtime.listRewindPoints).mockResolvedValue({
+    fileChangeTrackingEnabled: true,
+    points: eventIds.map(rewindPoint),
   })
 }
 
@@ -69,13 +91,14 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
     expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledWith(PROJECT, TASK, 'main')
   })
 
-  it('有工人轮次：用该轮 effect 的 eventId 回退会话与文件', async () => {
+  it('回退目标是被中止的那一轮（会话里最新的回退点），不是上一棒已完成轮', async () => {
     const { harness, settle } = fixture()
     harness.deps.transcript.lastWorkerTurn = () => ({
       turnSeq: 7,
       createdAt: '2026-01-01T00:00:00.000Z',
     })
-    seedRewindPoint(harness)
+    seedRewindPoint(harness, 7, 'evt_before_worker')
+    seedSessionPoints(harness, 'evt_before_worker', 'evt_aborted_round')
 
     const result = await settle({
       projectId: PROJECT,
@@ -90,12 +113,35 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
     expect(harness.deps.runtime.rewind).toHaveBeenCalledWith(
       PROJECT,
       `worker:${PROJECT}/${TASK}`,
-      'evt_before_worker',
+      'evt_aborted_round',
       'conversation-and-files',
     )
   })
 
-  it('有轮次但缺 rewind point：停止，不合并、不提交、不发卡', async () => {
+  it('最新回退点就是上一棒记录的点（没有在飞的轮次）：不回退，保护已完成轮的产出', async () => {
+    const { harness, settle } = fixture()
+    harness.deps.transcript.lastWorkerTurn = () => ({
+      turnSeq: 7,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    })
+    seedRewindPoint(harness, 7, 'evt_before_worker')
+    seedSessionPoints(harness, 'evt_before_worker')
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_force',
+      abortWorker: true,
+      rewindLatestWorker: true,
+    })
+
+    expect(result.status).toBe('card')
+    expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(harness.git.commitWorktree).toHaveBeenCalled()
+  })
+
+  it('已完成的轮次没记回退点：无法确认新旧，宁可不退，照常结算', async () => {
     const { harness, settle } = fixture()
     harness.deps.transcript.lastWorkerTurn = () => ({
       turnSeq: 7,
@@ -106,6 +152,29 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
       attachments: [],
       createdAt: '2026-01-01T00:00:00.000Z',
     })
+    seedSessionPoints(harness, 'evt_some_round')
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_force',
+      abortWorker: true,
+      rewindLatestWorker: true,
+    })
+
+    expect(result.status).toBe('card')
+    expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
+  })
+
+  it('回退失败：停止，不合并、不提交、不发卡', async () => {
+    const { harness, settle } = fixture()
+    vi.mocked(harness.deps.runtime.rewind).mockResolvedValue({
+      outcome: 'session-busy',
+      restoredFiles: [],
+      skippedFiles: [],
+    })
+    seedSessionPoints(harness, 'evt_aborted_round')
 
     const result = await settle({
       projectId: PROJECT,
@@ -117,7 +186,7 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
     })
 
     expect(result.status).toBe('failed')
-    expect(result.message).toContain('本轮起点不可用')
+    expect(result.message).toContain('session-busy')
     expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
     expect(harness.git.commitWorktree).not.toHaveBeenCalled()
     expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()

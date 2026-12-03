@@ -8,8 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   addWorktree,
+  commitBaselineChanges,
+  commitMerge,
   commitWorktree,
   createGitRunner,
+  discardBaselineChanges,
   mergeBaseIntoWorktree,
   probeMerge,
   taskBranch,
@@ -116,6 +119,84 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
     const parents = await git(worktree, 'show', '-s', '--format=%P', 'HEAD')
     expect(parents.split(/\s+/)).toHaveLength(2)
     expect(await git(worktree, 'status', '--porcelain')).toBe('')
+  })
+
+  it('probeMerge 遇到真正的内容冲突仍返回冲突文件', async () => {
+    const { repoPath, worktree } = await fixture()
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    await writeFile(join(repoPath, 'file.txt'), 'base\nchanged\n')
+    await commitAll(repoPath, 'base edits file')
+
+    await expect(probeMerge(runner, { repoPath, branch: taskBranch('t1') })).resolves.toEqual({
+      status: 'conflict',
+      files: ['file.txt'],
+    })
+    expect(await git(repoPath, 'status', '--porcelain')).toBe('')
+  })
+
+  it('基线工作区有未提交改动时 probeMerge 返回 blocked 并列出被挡的文件', async () => {
+    const { repoPath, worktree } = await fixture()
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    // 未提交改动与任务分支改到同一文件：git 拒绝 merge，但这是「工作区脏」不是冲突。
+    await writeFile(join(repoPath, 'file.txt'), 'local dirty\n')
+
+    const probe = await probeMerge(runner, { repoPath, branch: taskBranch('t1') })
+    expect(probe.status).toBe('blocked')
+    expect(probe.status === 'blocked' ? probe.files : []).toEqual(['file.txt'])
+    // 探针本身不能吞掉或改动本地未提交内容
+    expect(await git(repoPath, 'status', '--porcelain')).toContain('file.txt')
+    expect((await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: repoPath })).code).not.toBe(0)
+  })
+
+  it('基线工作区有未提交改动时 commitMerge 返回 blocked，且不吞掉本地改动', async () => {
+    const { repoPath, worktree } = await fixture()
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    await writeFile(join(repoPath, 'file.txt'), 'local dirty\n')
+
+    const merged = await commitMerge(runner, {
+      repoPath,
+      branch: taskBranch('t1'),
+      message: 'merge t1',
+    })
+    expect(merged.status).toBe('blocked')
+    expect(await git(repoPath, 'status', '--porcelain')).toContain('file.txt')
+    expect(await git(repoPath, 'log', '-1', '--format=%s')).toBe('base')
+  })
+
+  it('commitBaselineChanges：脏工作区提交后干净，已干净时返回 false', async () => {
+    const { repoPath, worktree } = await fixture()
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    await writeFile(join(repoPath, 'file.txt'), 'local dirty\n')
+
+    await expect(
+      commitBaselineChanges(runner, { repoPath, message: 'save baseline' }),
+    ).resolves.toBe(true)
+    expect(await git(repoPath, 'status', '--porcelain')).toBe('')
+    expect(await git(repoPath, 'log', '-1', '--format=%s')).toBe('save baseline')
+    // 用户自己处理过后再点同一个按钮：不必再提交，直接继续
+    await expect(
+      commitBaselineChanges(runner, { repoPath, message: 'again' }),
+    ).resolves.toBe(false)
+
+    // 基线不再脏 → 不会再被 git 拒绝（内容是否真冲突由合并本身判定）
+    const probe = await probeMerge(runner, { repoPath, branch: taskBranch('t1') })
+    expect(probe.status).not.toBe('blocked')
+  })
+
+  it('discardBaselineChanges：丢弃已跟踪改动并保留未跟踪文件，已干净时返回 false', async () => {
+    const { repoPath, worktree } = await fixture()
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    await writeFile(join(repoPath, 'file.txt'), 'local dirty\n')
+    await writeFile(join(repoPath, 'untracked.txt'), 'keep me\n')
+
+    await expect(discardBaselineChanges(runner, { repoPath })).resolves.toBe(true)
+    expect(await git(repoPath, 'status', '--porcelain')).toBe('?? untracked.txt')
+    await expect(discardBaselineChanges(runner, { repoPath })).resolves.toBe(false)
   })
 
   it('origin 存在时只使用 origin/main；fetch 失败不静默回退到较新的本地 main', async () => {

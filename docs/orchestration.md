@@ -365,6 +365,16 @@ interface TranscriptPort {
 
 **结单条件**：**两项**（项目定位 + 工作流）都有 active 条目，且 `planner` 判 `PASS`。协作约定不在结单条件里 —— 用户不提就没有这一条，不算缺项。缺任一项判 `UNCERTAIN` @ 用户，不自行编造。结单后下一个普通任务：若 `workflow` 里仍是初始化占位（`expected_output` 等于 `BOOTSTRAP_SCRIPT`），建单时由代码 `supersede` 成通用默认单角色流程（`isBootstrapPlaceholderWorkflow` / `buildUniversalDefaultWorkflowOp`），避免剧本污染后续任务的审计口径；用户已定义真实角色时不受影响。
 
+**驳回初始化任务 = 本次初始化作废（2026-12-02 修正）**：驳回走的是 `src/flows/merge-decision.ts` 的 reject 分支，它现在在 `closeTask` 之后、播报之前把本项目 L1 库里的 `calibration.project-position`（`data/projects/<projectId>/memory.db`，天然分项目、不跨项目共享）置为 `invalidated`（`src/flows/project-position.ts` 的 `pickProjectPosition` + `buildResetProjectPositionOp`，与 `/reinit` 同一实现），于是 `isProjectInitialized()` 立刻变假，下一条普通消息重新命中初始化闸门。
+
+根因：`project-position` 是**对话中途**由 `afterHandoff` 落盘的（`trigger_source: task_lifecycle`），早于结单；且它在 prune 里被硬豁免、没有过期态。所以「关单」带不走它 —— 只做 `closeTask` 会让项目永久判定已初始化（真实 bug：驳回后下一条消息被当成普通任务）。
+
+三条边界：
+
+- **只在章程标了 `bootstrap: true` 时生效**。驳回普通任务不动项目定位。
+- **撤销失败不改写结论**：`commitBatch` 失败（`commitBatch` 契约上不逃逸异常，一律 `accepted:false`）或抛错，都只走 `Notifier.sendFailure` 报到人，仍返回「已驳回」；报到人本身也失败（绑定已摘）时静默 —— 结单结论不允许被这条支路改写。
+- **顺序不能挪**：`loadCharter` 必须在 `closeTask` 之前（章程条目关掉后读不到 `bootstrap` 标记）；播报仍在 `removeTaskBinding` 之前（§「结单播报不能排在摘话题绑定之后」）。
+
 **开场消息**由业务侧拼装，不在通信层写死：
 
 > `[初始化] 这是初始化任务：没有门禁，先定两件事 —— 项目定位 → 工作流。每确认一项就落盘成文档；确认完成前不产出业务功能。`
@@ -418,7 +428,7 @@ interface TranscriptPort {
 | --- | --- | --- | --- |
 | `/stop` | `task` | 否 | 见 §4.1 |
 | `/reset [hard\|all]` | `task` | 否 | 见 §4.2 |
-| `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3） |
+| `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
 | `/status` | `task` | 否 | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默） |
 | `/help` | 任意 | 否 | 指令清单（面板 `/help` 页同一份注册表） |
 | `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」） |
@@ -864,7 +874,7 @@ gates:
 
 | 产物类型 | 交付方式 | 落点 |
 | --- | --- | --- |
-| 纯文本 / 图片 / 文档 / PDF | 审计放行后**发飞书** | 工人写 `artifacts.json` → 代码校验 → `Notifier.sendArtifact` |
+| 纯文本 / 图片 / 文档 / PDF | **每棒结束**就**发飞书** | 工人写 `artifacts.json` → 代码校验 → `Notifier.sendArtifact` |
 | 网页 | 发**网址** | 建单时分配 `web_port` 写进章程 → 注入本棒产出要求 → 工人监听 `127.0.0.1:<port>` |
 | 程序 / 游戏 / Unity | 发**目录路径** | 工人直接在产出正文里写路径 |
 
@@ -872,15 +882,20 @@ gates:
 
 - 工人**只声明**，不自己发消息（`worker.md` §五）。
 - 校验：worktree 内相对路径（禁止 `..` / 绝对路径）、文件存在、单文件 ≤ 30MB、最多 8 条；单条不合法只丢那一条并记问题，不影响结单。
-- 发送时机：`PASS` 且 `to_agent = null`（结单）后，先提交 worktree，再发产物；**发送失败不阻断结单**。
-- 幂等：`effect-key` 的 `send-artifact` step，崩溃续跑不重复发。
+- 发送时机：**每一棒工人产出结束就发**（`deliverRoundArtifacts`），不看审计结论 —— 用户要能在过程中看截图确认进度。发出后立刻把清单写回空数组，避免工人下一棒没重写时把上一棒的产物再发一遍；发送失败保留清单，由结单时的 `final` 那次兜底重试。**发送失败不阻断任务**。
+- 幂等：`effect-key` 的 `send-artifact` step，`sourceId` 带轮次（`round:<turnSeq>` / `repair:<turnSeq>` / `final`），同一棒重放不重复发，不同棒的同名文件（新截图覆盖旧图）照发。
 - `artifacts.json` 与 `gates.json` 一样在提交前删除，且不参与 `git_diff` 判定。
 
 端口分配（`src/flows/port-alloc.ts`）：
 
 - 池子 `TASK_WEB_PORT_START..TASK_WEB_PORT_END`（4400–4499，避开面板 4321）。
 - 排除其他活跃任务章程里的 `web_port` + 真在监听的端口（`net.connect` 探测）；池满返回 `undefined`，**不阻断建单**，只是不注入端口行。
-- **不做进程回收**：残留 dev server 会让下次分配自然跳过该端口，比杀错进程安全。
+- **残留进程回收分两道闸门，都不阻断结单**：
+  - `killPortOwner(port)`（`src/flows/port-alloc.ts`）：结单前按章程 `web_port` 杀监听者，覆盖「工人老实监听登记端口」这一主路径。
+  - `reapProcessesUnder(dir)`（`src/git/reap.ts`）：删 worktree 前按**目录绝对路径**匹配进程命令行（Windows `Win32_Process`）并 `taskkill /T /F`，覆盖「工人起在别的端口、但命令行带了 worktree 路径」。
+  - 只按**本任务** worktree 路径匹配，不扫整个端口池：池 4400–4499 是全局的，而 `takenPorts` 只排除本项目章程，扫池会误杀其他项目的 dev server。
+  - **覆盖不到的形态**：`Start-Process -WorkingDirectory <wt>` —— 命令行无路径、cwd 就是 worktree、且监听非 `web_port` 端口。抓它得读 PEB 取 cwd，成本高且脆弱；Restart Manager 已实测否决（注册目录 `RmGetList=5`，但 `pids=[none]`）。这类残留只降级为 `sendFailure` 告警 + 播报「请手动删除」，**不改写结单结论**。
+  - **从源头压掉偏离**：`worker.md` §二已把「必须监听分配到的端口、不得自选端口」定为硬约束（Vite `--port N` / Next `-p N` / Express 读 `PORT`），并写明后果（端口对不上 → 杀不掉 → worktree 删不掉 → 只能人工清理）。工人守约时 `killPortOwner` 必中，`reapProcessesUnder` 的盲区就用不上。
 
 ---
 
@@ -969,7 +984,21 @@ gates:
 planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前**先比对：不一致直接
 `denied`，且 `denied` **不是终态**（卡片上还能再点），也**不写 `flow_effects`**
 ——否则非本人第一次误点就把这次合并的幂等账占掉了，本人真正批准时反而被判重复。
-测试：`tests/flows/merge-decision.test.ts`（`MD-07`–`MD-11`）。
+测试：`tests/flows/merge-decision.test.ts`（`MD-09`）。
+
+**基线工作区有未提交改动 → 发自助卡，而不是失败通知**（2026-12-02）。合并发生在基线仓库
+自己的工作区上：那里有未提交改动、且与本任务要改的文件重叠时，`git merge` 直接拒绝
+（`Your local changes would be overwritten`）。这不是内容冲突 —— 没有 `MERGE_HEAD`、
+没有 unmerged 条目；`probeMerge` 旧实现只看退出码就返回 `conflict`，于是播报
+「未列出文件」并启动一轮「自动修复」，可 worktree 里没有冲突可修，最终探针再失败一次。
+现在：`probeMerge` / `commitMerge` 用 `conflictOutcome`（`MERGE_HEAD` 或 unmerged 条目）
+区分真冲突，把「工作区脏」单独返回 `blocked`（含 `git status --porcelain` 的文件清单），
+`merge-decision` 据此发一张**自助卡**：「提交基线改动并合并」（`commitBaselineChanges`，
+基线已干净时跳过提交直接合并 —— 用户自己处理过也能点）/「丢弃基线改动并合并」
+（`discardBaselineChanges`，只恢复已跟踪文件，未跟踪文件保留）。两个动作都先处理基线、
+再回到标准批准流程，真冲突仍走自动修复轮；`blocked` 不是终态、不写 `flow_effects`。
+测试：`tests/git/merge-base-into-worktree.test.ts`、`tests/flows/merge-decision.test.ts`（`MD-11`）、
+`tests/lark/merge-card.test.ts`（`MERGE-CARD-09`）。
 
 ---
 
@@ -1118,6 +1147,14 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 `worktree-remove` 同样不能假定目录还在：先容忍 `ENOENT`，再**无条件** `git worktree prune`
 —— 否则用户手工删过目录后，那个 taskId 的 worktree 记录永远留在 `git worktree list` 里。
+
+**结单播报必须早于摘话题绑定**（2026-12-02 补，`ORC-CLOSE-06`）。`removeTaskBinding` 摘掉的
+正是 `sendToTask` 用来定位投递目标的绑定（`chatId` + `rootMessageId`），先摘再发必然抛
+`Cannot send to task (...): topic binding with chatId and rootMessageId not found` —— 而这条
+播报原本排在摘绑定之后，等于「批准 / 驳回」两个出口从来没有成功播报过。现在顺序固定为
+**`closeTask` → 播报 → 摘绑定 → 删任务目录**；播报经 `announceClosed` 包住，**投递失败不得把
+已经结完的单报成失败**，改走 `sendFailure` 报到人（卡片重投 / 连点导致绑定已不在时静默通过，
+见 `src/flows/merge-decision.ts`、`tests/flows/merge-decision.test.ts` MD-01c）。
 
 维护顺序**固定**，写死在 `flows/maintenance.ts` 内，不靠调用方自觉：
 
@@ -1295,12 +1332,17 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-BOOT-04` | 初始化结单：三样均有 `active` 条目才 `PASS`；缺任一项判 `UNCERTAIN` @ 用户 |
 | `ORC-BOOT-05` | 初始化结单后，普通任务建单时若 `workflow` 仍是初始化占位（`expected_output` = `BOOTSTRAP_SCRIPT`）→ 同 key `supersede` 成通用默认 |
 | `ORC-BOOT-06` | 已绑定 `larkChatId` 时第二个群 `botAdded` → 拒绝、不建第二个初始化任务 |
-| `ORC-BOOT-07` | `/reinit` 把 `project-position` 置为 `invalidated`（带 task_turn 溯源指针）；下一条普通消息重新命中闸门 |
+| `ORC-BOOT-07` | `/reinit` 把 `project-position` 置为 `invalidated`（带 task_turn 溯源指针）；下一条普通消息重新命中闸门。与 `ORC-CLOSE-08` 共用 `src/flows/project-position.ts` |
 | `ORC-BOOT-08` | 闸门在**指令短路之后**：未初始化时 `/help` `/reinit` 仍可执行，不被吞掉 |
 | `ORC-CLOSE-01` | 审计包在本棒输入来自用户时**同时**含 `<user_message>` 与 `<worker_output>`；续棒不含 `<user_message>`（`tests/flows/task-closure.test.ts` CLOSE-01/02） |
 | `ORC-CLOSE-02` | `UNCERTAIN` / 熔断 / 停滞 / 等待用户四个出口都调 `maintenance.afterHandoff`（各出口原先是裸 `return`，`project-position` 因此永远归纳不出来，项目卡在初始化闸门） |
 | `ORC-CLOSE-03` | 用户回话把 `waiting_user` / `blocked` / `reviewing` 拉回 `active`，不靠 `/reset` |
 | `ORC-CLOSE-04` | 初始化任务 `PASS + to_agent = null` → **与正式任务同一出口**：发 merge card（`title` 与参数集合完全相同）、不自动合并；点「批准合并」后 `commitMerge` → `removeWorktree` → `onClose` → `closeTask`。冲突退回带 `conflictFiles` 的卡片（`tests/flows/task-closure.test.ts` CLOSE-06/06b/07） |
+| `ORC-CLOSE-05` | 删 worktree 前必须先 `releaseSessions`（`worker:` / `review:` 两条会话 `disconnect`）：会话拉起的 MCP 子进程 cwd 就是 worktree，Windows 上不先断开，`git worktree remove --force` 必然 `Permission denied`。释放失败不阻断结单，退化成由 `removeWorktree` 报错（`src/flows/merge-decision.ts`，`removeWorktree` 自带占用重试 + `rm` 兜底，见 `tests/git/remove-worktree.test.ts`）。该依赖**已由可选改必选** —— 「可选 + 生产没实现」正是这条链路静默跳过一轮的根因。首次删除**之前**还会按 worktree 绝对路径回收残留进程（`reapProcessesUnder`，`src/git/reap.ts`，覆盖 detach 出来、`disconnect` 杀不到的孙进程），回收失败只吞掉不抛；真正删不掉时由 `cleanupWorktree` 降级为告警，不改写结论 |
+| `ORC-CLOSE-06` | 结单**播报必须早于摘话题绑定**：`removeTaskBinding` 摘掉的正是 `sendToTask` 定位投递目标所依据的绑定，先摘再发必然报 `topic binding not found`。且任务是已经结完之后才播的 —— 投递失败不得把已完成的结单报成失败，改用 `sendFailure` 报到人（`announceClosed`，`src/flows/merge-decision.ts`，`tests/flows/merge-decision.test.ts` MD-01c） |
+| `ORC-CLOSE-07` | 终态收尾的**清理失败不得改写结论**：驳回后删任务目录只是清理（结单与播报已在此之前完成），删不掉只 `console.warn` 留垃圾，不能把「已驳回」报成「处理失败」。记账已先落盘，重放路径会再试一次删除（`dropRejectedTaskDir`，`src/flows/merge-decision.ts`） |
+| `ORC-CLOSE-08` | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10） |
+| `ORC-CLOSE-09` | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01） |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 
@@ -1309,6 +1351,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 > **2026-11-30 补：`ORC-CLOSE-01..04` 已落地**（`tests/flows/task-closure.test.ts`），修的是「任务永远结不了单」：审计包不带用户原话 + 章程 `confirmed_facts` 永不落盘 + 非 PASS 出口不跑记忆维护 + 用户回话不重置 `phase`。
 >
 > **2026-12-01 再修：初始化结单完全同构**（`CLOSE-06/06b/07`）—— 原先初始化任务有旁路 `closeBootstrapTask`（自动并基线、只传 `conflictFiles`、卡片只有首行 + 冲突块），已删除；现与正式任务走同一段 `sendMergeCard`。
+> **2026-12-02 再修：`ORC-CLOSE-08` 已落地**（驳回初始化任务 = 本次初始化作废；单一实现 `src/flows/project-position.ts`，`/reinit` 复用同一函数；`tests/flows/merge-decision.test.ts` MD-10 6 例）。
 
 ### S3 git 与门禁（真实 git 临时仓库）
 

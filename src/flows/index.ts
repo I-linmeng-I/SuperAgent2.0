@@ -24,7 +24,7 @@ import type { FileChangeStat } from '../git/index.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import { checkPhaseTransition } from './task-state.js'
 import type { AgentRuntimePort } from '../agents/runtime.js'
-import type { PruneResult } from '../memory/index.js'
+import type { CompactBucketResult, MemoryBucket } from '../memory/index.js'
 import type { TaskSnapshot } from './worker-report.js'
 import {
   createSettleTask,
@@ -32,6 +32,7 @@ import {
   type SettleTaskResult,
 } from './settle.js'
 import type { MergeDecisionDeps } from './merge-decision.js'
+import { killPortOwner } from './port-alloc.js'
 
 export interface FlowsOptions {
   runtime: AgentRuntimePort
@@ -131,17 +132,13 @@ export interface Flows {
   listActiveTasks(projectId: string): Promise<FlowTask[]>
   /** 进程启动时的补跑（每项目调一次） */
   startup(projectIds: readonly string[]): Promise<void>
-  /**
-   * 记忆单条有效性仲裁（`calibration` 专用）。
-   *
-   * 只暴露给面板/运维脚本，**不提供聊天指令** —— 一句话批量删记忆的风险远大于收益。
-   */
-  pruneBucket(p: {
+  /** 手动触发整桶整理（面板/运维用） */
+  compactBucket(p: {
     scope: 'L1' | 'L2'
     projectId?: string
-    bucket: string
-    maxLlmCalls?: number
-  }): Promise<PruneResult>
+    bucket: Exclude<MemoryBucket, 'active-tasks' | 'workflow'>
+    force?: boolean
+  }): Promise<CompactBucketResult>
   director: TaskDirector
 }
 
@@ -191,14 +188,14 @@ export function createFlows(options: FlowsOptions): Flows {
     notify,
     director,
     maintenance,
-    // 审计放行后回传工人声明的产物（`artifacts.json`）：发送统一走 Notifier，
-    // 带幂等键，崩溃续跑不会重复发。
+    // 每棒结束、结单时回传工人声明的产物（`artifacts.json`）：发送统一走 Notifier，
+    // 幂等键带轮次，崩溃续跑不会重复发；不同棒的同名文件（新截图覆盖旧图）照发。
     deliverArtifacts: async (input) => {
       for (const [index, artifact] of input.artifacts.entries()) {
         await notify.sendArtifact({
           projectId: input.projectId,
           taskId: input.taskId,
-          sourceId: `final:${artifact.relativePath}`,
+          sourceId: `${input.sourceId}:${artifact.relativePath}`,
           ordinal: index,
           filePath: artifact.absolutePath,
           fileName: artifact.fileName,
@@ -257,8 +254,18 @@ export function createFlows(options: FlowsOptions): Flows {
     // 结单删目录前先释放该任务的常驻会话：工人会话的 MCP 子进程 cwd 就是 worktree，
     // Windows 上不先断开，`git worktree remove --force` 照样被拒。
     releaseSessions: async (projectId, taskId) => {
-      await options.runtime.release?.(`worker:${projectId}/${taskId}`)
-      await options.runtime.release?.(`review:${projectId}/${taskId}`)
+      await options.runtime.release(`worker:${projectId}/${taskId}`)
+      await options.runtime.release(`review:${projectId}/${taskId}`)
+      /*
+       * 会话断开杀不到工人用 shell 工具起的 dev server（detach 的孙进程），而它的
+       * cwd 就是 worktree。按建单时写进章程的 `web_port` 杀掉监听者 —— 端口回收
+       * 只覆盖网页任务，其余后台进程交给 `removeWorktree` 退避重试后降级告警。
+       */
+      const port = await options.memory
+        .readCharter(projectId, taskId)
+        .then((charter) => charter?.web_port)
+        .catch(() => undefined)
+      if (typeof port === 'number') await killPortOwner(port).catch(() => undefined)
     },
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
           ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),
@@ -326,7 +333,7 @@ export function createFlows(options: FlowsOptions): Flows {
     director,
     settleTask,
     handleInbound: (msg) => handleInbound(deps, msg),
-    pruneBucket: (p) => options.memory.pruneBucket(p),
+    compactBucket: (p) => options.memory.compactBucket(p),
     listActiveTasks: async (projectId) => {
       const entries = await options.memory.listActive('L1', projectId, 'active-tasks')
       return entries.map((entry) => ({

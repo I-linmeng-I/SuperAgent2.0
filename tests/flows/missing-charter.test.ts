@@ -37,7 +37,7 @@ describe('半成品任务（没有章程）', () => {
       decisions: [decisionFixture()],
       // 项目已初始化：否则会先撞上「未初始化只允许一个任务」的闸门
       entries: {
-        calibration: [memEntry('calibration', 'project-position', { wrong: 'x', right: 'y' })],
+        'project-memory': [memEntry('project-memory', 'project-position', { wrong: 'x', right: 'y' })],
       },
     })
     // 模拟真实失败：记忆里没有这条任务的章程
@@ -59,7 +59,7 @@ describe('半成品任务（没有章程）', () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture()],
       entries: {
-        calibration: [memEntry('calibration', 'project-position', { wrong: 'x', right: 'y' })],
+        'project-memory': [memEntry('project-memory', 'project-position', { wrong: 'x', right: 'y' })],
       },
     })
     ;(h.deps as InboundDeps).loadSnapshot = async () => {
@@ -69,3 +69,4 @@ describe('半成品任务（没有章程）', () => {
     await expect(handleInbound(h.deps, msg({ taskId: TASK }))).rejects.toThrow('db is locked')
   })
 })
+

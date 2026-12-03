@@ -108,13 +108,28 @@ function readOptionalStringList(
 export function normalizeMemoryConfig(raw: unknown, source: string = MODULE_CONFIG_FILES.memory): MemoryConfig {
   const root = readObject(raw, '<root>', source)
   return {
-    bucketSoftLimit: readInt(root, 'bucketSoftLimit', DEFAULT_MEMORY_CONFIG.bucketSoftLimit, 1, 10_000, source),
-    l2WorkerEntryLimit: readInt(
+    projectMemorySoftLimit: readInt(
       root,
-      'l2WorkerEntryLimit',
-      DEFAULT_MEMORY_CONFIG.l2WorkerEntryLimit,
-      0,
-      1_000,
+      'projectMemorySoftLimit',
+      DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit,
+      1,
+      10_000,
+      source,
+    ),
+    userPreferencesSoftLimit: readInt(
+      root,
+      'userPreferencesSoftLimit',
+      DEFAULT_MEMORY_CONFIG.userPreferencesSoftLimit,
+      1,
+      10_000,
+      source,
+    ),
+    auditorIdentitySoftLimit: readInt(
+      root,
+      'auditorIdentitySoftLimit',
+      DEFAULT_MEMORY_CONFIG.auditorIdentitySoftLimit,
+      1,
+      10_000,
       source,
     ),
     maxAddsPerCall: readInt(root, 'maxAddsPerCall', DEFAULT_MEMORY_CONFIG.maxAddsPerCall, 1, 100, source),
@@ -133,14 +148,6 @@ export function normalizeMemoryConfig(raw: unknown, source: string = MODULE_CONF
       DEFAULT_MEMORY_CONFIG.maxLlmCallsPerUpdate,
       1,
       1_000,
-      source,
-    ),
-    pruneMaxIterations: readInt(
-      root,
-      'pruneMaxIterations',
-      DEFAULT_MEMORY_CONFIG.pruneMaxIterations,
-      1,
-      50,
       source,
     ),
     sqliteBusyTimeoutMs: readInt(

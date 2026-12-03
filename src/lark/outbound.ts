@@ -1,6 +1,7 @@
 import type { Outbox } from './outbox.js'
 import type {
   AskUserInput,
+  MergeCardButton,
   MergeCardInput,
   ReplyTarget,
   SendToTaskInput,
@@ -9,11 +10,16 @@ import type {
 } from '../domain/ports.js'
 import type { OutboundMessage } from '../domain/message.js'
 
+/** 缺省按钮组：批准 / 打回 / 驳回（与 `MergeAction` 的常规三出口一致） */
+const DEFAULT_BUTTONS: readonly MergeCardButton[] = [
+  { action: 'approve', label: '批准合并', type: 'primary' },
+  { action: 'rework', label: '打回返工', type: 'default' },
+  { action: 'reject', label: '直接驳回', type: 'danger' },
+]
+
 function decisionButton(
   input: MergeCardInput,
-  action: 'approve' | 'rework' | 'reject',
-  label: string,
-  type: 'primary' | 'default' | 'danger',
+  button: MergeCardButton,
 ): Record<string, unknown> {
   return {
     tag: 'column',
@@ -21,12 +27,12 @@ function decisionButton(
     elements: [
       {
         tag: 'button',
-        text: { tag: 'plain_text', content: label },
-        type,
+        text: { tag: 'plain_text', content: button.label },
+        type: button.type,
         behaviors: [
           {
             type: 'callback',
-            value: { action, taskId: input.taskId, projectId: input.projectId },
+            value: { action: button.action, taskId: input.taskId, projectId: input.projectId },
           },
         ],
       },
@@ -42,6 +48,7 @@ function decisionButton(
  * 标题只出现在 header 一处 —— 正文再抄一遍就是同一句话说两次。
  */
 export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
+  const buttons = input.buttons ?? DEFAULT_BUTTONS
   const elements: Record<string, unknown>[] = [
     { tag: 'markdown', content: input.body },
     { tag: 'hr' },
@@ -49,11 +56,7 @@ export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
       tag: 'column_set',
       flex_mode: 'none',
       horizontal_spacing: 'small',
-      columns: [
-        decisionButton(input, 'approve', '批准合并', 'primary'),
-        decisionButton(input, 'rework', '打回返工', 'default'),
-        decisionButton(input, 'reject', '直接驳回', 'danger'),
-      ],
+      columns: buttons.map((button) => decisionButton(input, button)),
     },
   ]
 

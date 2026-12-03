@@ -53,8 +53,10 @@ export interface TaskSnapshot {
    * 缺省 = 原样可用。审计 / 门禁 / 结单链路不因它改变，只是把定义换成通用默认。
    */
   workflowFallback?: readonly WorkflowFallbackReason[]
-  /** 按 `ROLE_VISIBLE_BUCKETS` 渲染好的注入文本 */
+  /** planner 视角渲染好的注入文本 */
   memoryText: string
+  /** worker 视角渲染好的注入文本（严格隔离 auditor-identity / trait / workflow） */
+  workerMemoryText?: string
   checklist?: Checklist
   checklistMarkdown?: string
 }
@@ -284,7 +286,6 @@ export function renderCharterText(snapshot: TaskSnapshot): string {
     `阶段：${c.phase} · 当前角色：${c.current_agent || '(未定)'}`,
     `已确认事实：${facts.length > 0 ? facts.join('；') : '(无)'}`,
     `非目标：${c.non_goals.length > 0 ? c.non_goals.join('；') : '(无)'}`,
-    `门禁：${c.gate_types.length > 0 ? c.gate_types.join(',') : 'none'}`,
     `下一棒：${c.next_step || '(未定)'}`,
     `偏离模式：${c.deviation_patterns.length > 0 ? c.deviation_patterns.join('；') : '(无)'}`,
   ]

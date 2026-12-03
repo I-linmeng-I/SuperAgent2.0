@@ -62,9 +62,9 @@ describe('readSettings', () => {
   it('缺失模块文件时展示默认值', async () => {
     const view = await readSettings(dataDir)
     const memory = view.sections.find((s) => s.id === 'memory')!
-    const softLimit = memory.fields.find((f) => f.path === 'bucketSoftLimit')!
-    expect(softLimit.value).toBe(DEFAULT_MEMORY_CONFIG.bucketSoftLimit)
-    expect(softLimit.defaultValue).toBe(DEFAULT_MEMORY_CONFIG.bucketSoftLimit)
+    const softLimit = memory.fields.find((f) => f.path === 'projectMemorySoftLimit')!
+    expect(softLimit.value).toBe(DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit)
+    expect(softLimit.defaultValue).toBe(DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit)
     expect(softLimit.explicit).toBe(false)
   })
 

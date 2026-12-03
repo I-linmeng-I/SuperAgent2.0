@@ -53,7 +53,6 @@ export function memEntry(
     invalidatedReason: null,
     proofCount: 1,
     sourceRefs: [REF],
-    origin: 'user',
     createdAt: REF.ts,
     updatedAt: REF.ts,
   }
@@ -71,8 +70,6 @@ export function charterFixture(over: Partial<ActiveTaskExtra> = {}): ActiveTaskE
     next_step: '等待审计',
     confirmed_facts: [],
     non_goals: [],
-    gate_types: [],
-    checklist_path: 'data/projects/p1/t1/checklist.md',
     counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
     deviation_patterns: [],
     ...over,
@@ -126,6 +123,11 @@ export interface HarnessOptions {
   allocatePort?: InboundDeps['allocatePort']
   /** 产物回传入口；缺省不回传 */
   deliverArtifacts?: InboundDeps['deliverArtifacts']
+  /**
+   * 每棒工人「干完」时回调（第 1 棒为 1），用来模拟工人在这一棒里写 `artifacts.json`。
+   * 缺省什么都不写 —— 与「工人没产出可回传的文件」等价。
+   */
+  onWorkerRound?: (round: number, worktree: string) => void
 }
 
 export interface InboundHarness {
@@ -205,6 +207,9 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         }
       }
       workerPrompts.push(req.prompt)
+      const round = workerPrompts.length
+      // 先让这一棒把产物写进 worktree，再返回 —— 编排层随后才读 `artifacts.json`
+      options.onWorkerRound?.(round, worktree)
       const reply = options.workerReplies
         ? options.workerReplies[Math.min(workerPrompts.length - 1, options.workerReplies.length - 1)]!
         : `第 ${workerPrompts.length} 棒完成`
@@ -218,7 +223,11 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     },
     restart: runtimeRestart,
     rewind: vi.fn(async () => ({ outcome: 'success', restoredFiles: [], skippedFiles: [] })),
+    // `/force-settle` 靠它找被中止那一轮的起点；缺省「没有可回退的轮次」
+    listRewindPoints: vi.fn(async () => ({ fileChangeTrackingEnabled: true, points: [] })),
     abort: vi.fn(async () => undefined),
+    // `/status` 读运行时进度；缺省「空闲」
+    progress: () => undefined,
   } as unknown as AgentRuntimePort
 
   const effects = new Map<string, unknown>()

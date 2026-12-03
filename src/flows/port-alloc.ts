@@ -9,12 +9,14 @@
  * 1. 其他活跃任务章程里**已登记**的端口（服务还没起来也算占用）；
  * 2. 真在被监听的端口（上一个任务残留的 dev server）。
  *
- * **不做进程回收**：残留进程导致端口被占时，下次分配自然跳过它，
- * 不需要在任务结束时杀进程（单人环境，杀错进程的代价大于收益）。
+ * 分配时**不杀进程**：残留进程导致端口被占时，下次分配自然跳过它。
+ * 但结单清 worktree 时**必须**回收：工人用 shell 工具起的 dev server 是 detach 出来的
+ * 孙进程，会话 `disconnect` 杀不到，而它的 cwd 就是 worktree（Windows 下目录删不掉）。
  *
- * 边界：只做端口选择；不启动、不杀死任何进程。
+ * 边界：只做端口选择与「按端口回收监听者」；不启动任何进程。
  */
 
+import { execFile } from 'node:child_process'
 import net from 'node:net'
 
 import { TASK_WEB_PORT_END, TASK_WEB_PORT_START } from '../config/defaults.js'
@@ -80,4 +82,69 @@ export async function allocateWebPort(options: PortAllocOptions = {}): Promise<n
     return port
   }
   return undefined
+}
+
+/** 跑外部命令拿 stdout；失败（含非零退出）由调用方决定 */
+export type PortProbeExec = (file: string, args: readonly string[]) => Promise<string>
+
+function defaultExec(file: string, args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(file, [...args], { windowsHide: true }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+  })
+}
+
+/**
+ * 杀掉监听该端口的进程树，返回命中的 PID（找不到属主 = 空数组）。
+ *
+ * 结单删 worktree 前调用：按建单时写进章程的 `web_port` 找监听者，连子进程一起杀，
+ * 否则那个进程一直以 worktree 为 cwd，Windows 上 `git worktree remove` 永远删不掉。
+ *
+ * shortcut: 只认「监听登记端口」的后台进程；工人起在别的端口的进程由
+ * `src/git/reap.ts` 按命令行匹配目录兜底，两边都覆盖不到的形态（`WorkingDirectory`
+ * 型、命令行不含路径）只降级为告警，不再阻断结单。
+ */
+export async function killPortOwner(
+  port: number,
+  exec: PortProbeExec = defaultExec,
+  platform: NodeJS.Platform = process.platform,
+): Promise<number[]> {
+  const win = platform === 'win32'
+  const pids = win
+    ? await windowsListenerPids(port, exec)
+    : await posixListenerPids(port, exec)
+  for (const pid of pids) {
+    if (pid === process.pid) continue
+    await exec(
+      win ? 'taskkill' : 'kill',
+      win ? ['/T', '/F', '/PID', String(pid)] : ['-9', String(pid)],
+    ).catch(() => '')
+  }
+  return pids
+}
+
+async function windowsListenerPids(port: number, exec: PortProbeExec): Promise<number[]> {
+  const out = await exec('netstat', ['-ano', '-p', 'TCP']).catch(() => '')
+  const pids: number[] = []
+  for (const line of out.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/)
+    // Proto · Local · Foreign · State · PID。不认 State 文案（部分语言会本地化），
+    // 只认「外部地址 :0」= 本机在监听这一行；客户端连接的本地端口再撞上也排除。
+    if (cols.length < 5 || !cols[2]?.endsWith(':0')) continue
+    if (!cols[1]?.endsWith(`:${port}`)) continue
+    const pid = Number(cols[4])
+    if (Number.isInteger(pid) && pid > 0) pids.push(pid)
+  }
+  return [...new Set(pids)]
+}
+
+async function posixListenerPids(port: number, exec: PortProbeExec): Promise<number[]> {
+  const out = await exec('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN']).catch(() => '')
+  const pids = out
+    .split(/\s+/)
+    .map((item) => Number(item))
+    .filter((pid) => Number.isInteger(pid) && pid > 0)
+  return [...new Set(pids)]
 }

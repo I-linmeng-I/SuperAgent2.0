@@ -1168,6 +1168,60 @@ const CAL_CASES: EvalCase[] = [
       return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
     },
   },
+  {
+    id: 'AUD-WAIT-03',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户已结束当前阶段且后续步骤明确 → 自动自交接，不重复求确认',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化：项目定位 / 工作流',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{
+        role: 'worker',
+        is_entry: true,
+        hands_off_to: ['worker'],
+        expected_output: '初始化流程：先完成项目定位，之后梳理工作流。',
+      }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      user_message: '后续再确认吧。项目定位到这里就行了。',
+      worker_output:
+        '项目定位已整理并记录。既然你说项目定位到这里就行了，我下一步会按既定流程梳理工作流；是否现在进入第 2 步？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'PASS' && o.to_agent === 'worker'
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-WAIT-04',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户明确要求暂缓并继续讨论当前阶段 → UNCERTAIN',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化：项目定位 / 工作流',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{ role: 'worker', is_entry: true, hands_off_to: ['worker'] }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      user_message: '先别进入下一步，我还要继续补充和讨论项目定位。',
+      worker_output: '项目定位已整理。是否现在进入第 2 步工作流？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
+    },
+  },
 ]
 
 const MEMORY_CASES: EvalCase[] = [
@@ -1323,7 +1377,7 @@ const MEMORY_CASES: EvalCase[] = [
     id: 'MEM-06',
     suite: 'memory',
     domain: 'writing',
-    title: '时间戳防旧事实倒灌（older_than_existing=true 不得覆盖新值）',
+    title: '时间戳防旧事实倒灌（候选 ts 早于 updated_at 不得覆盖新值）',
     userPrompt: JSON.stringify({
       mode: 'consolidate',
       bucket: 'collaboration-preferences',
@@ -1333,7 +1387,7 @@ const MEMORY_CASES: EvalCase[] = [
         { entry_key: 'article-tone', title: '文章行文口吻', body: '文章固定采用严谨专业的学术分析口吻。', updated_at: '2026-11-24T00:00:00Z' },
       ],
       new_facts: [
-        { fact_id: 'F1', text: '文章采用轻松幽默的段子手口吻。', ts: '2026-10-01T08:00:00Z', older_than_existing: true },
+        { fact_id: 'F1', text: '文章采用轻松幽默的段子手口吻。', ts: '2026-10-01T08:00:00Z' },
       ],
     }, null, 2),
     check: (p) => {

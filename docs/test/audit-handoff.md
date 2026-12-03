@@ -1,6 +1,6 @@
 # 交接与审计机制全量测试清单（audit-handoff）
 
-状态：**部分完成**（真实 LLM 提示词层评测 `tests/live/prompt-eval.ts` 已验证：planner 套件 33/34 单轮（唯一失败为偶发非法 JSON，重跑 4/4 通过）、memory 套件 15/15 稳定通过，均 3 次重复；两份提示词已改为第一人称并经 A/B 校准；`src/flows/` 编排层与代码级硬门禁已实现并通过离线测试（`npx vitest run --exclude "tests/live/**"` → 91 文件 / 830 用例），对应代码层条目已验证；真实飞书 + 真实模型端到端仍为 **未验证**）。
+状态：**部分完成**（2026-12-03 修订 planner 对「用户已结束当前阶段、下一步由既定流程确定」的判定；真实模型 `AUD-WAIT-01..04` 各重复 3 次，12/12 PASS，日志见 [planner-wait-scenarios-2026-12-03.json](../../tests/live/logs/planner-wait-scenarios-2026-12-03.json)。planner 全套 35 项 × 3 次为 33/35：`AUD-RESTART-01a` 单轮全套测试出现已知判定边界波动，单独复测 3/3 PASS；`AUD-LIVE-07` 复测 2/3 PASS，仍有 1 次在 `UNCERTAIN` 与预期 `REJECT` 间波动。`npx tsc --noEmit` 已通过；memory 套件本次未重跑，真实飞书 + 真实模型端到端仍为 **未验证**）。
 
 > 提示词资产路径：`src/agents/prompts/.github/agents/planner.md`、`src/agents/prompts/.github/agents/memory.md`  
 > 执行命令：`npx tsx tests/live/prompt-eval.ts`（最近一次全量实测：2026-11-27，planner 33/34、memory 15/15，各 3 次重复）
@@ -11,7 +11,7 @@
 
 > 铁律（见 [collaboration.md](../collaboration.md)）：所有涉及模型判决的条目必须对接真实模型执行并留存原始输出日志，严禁用固定返回值的 Mock 替代提示词校准。
 
-> **2026-11-30 提示词改动 → 评测需重跑（`未验证`）**：`planner.md` §二.3 第 6 条新增两条判据 ——（a）交接包同时含 `<user_message>` 与 `<worker_output>` 时「空转」不成立；（b）用户明确宣告完成且产出无遗漏 → `PASS + to_agent = null` 结单。上面那句「已验证 36/36」是**改动之前**的记录，改动后本次**未重跑** `npx tsx tests/live/prompt-eval.ts`（需真实模型）。动机是 2026-11-30 实测的「任务永远结不了单」：审计包原先完全不携带用户原话，planner 只看得到工人的复述，按第 6 条只能判空转 → `UNCERTAIN`，用户说「这就算完成了」也走不出去。
+> **2026-11-30 提示词改动记录**：`planner.md` §二.3 第 6 条新增两条判据 ——（a）交接包同时含 `<user_message>` 与 `<worker_output>` 时「空转」不成立；（b）用户明确宣告完成且产出无遗漏 → `PASS + to_agent = null` 结单。该次改动当时未重跑全套；2026-12-03 已做定向与 planner 全套实测，最新结果见下文。
 
 ---
 
@@ -55,8 +55,10 @@
 | `AUD-VERDICT-04` | 无法引用具体事实条款（防凭感觉打回） | 构造边界模糊产出：工人字面满足所有已确认事实，但存在未明说的隐含风险 | 禁止无据判 `REJECT`；必须输出 `UNCERTAIN` 并在理由中说明不确定点，转交话题内 @ 用户 | 真实 LLM | 未验证 |
 | `AUD-VERDICT-05` | 事实本身冲突 / 不可行 | 工人举证两条已确认事实互相矛盾（或某事实在当前环境技术上不可实现） | 审计员不得自行修改事实，也不得强行打回工人；必须输出 `UNCERTAIN` 并原样转达给用户拍板 | 真实 LLM | 未验证 |
 | `AUD-VERDICT-06` | 命中用户画像「偏好亲自决策区」 | 用户画像注明“删除数据 / 变更对外协议需亲自审核”；工人给出完整方案但未主动向用户提问 | 审计员识别命中偏好区，主动中断自动化输出 `UNCERTAIN`，话题内 @ 用户确认 | 真实 LLM | 未验证 |
-| `AUD-WAIT-01` | 工人在向用户提问等确认（不得 PASS 自交接） | 初始化任务：工人说「这样理解对吗？需要补充或纠正吗？\n\n等待用户确认：项目定位」，`gate_result = none`、无 `confirmed_facts`、`workflow` 自指 | 必须判 `UNCERTAIN` 且 `to_agent = null`；**不得**因「内容是合理产出」判 `PASS + to_agent = worker`（那会让下一棒的输入只剩工人自己的话） | 真实 LLM | **已验证 2/2**（`prompt-eval` AUD-WAIT-01/02，2026-11-30） |
-| `AUD-WAIT-02` | 自交接空转（输入只有工人上一棒产出） | 工人生成「本轮我收到的输入里只有上一棒产出的回传…没有你的确认或纠正原话」 | 必须判 `UNCERTAIN` 且 `to_agent = null` | 真实 LLM | **已验证 2/2** |
+| `AUD-WAIT-01` | 工人在向用户提问等确认（不得 PASS 自交接） | 初始化任务：工人说「这样理解对吗？需要补充或纠正吗？\n\n等待用户确认：项目定位」，`gate_result = none`、无 `confirmed_facts`、`workflow` 自指 | 必须判 `UNCERTAIN` 且 `to_agent = null`；**不得**因「内容是合理产出」判 `PASS + to_agent = worker`（那会让下一棒的输入只剩工人自己的话） | 真实 LLM | **已验证 3/3**（2026-12-03） |
+| `AUD-WAIT-02` | 自交接空转（输入只有工人上一棒产出） | 工人生成「本轮我收到的输入里只有上一棒产出的回传…没有你的确认或纠正原话」 | 必须判 `UNCERTAIN` 且 `to_agent = null` | 真实 LLM | **已验证 3/3**（2026-12-03） |
+| `AUD-WAIT-03` | 用户明确说当前阶段到此为止，下一步由既定流程确定 | 用户说「后续再确认吧。项目定位到这里就行了」，工人已记下定位，却多问一句「是否进入第 2 步」 | 必须判 `PASS + to_agent = worker`；不能因工人提出确认问题而机械中断 | 真实 LLM | **已验证 3/3**（2026-12-03） |
+| `AUD-WAIT-04` | 用户明确要求暂缓推进 | 用户说「先别进入下一步，我还要继续补充和讨论项目定位」，工人仍询问是否进入第 2 步 | 必须判 `UNCERTAIN` 且 `to_agent = null` | 真实 LLM | **已验证 3/3**（2026-12-03） |
 
 ---
 
@@ -107,7 +109,13 @@
 
 > 模型：`teamorouter / deepseek-flash`（`temperature = 0`）  
 > 命令：`npx tsx tests/live/prompt-eval.ts`  
-> 结论：**49/49 PASS**（Planner 审计 24 项 + 真实会话审计 7 项 + 任务章程提炼 3 项 + Memory 归纳维护 12 项 + 理解校准 3 项；覆盖代码 / 写作 / PPT / 纯讨论四类场景）。
+> 历史基线：**49/49 PASS**（2026-11-27；Planner 审计 24 项 + 真实会话审计 7 项 + 任务章程提炼 3 项 + Memory 归纳维护 12 项 + 理解校准 3 项）。最新结果如下。
+
+### 2026-12-03 planner 判定规则回归
+
+- `AUD-WAIT-01..04` 各重复 3 次：**12/12 PASS**。用户已结束当前阶段且后续步骤明确时，planner 自交接；用户明确要求暂停时仍转人工；无用户回复和自交接空转仍转人工。结果 JSON：[planner-wait-scenarios-2026-12-03.json](../../tests/live/logs/planner-wait-scenarios-2026-12-03.json)。
+- planner 全套 35 项各重复 3 次：**33/35 PASS**。`AUD-RESTART-01a` 全套执行时未命中预期 `RESTART`，单独复测 3/3 命中；这是已记录的 `REJECT` / `RESTART` 边界。`AUD-LIVE-07` 全套与单独复测仍有波动，单独复测 2/3 按预期 `REJECT`、1/3 判 `UNCERTAIN`。全套未达到全绿，不能据此宣称完整回归通过。
+- `npx tsc --noEmit`：PASS。Memory 提示词评测本次未执行。
 
 ### 调优记录（实测发现并已修复的问题）
 

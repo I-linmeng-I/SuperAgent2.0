@@ -21,8 +21,25 @@ import type {
   ProjectChannelStatus,
 } from './channel-status.js'
 
-/** 合并审批卡片的三个出口（docs/framework.md §8） */
-export type MergeAction = 'approve' | 'reject' | 'rework'
+/**
+ * 合并卡片的出口（docs/framework.md §8）。
+ *
+ * `commit-baseline` / `discard-baseline` 只在「基线工作区有未提交改动、git 拒绝合并」
+ * 那张卡片上出现：先处理掉基线的脏改动，再合并。
+ */
+export type MergeAction =
+  | 'approve'
+  | 'reject'
+  | 'rework'
+  | 'commit-baseline'
+  | 'discard-baseline'
+
+/** 合并卡片上的一个按钮；`label` 由业务层给，通信层只管排版 */
+export interface MergeCardButton {
+  action: MergeAction
+  label: string
+  type: 'primary' | 'default' | 'danger'
+}
 
 /** 回投目标：有 messageId 就回复它，没有就新发一条 */
 export interface ReplyTarget {
@@ -73,6 +90,12 @@ export interface MergeCardInput {
   body: string
   /** header 配色：`warning` = 有冲突（橙），缺省蓝 */
   tone?: 'info' | 'warning'
+  /**
+   * 按钮组。缺省 = 批准 / 打回 / 驳回。
+   *
+   * 「基线工作区待处理」卡把它换成两个自助选项 —— 文案属于业务层，`lark/` 只负责排版。
+   */
+  buttons?: readonly MergeCardButton[]
 }
 
 /** 开新任务并在原消息下建话题的输入 */

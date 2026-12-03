@@ -73,10 +73,13 @@ export interface AgentRuntimePort {
   run(req: AgentRunRequest): Promise<AgentRunResult>
   abort(sessionKey: string): Promise<void>
   /**
-   * 释放会话句柄但不换 id（磁盘会话可原样 resume）。可选：结单腾目录用，
-   * 不实现则跳过 —— 非 Windows 或没有 MCP 子进程时无所谓。
+   * 释放会话句柄但不换 id（磁盘会话可原样 resume）。结单腾目录用。
+   *
+   * **不实现不行**：以前它是可选的，编排层 `release?.()` 于是一路静默跳过 ——
+   * 工人会话不释放，SDK 拉起的 MCP 子进程继续以 worktree 为 cwd，Windows 上
+   * `git worktree remove --force` 必然 Permission denied。
    */
-  release?(sessionKey: string): Promise<void>
+  release(sessionKey: string): Promise<void>
   listRewindPoints(projectId: string, sessionKey: string): Promise<RewindPoints>
   rewind(
     projectId: string,

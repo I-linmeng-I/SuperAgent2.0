@@ -13,9 +13,10 @@
 import type { MergeAction } from '../domain/ports.js'
 import { toFailure } from '../harness/failures.js'
 import type { ActiveTaskExtra } from '../memory/index.js'
-import { computeEffectKey } from './effect-key.js'
+import { computeEffectKey, type EffectStep } from './effect-key.js'
 import type { GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import type { Notifier } from './notify.js'
+import { buildResetProjectPositionOp, pickProjectPosition } from './project-position.js'
 import type { SettleTaskInput, SettleTaskResult } from './settle.js'
 
 export interface MergeDecisionDeps {
@@ -56,7 +57,7 @@ export interface MergeDecisionDeps {
    * （实测 `tests/live/mcp-release-probe.ts`）。释放失败不得阻断结单 —— 退化成旧行为，
    * 由 `removeWorktree` 自己报错。
    */
-  releaseSessions?: (projectId: string, taskId: string) => Promise<void>
+  releaseSessions: (projectId: string, taskId: string) => Promise<void>
   loadCharter: (projectId: string, taskId: string) => Promise<ActiveTaskExtra | undefined>
   /** 打回后把任务推回 active 的补丁提交（`flows/` 独占字段） */
   patchCharter: (
@@ -98,11 +99,29 @@ export interface MergeDecisionResult {
    * `denied` = 点卡片的人不是任务发起人，什么都没做。
    *
    * 不算终态，**不能**记进 effect 账本：换成发起人来点还得能真的执行。
+   *
+   * `blocked` = 基线工作区有未提交改动，git 拒绝合并；已发「基线待处理」卡，
+   * 用户选提交还是丢弃后继续。同样不是终态，同样不记账。
    */
-  outcome: 'merged' | 'rejected' | 'rework' | 'conflict' | 'denied'
+  outcome: 'merged' | 'rejected' | 'rework' | 'conflict' | 'denied' | 'blocked'
   taskClosed: boolean
   /** 冲突时带回的冲突文件清单，供上层补进卡片/通知 */
   conflictFiles?: string[]
+}
+
+/**
+ * 该 @ 谁：点卡片的人优先（他刚做了决定），否则退到建单时记下的发起人。
+ *
+ * 旧任务没有 `initiator_user_id` 时返回 `undefined` = 沿用不带 @ 的话题投递，不猜收件人。
+ * 只在 `closeTask` **之前**调用：章程关掉后就读不到发起人了。
+ */
+async function mentionTarget(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+): Promise<{ userId: string; userName?: string } | undefined> {
+  const id =
+    input.operatorId ?? (await deps.loadCharter(input.projectId, input.taskId))?.initiator_user_id
+  return id ? { userId: id } : undefined
 }
 
 /**
@@ -124,11 +143,13 @@ async function reworkForConflict(
     return { outcome: 'conflict', taskClosed: false, conflictFiles: files }
   }
   const source = input.sourceId ?? input.taskId
+  const mention = await mentionTarget(deps, input)
   await deps.notify.sendText({
     projectId: input.projectId,
     taskId: input.taskId,
     sourceId: `merge-conflict-start:${source}`,
     text: `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请你再次决定。`,
+    ...(mention ? { mention } : {}),
   })
   const settled = await deps.settleConflict({
     projectId: input.projectId,
@@ -144,9 +165,29 @@ async function reworkForConflict(
       taskId: input.taskId,
       sourceId: `merge-conflict-failed:${source}`,
       text: `[planner] 冲突自动修复未完成：${settled.message} 任务未结单。`,
+      ...(mention ? { mention } : {}),
     })
   }
   return { outcome: 'conflict', taskClosed: false, conflictFiles: files }
+}
+
+/**
+ * 基线工作区有未提交改动 → 发「提交 / 丢弃后合并」卡。
+ *
+ * 只是把 git 的拒绝翻译成两个用户能点的选项：不结单、不记账、不动 worktree。
+ */
+async function announceBlocked(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+  blocked: { files: string[]; detail: string },
+): Promise<MergeDecisionResult> {
+  await deps.notify.sendBaselineCard({
+    projectId: input.projectId,
+    taskId: input.taskId,
+    files: blocked.files,
+    detail: blocked.detail,
+  })
+  return { outcome: 'blocked', taskClosed: false }
 }
 
 /**
@@ -170,6 +211,8 @@ async function checkOperator(
     taskId: input.taskId,
     sourceId: `merge-denied:${input.taskId}:${input.operatorId}`,
     text: '[planner] 这张合并卡片只认任务发起人，你这次的点击没有生效。需要处理的话请让发起人来点，或让他直接跟我说。',
+    // 路人点了，该被叫醒的是发起人 —— 否则他永远不知道卡片还等着他
+    mention: { userId: initiator },
   })
   return { outcome: 'denied', taskClosed: false }
 }
@@ -203,11 +246,13 @@ export async function handleMergeDecision(
     result = await runMergeDecision(deps, input)
   } catch (error) {
     // 失败必须可见：点击卡片的用户是唯一能补救的人
+    const mention = await mentionTarget(deps, input)
     await deps.notify.sendFailure({
       projectId: input.projectId,
       taskId: input.taskId,
       scene: `合并卡片（${ACTION_LABELS[input.action]}）`,
       failure: toFailure(error, { projectId: input.projectId, taskId: input.taskId }),
+      ...(mention ? { mention } : {}),
     })
     throw error
   }
@@ -215,7 +260,12 @@ export async function handleMergeDecision(
   // 只给终态记账。`conflict` 是「打回了、等工人重来」—— 工人修好后再点批准
   // 必须能真的再试一次；把它记成已完成等于永久锁死这条任务。
   // `denied` 同理：发起人本人来了还得能点。
-  if (result.outcome !== 'conflict' && result.outcome !== 'denied') {
+  // `blocked` 同理：基线脏的卡片点过一次后，用户处理完基线还得再点。
+  if (
+    result.outcome !== 'conflict' &&
+    result.outcome !== 'denied' &&
+    result.outcome !== 'blocked'
+  ) {
     try {
       deps.transcript.recordEffect(input.projectId, input.taskId, {
         effectKey,
@@ -242,28 +292,50 @@ export async function handleMergeDecision(
   return result
 }
 
-/** 驳回终态收尾：删整个任务目录（其它出口不动目录） */
+/**
+ * 驳回终态收尾：删整个任务目录（其它出口不动目录）。
+ *
+ * 只清理、不改结论：驳回在调用前已经结单并播报，删不掉只能留垃圾，
+ * 不能把「已驳回」报成「处理失败」（进程占用 / 重启都会碰到）。
+ * 记账已在调用前落盘，重放时会再试一次。
+ */
 async function dropRejectedTaskDir(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
   result: MergeDecisionResult,
 ): Promise<void> {
   if (result.outcome !== 'rejected' || !deps.removeTaskDir) return
-  await deps.removeTaskDir(input.projectId, input.taskId)
+  try {
+    await deps.removeTaskDir(input.projectId, input.taskId)
+  } catch (error) {
+    console.warn(
+      `[merge] 驳回后任务目录删除失败（已驳回，留待重放清理）task=${input.projectId}/${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
 }
 
 const ACTION_LABELS: Record<MergeAction, string> = {
   approve: '批准',
   reject: '驳回',
   rework: '打回',
+  'commit-baseline': '提交基线改动并合并',
+  'discard-baseline': '丢弃基线改动并合并',
+}
+
+/** 记账步名：同一张卡片的同一个动作只生效一次 */
+const MERGE_STEPS: Record<MergeAction, EffectStep> = {
+  approve: 'merge-commit',
+  reject: 'merge-abort',
+  rework: 'merge-abort',
+  'commit-baseline': 'baseline-commit',
+  'discard-baseline': 'baseline-discard',
 }
 
 function mergeEffectKey(input: MergeDecisionInput): string {
   return computeEffectKey({
     projectId: input.projectId,
     taskId: input.taskId,
-    // 批准 = 真的提交合并；驳回 / 打回都以 abort 起手
-    step: input.action === 'approve' ? 'merge-commit' : 'merge-abort',
+    step: MERGE_STEPS[input.action],
     // 同一张卡片三个按钮共用一个 `messageId`，动作必须进键
     sourceId: `${input.sourceId ?? input.taskId}:${input.action}`,
     ordinal: 0,
@@ -283,34 +355,149 @@ function replayMergeResult(payload: Record<string, unknown>): MergeDecisionResul
 }
 
 /**
+ * 终态播报：任务是**已经结完**才播的，投递失败不能再把结单报成失败。
+ *
+ * `sendToTask` 靠话题绑定定位，而结单本身会摘绑定 —— 卡片重投 / 用户连点时绑定
+ * 可能已经不在了，那时确实没什么可播的；真投递失败改用 `sendFailure` 报到人。
+ */
+async function announceClosed(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+  sourceId: string,
+  text: string,
+  mention?: { userId: string; userName?: string },
+): Promise<void> {
+  try {
+    await deps.notify.sendText({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      sourceId,
+      text,
+      ...(mention ? { mention } : {}),
+    })
+  } catch (error) {
+    await deps.notify.sendFailure({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      scene: `结单已完成，仅「${ACTION_LABELS[input.action]}」播报未发出`,
+      failure: toFailure(error, { projectId: input.projectId, taskId: input.taskId }),
+      ...(mention ? { mention } : {}),
+    })
+  }
+}
+
+/**
+ * 删 worktree：删不掉**不阻断结单**。
+ *
+ * 已合并 / 已驳回是既成事实。残留进程（工人起在别的端口的后台进程、没有网页端口的
+ * 任务）把它锁住时，`removeWorktree` 退避重试后仍会抛错 —— 若照旧上抛，用户点
+ * 「批准」只会收到「处理失败」，而 git 那边其实已经合了。改为报到人、留待人工清理。
+ *
+ * 返回 `false` 时播报不得说「已清理」。
+ */
+async function cleanupWorktree(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+): Promise<boolean> {
+  try {
+    await deps.git.removeWorktree(input.projectId, input.taskId)
+    return true
+  } catch (error) {
+    const mention = await mentionTarget(deps, input)
+    await deps.notify
+      .sendFailure({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        scene: `结单清理 worktree（${ACTION_LABELS[input.action]}）`,
+        failure: toFailure(error, { projectId: input.projectId, taskId: input.taskId }),
+        // 目录删不掉要么手动删、要么留着占进程，必须叫到人
+        ...(mention ? { mention } : {}),
+      })
+      .catch(() => undefined)
+    return false
+  }
+}
+
+/**
  * 批准出口的统一收尾：清 worktree → 补归纳 → 关任务 → 播报。
  *
- * 顺序不可颠倒：`onClose` 要读 transcript，必须早于 `closeTask`。
+ * 顺序不可颠倒：`onClose` 要读 transcript，必须早于 `closeTask`；
+ * 播报必须早于 `removeTaskBinding` —— 绑定是投递的定位依据。
  * 合并成功与「已经在基线里」共用这条出口，只有播报文案不同。
  */
 async function closeAsMerged(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
-  text: string,
+  merged: boolean,
 ): Promise<MergeDecisionResult> {
-  // 先腾出目录再删：会话还在，worktree 就是它的 cwd。释放失败退化成旧行为，
-  // 由 `removeWorktree` 自己报错，不在这里静默丢掉整次结单。
-  await deps.releaseSessions?.(input.projectId, input.taskId).catch(() => undefined)
-  await deps.git.removeWorktree(input.projectId, input.taskId)
+  // 先腾出目录再删：会话还在，worktree 就是它的 cwd。释放失败退化成旧行为。
+  await deps.releaseSessions(input.projectId, input.taskId).catch(() => undefined)
+  const cleaned = await cleanupWorktree(deps, input)
   await deps.maintenance?.onClose(input.projectId, input.taskId)
+  // 必须在 `closeTask` 之前算：章程关掉后 `loadCharter` 读不到 `initiator_user_id`
+  const mention = await mentionTarget(deps, input)
   await deps.memory.closeTask({
     projectId: input.projectId,
     taskId: input.taskId,
     reason: '用户批准合并',
   })
+  const head = merged
+    ? '[planner] 已合并'
+    : '[planner] 该任务的改动已在基线里，无需再合并'
+  // 播报必须早于摘绑定：`sendToTask` 靠话题绑定定位，绑定摘了就只能报错。
+  await announceClosed(
+    deps,
+    input,
+    `merge-approve:${input.taskId}`,
+    `${head}，${cleaned ? 'worktree 已清理' : 'worktree 没删掉（被残留进程占用），请手动删除'}，任务结单。改动已进基线，可以到实际仓库确认效果了。`,
+    mention,
+  )
   await deps.removeTaskBinding?.(input.projectId, input.taskId)
-  await deps.notify.sendText({
-    projectId: input.projectId,
-    taskId: input.taskId,
-    sourceId: `merge-approve:${input.taskId}`,
-    text,
-  })
   return { outcome: 'merged', taskClosed: true }
+}
+
+/**
+ * 驳回初始化任务 = 本次初始化作废（docs/orchestration.md §3.3）。
+ *
+ * 「初始化完成」只看本项目 L1 库里的 `calibration.project-position` 是否 active，不看任何任务状态；
+ * 而这条在初始化对话**中途**就由 `afterHandoff` 落盘，早于结单 —— 只关单会把它留在
+ * active，项目从此永久判定已初始化、绕过初始化闸门（真实 bug：驳回后下一条消息被
+ * 当成普通任务处理）。所以凡让本次初始化作废的出口都得显式撤销它。
+ *
+ * 只在章程标了 `bootstrap: true` 时调用：驳回普通任务不得动项目定位。
+ * 失败只报到人，绝不影响结单结论。
+ */
+async function resetBootstrapPosition(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+): Promise<boolean> {
+  try {
+    const active = await deps.memory.listActive('L1', input.projectId, 'project-memory')
+    // `invalidate` 对非 active 条目返回 `accepted:false`，所以先判存在，没得撤就不提交。
+    if (!pickProjectPosition(active)) return false
+    const result = await deps.memory.commitBatch({
+      scope: 'L1',
+      project_id: input.projectId,
+      trigger_source: 'task_close',
+      caller: 'flow',
+      ops: [buildResetProjectPositionOp('初始化任务被用户驳回')],
+    })
+    return result.accepted
+  } catch (error) {
+    // 报到人也可能失败（绑定已摘），那时静默：结单结论不允许被这条支路改写。
+    // 章程此时已关，`mentionTarget` 只能靠操作人；没有就退化为不 @。
+    const mention = input.operatorId ? { userId: input.operatorId } : undefined
+    await deps.notify
+      .sendFailure({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        scene: '驳回初始化任务后重置初始化状态',
+        failure: toFailure(error, { projectId: input.projectId, taskId: input.taskId }),
+        ...(mention ? { mention } : {}),
+      })
+      .catch(() => undefined)
+    return false
+  }
 }
 
 async function runMergeDecision(
@@ -324,6 +511,9 @@ async function runMergeDecision(
       if (probe.status === 'conflict') {
         return reworkForConflict(deps, input, probe.files)
       }
+      if (probe.status === 'blocked') {
+        return announceBlocked(deps, input, probe)
+      }
       /*
        * 分支已经在基线里了（重复点击 / 用户手动合过）—— 没有可合的东西，但任务
        * 该结的还是要结。以前这条路会走 `commitMerge`，git 回一句
@@ -331,46 +521,69 @@ async function runMergeDecision(
        * `removeWorktree` 因 worktree 已在上一轮删掉而抛错。
        */
       if (probe.status === 'up-to-date') {
-        return closeAsMerged(deps, input, '[planner] 该任务的改动已在基线里，无需再合并；worktree 已清理，任务结单。')
+        return closeAsMerged(deps, input, false)
       }
       // 探时干净 → 原子合并。并发下仍可能冲突（别人先合了），兜底同样打回。
       const merged = await deps.git.commitMerge(input.projectId, input.taskId)
       if (merged.status === 'conflict') {
         return reworkForConflict(deps, input, merged.files)
       }
+      if (merged.status === 'blocked') {
+        return announceBlocked(deps, input, merged)
+      }
       // 预演干净、提交时却发现 HEAD 没动：并发下别人抢先合了同一个分支
       if (merged.status === 'up-to-date') {
-        return closeAsMerged(deps, input, '[planner] 该任务的改动已在基线里，无需再合并；worktree 已清理，任务结单。')
+        return closeAsMerged(deps, input, false)
       }
-      return closeAsMerged(deps, input, '[planner] 已合并并清理 worktree，任务结单。')
+      return closeAsMerged(deps, input, true)
     }
 
     case 'reject': {
       await deps.git.abortMerge(input.projectId)
       // 同 `closeAsMerged`：任务目录也要删（审计会话 cwd = 任务目录）
-      await deps.releaseSessions?.(input.projectId, input.taskId).catch(() => undefined)
-      await deps.git.removeWorktree(input.projectId, input.taskId)
+      await deps.releaseSessions(input.projectId, input.taskId).catch(() => undefined)
+      const cleaned = await cleanupWorktree(deps, input)
       await deps.maintenance?.onClose(input.projectId, input.taskId)
+      // 必须在 `closeTask` 之前读：章程条目关掉后读不到 `bootstrap` 标记。
+      const charter = await deps.loadCharter(input.projectId, input.taskId)
       await deps.memory.closeTask({
         projectId: input.projectId,
         taskId: input.taskId,
         reason: '用户驳回合并',
       })
+      const reset = charter?.bootstrap === true ? await resetBootstrapPosition(deps, input) : false
+      const mention = input.operatorId ?? charter?.initiator_user_id
+      const cleanup = cleaned
+        ? 'worktree 已清理'
+        : 'worktree 没删掉（被残留进程占用），请手动删除'
+      // 同 `closeAsMerged`：播报要绑定还在，先发再摘；播不出去也不回滚结单。
+      await announceClosed(
+        deps,
+        input,
+        `merge-reject:${input.taskId}`,
+        reset
+          ? `[planner] 已驳回，任务结单。${cleanup}，任务目录随后清理。初始化状态已重置，下一条消息会重新进入初始化。`
+          : `[planner] 已驳回，任务结单。${cleanup}，任务目录随后清理。`,
+        mention ? { userId: mention } : undefined,
+      )
       await deps.removeTaskBinding?.(input.projectId, input.taskId)
-      await deps.notify.sendText({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        sourceId: `merge-reject:${input.taskId}`,
-        text: '[planner] 已驳回，任务结单。worktree 与任务目录随后清理。',
-      })
       return { outcome: 'rejected', taskClosed: true }
     }
 
     case 'rework': {
       await deps.git.abortMerge(input.projectId)
       await deps.patchCharter(input.projectId, input.taskId, { phase: 'active' })
+      const mention = await mentionTarget(deps, input)
+      // 打回也是人工介入点（用户做了决定），播报一声并把结果通知到人
+      const source = input.sourceId ?? input.taskId
+      await announceClosed(
+        deps,
+        input,
+        `merge-rework-ack:${source}`,
+        '[planner] 已打回返工，任务回到进行中。工人改完后会重新发合并卡片。',
+        mention,
+      )
       if (deps.settleConflict) {
-        const source = input.sourceId ?? input.taskId
         const settled = await deps.settleConflict({
           projectId: input.projectId,
           taskId: input.taskId,
@@ -384,6 +597,7 @@ async function runMergeDecision(
             taskId: input.taskId,
             sourceId: `merge-rework-failed:${source}`,
             text: `[planner] 自动结算未完成：${settled.message} 任务未结单。`,
+            ...(mention ? { mention } : {}),
           })
           return { outcome: 'conflict', taskClosed: false }
         }
@@ -396,8 +610,43 @@ async function runMergeDecision(
         taskId: input.taskId,
         sourceId: `merge-rework:${input.taskId}`,
         text: '[planner] 自动结算未接入；任务已回到 active，未提交、未结单。',
+        ...(mention ? { mention } : {}),
       })
       return { outcome: 'rework', taskClosed: false }
+    }
+
+    /*
+     * 基线自助处理：先把挡住合并的未提交改动提交 / 丢弃，再走标准批准流程。
+     *
+     * 「提交」在已经干净时不提交也不报错 —— 用户可能自己动手处理过了，
+     * 这时点这个按钮就直接继续合并。
+     */
+    case 'commit-baseline':
+    case 'discard-baseline': {
+      const committed =
+        input.action === 'commit-baseline'
+          ? await deps.git.commitBaselineChanges(
+              input.projectId,
+              `chore(baseline): 合并 ${input.taskId} 前保存基线工作区改动`,
+            )
+          : await deps.git.discardBaselineChanges(input.projectId)
+      const done =
+        input.action === 'commit-baseline'
+          ? committed
+            ? '已把基线工作区的改动提交到基线'
+            : '基线工作区已经是干净的'
+          : committed
+            ? '已丢弃基线工作区的未提交改动'
+            : '基线工作区已经是干净的'
+      const mention = await mentionTarget(deps, input)
+      await deps.notify.sendText({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        sourceId: `baseline:${input.action}:${input.sourceId ?? input.taskId}`,
+        text: `[planner] ${done}，继续合并。`,
+        ...(mention ? { mention } : {}),
+      })
+      return runMergeDecision(deps, { ...input, action: 'approve' })
     }
   }
 }

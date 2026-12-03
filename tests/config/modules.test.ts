@@ -33,8 +33,7 @@ import {
   WORKER_WATCHDOG_MAX_IDENTICAL_TOOL_CALLS,
   WORKER_WATCHDOG_MAX_TOOL_CALLS,
 } from '../../src/agents/worker.js'
-import { L2_WORKER_ENTRY_LIMIT, DEFAULT_MAX_ADDS_PER_CALL } from '../../src/memory/types.js'
-import { DEFAULT_BUCKET_SOFT_LIMIT } from '../../src/memory/render.js'
+import { DEFAULT_BUCKET_LIMITS, DEFAULT_MAX_ADDS_PER_CALL } from '../../src/memory/types.js'
 
 let dataDir: string
 
@@ -65,9 +64,16 @@ describe('默认值单一来源', () => {
     )
     expect(WORKER_NUDGE_LIMIT).toBe(DEFAULT_ORCHESTRATION_CONFIG.worker.nudgeLimit)
 
-    expect(L2_WORKER_ENTRY_LIMIT).toBe(DEFAULT_MEMORY_CONFIG.l2WorkerEntryLimit)
+    expect(DEFAULT_BUCKET_LIMITS['project-memory'].softLimit).toBe(
+      DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit,
+    )
+    expect(DEFAULT_BUCKET_LIMITS['user-preferences'].softLimit).toBe(
+      DEFAULT_MEMORY_CONFIG.userPreferencesSoftLimit,
+    )
+    expect(DEFAULT_BUCKET_LIMITS['auditor-identity'].softLimit).toBe(
+      DEFAULT_MEMORY_CONFIG.auditorIdentitySoftLimit,
+    )
     expect(DEFAULT_MAX_ADDS_PER_CALL).toBe(DEFAULT_MEMORY_CONFIG.maxAddsPerCall)
-    expect(DEFAULT_BUCKET_SOFT_LIMIT).toBe(DEFAULT_MEMORY_CONFIG.bucketSoftLimit)
   })
 })
 
@@ -86,7 +92,7 @@ describe('loadModuleConfig', () => {
     )
     const memory = await loadModuleConfig(dataDir, 'memory')
     expect(memory.maxTurnChars).toBe(8000)
-    expect(memory.bucketSoftLimit).toBe(DEFAULT_MEMORY_CONFIG.bucketSoftLimit)
+    expect(memory.projectMemorySoftLimit).toBe(DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit)
   })
 
   it('未知字段被忽略', async () => {
@@ -123,8 +129,8 @@ describe('loadModuleConfig', () => {
 
 describe('校验', () => {
   it('整数越界抛出带字段名的错误', () => {
-    expect(() => normalizeMemoryConfig({ bucketSoftLimit: 0 }, 'memory.json')).toThrow(
-      /"bucketSoftLimit" in memory.json/,
+    expect(() => normalizeMemoryConfig({ projectMemorySoftLimit: 0 }, 'memory.json')).toThrow(
+      /"projectMemorySoftLimit" in memory.json/,
     )
   })
 

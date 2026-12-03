@@ -66,7 +66,11 @@ import {
 import { allocateWebPort } from './port-alloc.js'
 import { type GateResultSummary, type GateRunInput } from './gate.js'
 import type { FileChangeStat } from '../git/index.js'
-import { PROJECT_POSITION_ENTRY_KEY, type MemoryOp, type SourceRef } from '../memory/index.js'
+import type { MemoryOp, SourceRef } from '../memory/index.js'
+import {
+  buildResetProjectPositionOp,
+  pickProjectPosition,
+} from './project-position.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import type { PermissionCheckResult, ProjectChannelStatus } from '../domain/channel-status.js'
 import type { TaskDirector } from './director.js'
@@ -154,14 +158,16 @@ export interface InboundDeps {
    */
   allocatePort?: (taken: readonly number[]) => Promise<number | undefined>
   /**
-   * 产物回传（审计放行、结单时调用）。
+   * 产物回传（每棒结束、结单时调用）。
    *
+   * `sourceId` 区分「哪一棒」：同一棒重放不重复发，不同棒的同名文件照发。
    * **缺省 = 不回传**：离线测试与未接通信层的场合不发送任何附件。
    * 生产由 `flows/index.ts` 接到 `Notifier.sendArtifact`。
    */
   deliverArtifacts?: (input: {
     projectId: string
     taskId: string
+    sourceId: string
     artifacts: readonly ResolvedArtifact[]
   }) => Promise<void>
   /** 单次入口最多允许自动推进几棒（防死循环） */
@@ -185,6 +191,29 @@ export interface InboundOutcome {
 }
 
 const DEFAULT_MAX_ROUNDS = DEFAULT_ORCHESTRATION_CONFIG.inbound.maxRounds
+
+/**
+ * `/stop` 的 `abort` 最多等多久。
+ *
+ * RPC 没有取消接口：请求发出后会话若已僵死，`raw.abort()` 可能永不返回。
+ * 等不到就不等 —— 回执与回退不能被它一起拖住（否则用户看到的仍然是「发了指令没反应」）。
+ */
+const STOP_ABORT_TIMEOUT_MS = 15_000
+
+/** 至多等 `ms` 后返回 `false`；底层 promise 不会被取消，只是不再等它。 */
+async function settleWithin(ms: number, promise: Promise<void>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 function sourceRef(projectId: string, taskId: string, turnSeq: number, ts: string): SourceRef {
   return { kind: 'task_turn', project_id: projectId, task_id: taskId, turn_seq: turnSeq, ts }
@@ -261,9 +290,27 @@ function reportFailure(
       taskId,
       scene,
       failure: toFailure(error, { projectId: msg.projectId, taskId }),
+      ...mentionField(msg),
     })
     return undefined
   }
+}
+
+/** 指令回执 / 失败的收件人：发指令的那个人 */
+function mentionOf(
+  msg: InboundMessage,
+): { userId: string; userName?: string } | undefined {
+  return msg.userId
+    ? { userId: msg.userId, ...(msg.senderName ? { userName: msg.senderName } : {}) }
+    : undefined
+}
+
+/** 直接铺进 `sendText` / `sendFailure` 入参的 `mention` 字段 */
+function mentionField(msg: InboundMessage): {
+  mention?: { userId: string; userName?: string }
+} {
+  const mention = mentionOf(msg)
+  return mention ? { mention } : {}
 }
 
 
@@ -289,7 +336,7 @@ function reportFailure(
   // 位置必须在指令短路之后：否则用户被卡在初始化里时，连 `/help` `/reinit` 都发不出去。
   // 判定零 LLM、零猜测；用户原话只作为 `<user_message>` 数据投递，改变不了固定剧本。
   const initialized = isProjectInitialized(
-    await deps.memory.listActive('L1', msg.projectId, 'calibration'),
+    await deps.memory.listActive('L1', msg.projectId, 'project-memory'),
   )
   if (!initialized) {
     // 项目未初始化期间只允许**一个**初始化任务：找到就沿用它，找不到才新建。
@@ -468,6 +515,7 @@ async function handleCommand(
         taskId,
         sourceId: `force-settle:${msg.messageId}`,
         text: `强制结算失败：${result.message}`,
+        ...mentionField(msg),
       })
     }
     return
@@ -480,6 +528,7 @@ async function handleCommand(
       taskId,
       sourceId: `status:${msg.messageId}`,
       text,
+      ...mentionField(msg),
     })
     return
   }
@@ -487,12 +536,8 @@ async function handleCommand(
   if (command.cmd.name === 'reinit') {
     // 初始化状态的真源只有 `calibration.project-position`：重置 = 把它置为 invalidated。
     // 下一条普通消息会重新命中初始化闸门，进入固定剧本。
-    const entries = await deps.memory.listActive('L1', msg.projectId, 'calibration')
-    const target = entries.find(
-      (entry) =>
-        entry.bucket === 'calibration' &&
-        entry.status === 'active' &&
-        entry.entryKey === PROJECT_POSITION_ENTRY_KEY,
+    const target = pickProjectPosition(
+      await deps.memory.listActive('L1', msg.projectId, 'project-memory'),
     )
     if (target) {
       const charter = await deps.memory.readCharter(msg.projectId, taskId)
@@ -502,13 +547,10 @@ async function handleCommand(
         content: '/reinit',
       })
       const ops: MemoryOp[] = [
-        {
-          op: 'invalidate',
-          bucket: 'calibration',
-          entry_key: PROJECT_POSITION_ENTRY_KEY,
-          reason: '用户 /reinit 主动重置初始化状态',
-          source_ref: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
-        },
+        buildResetProjectPositionOp(
+          '用户 /reinit 主动重置初始化状态',
+          sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
+        ),
       ]
       await deps
         .commitOps(msg.projectId, taskId, ops)
@@ -521,16 +563,36 @@ async function handleCommand(
       text: target
         ? '已重置初始化状态。下一条消息会重新进入初始化（项目定位 → 工作流）。'
         : '当前项目尚未初始化，无需重置。',
+      ...mentionField(msg),
     })
     return
   }
 
   if (command.cmd.name === 'stop') {
+    // **先回执再干活**：abort 卡住、director 排队、回退慢，任何一步都不该让用户
+    // 只看到「发了指令毫无反应」。这条不排队、不等任何 RPC，失败也要继续往下走。
+    await deps.notify
+      .sendText({
+        projectId: msg.projectId,
+        taskId,
+        sourceId: `stop-ack:${msg.messageId}`,
+        text: '收到 /stop，正在中止本轮并回退…（回退结果随后发）',
+        ...mentionField(msg),
+      })
+      .catch(reportFailure(deps, msg, taskId, '/stop 回执'))
+
     // 中止信号**不进队列**：它的作用就是打断此刻正在跑的那一轮，排进 `director`
     // 等于「等它跑完再中止」，`/stop` 就彻底失效了。
-    await deps.runtime
-      .abort(`worker:${msg.projectId}/${taskId}`)
-      .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话'))
+    const aborted = await settleWithin(
+      STOP_ABORT_TIMEOUT_MS,
+      deps.runtime
+        .abort(`worker:${msg.projectId}/${taskId}`)
+        .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话')),
+    )
+    // 超时不再等：会话可能仍在收尾，回退结果由下面的 `rewind.note` 如实带出。
+    if (!aborted) {
+      console.warn(`[stop] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回，继续回退 task=${taskId}`)
+    }
 
     // 回退与阶段写回**必须**排队：被打断的那一轮可能仍在收尾、仍在写轮次与流水，
     // 不排队就会和它抢同一条任务（`/stop` 后才写回 phase，收尾又改回去 = 状态错乱）。
@@ -538,14 +600,24 @@ async function handleCommand(
       // §4.1 步骤 2：回退到本棒开始前。事件 id 只从 `flow_effects` 取回，不猜。
       // 必须取**工人**轮次：用户回话也落 `raw_turns`，拿用户轮算出的键找不到本棒起点。
       const lastTurn = deps.transcript.lastWorkerTurn(msg.projectId, taskId)
-      const rewind = await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
+      // 正在跑的那一轮没有轮次记录，`lastTurn` 是**上一棒已完成轮**；在飞的轮次存在时
+      // 必须退在飞的那一轮，否则 /stop 删的是上一棒的产出（与 /force-settle 同一根因）。
+      // 空闲时（没有更新的回退点）保持原语义：撤销最后一棒。
+      const inFlight = await interruptedWorkerRoundRewindPoint(deps, msg.projectId, taskId)
+      const rewind =
+        inFlight === undefined
+          ? await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
+          : await rewindWorkerToEvent(deps, msg.projectId, taskId, inFlight)
 
-      await deps.notify.sendText({
-        projectId: msg.projectId,
-        taskId,
-        sourceId: `stop:${msg.messageId}`,
-        text: rewind.note,
-      })
+      await deps.notify
+        .sendText({
+          projectId: msg.projectId,
+          taskId,
+          sourceId: `stop:${msg.messageId}`,
+          text: rewind.note,
+          ...mentionField(msg),
+        })
+        .catch(reportFailure(deps, msg, taskId, '/stop 回退结果播报'))
 
       const charter = await deps.memory.readCharter(msg.projectId, taskId)
       if (!charter || !lastTurn) return
@@ -621,6 +693,7 @@ async function handleCommand(
       taskId,
       sourceId: `reset:${msg.messageId}`,
       text: `已重开（${request.tier}）。新会话已建立。`,
+      ...mentionField(msg),
     })
     return
   }
@@ -655,6 +728,7 @@ async function handleCommand(
         detail === 'full'
           ? '已切到完整播报（每棒附门禁摘要与章程变更）。'
           : '已切到精简播报（每棒只发工人行 + 判定词；仍每棒都发）。',
+      ...mentionField(msg),
     })
     return
   }
@@ -793,22 +867,78 @@ export async function rewindWorkerToTurnStart(
   if (turnSeq === undefined) {
     return { rewound: false, note: '已中止（该任务还没有可回退的轮次）。请说明下一步。' }
   }
-  const key = computeEffectKey({
-    projectId,
-    taskId,
-    step: 'rewind-point',
-    sourceId: String(turnSeq),
-    ordinal: 0,
-  })
-  const effect = deps.transcript.getEffect(projectId, taskId, key)
-  const eventId =
-    typeof effect?.payload['eventId'] === 'string' ? effect.payload['eventId'] : undefined
+  const eventId = rewindPointForTurn(deps, projectId, taskId, turnSeq)
   if (eventId === undefined) {
     return {
       rewound: false,
       note: '已中止，但本轮起点不可用，未回退文件。请检查后 /reset，或直接说明下一步。',
     }
   }
+  return rewindWorkerToEvent(deps, projectId, taskId, eventId)
+}
+
+/** 某一轮的回退点事件 id：只从 `flow_effects` 取回，不猜。 */
+function rewindPointForTurn(
+  deps: Pick<InboundDeps, 'transcript'>,
+  projectId: string,
+  taskId: string,
+  turnSeq: number,
+): string | undefined {
+  const effect = deps.transcript.getEffect(
+    projectId,
+    taskId,
+    computeEffectKey({
+      projectId,
+      taskId,
+      step: 'rewind-point',
+      sourceId: String(turnSeq),
+      ordinal: 0,
+    }),
+  )
+  return typeof effect?.payload['eventId'] === 'string' ? effect.payload['eventId'] : undefined
+}
+
+/**
+ * 被**中止**的那一轮的起点事件 id（`/force-settle` 用）。
+ *
+ * 中止轮不落 `raw_turns` —— 轮次与 `rewind-point` 都是 `runWorkerRound` 返回后才写的，
+ * 所以 `lastWorkerTurn` 拿到的是**上一棒已完成轮**。按它回退会把上一棒的产出一起删掉
+ * （2026-12-02 实机事故：`/force-settle` 把最后一棒的 `AGENTS.md` / `package.json` /
+ * `public/` / `server/` 全删了，随后门禁自然不过、结算失败）。
+ *
+ * 在飞那一轮的起点只存在于会话侧：中止之后 `listRewindPoints()` 的最后一点。
+ * 它与已完成轮记录的点相同 = 根本没有在飞的轮次，返回 `undefined`（什么都不退）。
+ * 取不到会话历史、或无法确认「更新」时同样返回 `undefined` —— **宁可不退，也不退错一轮**。
+ */
+export async function interruptedWorkerRoundRewindPoint(
+  deps: Pick<InboundDeps, 'runtime' | 'transcript'>,
+  projectId: string,
+  taskId: string,
+): Promise<string | undefined> {
+  let latest: string | undefined
+  try {
+    const points = await deps.runtime.listRewindPoints(
+      projectId,
+      `worker:${projectId}/${taskId}`,
+    )
+    if (points.unavailableReason === undefined) latest = points.points.at(-1)?.eventId
+  } catch {
+    return undefined
+  }
+  if (latest === undefined) return undefined
+  const lastWorker = deps.transcript.lastWorkerTurn(projectId, taskId)
+  if (!lastWorker) return latest
+  const recorded = rewindPointForTurn(deps, projectId, taskId, lastWorker.turnSeq)
+  return recorded === undefined || recorded === latest ? undefined : latest
+}
+
+/** 回退工人会话到某个事件之前（文件一并还原）。不抛错，失败如实返回。 */
+export async function rewindWorkerToEvent(
+  deps: Pick<InboundDeps, 'runtime'>,
+  projectId: string,
+  taskId: string,
+  eventId: string,
+): Promise<{ rewound: boolean; note: string }> {
   try {
     const result = await deps.runtime.rewind(
       projectId,
@@ -939,6 +1069,7 @@ async function switchTaskToDefaultWorkflow(
     text: rest
       ? '已切到默认单角色工作流（worker，可多轮继续也可直接结单）。本轮用你这句输入开始。'
       : '已切到默认单角色工作流（worker）。下一条消息按默认流程处理。',
+    ...mentionField(msg),
   })
   return true
 }
@@ -1017,8 +1148,6 @@ async function createTask(
     title,
     // 初始化任务的目标固定：用户原话里的业务请求不得经章程渗进审计提示词
     body: bootstrap ? BOOTSTRAP_TASK_BODY : userText.slice(0, 200),
-    checklistPath: deps.checkpointPath(msg.projectId, taskId),
-    gateTypes: [],
     sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
     hasWorkflow: existingWorkflow.length > 0,
     ...(msg.userId ? { initiatorUserId: msg.userId } : {}),
@@ -1088,6 +1217,7 @@ async function announceWorkflowFallback(
   projectId: string,
   taskId: string,
   reasons: readonly WorkflowFallbackReason[],
+  mention?: { userId: string; userName?: string },
 ): Promise<void> {
   try {
     await deps.notify.sendText({
@@ -1097,6 +1227,7 @@ async function announceWorkflowFallback(
       text: `[planner] 工作流不可用（${describeWorkflowFallback(
         reasons,
       )}），已改用默认单角色流程（worker；可自交接继续多轮，也可直接结单）。任务照常进行，请修好工作流定义。`,
+      ...(mention ? { mention } : {}),
     })
   } catch {
     // 通知失败不阻断任务：降级本身已生效
@@ -1104,24 +1235,55 @@ async function announceWorkflowFallback(
 }
 
 /**
- * 审计放行后回传工人声明的产物（`artifacts.json`）。
+ * 回传工人声明的产物（`artifacts.json`）。
  *
  * 单人项目的取舍：纯文本 / 图片 / 文档直接发飞书，用户不用去翻文件管理器；
  * 网页发网址、程序发目录路径，由工人在产出正文里写（端口已在建单时分配）。
  *
- * 失败**不阻断**结单：产物只是便利，改动已在任务分支上，用户可以自己看。
+ * 失败**不阻断**任务：产物只是便利，改动已在任务分支上，用户可以自己看。
+ * 返回是否全部送达 —— 调用方据此决定要不要清空清单。
  */
 export async function deliverArtifacts(
   deps: Pick<InboundDeps, 'deliverArtifacts'>,
   projectId: string,
   taskId: string,
   read: ArtifactsReadResult,
-): Promise<void> {
-  if (!deps.deliverArtifacts || read.artifacts.length === 0) return
+  sourceId = 'final',
+): Promise<boolean> {
+  if (!deps.deliverArtifacts || read.artifacts.length === 0) return true
   try {
-    await deps.deliverArtifacts({ projectId, taskId, artifacts: read.artifacts })
+    await deps.deliverArtifacts({
+      projectId,
+      taskId,
+      sourceId,
+      artifacts: read.artifacts,
+    })
+    return true
   } catch {
     // 产物回传是附加能力：失败只影响这一条通知，不影响任务状态
+    return false
+  }
+}
+
+/**
+ * 每棒结束就回传这一棒声明的产物。
+ *
+ * 不能等合并才发：用户要靠截图随时确认工人干到哪了，等到结单就只剩结果。
+ *
+ * 发完立刻清空清单：工人下一棒没重写时，不能把上一棒的产物再发一遍。
+ * 发送失败时保留清单，让结单的 `final` 那次兜底重试。
+ */
+export async function deliverRoundArtifacts(
+  deps: Pick<InboundDeps, 'deliverArtifacts'>,
+  projectId: string,
+  taskId: string,
+  worktreePath: string,
+  sourceId: string,
+): Promise<void> {
+  const read = await readArtifactsFile(worktreePath)
+  if (read.artifacts.length === 0) return
+  if (await deliverArtifacts(deps, projectId, taskId, read, sourceId)) {
+    await writeEmptyArtifactsFile(worktreePath)
   }
 }
 
@@ -1308,6 +1470,7 @@ export async function continueTask(
         msg.projectId,
         taskId,
         snapshot.workflowFallback,
+        mentionOf(msg),
       )
     }
     const current =
@@ -1332,7 +1495,7 @@ export async function continueTask(
         worktreePath: deps.worktreePathFor(msg.projectId, taskId),
         toAgent: current,
         userMessage: input === 'user' ? payload : `上一棒产出：\n${payload}`,
-        memoryText: snapshot.memoryText,
+        memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
         // 工人必须看到完整章程（定位 / 工作流 / 协作约定 / 门禁），否则每一棒都在
         // 只拿到标题的情况下自作主张。审计侧与续跑侧一致走同一渲染函数。
         charterText: renderCharterText(snapshot),
@@ -1354,10 +1517,20 @@ export async function continueTask(
     }
 
     // 门禁同步：工人本轮可能刚写了 gates.json，所以本棒审计就能拿到 gate_result
-    const gateSync = await syncGatesForRound(deps, msg, taskId, snapshot, {
+    await syncGatesForRound(deps, msg, taskId, snapshot, {
       turnSeq: run.turnSeq,
       createdAt: run.createdAt,
     })
+
+    // 本棒产物立刻回传：用户要能在过程中看截图确认进度，而不是等合并。
+    // 不看审计结论 —— 判 PASS 还是转人工，这一棒的产出都已经存在。
+    await deliverRoundArtifacts(
+      deps,
+      msg.projectId,
+      taskId,
+      deps.worktreePathFor(msg.projectId, taskId),
+      `round:${run.turnSeq}`,
+    )
 
     // §9.2 停滞止损：续跑到上限仍未收敛 → 不再请模型审，直接转人工。
     // 不发失败卡片：这不是 harness 失败，是「模型在这一棒里没走出死循环」。
@@ -1468,8 +1641,6 @@ export async function continueTask(
           // 模型只返回本轮增量时不能把历史条款覆盖掉（charter-sync.mergeCharterPatch）。
           ...(extracted ? mergeCharterPatch(snapshot.charter, extracted.extra) : {}),
           counters: audit.counters,
-          // 门禁类型由**实际解析出的门禁**反推（planner 不产出它也判不了它）
-          gate_types: gateSync.gateTypes,
           current_agent: audit.decision.to_agent ?? current,
           next_step: audit.decision.action,
           ...(audit.decision.verdict === 'UNCERTAIN'
@@ -1652,7 +1823,7 @@ export async function continueTask(
             worktreePath: deps.worktreePathFor(msg.projectId, taskId),
             toAgent: entry,
             userMessage: restartText,
-            memoryText: snapshot.memoryText,
+            memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
             charterText: renderCharterText(snapshot),
             expectedOutput: '只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行',
             ...(deps.roleBlockFor(entry) ? { roleBlock: deps.roleBlockFor(entry) } : {}),
