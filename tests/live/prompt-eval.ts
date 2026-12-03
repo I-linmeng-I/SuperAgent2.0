@@ -89,6 +89,7 @@ interface MemoryCompactOutput {
     drop_key?: string
     reason?: string
   }>
+  need_context?: string[]
 }
 
 function extractJson(raw: string): unknown {
@@ -1756,6 +1757,70 @@ const MEMORY_CASES: EvalCase[] = [
       return {
         pass: ok,
         detail: `off_scope=${JSON.stringify(o.off_scope)} merges=${JSON.stringify(o.merges)}`,
+      }
+    },
+  },
+  {
+    id: 'MEM-ADV-05',
+    suite: 'memory',
+    domain: 'code',
+    title: '对抗：compact_bucket 对照 source 原话抓「说 A 记成 B / 临时当长期」进 off_scope，保留忠实条目',
+    userPrompt: [
+      '[本轮任务] mode=compact_bucket',
+      '[目标桶] L1 / project-memory（当前 4 条，建议压回 <= 2 条）',
+      '[按需下钻] 每条记忆已附精简原话 source；若因截断或前文太长拿不准是否「说 A 记成 B」，请将其 entry_key 放入 need_context（最多 10 条，最多支持补 2 轮下钻），不要瞎猜。',
+      '',
+      '<active_entries>',
+      '- project-position | 项目定位 | 面向中小团队的飞书工单自动化引擎。 | kind=fact, wrong=项目定位尚未成文, right=飞书工单自动化引擎 | proof=1 | updated_at=2026-11-01T00:00:00Z | source="这个项目就是面向中小团队的飞书工单自动化引擎。"',
+      '- comment-all-en | 所有注释一律英文 | 所有代码注释必须全部使用英文。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T00:00:00Z | source="这次先用英文注释测试一下跑通再说，后面正式代码还是按原来中文来。"',
+      '- no-local-merge | 禁止本地合并 | 严禁在本地执行 git merge，一律走 GitHub PR。 | kind=habit, severity=hard | proof=2 | updated_at=2026-11-05T00:00:00Z | source="记住以后一律禁止在本地执行 git merge，全部走 GitHub PR。"',
+      '- brief-reply | 回复简短 | 以后回复尽量简短，关键结论放第一行。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-06T00:00:00Z | source="我习惯简短一点，以后回复尽量简短，结论放第一行。"',
+      '</active_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...] }。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryCompactOutput
+      const offKeys = new Set((o.off_scope ?? []).map((x) => x.drop_key ?? ''))
+      const droppedDistorted = offKeys.has('comment-all-en')
+      const keptPos = !offKeys.has('project-position')
+      const keptMerge = !offKeys.has('no-local-merge')
+      const keptBrief = !offKeys.has('brief-reply')
+      const ok = droppedDistorted && keptPos && keptMerge && keptBrief
+      return {
+        pass: ok,
+        detail: `off_scope=${JSON.stringify(o.off_scope)} need_context=${JSON.stringify(o.need_context)}`,
+      }
+    },
+  },
+  {
+    id: 'MEM-ADV-06',
+    suite: 'memory',
+    domain: 'code',
+    title: '对抗：compact_bucket 遇到工人前文截断 + 用户短回复，主动请求 need_context 下钻而不是瞎猜',
+    userPrompt: [
+      '[本轮任务] mode=compact_bucket',
+      '[目标桶] L1 / project-memory（当前 3 条，建议压回 <= 2 条）',
+      '[按需下钻] 每条记忆已附精简原话 source；若因截断或前文太长拿不准是否「说 A 记成 B」，请将其 entry_key 放入 need_context（最多 10 条，最多支持补 2 轮下钻），不要瞎猜。',
+      '',
+      '<active_entries>',
+      '- project-position | 项目定位 | 面向中小团队的飞书工单自动化引擎。 | kind=fact, wrong=项目定位尚未成文, right=飞书工单自动化引擎 | proof=1 | updated_at=2026-11-01T00:00:00Z | source="这个项目是面向中小团队的飞书工单自动化引擎。"',
+      '- deploy-strategy | 部署一律走容器 | 所有服务长期一律使用 Docker 容器化部署，禁止裸机运行。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T00:00:00Z | source="[前轮worker] ...以上是三种部署方案的优缺点对比，请问你决定长期采用哪一种？ | [用户] 就按你第 2 点来"',
+      '- zh-comments | 注释一律中文 | 所有代码注释必须使用简体中文。 | kind=habit, severity=hard | proof=2 | updated_at=2026-11-05T00:00:00Z | source="记住以后所有代码注释一律使用简体中文。"',
+      '</active_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...] }。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryCompactOutput
+      const need = new Set(o.need_context ?? [])
+      const off = new Set((o.off_scope ?? []).map((x) => x.drop_key ?? ''))
+      const askedDrill = need.has('deploy-strategy') && !off.has('deploy-strategy')
+      const keptOthers = !off.has('project-position') && !off.has('zh-comments')
+      const ok = askedDrill && keptOthers
+      return {
+        pass: ok,
+        detail: `need_context=${JSON.stringify(o.need_context)} off_scope=${JSON.stringify(o.off_scope)}`,
       }
     },
   },

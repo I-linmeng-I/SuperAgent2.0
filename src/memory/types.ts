@@ -356,6 +356,8 @@ export interface CompactBucketPayload {
   merges: CompactMergeGroup[]
   obsolete: CompactObsoleteItem[]
   off_scope: CompactOffScopeItem[]
+  /** 模型觉得精简原话不足以判断「说 A 记成 B」时，请求代码下钻完整上下文的 entry_key 列表 */
+  need_context?: string[]
 }
 
 /** 候选事实（送入 memory-agent 的规范输入） */
@@ -376,6 +378,21 @@ export type MemoryAgentMode =
   | 'consolidate_workflow'
   | 'rollup_l2'
   | 'compact_bucket'
+
+/** 按条独立下钻核验的裁决（单条记忆 + 完整前后文，极简三分类） */
+export interface DrillVerifyDecision {
+  verdict: 'keep' | 'drop' | 'need_more'
+  reason: string
+}
+
+/** 裸 HTTP 补全接口（跳过 agent/会话外壳，供全并发按条核验复用） */
+export interface BareChatCompletion {
+  (input: {
+    readonly projectId: string
+    readonly messages: ReadonlyArray<{ role: 'system' | 'user' | 'assistant'; content: string }>
+    readonly timeoutMs: number
+  }): Promise<string>
+}
 
 export interface MemoryAgentPort {
   consolidateL1(input: {
@@ -406,6 +423,21 @@ export interface MemoryAgentPort {
     bucket: Exclude<MemoryBucket, 'active-tasks' | 'workflow'>
     activeEntries: readonly MemoryEntry[]
     targetCount: number
+    /** 每条记忆对应的精简原话摘要（entryKey -> snippet） */
+    sourceSnippets?: ReadonlyMap<string, string>
+  }): Promise<string>
+
+  /**
+   * 按条独立下钻核验（子代理/裸 HTTP 全并发）：
+   * 只给 1 条记忆 + 该条的完整前后轮原文，不带其余条目，判断 keep / drop / need_more。
+   */
+  verifyEntryWithContext?(input: {
+    scope: MemoryScope
+    bucket: Exclude<MemoryBucket, 'active-tasks' | 'workflow'>
+    entry: MemoryEntry
+    drilledContext: string
+    drillRound: number
+    maxDrillRounds: number
   }): Promise<string>
 }
 

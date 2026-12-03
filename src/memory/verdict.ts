@@ -16,6 +16,7 @@ import {
   type CompactMergeGroup,
   type CompactObsoleteItem,
   type CompactOffScopeItem,
+  type DrillVerifyDecision,
   type FactVerdictItem,
   type FactVerdictPayload,
   type MemoryBucket,
@@ -258,7 +259,62 @@ export function parseCompactBucket(
     }
   }
 
-  return { ok: true, payload: { merges, obsolete, off_scope: offScope } }
+  const needContext: string[] = []
+  if (Array.isArray(root.need_context)) {
+    const seen = new Set<string>()
+    for (const item of root.need_context) {
+      if (typeof item !== 'string') continue
+      const key = item.trim()
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      needContext.push(key)
+    }
+  }
+
+  return {
+    ok: true,
+    payload: {
+      merges,
+      obsolete,
+      off_scope: offScope,
+      ...(needContext.length > 0 ? { need_context: needContext } : {}),
+    },
+  }
+}
+
+/**
+ * 解析按条独立下钻核验响应（Fail-Closed：解析失败默认 keep，最后一轮把 need_more 降级为 keep）。
+ */
+export function parseDrillVerifyDecision(
+  raw: string,
+  options?: { allowNeedMore?: boolean },
+): DrillVerifyDecision {
+  const fallback = (reason: string): DrillVerifyDecision => ({ verdict: 'keep', reason })
+  const cleaned = stripThinkingAndFences(raw)
+  const jsonStr = extractFirstJsonObject(cleaned)
+  if (!jsonStr) return fallback('unparseable verify response; defaulting to keep')
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(jsonStr)
+  } catch {
+    return fallback('invalid JSON in verify response; defaulting to keep')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return fallback('non-object verify response; defaulting to keep')
+  }
+  const obj = parsed as Record<string, unknown>
+  const v = typeof obj.verdict === 'string' ? obj.verdict.trim().toLowerCase() : ''
+  const reason = typeof obj.reason === 'string' ? obj.reason.trim() : ''
+  if (v === 'drop') {
+    return { verdict: 'drop', reason: reason || 'verified off-scope or distorted against context' }
+  }
+  if (v === 'need_more') {
+    return options?.allowNeedMore !== false
+      ? { verdict: 'need_more', reason: reason || 'need wider context window' }
+      : { verdict: 'keep', reason: reason || 'final drill round still uncertain; defaulting to keep' }
+  }
+  return { verdict: 'keep', reason: reason || 'verified faithful to context' }
 }
 
 const IDENTIFIER_RE = /^[a-z0-9][a-z0-9._-]{1,}$/i

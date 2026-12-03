@@ -12,6 +12,7 @@
 
 import type { TranscriptReadPort } from '../session/transcript.js'
 import { DEFAULT_MEMORY_CONFIG } from '../config/defaults.js'
+import { MemoryReadChannel } from './read.js'
 import type { SqliteMemoryStore, WatermarkAdvance } from './store.js'
 import {
   DEFAULT_BUCKET_LIMITS,
@@ -21,6 +22,7 @@ import {
   PROJECT_POSITION_ENTRY_KEY,
   serializeSourceRefKey,
   type CandidateFact,
+  type CompactBucketPayload,
   type MemoryAgentPort,
   type MemoryBucket,
   type MemoryEntry,
@@ -28,9 +30,11 @@ import {
   type MemoryOpBatch,
   type MemoryScope,
   type MemoryTriggerSource,
+  type TaskTurnSourceRef,
 } from './types.js'
 import {
   parseCompactBucket,
+  parseDrillVerifyDecision,
   parseFactVerdict,
   translateCompactToOps,
   translateVerdictsToOps,
@@ -198,6 +202,7 @@ function bucketFingerprint(entries: readonly MemoryEntry[]): string {
 export class MemoryMaintenancePipeline {
   private readonly store: SqliteMemoryStore
   private readonly transcriptReader: TranscriptReadPort
+  private readonly readChannel: MemoryReadChannel
   private readonly agent: MemoryAgentPort
   private readonly softLimits: Record<
     'project-memory' | 'user-preferences' | 'auditor-identity',
@@ -217,6 +222,7 @@ export class MemoryMaintenancePipeline {
   constructor(options: MaintenanceCoordinatorOptions) {
     this.store = options.store
     this.transcriptReader = options.transcriptReader
+    this.readChannel = new MemoryReadChannel(options.transcriptReader, options.store)
     this.agent = options.agent
     const pmSoft =
       options.projectMemorySoftLimit ?? DEFAULT_BUCKET_LIMITS['project-memory'].softLimit
@@ -746,6 +752,15 @@ export class MemoryMaintenancePipeline {
         }
       }
 
+      const MAX_COMPACT_DRILL_ROUNDS = 2
+
+      const sourceSnippets = new Map<string, string>()
+      for (const entry of active) {
+        sourceSnippets.set(entry.entryKey, this.buildCompactSourceSnippet(entry))
+      }
+
+      const activeByKey = new Map(active.map((e) => [e.entryKey, e]))
+      let llmCalls = 1
       let raw: string
       try {
         raw = await this.agent.compactBucket({
@@ -753,11 +768,12 @@ export class MemoryMaintenancePipeline {
           bucket: input.bucket,
           activeEntries: active,
           targetCount: this.targetCounts[input.bucket],
+          sourceSnippets,
         })
       } catch (err) {
         return {
           status: 'failed',
-          llmCalls: 1,
+          llmCalls,
           appliedCount: 0,
           droppedCount: 0,
           purgedCount: 0,
@@ -770,7 +786,7 @@ export class MemoryMaintenancePipeline {
       if (!parsed.ok) {
         return {
           status: 'failed',
-          llmCalls: 1,
+          llmCalls,
           appliedCount: 0,
           droppedCount: 0,
           purgedCount: 0,
@@ -779,17 +795,87 @@ export class MemoryMaintenancePipeline {
         }
       }
 
+      const combinedPayload: CompactBucketPayload = {
+        merges: [...parsed.payload.merges],
+        obsolete: [...parsed.payload.obsolete],
+        off_scope: [...parsed.payload.off_scope],
+      }
+
+      // 按条独立核验：每批最多 10 路并发，按批跑完全部 needKeys（绝不截断丢弃）
+      const VERIFY_BATCH_CONCURRENCY = 10
+      const verifyFn = this.agent.verifyEntryWithContext
+      if (verifyFn && (parsed.payload.need_context?.length ?? 0) > 0) {
+        const decidedKeys = new Set<string>([
+          ...combinedPayload.merges.flatMap((m) => [m.keep_key, ...m.drop_keys]),
+          ...combinedPayload.obsolete.flatMap((o) => [o.drop_key, o.newer_key]),
+          ...combinedPayload.off_scope.map((x) => x.drop_key),
+        ])
+
+        const needKeys = (parsed.payload.need_context ?? []).filter(
+          (key) =>
+            activeByKey.has(key) &&
+            !(input.bucket === 'project-memory' && key === PROJECT_POSITION_ENTRY_KEY) &&
+            !decidedKeys.has(key),
+        )
+
+        const verifyOne = async (key: string) => {
+          const entry = activeByKey.get(key)!
+          let callsUsed = 0
+          for (let drillRound = 1; drillRound <= MAX_COMPACT_DRILL_ROUNDS; drillRound++) {
+            callsUsed++
+            const drilledContext = this.buildDrilledContext(entry, drillRound)
+            try {
+              const verifyRaw = await verifyFn({
+                scope: input.scope,
+                bucket: input.bucket,
+                entry,
+                drilledContext,
+                drillRound,
+                maxDrillRounds: MAX_COMPACT_DRILL_ROUNDS,
+              })
+              const decision = parseDrillVerifyDecision(verifyRaw, {
+                allowNeedMore: drillRound < MAX_COMPACT_DRILL_ROUNDS,
+              })
+              if (decision.verdict === 'drop') {
+                return { key, drop: true, reason: decision.reason, callsUsed }
+              }
+              if (decision.verdict === 'keep') {
+                return { key, drop: false, reason: decision.reason, callsUsed }
+              }
+              // need_more → 进入下一轮更大窗口
+            } catch {
+              // 单条核验异常 fail-closed 保留，不影响其他并发条
+              return { key, drop: false, reason: 'verify call failed', callsUsed }
+            }
+          }
+          return { key, drop: false, reason: 'max drill rounds reached', callsUsed }
+        }
+
+        const verifyResults: Array<{ key: string; drop: boolean; reason: string; callsUsed: number }> = []
+        for (let offset = 0; offset < needKeys.length; offset += VERIFY_BATCH_CONCURRENCY) {
+          const batch = needKeys.slice(offset, offset + VERIFY_BATCH_CONCURRENCY)
+          verifyResults.push(...(await Promise.all(batch.map(verifyOne))))
+        }
+
+        for (const r of verifyResults) {
+          llmCalls += r.callsUsed
+          if (r.drop) {
+            combinedPayload.off_scope.push({ drop_key: r.key, reason: r.reason })
+          }
+        }
+      }
+
       const translated = translateCompactToOps({
         bucket: input.bucket,
         activeEntries: active,
-        payload: parsed.payload,
+        payload: combinedPayload,
       })
 
       if (translated.ops.length === 0) {
         this.lastNoopCompactFingerprint.set(fpKey, fp)
         return {
           status: 'noop',
-          llmCalls: 1,
+          llmCalls,
           appliedCount: 0,
           droppedCount: translated.dropped.length,
           purgedCount: 0,
@@ -822,7 +908,7 @@ export class MemoryMaintenancePipeline {
 
       return {
         status: commit.accepted ? 'completed' : 'failed',
-        llmCalls: 1,
+        llmCalls,
         appliedCount: commit.appliedCount,
         droppedCount: translated.dropped.length,
         purgedCount: purged.deleted,
@@ -840,6 +926,103 @@ export class MemoryMaintenancePipeline {
         reason: `compactBucket error: ${err instanceof Error ? err.message : String(err)}`,
       }
     }
+  }
+
+  /**
+   * 将条目引用解析为从新到旧排列的 `task_turn` 列表（L2 通过 `l1_entry` 自动两跳下钻）。
+   */
+  private resolveTurnRefsForEntry(entry: MemoryEntry): TaskTurnSourceRef[] {
+    const out: TaskTurnSourceRef[] = []
+    const seen = new Set<string>()
+    const pushTurn = (ref: TaskTurnSourceRef): void => {
+      const k = serializeSourceRefKey(ref)
+      if (seen.has(k)) return
+      seen.add(k)
+      out.push(ref)
+    }
+
+    for (const ref of entry.sourceRefs) {
+      if (ref.kind === 'task_turn') {
+        pushTurn(ref)
+      } else {
+        try {
+          const res = this.readChannel.drillDown(ref)
+          if (res.kind === 'l1_entry') {
+            for (const sub of res.entry.sourceRefs) {
+              if (sub.kind === 'task_turn') pushTurn(sub)
+            }
+          }
+        } catch {
+          // L1 条目已删除或不可用时静默跳过
+        }
+      }
+    }
+
+    return out.sort((a, b) => {
+      const ms = Date.parse(b.ts) - Date.parse(a.ts)
+      if (!Number.isNaN(ms) && ms !== 0) return ms
+      return b.turn_seq - a.turn_seq
+    })
+  }
+
+  /** 首轮整桶整理附带的精简原话摘要（短回复自动拼紧邻前 1 轮末尾 200 字） */
+  private buildCompactSourceSnippet(entry: MemoryEntry): string {
+    const refs = this.resolveTurnRefsForEntry(entry)
+    const latest = refs[0]
+    if (!latest) return '(不可用)'
+    try {
+      const drilled = this.readChannel.drillDown(latest, { windowRadius: 1 })
+      if (drilled.kind !== 'task_turn') return '(不可用)'
+      const userLine = drilled.target.content.replace(/\s+/g, ' ').trim()
+      const userChars = [...userLine]
+      if (userChars.length >= 20) {
+        return `"${truncateTurnText(userLine, 150)}"`
+      }
+      const prevTurn = drilled.contextWindow
+        .filter((t) => t.turnSeq < drilled.target.turnSeq)
+        .at(-1)
+      if (!prevTurn) {
+        return `"${userLine}"`
+      }
+      const prevFlat = prevTurn.content.replace(/\s+/g, ' ').trim()
+      const prevChars = [...prevFlat]
+      const prevTail =
+        prevChars.length <= 200 ? prevFlat : `...${prevChars.slice(prevChars.length - 200).join('')}`
+      return `"[前轮${prevTurn.speakerRole}] ${prevTail} | [用户] ${userLine}"`
+    } catch {
+      return '(不可用)'
+    }
+  }
+
+  /**
+   * 补轮定向下钻：
+   * - 第 1 轮补下钻：最新 1 条 ref，前后 2 轮窗口，每轮保留至 2000 字；
+   * - 第 2 轮补下钻：扩大至最近 2 条 ref，前后 4 轮窗口，每轮保留至 4000 字。
+   */
+  private buildDrilledContext(entry: MemoryEntry, drillRound: number): string {
+    const refs = this.resolveTurnRefsForEntry(entry)
+    if (refs.length === 0) return '(无可用原文上下文)'
+
+    const refLimit = drillRound >= 2 ? 2 : 1
+    const radius = drillRound >= 2 ? 4 : 2
+    const maxCharsPerTurn = drillRound >= 2 ? 4000 : 2000
+
+    const blocks: string[] = []
+    for (const ref of refs.slice(0, refLimit)) {
+      try {
+        const drilled = this.readChannel.drillDown(ref, { windowRadius: radius })
+        if (drilled.kind !== 'task_turn') continue
+        const header = `[来源 ${ref.project_id}/${ref.task_id}#t${ref.turn_seq}]`
+        const lines = drilled.contextWindow.map((t) => {
+          const mark = t.turnSeq === ref.turn_seq ? ' ★目标轮' : ''
+          return `  - #t${t.turnSeq} (${t.speakerRole}${mark}): ${truncateTurnText(t.content, maxCharsPerTurn)}`
+        })
+        blocks.push(`${header}\n${lines.join('\n')}`)
+      } catch {
+        blocks.push(`[来源 ${ref.project_id}/${ref.task_id}#t${ref.turn_seq}] (原文不可用)`)
+      }
+    }
+    return blocks.length > 0 ? blocks.join('\n') : '(无可用原文上下文)'
   }
 
   async compactBucketIfNeeded(input: {

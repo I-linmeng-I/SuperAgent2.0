@@ -280,6 +280,202 @@ describe('MemoryMaintenancePipeline v2', () => {
     // 非活跃行已被物理清理
     expect(store.listEntries('L1', { projectId: 'p1', bucket: 'project-memory' })).toHaveLength(2)
   })
+
+  it('compactBucket 支持最多补 2 轮 need_context 下钻（短回复自动带前轮、第 2 轮扩大窗口并硬封顶）', async () => {
+    const t1 = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content:
+        '我整理了三个方案：方案 1 全量重写；方案 2 只在核心模块加英文注释，业务层保持中文；方案 3 不加注释。请问选哪一个？',
+      createdAt: '2026-12-03T10:00:00.000Z',
+    })
+    const t2 = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '按方案 2 来',
+      createdAt: '2026-12-03T10:01:00.000Z',
+    })
+    const t3 = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '记住以后回复都用简体中文，这是硬要求。',
+      createdAt: '2026-12-03T10:02:00.000Z',
+    })
+    void t1
+
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'comment-all-en',
+          title: '全部用英文注释',
+          body: '所有代码注释一律使用英文。',
+          extra: { kind: 'habit', severity: 'hard' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't1',
+            turn_seq: t2.turnSeq,
+            ts: t2.createdAt,
+          },
+        },
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'reply-zh',
+          title: '简体中文回复',
+          body: '所有回复使用简体中文。',
+          extra: { kind: 'habit', severity: 'hard' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't1',
+            turn_seq: t3.turnSeq,
+            ts: t3.createdAt,
+          },
+        },
+      ],
+    })
+
+    const compactMock = vi.fn(async (req) => {
+      expect(req.sourceSnippets?.get('comment-all-en')).toContain('[前轮worker]')
+      expect(req.sourceSnippets?.get('comment-all-en')).toContain('按方案 2 来')
+      return JSON.stringify({
+        merges: [],
+        obsolete: [],
+        off_scope: [],
+        need_context: ['comment-all-en'],
+      })
+    })
+
+    const verifyCalls: Array<{ drillRound: number; drilled: string }> = []
+    const verifyMock = vi.fn(async (req) => {
+      verifyCalls.push({ drillRound: req.drillRound, drilled: req.drilledContext })
+      if (req.drillRound === 1) {
+        return JSON.stringify({ verdict: 'need_more', reason: '需要更大窗口确认' })
+      }
+      return JSON.stringify({
+        verdict: 'drop',
+        reason: '用户选的是方案 2（仅核心模块英文、业务层中文），记忆说 A 记成 B',
+      })
+    })
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ compactBucket: compactMock, verifyEntryWithContext: verifyMock }),
+      projectMemorySoftLimit: 1,
+    })
+
+    const res = await pipeline.compactBucket({
+      scope: 'L1',
+      projectId: 'p1',
+      bucket: 'project-memory',
+      force: true,
+    })
+
+    expect(res.status).toBe('completed')
+    // 1 次主整理 + 2 轮按条独立核验 = 共 3 次调用
+    expect(res.llmCalls).toBe(3)
+    expect(verifyCalls.map((c) => c.drillRound)).toEqual([1, 2])
+    expect(verifyCalls[0]!.drilled).toContain('#t1 (worker)')
+    expect(verifyCalls[0]!.drilled).toContain('★目标轮')
+    expect(verifyCalls[1]!.drilled).toContain('方案 2 只在核心模块加英文注释')
+
+    // 失真条目已清理，忠实条目保留
+    const remaining = store.listActiveEntries('L1', 'p1', 'project-memory')
+    expect(remaining.map((e) => e.entryKey)).toEqual(['reply-zh'])
+  })
+
+  it('compactBucket 超过 10 条 need_context 时按每批 10 路并发跑完全量，不截断不丢弃', async () => {
+    const t1 = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '准备 23 条待核验条目',
+      createdAt: '2026-12-03T10:00:00.000Z',
+    })
+    const topics = [
+      '鉴权网关', '日志归档', '订单对账', '缓存刷新', '消息重试',
+      '定时任务', '灰度发布', '监控告警', '权限审计', '报表导出',
+      '文件上传', '图片压缩', '搜索分词', '邮件通知', '短信通道',
+      '支付回调', '库存扣减', '物流追踪', '会员积分', '优惠核销',
+      '工单分派', '客服路由', '数据脱敏',
+    ]
+    const ops = topics.map((name, idx) => ({
+      op: 'add' as const,
+      bucket: 'project-memory' as const,
+      entry_key: `entry-${String(idx + 1).padStart(2, '0')}`,
+      title: `${name}约束`,
+      body: `${name}场景（编号${idx + 100}）需遵循独立处理流程。`,
+      extra: { kind: 'habit', severity: 'soft' },
+      source_ref: {
+        kind: 'task_turn' as const,
+        project_id: 'p1',
+        task_id: 't1',
+        turn_seq: t1.turnSeq,
+        ts: t1.createdAt,
+      },
+    }))
+    const seeded = store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      ops,
+    })
+    expect(seeded.accepted).toBe(true)
+
+    const allKeys = ops.map((o) => o.entry_key)
+    let inFlight = 0
+    let maxInFlight = 0
+    const verifiedKeys: string[] = []
+
+    const compactMock = vi.fn(async () =>
+      JSON.stringify({ merges: [], obsolete: [], off_scope: [], need_context: allKeys }),
+    )
+    const verifyMock = vi.fn(async (req) => {
+      inFlight++
+      if (inFlight > maxInFlight) maxInFlight = inFlight
+      await new Promise((r) => setTimeout(r, 15))
+      verifiedKeys.push(req.entry.entryKey)
+      inFlight--
+      // 偶数编号 drop，奇数 keep
+      const num = Number(req.entry.entryKey.split('-')[1])
+      return JSON.stringify({
+        verdict: num % 2 === 0 ? 'drop' : 'keep',
+        reason: num % 2 === 0 ? '测试清出' : '测试保留',
+      })
+    })
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ compactBucket: compactMock, verifyEntryWithContext: verifyMock }),
+      projectMemorySoftLimit: 5,
+    })
+
+    const res = await pipeline.compactBucket({
+      scope: 'L1',
+      projectId: 'p1',
+      bucket: 'project-memory',
+      force: true,
+    })
+
+    expect(res.status).toBe('completed')
+    // 23 条全部核验完，不截断（1 次主整理 + 23 次单条核验）
+    expect(verifiedKeys).toHaveLength(23)
+    expect(res.llmCalls).toBe(24)
+    // 峰值并发严格封顶在 10 路（10 + 10 + 3）
+    expect(maxInFlight).toBeLessThanOrEqual(10)
+    expect(maxInFlight).toBe(10)
+    // 11 条偶数被删，12 条奇数保留
+    expect(res.purgedCount).toBe(11)
+    expect(store.listActiveEntries('L1', 'p1', 'project-memory')).toHaveLength(12)
+  })
 })
 
 describe('MemoryWorkerQueue 单写者后台队列与 FileMemoryPort', () => {

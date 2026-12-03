@@ -7,6 +7,7 @@
 
 import {
   formatCapacityHint,
+  type BareChatCompletion,
   type CandidateFact,
   type MemoryAgentPort,
   type MemoryEntry,
@@ -18,6 +19,11 @@ export interface MemoryAgentOptions {
   projectId: string
   promptMarkdown?: string
   timeoutMs?: number
+  /**
+   * 可选裸 HTTP `/chat/completions`（推荐生产注入）：
+   * 用于 `verifyEntryWithContext` 按条全并发下钻核验，跳过 agent 会话与大提示词外壳。
+   */
+  chatCompletion?: BareChatCompletion
 }
 
 export function memorySessionKey(projectId: string): string {
@@ -161,16 +167,57 @@ export function buildCompactBucketPrompt(input: {
   bucket: string
   activeEntries: readonly MemoryEntry[]
   targetCount: number
+  sourceSnippets?: ReadonlyMap<string, string>
 }): string {
+  const renderCompactLine = (entry: MemoryEntry): string => {
+    const base = renderEntryLine(entry)
+    const snippet = input.sourceSnippets?.get(entry.entryKey)
+    return snippet ? `${base} | source=${snippet}` : base
+  }
+
   return [
     '[本轮任务] mode=compact_bucket',
     `[目标桶] ${input.scope} / ${input.bucket}（当前 ${input.activeEntries.length} 条，建议压回 <= ${input.targetCount} 条）`,
+    '[按需下钻] 每条记忆已附精简原话 source；若因截断或前文太长拿不准是否「说 A 记成 B」，请将其 entry_key 放入 need_context（不限条数，代码会按条全并发独立核验），不要瞎猜。',
     '',
     '<active_entries>',
-    ...(input.activeEntries.length > 0 ? input.activeEntries.map(renderEntryLine) : ['(空)']),
+    ...(input.activeEntries.length > 0 ? input.activeEntries.map(renderCompactLine) : ['(空)']),
     '</active_entries>',
     '',
-    '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...] }。',
+    '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...] }。',
+  ].join('\n')
+}
+
+export const DRILL_VERIFY_SYSTEM_PROMPT = [
+  '你是记忆忠实度核验器。你会看到 1 条已入库的长期记忆以及它对应的原始对话上下文。',
+  '只判断一件事：这条记忆是否忠实反映用户意图、且确实属于长期有效内容（而非报错踩坑、易过期 API 状态、单轮临时指令或“说 A 记成 B”的歪曲）。',
+  '裁决规则（宁漏勿错）：',
+  '1. 明确失真（说 A 记成 B）、把“这次先…”等临时指令夸大成长期规则、或属报错踩坑/易过期外部 API 状态 → verdict = "drop"。',
+  '2. 上下文足以证明记忆忠实准确且长期有效 → verdict = "keep"。',
+  '3. 当前窗口仍截断了关键前文（例如用户说“按第 2 点来”，但第 2 点在更早轮次里）且未到最后一轮 → verdict = "need_more"。',
+  '只输出一个合法 JSON 对象：{"verdict":"keep|drop|need_more","reason":"<=40字简短理由"}。禁止代码围栏外多余文字。',
+].join('\n')
+
+export function buildDrillVerifyUserPrompt(input: {
+  scope: 'L1' | 'L2'
+  bucket: string
+  entry: MemoryEntry
+  drilledContext: string
+  drillRound: number
+  maxDrillRounds: number
+}): string {
+  const isFinal = input.drillRound >= input.maxDrillRounds
+  return [
+    `[核验轮次] 第 ${input.drillRound}/${input.maxDrillRounds} 轮${isFinal ? '（最终轮：禁止输出 need_more，必须在 keep 与 drop 中二选一）' : ''}`,
+    `[所属桶] ${input.scope} / ${input.bucket}`,
+    '',
+    '<memory_entry>',
+    renderEntryLine(input.entry),
+    '</memory_entry>',
+    '',
+    '<raw_context>',
+    input.drilledContext,
+    '</raw_context>',
   ].join('\n')
 }
 
@@ -201,6 +248,20 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
     },
     compactBucket(input) {
       return call(buildCompactBucketPrompt(input))
+    },
+    verifyEntryWithContext(input) {
+      const userPrompt = buildDrillVerifyUserPrompt(input)
+      if (options.chatCompletion) {
+        return options.chatCompletion({
+          projectId: options.projectId,
+          messages: [
+            { role: 'system', content: DRILL_VERIFY_SYSTEM_PROMPT },
+            { role: 'user', content: userPrompt },
+          ],
+          timeoutMs: options.timeoutMs ?? 60_000,
+        })
+      }
+      return call(`${DRILL_VERIFY_SYSTEM_PROMPT}\n\n${userPrompt}`)
     },
   }
 }

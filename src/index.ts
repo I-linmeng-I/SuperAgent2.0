@@ -257,6 +257,42 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   }
 
   const runtimes = new Map<string, ProjectRuntime>()
+
+  /**
+   * 裸 HTTP 补全（0p3n41 兼容 `/chat/completions`）。
+   *
+   * 用于两处轻量格式化/核验：
+   * 1. `progress.json` 已完成条目超限时合并同类项；
+   * 2. `compact_bucket` 按条全并发下钻核验（`verifyEntryWithContext`），跳过 agent 会话外壳。
+   */
+  const chatCompletion: ChatCompletion = async ({ projectId, messages, timeoutMs }) => {
+    const projectCfg =
+      runtimes.get(projectId)?.project ?? config.projects.find((p) => p.id === projectId)
+    if (!projectCfg) throw new Error(`unknown project "${projectId}"`)
+    const spec = buildInference(config.global, projectCfg, ['router'])
+    const provider = spec.providers[0]
+    const model = spec.models[0]
+    if (!provider || !model) throw new Error(`项目 ${projectId} 未配置 router 模型`)
+    if (provider.type !== undefined && provider.type !== 'openai') {
+      throw new Error(`provider "${provider.name}" 不是 openai 兼容类型（type=${provider.type}）`)
+    }
+    const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
+        ...provider.headers,
+      },
+      body: JSON.stringify({ model: model.wireModel ?? model.id, messages }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) throw new Error(`chat/completions 返回 ${response.status}`)
+    const payload = (await response.json()) as {
+      choices?: readonly { message?: { content?: string } }[]
+    }
+    return payload.choices?.[0]?.message?.content ?? ''
+  }
+
   for (const project of config.projects) {
     const memoryStore = new SqliteMemoryStore({
       dataDir,
@@ -321,6 +357,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     const agent = createMemoryAgent({
       runtime,
       projectId: project.id,
+      chatCompletion,
       ...(await readPrompt('memory').then((markdown) =>
         markdown ? { promptMarkdown: markdown } : {},
       )),
@@ -453,40 +490,6 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const progress = createProgressStore((projectId, taskId) =>
     join(dataDir, 'projects', projectId, taskId),
   )
-
-  /**
-   * 裸 HTTP 补全（OpenAI 兼容 `/chat/completions`）。
-   *
-   * 只用于一件事：已完成条目超过上限时合并同类项。所以刻意**不走** agent / 会话 /
-   * 工具面 —— 那要起一轮带系统提示词的会话，既慢又容易把「压缩几句中文」办成别的事。
-   * 模型取项目**默认角色**（`models.router`）：不给工人另配一个模型，
-   * 也不借用 `memory` 角色的提示词。请求体只有 `model` + `messages`，
-   * 不传 reasoning / temperature —— 纯格式化，开思考只会更贵更慢、JSON 更容易写歪。
-   */
-  const chatCompletion: ChatCompletion = async ({ projectId, messages, timeoutMs }) => {
-    const spec = buildInference(config.global, resolveProject(projectId).project, ['router'])
-    const provider = spec.providers[0]
-    const model = spec.models[0]
-    if (!provider || !model) throw new Error(`项目 ${projectId} 未配置 router 模型`)
-    if (provider.type !== undefined && provider.type !== 'openai') {
-      throw new Error(`provider "${provider.name}" 不是 openai 兼容类型（type=${provider.type}）`)
-    }
-    const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
-        ...provider.headers,
-      },
-      body: JSON.stringify({ model: model.wireModel ?? model.id, messages }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!response.ok) throw new Error(`chat/completions 返回 ${response.status}`)
-    const payload = (await response.json()) as {
-      choices?: readonly { message?: { content?: string } }[]
-    }
-    return payload.choices?.[0]?.message?.content ?? ''
-  }
 
   const loadSnapshot = async (projectId: string, taskId: string): Promise<TaskSnapshot> => {
     const rt = runtimes.get(projectId)
