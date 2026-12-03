@@ -64,6 +64,7 @@ export function str(
 
 export function optionalStr(value: unknown, field: string, maxChars?: number): string | undefined {
   if (value === undefined || value === null) return undefined
+  if (typeof value === 'string' && value.trim() === '') return undefined
   return str(value, field, { maxChars })
 }
 

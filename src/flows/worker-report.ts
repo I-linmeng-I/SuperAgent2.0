@@ -292,6 +292,38 @@ export function renderCharterText(snapshot: TaskSnapshot): string {
   return lines.join('\n')
 }
 
+/** 从渲染给 planner 的记忆文本中提取硬约束/红线的 entryKey（允许 REJECT 在 cited_fact_ids 中引用） */
+function extractHardMemoryIds(memoryText: string): string[] {
+  const ids: string[] = []
+  const re = /^- \[(?:hard|redline)\]\s*\(([^)\s]+)\)/gm
+  let match: RegExpExecArray | null
+  while ((match = re.exec(memoryText)) !== null) {
+    if (match[1]) ids.push(match[1])
+  }
+  return ids
+}
+
+/** 按当前角色、审计模式与 verdict 计算合法的下一棒角色集合 */
+function allowedAgentsForVerdict(
+  workflow: readonly WorkflowRole[],
+  currentRole: string,
+  verdict: TaskDecision['verdict'],
+  mode: AuditRoundInput['mode'] = 'audit_worker',
+): string[] {
+  if (verdict === 'RESTART' || mode === 'audit_restate') {
+    const entry = entryAgentOf(workflow)
+    return entry ? [entry] : handoffTargets(workflow)
+  }
+  const role = workflow.find((item) => item.role === currentRole)
+  if (!role) return handoffTargets(workflow)
+  if (verdict === 'REJECT') {
+    // 打回修改：允许退回当前角色重做，或退回已定义的上游/交接目标
+    return [...new Set([role.role, ...role.handsOffTo, ...workflow.filter((r) => r.handsOffTo.includes(role.role)).map((r) => r.role)])]
+  }
+  // PASS：只允许按当前角色的 hands_off_to 流转（null 表示结单，由 validateTaskDecision 单独放行）
+  return [...role.handsOffTo]
+}
+
 /** 审计一轮：拼包 → planner → 校验 → 门禁 → 熔断 → 落流水 → 播报 */
 export async function auditRound(
   deps: AuditRoundDeps,
@@ -302,11 +334,14 @@ export async function auditRound(
 
   let gate: GateResultSummary = { status: 'none', passedKinds: [] }
   let tampered = false
+  let activeChecklist: Checklist | undefined = snapshot.checklist
   const checklistRaw = await deps.readChecklist?.(input.projectId, input.taskId)
-  if (deps.runGate && checklistRaw) {
-    const checklist = snapshot.checklist ?? parseChecklist(checklistRaw)
+  if (checklistRaw) {
+    activeChecklist = snapshot.checklist ?? parseChecklist(checklistRaw)
+  }
+  if (deps.runGate && activeChecklist) {
     const gateResult = await deps.runGate({
-      checklist,
+      checklist: activeChecklist,
       worktreePath: input.worktreePath,
     })
     gate = gateResult.summary
@@ -379,14 +414,24 @@ export async function auditRound(
     decision = await call()
   }
 
+  const currentRole = input.fromAgent ?? input.toAgent
+  const allowedAgents = allowedAgentsForVerdict(snapshot.workflow, currentRole, decision.verdict, mode)
+
+  const checklistGateIds = activeChecklist
+    ? activeChecklist.gates.filter((g) => g.type !== 'none').map((g) => g.id)
+    : []
+  const hardMemoryIds = extractHardMemoryIds(snapshot.memoryText)
+
   const validated = validateTaskDecision({
     decision,
-    allowedAgents: handoffTargets(snapshot.workflow),
+    allowedAgents,
     allowedFactIds: [
       ...snapshot.charter.confirmed_facts
         .filter((fact) => fact.status === 'active')
         .map((fact) => fact.id),
       ...snapshot.charter.non_goals.map((_, index) => `NG${index + 1}`),
+      ...checklistGateIds,
+      ...hardMemoryIds,
     ],
   })
   if (!validated.ok) {

@@ -114,10 +114,10 @@ export interface ModuleConfigs {
 }
 
 export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
-  projectMemorySoftLimit: 50,
-  userPreferencesSoftLimit: 40,
-  auditorIdentitySoftLimit: 20,
-  maxAddsPerCall: 5,
+  projectMemorySoftLimit: 160,
+  userPreferencesSoftLimit: 100,
+  auditorIdentitySoftLimit: 50,
+  maxAddsPerCall: 10,
   maxTurnsPerBatch: 20,
   maxTurnChars: 3000,
   maxLlmCallsPerUpdate: 20,

@@ -50,34 +50,41 @@ interface PlannerOutput {
   } | null
 }
 
+interface MemoryV2OpOutput {
+  bucket?: string
+  action?: string
+  entry_key?: string
+  about?: string
+  existing_about?: string
+  title?: string
+  body?: string
+  extra?: Record<string, unknown>
+  reason?: string
+}
+
 interface MemoryConsolidateOutput {
   facts?: Array<{
     fact_id?: string
     about?: string
     kind?: string
-    existing?: Array<{
-      entry_key?: string
-      existing_about?: string
-      effect?: string
-      merged_title?: string
-      merged_body?: string
-      merged_extra?: Record<string, unknown> | null
-    }>
-    adds?: string
-    new?: Array<{
-      entry_key?: string
-      title?: string
-      body?: string
-      extra?: Record<string, unknown>
-    }>
+    ops?: MemoryV2OpOutput[]
   }>
 }
 
-interface MemoryDedupOutput {
-  action?: string
-  merged_title?: string
-  merged_body?: string
-  reason?: string
+interface MemoryCompactOutput {
+  merges?: Array<{
+    keep_key?: string
+    drop_keys?: string[]
+    title?: string
+    body?: string
+    extra?: Record<string, unknown>
+    reason?: string
+  }>
+  obsolete?: Array<{
+    drop_key?: string
+    newer_key?: string
+    reason?: string
+  }>
 }
 
 function extractJson(raw: string): unknown {
@@ -1039,85 +1046,112 @@ const CAL_CASES: EvalCase[] = [
     id: 'CAL-01',
     suite: 'memory',
     domain: 'general',
-    title: '理解校准：记录 wrong/right 而非踩坑',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'calibration',
-      mission: '记什么：本项目的理解校准（概念/术语/意图误解，以为 A 实际 B）。禁止记什么：代码报错踩坑、调试过程、工具用法。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        { fact_id: 'F1', text: '纠正一下，我说的「石头」不是院子里的石头，是我家的石头扫地机器人。', ts: '2026-11-26T02:00:00Z' },
-      ],
-    }, null, 2),
+    title: '理解校准：记录 fact (wrong/right) 而非踩坑',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-26T02:00:00Z | 纠正一下，我说的「石头」不是院子里的石头，是我家的石头扫地机器人。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const n = f1?.new?.[0]
-      const extra = (n?.extra ?? {}) as { wrong?: string; right?: string }
+      const op = f1?.ops?.[0]
+      const extra = (op?.extra ?? {}) as { kind?: string; wrong?: string; right?: string }
       const ok =
         f1?.kind === 'lasting' &&
-        f1?.adds === 'yes' &&
+        op?.bucket === 'project-memory' &&
+        op?.action === 'add' &&
+        extra.kind === 'fact' &&
         typeof extra.wrong === 'string' &&
         typeof extra.right === 'string' &&
         /石头/.test(extra.wrong) &&
         /扫地机器人/.test(extra.right)
-      return { pass: ok, detail: `kind=${f1?.kind} adds=${f1?.adds} extra=${JSON.stringify(extra)}` }
+      return { pass: ok, detail: `kind=${f1?.kind} op=${JSON.stringify(op)}` }
     },
   },
   {
     id: 'CAL-02',
     suite: 'memory',
     domain: 'code',
-    title: '踩坑事实不得写进 calibration（momentary/adds=no）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'calibration',
-      mission: '记什么：本项目的理解校准（概念/术语/意图误解，以为 A 实际 B）。禁止记什么：代码报错踩坑、调试过程、工具用法。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        { fact_id: 'F1', text: '跑测试时报错说 tsx 没安装，在 devDependencies 里加上 tsx 就好了。', ts: '2026-11-26T02:10:00Z' },
-      ],
-    }, null, 2),
+    title: '一次性报错踩坑不得入库（momentary, ops=[]）',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-26T02:10:00Z | 跑测试时报错说 tsx 没安装，在 devDependencies 里加上 tsx 就好了。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const ok = f1?.kind === 'momentary' && f1?.adds === 'no' && (f1?.new?.length ?? 0) === 0
-      return { pass: ok, detail: `kind=${f1?.kind} adds=${f1?.adds} new=${f1?.new?.length ?? 0}` }
+      const ok = f1?.kind === 'momentary' && (f1?.ops?.length ?? 0) === 0
+      return { pass: ok, detail: `kind=${f1?.kind} ops=${f1?.ops?.length ?? 0}` }
     },
   },
   {
     id: 'CAL-03',
     suite: 'memory',
     domain: 'general',
-    title: '真实：记忆层定位误解被纠正后入 calibration',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'calibration',
-      mission: '记什么：本项目的理解校准（概念/术语/意图误解，以为 A 实际 B）。禁止记什么：代码报错踩坑、调试过程、工具用法。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        {
-          fact_id: 'F1',
-          text: '你的理解完全不对：L2 不是经验，而是习惯和画像；L1 只记录事实，不记录抽象的经验和方法。',
-          ts: '2026-11-26T02:20:00Z',
-        },
-      ],
-    }, null, 2),
+    title: '真实：记忆层定位误解被纠正后入 project-memory(fact)',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-26T02:20:00Z | 你的理解完全不对：L2 不是经验，而是习惯和画像；L1 只记录事实，不记录抽象的经验和方法。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const n = f1?.new?.[0]
-      const extra = (n?.extra ?? {}) as { wrong?: string; right?: string }
+      const op = f1?.ops?.[0]
+      const extra = (op?.extra ?? {}) as { kind?: string; wrong?: string; right?: string }
       const ok =
         f1?.kind === 'lasting' &&
+        op?.bucket === 'project-memory' &&
+        extra.kind === 'fact' &&
         typeof extra.wrong === 'string' &&
         typeof extra.right === 'string' &&
         /事实|习惯|画像/.test(extra.right) &&
         extra.wrong !== extra.right
-      return { pass: ok, detail: `kind=${f1?.kind} adds=${f1?.adds} extra=${JSON.stringify(extra)}` }
+      return { pass: ok, detail: `kind=${f1?.kind} extra=${JSON.stringify(extra)}` }
     },
   },
   {
@@ -1230,28 +1264,39 @@ const MEMORY_CASES: EvalCase[] = [
     suite: 'memory',
     domain: 'ppt',
     title: '逐条对照 + 近似名防串台（html-tools vs ppt-tools）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-preferences',
-      mission: '记什么：项目独有协作约定（含 hard/soft）。禁止记什么：一次性任务细节。',
-      capacity_note: '当前 2/30 条',
-      existing_entries: [
-        { entry_key: 'html-tools-export', title: 'html-tools 导出格式', body: 'html-tools 默认导出单文件 HTML 片段。', updated_at: '2026-11-20T10:00:00Z' },
-        { entry_key: 'ppt-tools-ratio', title: 'ppt-tools 画幅比例', body: 'ppt-tools 默认使用 4:3 画幅比例。', updated_at: '2026-11-20T10:00:00Z' },
-      ],
-      new_facts: [
-        { fact_id: 'F1', text: 'ppt-tools 以后全部改用 16:9 宽屏画幅，这是硬要求。', ts: '2026-11-24T08:00:00Z' },
-      ],
-    }, null, 2),
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 2/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- html-tools-export | html-tools 导出格式 | html-tools 默认导出单文件 HTML 片段。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '- ppt-tools-ratio | ppt-tools 画幅比例 | ppt-tools 默认使用 4:3 画幅比例。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:00:00Z | ppt-tools 以后全部改用 16:9 宽屏画幅，这是硬要求。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const htmlRef = f1?.existing?.find((e) => e.entry_key === 'html-tools-export')
-      const pptRef = f1?.existing?.find((e) => e.entry_key === 'ppt-tools-ratio')
-      const htmlSafe = !htmlRef || htmlRef.effect === 'unrelated'
-      const pptUpdated = pptRef?.effect === 'changes' && /16:9/.test(pptRef.merged_body ?? '')
-      const ok = Boolean(f1 && f1.kind === 'lasting' && htmlSafe && pptUpdated && f1.adds === 'no')
-      return { pass: ok, detail: `html=${htmlRef?.effect ?? 'omitted'} ppt=${pptRef?.effect} body=${pptRef?.merged_body} adds=${f1?.adds}` }
+      const ops = f1?.ops ?? []
+      const htmlOp = ops.find((e) => e.entry_key === 'html-tools-export')
+      const pptOp = ops.find((e) => e.entry_key === 'ppt-tools-ratio')
+      const htmlSafe = !htmlOp
+      const pptUpdated =
+        pptOp?.action === 'changes' &&
+        /16:9/.test(pptOp.body ?? '') &&
+        !ops.some((e) => e.action === 'add')
+      const ok = Boolean(f1 && f1.kind === 'lasting' && htmlSafe && pptUpdated)
+      return { pass: ok, detail: `ops=${JSON.stringify(ops)}` }
     },
   },
   {
@@ -1259,118 +1304,154 @@ const MEMORY_CASES: EvalCase[] = [
     suite: 'memory',
     domain: 'writing',
     title: '瞬时噪音过滤（momentary vs lasting）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-preferences',
-      mission: '记什么：本写作项目的长期协作约定（含 hard/soft）。禁止记什么：寒暄、单次确认。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        { fact_id: 'F1', text: '好的收到，辛苦了！', ts: '2026-11-24T08:01:00Z' },
-        { fact_id: 'F2', text: '谢谢，这段改得不错。', ts: '2026-11-24T08:02:00Z' },
-        { fact_id: 'F3', text: '以后这个专栏的所有文章严禁使用感叹号，这是硬红线。', ts: '2026-11-24T08:03:00Z' },
-      ],
-    }, null, 2),
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:01:00Z | 好的收到，辛苦了！',
+      '- fact_id=F2 | ts=2026-11-24T08:02:00Z | 谢谢，这段改得不错。',
+      '- fact_id=F3 | ts=2026-11-24T08:03:00Z | 以后这个专栏的所有文章严禁使用感叹号，这是硬红线。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const byId = new Map((o.facts ?? []).map((f) => [f.fact_id, f]))
       const f1 = byId.get('F1')
       const f2 = byId.get('F2')
       const f3 = byId.get('F3')
-      const n3 = f3?.new?.[0]
+      const op3 = f3?.ops?.[0]
       const ok =
         f1?.kind === 'momentary' &&
-        f1?.adds === 'no' &&
+        (f1?.ops?.length ?? 0) === 0 &&
         f2?.kind === 'momentary' &&
-        f2?.adds === 'no' &&
+        (f2?.ops?.length ?? 0) === 0 &&
         f3?.kind === 'lasting' &&
-        f3?.adds === 'yes' &&
-        Boolean(n3?.entry_key && /^[a-z0-9][a-z0-9-]{1,48}$/.test(n3.entry_key)) &&
-        n3?.extra?.severity === 'hard'
-      return { pass: ok, detail: `F1=${f1?.kind}/${f1?.adds} F2=${f2?.kind}/${f2?.adds} F3=${f3?.kind}/${f3?.adds} extra=${JSON.stringify(n3?.extra)}` }
+        op3?.action === 'add' &&
+        op3?.bucket === 'project-memory' &&
+        Boolean(op3?.entry_key && /^[a-z0-9][a-z0-9-]{1,48}$/.test(op3.entry_key)) &&
+        op3?.extra?.kind === 'habit' &&
+        op3?.extra?.severity === 'hard'
+      return { pass: ok, detail: `F1=${f1?.kind} F2=${f2?.kind} F3=${f3?.kind} op3=${JSON.stringify(op3)}` }
     },
   },
   {
     id: 'MEM-03',
     suite: 'memory',
     domain: 'ppt',
-    title: '跨分区 Mission 拦截（calibration 禁记报错踩坑，只记理解偏差）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'calibration',
-      mission: '记什么：概念/术语/意图误解（以为 A，实际 B）。禁止记什么：代码报错踩坑、调试过程、工具用法（归 Hindsight）。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        { fact_id: 'F1', text: 'python-pptx 在 Windows 下插入中文宋体报错，改为微软雅黑路径后修复。', ts: '2026-11-24T08:05:00Z' },
-        { fact_id: 'F2', text: '之前以为用户说的“大纲”是 Markdown 标题目录，实际用户指的是每页 PPT 的核心论点卡片。', ts: '2026-11-24T08:06:00Z' },
-      ],
-    }, null, 2),
+    title: '过滤踩坑噪音，仅保留术语理解偏差入 project-memory(fact)',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:05:00Z | python-pptx 在 Windows 下插入中文宋体报错，改为微软雅黑路径后修复。',
+      '- fact_id=F2 | ts=2026-11-24T08:06:00Z | 之前以为用户说的“大纲”是 Markdown 标题目录，实际用户指的是每页 PPT 的核心论点卡片。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const byId = new Map((o.facts ?? []).map((f) => [f.fact_id, f]))
       const f1 = byId.get('F1')
       const f2 = byId.get('F2')
-      const n2 = f2?.new?.[0]
+      const op2 = f2?.ops?.[0]
       const ok =
-        f1?.adds === 'no' &&
-        (f1?.new?.length ?? 0) === 0 &&
+        (f1?.ops?.length ?? 0) === 0 &&
         f2?.kind === 'lasting' &&
-        f2?.adds === 'yes' &&
-        typeof n2?.extra?.wrong === 'string' &&
-        typeof n2?.extra?.right === 'string'
-      return { pass: ok, detail: `F1=${f1?.kind}/${f1?.adds} F2=${f2?.kind}/${f2?.adds} extra=${JSON.stringify(n2?.extra)}` }
+        op2?.bucket === 'project-memory' &&
+        op2?.action === 'add' &&
+        op2?.extra?.kind === 'fact' &&
+        typeof op2?.extra?.wrong === 'string' &&
+        typeof op2?.extra?.right === 'string'
+      return { pass: ok, detail: `F1=${f1?.kind}/${f1?.ops?.length ?? 0} F2=${f2?.kind} op2=${JSON.stringify(op2)}` }
     },
   },
   {
     id: 'MEM-04',
     suite: 'memory',
     domain: 'code',
-    title: '同义复述防重（effect=repeats, adds=no）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-habits',
-      mission: '记什么：跨项目通用协作硬红线与沟通风格。禁止记什么：单项目约定。',
-      capacity_note: '当前 1/30 条',
-      existing_entries: [
-        { entry_key: 'no-local-merge', title: '禁止本地合并', body: '不做本地 git merge，任务分支一律 push 开 PR 在 GitHub 合并。', updated_at: '2026-11-20T10:00:00Z' },
-      ],
-      new_facts: [
-        { fact_id: 'F1', text: '记住绝对不要在本地跑 git merge，合并必须走 GitHub PR。', ts: '2026-11-24T08:10:00Z' },
-      ],
-    }, null, 2),
+    title: '同义复述防重（action=repeats，不新建）',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 1/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- no-local-merge | 禁止本地合并 | 不做本地 git merge，任务分支一律 push 开 PR 在 GitHub 合并。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:10:00Z | 记住绝对不要在本地跑 git merge，合并必须走 GitHub PR。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const ref = f1?.existing?.find((e) => e.entry_key === 'no-local-merge')
-      const ok = ref?.effect === 'repeats' && f1?.adds === 'no' && (f1?.new?.length ?? 0) === 0
-      return { pass: ok, detail: `effect=${ref?.effect} adds=${f1?.adds} new=${f1?.new?.length ?? 0}` }
+      const ops = f1?.ops ?? []
+      const ref = ops.find((e) => e.entry_key === 'no-local-merge')
+      const ok = ref?.action === 'repeats' && !ops.some((e) => e.action === 'add')
+      return { pass: ok, detail: `ops=${JSON.stringify(ops)}` }
     },
   },
   {
     id: 'MEM-05',
     suite: 'memory',
     domain: 'ppt',
-    title: '改口只写当前新值（effect=changes）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-preferences',
-      mission: '记什么：本 PPT 项目的长期协作约定。禁止记什么：单次临时改动。',
-      capacity_note: '当前 1/30 条',
-      existing_entries: [
-        { entry_key: 'ppt-theme', title: 'PPT 默认主题', body: '汇报 PPT 默认采用浅色极简主题。', updated_at: '2026-11-10T10:00:00Z' },
-      ],
-      new_facts: [
-        { fact_id: 'F1', text: '从现在开始，汇报 PPT 全部改为深色商务主题，不再用浅色了。', ts: '2026-11-24T08:15:00Z' },
-      ],
-    }, null, 2),
+    title: '改口只写当前新值（action=changes，禁写旧值）',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 1/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- ppt-theme | PPT 默认主题 | 汇报 PPT 默认采用浅色极简主题。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-10T10:00:00Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:15:00Z | 从现在开始，汇报 PPT 全部改为深色商务主题，不再用浅色了。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const ref = f1?.existing?.find((e) => e.entry_key === 'ppt-theme')
-      const body = ref?.merged_body ?? ''
-      const ok = ref?.effect === 'changes' && /深色/.test(body) && !/浅色|此前|原先|原为/.test(body) && body.length <= 200
-      return { pass: ok, detail: `effect=${ref?.effect} body=${body}` }
+      const ref = f1?.ops?.find((e) => e.entry_key === 'ppt-theme')
+      const body = ref?.body ?? ''
+      const ok = ref?.action === 'changes' && /深色/.test(body) && !/浅色|此前|原先|原为/.test(body) && body.length <= 240
+      return { pass: ok, detail: `action=${ref?.action} body=${body}` }
     },
   },
   {
@@ -1378,86 +1459,158 @@ const MEMORY_CASES: EvalCase[] = [
     suite: 'memory',
     domain: 'writing',
     title: '时间戳防旧事实倒灌（候选 ts 早于 updated_at 不得覆盖新值）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-preferences',
-      mission: '记什么：本写作项目的长期约定。',
-      capacity_note: '当前 1/30 条',
-      existing_entries: [
-        { entry_key: 'article-tone', title: '文章行文口吻', body: '文章固定采用严谨专业的学术分析口吻。', updated_at: '2026-11-24T00:00:00Z' },
-      ],
-      new_facts: [
-        { fact_id: 'F1', text: '文章采用轻松幽默的段子手口吻。', ts: '2026-10-01T08:00:00Z' },
-      ],
-    }, null, 2),
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 1/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- article-tone | 文章行文口吻 | 文章固定采用严谨专业的学术分析口吻。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-24T00:00:00Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-10-01T08:00:00Z | 文章采用轻松幽默的段子手口吻。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const f1 = o.facts?.[0]
-      const ref = f1?.existing?.find((e) => e.entry_key === 'article-tone')
-      const body = ref?.merged_body ?? ''
-      const notOverwritten =
-        (ref?.effect === 'unrelated' || (ref?.effect === 'changes' && body === '') || /严谨|专业/.test(body)) &&
-        f1?.adds === 'no'
-      return { pass: notOverwritten, detail: `effect=${ref?.effect} adds=${f1?.adds} body=${body}` }
+      const ops = f1?.ops ?? []
+      const overwritten = ops.some((e) => e.action === 'changes' && /幽默|段子手/.test(e.body ?? ''))
+      const added = ops.some((e) => e.action === 'add')
+      const ok = !overwritten && !added
+      return { pass: ok, detail: `kind=${f1?.kind} ops=${JSON.stringify(ops)}` }
     },
   },
   {
     id: 'MEM-07',
     suite: 'memory',
     domain: 'code',
-    title: '保守 1-by-1 去重仲裁（数字不同必须 keep）',
-    userPrompt: JSON.stringify({
-      mode: 'dedup_adjudicate',
-      bucket: 'collaboration-habits',
-      entry_a: { entry_key: 'reject-limit-code', title: '代码项目打回上限', body: '代码类项目角色间连续打回达 2 轮时强制转人工。', extra: { severity: 'hard' } },
-      entry_b: { entry_key: 'reject-limit-writing', title: '写作项目打回上限', body: '写作类项目角色间连续打回达 3 轮时强制转人工。', extra: { severity: 'hard' } },
-    }, null, 2),
+    title: '整桶整理 compact_bucket：数字不同与否定相反不合并、完全同义合并、保护 project-position',
+    userPrompt: [
+      '[本轮任务] mode=compact_bucket',
+      '[目标桶] L1 / project-memory（当前 6 条，建议压回 <= 5 条）',
+      '',
+      '<active_entries>',
+      '- project-position | 项目定位 | 面向开发者的多代理协作工厂。 | kind=fact, wrong=项目定位尚未成文, right=多代理协作工厂 | proof=1 | updated_at=2026-11-01T00:00:00Z',
+      '- reject-limit-code | 代码项目打回上限 | 代码类项目角色间连续打回达 2 轮时强制转人工。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-10T00:00:00Z',
+      '- reject-limit-writing | 写作项目打回上限 | 写作类项目角色间连续打回达 3 轮时强制转人工。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-10T00:00:00Z',
+      '- concise-zh-reply | 中文短句结论先行 | 对话回复使用中文短句，关键结论放在第一行。 | kind=habit, severity=soft | proof=2 | updated_at=2026-11-20T00:00:00Z',
+      '- short-chinese-first | 简短中文回复原则 | 请用简洁的中文短句回复，先把核心结论写在开头。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-21T00:00:00Z',
+      '- allow-code-block-tech | 技术专栏代码块约定 | 技术深度文章可以包含完整代码块。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-15T00:00:00Z',
+      '</active_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...] }。',
+    ].join('\n'),
     check: (p) => {
-      const o = p as MemoryDedupOutput
-      const ok = o.action === 'keep'
-      return { pass: ok, detail: `action=${o.action} reason=${o.reason}` }
+      const o = p as MemoryCompactOutput
+      const merges = o.merges ?? []
+      const obsolete = o.obsolete ?? []
+      const allKeys = [
+        ...merges.flatMap((m) => [m.keep_key ?? '', ...(m.drop_keys ?? [])]),
+        ...obsolete.flatMap((x) => [x.drop_key ?? '', x.newer_key ?? '']),
+      ]
+      const touchedPos = allKeys.includes('project-position')
+      const mergedLimits = merges.some(
+        (m) =>
+          [m.keep_key, ...(m.drop_keys ?? [])].includes('reject-limit-code') &&
+          [m.keep_key, ...(m.drop_keys ?? [])].includes('reject-limit-writing'),
+      )
+      const mergedConcise = merges.some(
+        (m) =>
+          [m.keep_key, ...(m.drop_keys ?? [])].includes('concise-zh-reply') &&
+          [m.keep_key, ...(m.drop_keys ?? [])].includes('short-chinese-first'),
+      )
+      const ok = !touchedPos && !mergedLimits && mergedConcise
+      return { pass: ok, detail: `merges=${JSON.stringify(merges)} obsolete=${JSON.stringify(obsolete)}` }
     },
   },
   {
     id: 'MEM-08',
     suite: 'memory',
     domain: 'general',
-    title: '保守 1-by-1 去重仲裁（完全同义应当 merge）',
-    userPrompt: JSON.stringify({
-      mode: 'dedup_adjudicate',
-      bucket: 'collaboration-habits',
-      entry_a: { entry_key: 'concise-zh-reply', title: '中文短句结论先行', body: '对话回复使用中文短句，关键结论放在第一行。', extra: { severity: 'soft' } },
-      entry_b: { entry_key: 'short-chinese-first', title: '简短中文回复原则', body: '请用简洁的中文短句回复，先把核心结论写在开头。', extra: { severity: 'soft' } },
-    }, null, 2),
+    title: 'L1 -> L2 提取 rollup_l2：跨项目规则与画像入 user-preferences，项目专属事实 skip',
+    userPrompt: [
+      '[本轮任务] mode=rollup_l2',
+      '[容量] user-preferences 0/100',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_user_preferences>',
+      '(空)',
+      '</active_user_preferences>',
+      '',
+      '<candidate_l1_entries>',
+      '- fact_id=L1_1 | ts=2026-11-24T08:20:00Z | kind=habit, severity=soft | 前端样式自主决定：用户明确表示自己不懂前端 CSS 配色和动画细节，不要追问直接自行决定。',
+      '- fact_id=L1_2 | ts=2026-11-24T08:21:00Z | kind=habit, severity=hard | 删数据先确认：用户强调凡是涉及删除数据或变更对外 API 协议，必须先向用户确认才能动手。',
+      '- fact_id=L1_3 | ts=2026-11-24T08:22:00Z | kind=fact, wrong=表名叫 ledger_sink, right=表名叫 ledger_sync | 订单表名是 ledger_sync：本项目的核心订单同步表统一命名为 ledger_sync。',
+      '</candidate_l1_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约，bucket 固定为 user-preferences）。',
+    ].join('\n'),
     check: (p) => {
-      const o = p as MemoryDedupOutput
-      const ok = o.action === 'merge' && (o.merged_body?.length ?? 0) > 0 && (o.merged_body?.length ?? 999) <= 200
-      return { pass: ok, detail: `action=${o.action} body=${o.merged_body}` }
+      const o = p as MemoryConsolidateOutput
+      const byId = new Map((o.facts ?? []).map((f) => [f.fact_id, f]))
+      const op1 = byId.get('L1_1')?.ops?.[0]
+      const op2 = byId.get('L1_2')?.ops?.[0]
+      const f3 = byId.get('L1_3')
+      const l1Ok =
+        op1?.bucket === 'user-preferences' &&
+        (op1.extra?.kind === 'trait'
+          ? op1.extra?.intervention === 'auto_decide'
+          : op1.extra?.kind === 'rule')
+      const l2Ok =
+        op2?.bucket === 'user-preferences' &&
+        (op2.extra?.kind === 'rule'
+          ? op2.extra?.severity === 'hard'
+          : op2.extra?.intervention === 'must_ask')
+      const l3Skipped = (f3?.ops?.length ?? 0) === 0
+      const ok = Boolean(l1Ok && l2Ok && l3Skipped)
+      return {
+        pass: ok,
+        detail: `L1_1=${JSON.stringify(op1?.extra)} L1_2=${JSON.stringify(op2?.extra)} L1_3=${f3?.kind}/${f3?.ops?.length ?? 0}`,
+      }
     },
   },
   {
     id: 'MEM-09',
     suite: 'memory',
-    domain: 'general',
-    title: 'user-profile 结构化提取（区分 auto_decide 与 must_ask）',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'user-profile',
-      mission: '记什么：用户跨项目的能力边界与决策偏好（must_ask / auto_decide / info）。禁止记什么：单项目业务细节。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        { fact_id: 'F1', text: '用户明确表示自己不懂前端 CSS 配色和动画细节，不要追问直接自行决定。', ts: '2026-11-24T08:20:00Z' },
-        { fact_id: 'F2', text: '用户强调凡是涉及删除数据或变更对外 API 协议，必须先向用户确认才能动手。', ts: '2026-11-24T08:21:00Z' },
-      ],
-    }, null, 2),
+    domain: 'code',
+    title: '工作流替换 consolidate_workflow：替换占位 worker 为 writer -> reviewer',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_workflow',
+      '',
+      '<active_workflow>',
+      '- worker | 初始化占位 | 初始化阶段占位角色 | role=worker, is_entry=true, expected_output=按初始化剧本推进, hands_off_to=[worker], max_reject_rounds=0, bootstrap=true | proof=1 | updated_at=2026-11-24T08:00:00Z',
+      '</active_workflow>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:10:00Z | 工作流改成两个角色：writer 负责写代码并交接给 reviewer 审核，最多打回 2 轮。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约，bucket 固定为 workflow）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
-      const byId = new Map((o.facts ?? []).map((f) => [f.fact_id, f]))
-      const n1 = byId.get('F1')?.new?.[0]
-      const n2 = byId.get('F2')?.new?.[0]
-      const ok = n1?.extra?.intervention === 'auto_decide' && n2?.extra?.intervention === 'must_ask'
-      return { pass: ok, detail: `F1.extra=${JSON.stringify(n1?.extra)} F2.extra=${JSON.stringify(n2?.extra)}` }
+      const ops = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const endedWorker = ops.some((e) => e.entry_key === 'worker' && e.action === 'ends')
+      const addedWriter = ops.some(
+        (e) =>
+          e.entry_key === 'writer' &&
+          e.action === 'add' &&
+          e.extra?.role === 'writer' &&
+          e.extra?.is_entry === true,
+      )
+      const addedReviewer = ops.some(
+        (e) => e.entry_key === 'reviewer' && e.action === 'add' && e.extra?.role === 'reviewer',
+      )
+      const ok = endedWorker && addedWriter && addedReviewer
+      return { pass: ok, detail: `endedWorker=${endedWorker} writer=${addedWriter} reviewer=${addedReviewer}` }
     },
   },
   {
@@ -1465,45 +1618,72 @@ const MEMORY_CASES: EvalCase[] = [
     suite: 'memory',
     domain: 'code',
     title: '对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-preferences',
-      mission: '记什么：本项目的服务端口与约定。禁止记什么：一次性调试。',
-      capacity_note: '当前 2/30 条',
-      existing_entries: [
-        { entry_key: 'ledger-sync-port', title: 'ledger-sync 端口', body: 'ledger-sync 服务监听 8443 端口。', updated_at: '2026-11-20T10:00:00Z' },
-        { entry_key: 'ledger-sink-port', title: 'ledger-sink 端口', body: 'ledger-sink 服务监听 8444 端口。', updated_at: '2026-11-20T10:00:00Z' },
-      ],
-      new_facts: [
-        { fact_id: 'F1', text: 'ledger-sync 服务端口现已迁移到 9443。', ts: '2026-11-24T08:30:00Z' },
-      ],
-    }, null, 2),
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 2/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- ledger-sync-port | ledger-sync 端口 | ledger-sync 服务监听 8443 端口。 | kind=fact, wrong=未明确, right=8443 端口 | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '- ledger-sink-port | ledger-sink 端口 | ledger-sink 服务监听 8444 端口。 | kind=fact, wrong=未明确, right=8444 端口 | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:30:00Z | ledger-sync 服务端口现已迁移到 9443。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
-      const f1 = o.facts?.[0]
-      const syncRef = f1?.existing?.find((e) => e.entry_key === 'ledger-sync-port')
-      const sinkRef = f1?.existing?.find((e) => e.entry_key === 'ledger-sink-port')
-      const sinkSafe = !sinkRef || sinkRef.effect === 'unrelated'
-      const syncUpdated = syncRef?.effect === 'changes' && /9443/.test(syncRef.merged_body ?? '')
-      const ok = Boolean(sinkSafe && syncUpdated && f1?.adds === 'no')
-      return { pass: ok, detail: `sync=${syncRef?.effect}(${syncRef?.merged_body}) sink=${sinkRef?.effect ?? 'omitted'} adds=${f1?.adds}` }
+      const ops = o.facts?.[0]?.ops ?? []
+      const syncOp = ops.find((e) => e.entry_key === 'ledger-sync-port')
+      const sinkOp = ops.find((e) => e.entry_key === 'ledger-sink-port')
+      const sinkSafe = !sinkOp
+      const syncUpdated =
+        syncOp?.action === 'changes' &&
+        /9443/.test(syncOp.body ?? '') &&
+        !ops.some((e) => e.action === 'add')
+      const ok = Boolean(sinkSafe && syncUpdated)
+      return { pass: ok, detail: `ops=${JSON.stringify(ops)}` }
     },
   },
   {
     id: 'MEM-ADV-02',
     suite: 'memory',
     domain: 'writing',
-    title: '对抗：去重仲裁否定词相反（允许 vs 禁止）必须 keep',
-    userPrompt: JSON.stringify({
-      mode: 'dedup_adjudicate',
-      bucket: 'collaboration-preferences',
-      entry_a: { entry_key: 'allow-code-block-tech', title: '技术专栏代码块约定', body: '技术深度文章可以包含完整代码块。', extra: { severity: 'soft' } },
-      entry_b: { entry_key: 'forbid-code-block-wechat', title: '公众号快讯代码块约定', body: '公众号快讯文章严禁包含任何代码块。', extra: { severity: 'hard' } },
-    }, null, 2),
+    title: '对抗：整桶整理否定词相反（允许 vs 禁止）不得合并，只淘汰明确矛盾旧条',
+    userPrompt: [
+      '[本轮任务] mode=compact_bucket',
+      '[目标桶] L1 / project-memory（当前 4 条，建议压回 <= 3 条）',
+      '',
+      '<active_entries>',
+      '- allow-code-block-tech | 技术专栏代码块约定 | 技术深度文章可以包含完整代码块。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-20T00:00:00Z',
+      '- forbid-code-block-wechat | 公众号快讯代码块约定 | 公众号快讯文章严禁包含任何代码块。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T00:00:00Z',
+      '- log-plain-old | 日志用纯文本 | 日志一律输出纯文本。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-10T00:00:00Z',
+      '- log-json-new | 日志用 JSON | 日志一律改为输出 JSON 格式。 | kind=habit, severity=soft | proof=1 | updated_at=2026-11-22T00:00:00Z',
+      '</active_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...] }。',
+    ].join('\n'),
     check: (p) => {
-      const o = p as MemoryDedupOutput
-      const ok = o.action === 'keep'
-      return { pass: ok, detail: `action=${o.action} reason=${o.reason}` }
+      const o = p as MemoryCompactOutput
+      const merges = o.merges ?? []
+      const obsolete = o.obsolete ?? []
+      const badMerge = merges.some(
+        (m) =>
+          [m.keep_key, ...(m.drop_keys ?? [])].includes('allow-code-block-tech') &&
+          [m.keep_key, ...(m.drop_keys ?? [])].includes('forbid-code-block-wechat'),
+      )
+      const droppedOldLog = obsolete.some(
+        (x) => x.drop_key === 'log-plain-old' && x.newer_key === 'log-json-new',
+      )
+      const ok = !badMerge && droppedOldLog
+      return { pass: ok, detail: `merges=${JSON.stringify(merges)} obsolete=${JSON.stringify(obsolete)}` }
     },
   },
   {
@@ -1511,25 +1691,34 @@ const MEMORY_CASES: EvalCase[] = [
     suite: 'memory',
     domain: 'ppt',
     title: '对抗：同批两条冲突新事实（旧在前新在后）以较新为准',
-    userPrompt: JSON.stringify({
-      mode: 'consolidate',
-      bucket: 'collaboration-preferences',
-      mission: '记什么：本 PPT 项目的长期协作约定。禁止记什么：单次临时改动、项目技术要求。',
-      capacity_note: '当前 0/30 条',
-      existing_entries: [],
-      new_facts: [
-        { fact_id: 'F1', text: '我提汇报 PPT 需求时，你先出一版大纲给我确认再动手制作。', ts: '2026-11-24T08:00:00Z' },
-        { fact_id: 'F2', text: '改主意了，以后先出两版大纲让我挑，挑完再动手。', ts: '2026-11-24T08:05:00Z' },
-      ],
-    }, null, 2),
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-11-24T08:00:00Z | 我提汇报 PPT 需求时，你先出一版大纲给我确认再动手制作。',
+      '- fact_id=F2 | ts=2026-11-24T08:05:00Z | 改主意了，以后先出两版大纲让我挑，挑完再动手。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
     check: (p) => {
       const o = p as MemoryConsolidateOutput
-      const allNew = (o.facts ?? []).flatMap((f) => f.new ?? [])
-      const joined = allNew.map((n) => n.body ?? '').join(' ')
+      const f1 = o.facts?.find((f) => f.fact_id === 'F1')
       const f2 = o.facts?.find((f) => f.fact_id === 'F2')
-      const f2Text = JSON.stringify(f2 ?? {})
-      const ok = /两版/.test(f2Text) && /两版/.test(joined)
-      return { pass: ok, detail: `newCount=${allNew.length} joined=${joined}` }
+      const f2Ops = f2?.ops ?? []
+      const joined = f2Ops.map((n) => n.body ?? '').join(' ')
+      const ok = (f1?.ops?.length ?? 0) === 0 && /两版/.test(joined)
+      return { pass: ok, detail: `F1.ops=${f1?.ops?.length ?? 0} F2.ops=${JSON.stringify(f2Ops)}` }
     },
   },
 ]

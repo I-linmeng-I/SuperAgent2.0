@@ -59,22 +59,40 @@ describe('RESTART 分支的复述短轮', () => {
     expect(h.workerPrompts.length).toBe(3)
   })
 
-  it('RESTART-02 默认上限下复述轮用尽 → 下一轮开头挂起并找人', async () => {
-    const h = makeInboundHarness({
+  it('RESTART-02 复述通过后的执行轮判 PASS 时不被 restate_round 误杀，正常发合并卡；再次 RESTART 才触发复述上限挂起', async () => {
+    // 场景 A：默认上限 1 时，经历 1 次 RESTART → 复述 PASS → 执行轮 PASS 应正常发合并卡
+    const hPass = makeInboundHarness({
       decisions: [
         decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
       workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
     })
 
-    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+    await continueTask(hPass.deps, msg(), TASK, '这个方向不对，重来')
 
-    expect(h.notify.askUser).toHaveBeenCalledTimes(1)
-    const asked = h.notify.askUser.mock.calls[0]?.[0] as { text: string }
+    expect(hPass.notify.askUser).not.toHaveBeenCalled()
+    expect(hPass.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+
+    // 场景 B：若复述通过后的执行轮再次判 RESTART（调高 auto_restart 使 restate_round 先触发），
+    // 则因复述轮已用尽（上限 1）挂起找人
+    const hAgain = makeInboundHarness({
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '第一次偏离' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '第二次仍偏离' }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X', '执行又偏了'],
+    })
+    hAgain.deps.limits = { circuit: { ...CIRCUIT_LIMITS, auto_restart: 5, restate_round: 1 } }
+
+    await continueTask(hAgain.deps, msg(), TASK, '这个方向不对，重来')
+
+    expect(hAgain.notify.askUser).toHaveBeenCalledTimes(1)
+    const asked = hAgain.notify.askUser.mock.calls[0]?.[0] as { text: string }
     expect(asked.text).toContain('复述轮已用尽')
-    // 挂起发生在执行轮之后，不再发合并卡片
-    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
+    expect(hAgain.notify.sendMergeCard).not.toHaveBeenCalled()
   })
 
   it('RESTART-03 复述被判 REJECT → 立即找人，不进执行轮', async () => {

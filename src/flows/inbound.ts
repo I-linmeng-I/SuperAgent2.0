@@ -1454,7 +1454,7 @@ export async function continueTask(
   }
   // 一次读到位：本棒的播报详细度不随棒变化（/verbose 只在棒与棒之间改）
   const detail = (await deps.detailFor?.(msg.projectId, taskId)) ?? 'full'
-  let input: 'user' | 'worker' = 'user'
+  let input: 'user' | 'worker' | 'reject' = 'user'
   let payload = text
   /** 本 inbound 内连续自交接（`to_agent` 指向本棒自己）的次数，见 `MAX_SELF_HANDOFF` */
   let selfHandoffs = 0
@@ -1473,6 +1473,51 @@ export async function continueTask(
         mentionOf(msg),
       )
     }
+
+    /*
+     * 章程提炼（`mode=update_charter`）：只在本棒输入是用户原话时、且在工人与审计**之前**执行。
+     *
+     * 必须早于工人和审计：用户在第一轮给出的约束/非目标，必须立即可被工人看到，
+     * 也必须立即可被 planner 在 `REJECT` 时作为 `F*`/`NG*` 引用；
+     * 否则第一棒审计时 `confirmed_facts` 为空，任何 `REJECT` 都会因引不出条款而报错。
+     * 失败只降级：章程保持原样、任务照常推进（R7），不在这里抛。
+     */
+    if (input === 'user' && deps.extractCharter) {
+      const extracted = await deps
+        .extractCharter({
+          projectId: msg.projectId,
+          taskId,
+          charterText: renderCharterText(snapshot),
+          userMessage: payload,
+          ...(userTurn && round === 1 ? { userTurnSeq: userTurn.turnSeq } : {}),
+          ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+          ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
+        })
+        .catch(() => undefined)
+      if (extracted) {
+        const mergedExtra = {
+          ...snapshot.charter,
+          ...mergeCharterPatch(snapshot.charter, extracted.extra),
+        }
+        const nextBody = extracted.body ?? snapshot.taskBody
+        const refTurn = userTurn ?? deps.transcript.lastTurn(msg.projectId, taskId)
+        if (refTurn) {
+          await deps.commitOps(msg.projectId, taskId, [
+            {
+              op: 'merge',
+              bucket: 'active-tasks',
+              entry_key: taskId,
+              body: nextBody,
+              extra: mergedExtra,
+              source_ref: sourceRef(msg.projectId, taskId, refTurn.turnSeq, refTurn.createdAt),
+            },
+          ])
+        }
+        snapshot.charter = mergedExtra
+        snapshot.taskBody = nextBody
+      }
+    }
+
     const current =
       snapshot.charter.current_agent ||
       snapshot.workflow.find((role) => role.isEntry)?.role ||
@@ -1487,6 +1532,13 @@ export async function continueTask(
         ? `${baseOutput}\n本任务已分配本地端口 ${webPort}：若本棒产出是网页，请监听 127.0.0.1:${webPort}，并在产出里写出该网址。`
         : baseOutput
 
+    const workerInputMessage =
+      input === 'user'
+        ? payload
+        : input === 'reject'
+          ? `审计打回要求修改：\n${payload}`
+          : `上一棒产出：\n${payload}`
+
     const run = await runWorkerRound(
       { runtime: deps.runtime, transcript: deps.transcript },
       {
@@ -1494,7 +1546,7 @@ export async function continueTask(
         taskId,
         worktreePath: deps.worktreePathFor(msg.projectId, taskId),
         toAgent: current,
-        userMessage: input === 'user' ? payload : `上一棒产出：\n${payload}`,
+        userMessage: workerInputMessage,
         memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
         // 工人必须看到完整章程（定位 / 工作流 / 协作约定 / 门禁），否则每一棒都在
         // 只拿到标题的情况下自作主张。审计侧与续跑侧一致走同一渲染函数。
@@ -1603,29 +1655,11 @@ export async function continueTask(
       },
     )
 
-    /*
-     * 章程提炼（`mode=update_charter`）：只在本棒输入是用户原话时做。
-     *
-     * 只有 `speaker_role = 'user'` 的轮次能成为已确认事实（memory.md §6.1.1），
-     * 所以续棒（输入是工人产出）不必提炼，也省一次 LLM 调用。
-     * 失败只降级：章程保持原样、任务照常推进（R7），不在这里抛。
-     *
-     * 这里**不**发失败通知（与其它吞掉的失败不同）：章程提炼每轮用户回话都会跑，
-     * 逐次播报即刷屏；真正「章程没更新」的表现是审计侧看到目标原文，足够定位。
-     */
-    const extracted =
-      input === 'user' && deps.extractCharter
-        ? await deps
-            .extractCharter({
-              projectId: msg.projectId,
-              taskId,
-              charterText: renderCharterText(snapshot),
-              userMessage: payload,
-              ...(userTurn && round === 1 ? { userTurnSeq: userTurn.turnSeq } : {}),
-              ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
-              ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
-            })
-            .catch(() => undefined)
+    const nextDeviationPatterns =
+      audit.decision.verdict === 'RESTART' && audit.decision.deviation_pattern?.trim()
+        ? mergeCharterPatch(snapshot.charter, {
+            deviation_patterns: [audit.decision.deviation_pattern.trim()],
+          }).deviation_patterns
         : undefined
 
     await deps.commitOps(msg.projectId, taskId, [
@@ -1633,13 +1667,10 @@ export async function continueTask(
         op: 'merge',
         bucket: 'active-tasks',
         entry_key: taskId,
-        // 章程正文只由提炼结果改（缺省保持任务目标原文）
-        body: extracted?.body ?? snapshot.taskBody,
+        body: snapshot.taskBody,
         extra: {
           ...snapshot.charter,
-          // 提炼出的可维护字段（事实 / 非目标 / 偏离模式）：**按 id 合并**，
-          // 模型只返回本轮增量时不能把历史条款覆盖掉（charter-sync.mergeCharterPatch）。
-          ...(extracted ? mergeCharterPatch(snapshot.charter, extracted.extra) : {}),
+          ...(nextDeviationPatterns ? { deviation_patterns: nextDeviationPatterns } : {}),
           counters: audit.counters,
           current_agent: audit.decision.to_agent ?? current,
           next_step: audit.decision.action,
@@ -1664,8 +1695,8 @@ export async function continueTask(
         counters: audit.counters,
         // 本棒的续跑次数是真的：达上限的已在上面 return，这里只会是 0 或 1
         nudgeCount: run.nudgeCount,
-        // 复述轮计数是**自增前**的值：上限 N 恰好允许 N 次（见 `evaluateCircuit` 注释）
-        restateRound: restateRounds,
+        // 复述轮上限只在本次还要再进 RESTART 复述时才生效，否则复述通过后的正常 PASS 会被误杀
+        restateRound: audit.decision.verdict === 'RESTART' ? restateRounds : 0,
       },
       deps.limits?.circuit,
     )
@@ -1782,6 +1813,8 @@ export async function continueTask(
           })
           // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
           await deliverArtifacts(deps, msg.projectId, taskId, artifacts)
+          // 提议合并出口也必须跑记忆维护：用户可能在这一轮直接确认了定位/偏好并宣告完成
+          await maintainQuietly(deps, msg.projectId, taskId)
           return
         }
         if (selfHandoff) selfHandoffs += 1
@@ -1791,8 +1824,23 @@ export async function continueTask(
         continue
       }
       case 'REJECT': {
-        input = 'worker'
-        payload = audit.decision.reason
+        input = 'reject'
+        const parts: string[] = [
+          `打回原因：${audit.decision.reason}`,
+          ...(audit.decision.cited_fact_ids.length > 0
+            ? [`涉及条款：${audit.decision.cited_fact_ids.join('、')}`]
+            : []),
+        ]
+        if (audit.summary.status === 'fail') {
+          const failedGate = audit.summary.gates?.find((g) => !g.ok)
+          parts.push(
+            `门禁失败：${audit.summary.failedId ?? ''}${audit.summary.detail ? `（${audit.summary.detail}）` : ''}`,
+          )
+          if (failedGate?.outputTail) {
+            parts.push(`门禁输出尾部：\n${failedGate.outputTail.slice(-1200)}`)
+          }
+        }
+        payload = parts.join('\n')
         continue
       }
       case 'UNCERTAIN': {

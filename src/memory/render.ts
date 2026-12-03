@@ -20,9 +20,9 @@ import {
 
 /** 角色注入字符硬预算（docs/memory-v2-draft.md §5.3） */
 export const ROLE_RENDER_CHAR_BUDGETS: Record<ConsumerRole, number> = {
-  router: 4500,
-  worker: 7500,
-  planner: 9500,
+  router: 16000,
+  worker: 26000,
+  planner: 33000,
 }
 
 export const MEMORY_DATA_PREAMBLE =

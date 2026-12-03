@@ -64,7 +64,7 @@ describe('MemoryMaintenancePipeline v2', () => {
                   bucket: 'project-memory',
                   action: 'add',
                   entry_key: 'bad-title',
-                  title: '这是一个故意超过三十个字符上限的非常非常非常非常非常长的标题用来触发校验失败',
+                  title: '这是一个故意超过四十个字符上限的非常非常非常非常非常非常非常非常长的标题用来触发校验失败',
                   body: '正文正常',
                   extra: { kind: 'habit', severity: 'soft' },
                 },

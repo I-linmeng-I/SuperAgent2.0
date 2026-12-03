@@ -26,9 +26,9 @@ export const DEFAULT_MAX_ADDS_PER_CALL = DEFAULT_MEMORY_CONFIG.maxAddsPerCall
 export const PROJECT_POSITION_ENTRY_KEY = 'project-position'
 
 /** 单条标题/正文硬上限 */
-export const TITLE_MAX_CHARS = 30
-export const BODY_MAX_CHARS = 150
-export const ACTIVE_TASK_BODY_MAX_CHARS = 200
+export const TITLE_MAX_CHARS = 40
+export const BODY_MAX_CHARS = 240
+export const ACTIVE_TASK_BODY_MAX_CHARS = 240
 
 /** 各记忆桶软上限与硬上限（渲染兜底） */
 export interface BucketLimits {
@@ -44,17 +44,17 @@ export const DEFAULT_BUCKET_LIMITS: Record<
   'project-memory': {
     softLimit: DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit,
     targetAfterCompact: Math.max(1, Math.floor(DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit * 0.8)),
-    hardLimit: DEFAULT_MEMORY_CONFIG.projectMemorySoftLimit + 10,
+    hardLimit: 200,
   },
   'user-preferences': {
     softLimit: DEFAULT_MEMORY_CONFIG.userPreferencesSoftLimit,
     targetAfterCompact: Math.max(1, Math.floor(DEFAULT_MEMORY_CONFIG.userPreferencesSoftLimit * 0.8)),
-    hardLimit: DEFAULT_MEMORY_CONFIG.userPreferencesSoftLimit + 5,
+    hardLimit: 130,
   },
   'auditor-identity': {
     softLimit: DEFAULT_MEMORY_CONFIG.auditorIdentitySoftLimit,
     targetAfterCompact: Math.max(1, Math.floor(DEFAULT_MEMORY_CONFIG.auditorIdentitySoftLimit * 0.75)),
-    hardLimit: DEFAULT_MEMORY_CONFIG.auditorIdentitySoftLimit + 5,
+    hardLimit: 70,
   },
 }
 

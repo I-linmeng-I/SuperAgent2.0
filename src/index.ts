@@ -619,7 +619,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     toolsFor: (projectId, role) =>
       runtimes.get(projectId)?.project.models[role]?.tools ??
       primary.project.models[role]?.tools,
-    roleBlockFor: (agent) => roleBlocks.get(agent),
+    roleBlockFor: (agent) => roleBlocks.get(agent) ?? roleBlocks.get('worker'),
     channel: {
       permissions: (projectId) => lark.checkPermissions(projectId),
       status: (projectId) => lark.getStatus(projectId),

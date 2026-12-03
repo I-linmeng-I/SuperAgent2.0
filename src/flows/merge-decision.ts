@@ -572,46 +572,18 @@ async function runMergeDecision(
 
     case 'rework': {
       await deps.git.abortMerge(input.projectId)
+      await deps.resetGatesFile?.(input.projectId, input.taskId)
       await deps.patchCharter(input.projectId, input.taskId, { phase: 'active' })
       const mention = await mentionTarget(deps, input)
-      // 打回也是人工介入点（用户做了决定），播报一声并把结果通知到人
+      // 打回返工：不直接重跑无冲突结算，等用户在话题内回复修改意见后再驱动工人返工
       const source = input.sourceId ?? input.taskId
       await announceClosed(
         deps,
         input,
-        `merge-rework-ack:${source}`,
-        '[planner] 已打回返工，任务回到进行中。工人改完后会重新发合并卡片。',
+        `merge-rework:${source}`,
+        '[planner] 已打回返工，任务回到进行中，门禁清单已重置。请在话题内直接回复需要修改的地方，我会让工人按你的意见返工。',
         mention,
       )
-      if (deps.settleConflict) {
-        const settled = await deps.settleConflict({
-          projectId: input.projectId,
-          taskId: input.taskId,
-          mode: 'card',
-          sourceId: `merge-rework:${source}`,
-          ...(input.operatorId ? { operatorId: input.operatorId } : {}),
-        })
-        if (settled.status === 'failed') {
-          await deps.notify.sendText({
-            projectId: input.projectId,
-            taskId: input.taskId,
-            sourceId: `merge-rework-failed:${source}`,
-            text: `[planner] 自动结算未完成：${settled.message} 任务未结单。`,
-            ...(mention ? { mention } : {}),
-          })
-          return { outcome: 'conflict', taskClosed: false }
-        }
-        return { outcome: 'rework', taskClosed: false }
-      }
-      // 未接共享结算的嵌入式调用保留旧的显式降级，不伪称已经修复。
-      await deps.resetGatesFile?.(input.projectId, input.taskId)
-      await deps.notify.sendText({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        sourceId: `merge-rework:${input.taskId}`,
-        text: '[planner] 自动结算未接入；任务已回到 active，未提交、未结单。',
-        ...(mention ? { mention } : {}),
-      })
       return { outcome: 'rework', taskClosed: false }
     }
 

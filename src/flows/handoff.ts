@@ -23,7 +23,7 @@ export const HANDOFF_LIMITS: HandoffLimits = {
   workerHead: 2000,
   workerTail: 1000,
   userMessage: 4000,
-  total: 14000,
+  total: 42000,
 }
 
 /** 头 + 标记 + 尾；超长时保留头尾，中间标已截断 */

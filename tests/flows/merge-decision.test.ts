@@ -1047,7 +1047,7 @@ describe('MD-12 结单与打回播报 @ 用户', () => {
 
     expect(result).toEqual({ outcome: 'rework', taskClosed: false })
     const ack = f.notify.sendText.mock.calls.find(
-      (call) => (call[0] as { sourceId: string }).sourceId === 'merge-rework-ack:om_card_m16',
+      (call) => (call[0] as { sourceId: string }).sourceId === 'merge-rework:om_card_m16',
     )
     expect(ack?.[0]).toMatchObject({ mention: { userId: 'ou_owner' } })
     expect((ack?.[0] as { text: string }).text).toContain('已打回返工')
