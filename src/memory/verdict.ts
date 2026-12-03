@@ -15,6 +15,7 @@ import {
   type CompactBucketPayload,
   type CompactMergeGroup,
   type CompactObsoleteItem,
+  type CompactOffScopeItem,
   type FactVerdictItem,
   type FactVerdictPayload,
   type MemoryBucket,
@@ -245,7 +246,19 @@ export function parseCompactBucket(
     }
   }
 
-  return { ok: true, payload: { merges, obsolete } }
+  const offScope: CompactOffScopeItem[] = []
+  if (Array.isArray(root.off_scope)) {
+    for (const item of root.off_scope) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const x = item as Record<string, unknown>
+      const dropKey = typeof x.drop_key === 'string' ? x.drop_key.trim() : ''
+      const reason = typeof x.reason === 'string' ? x.reason.trim() : ''
+      if (!dropKey) continue
+      offScope.push({ drop_key: dropKey, reason })
+    }
+  }
+
+  return { ok: true, payload: { merges, obsolete, off_scope: offScope } }
 }
 
 const IDENTIFIER_RE = /^[a-z0-9][a-z0-9._-]{1,}$/i
@@ -678,6 +691,29 @@ export function translateCompactToOps(input: {
       bucket: input.bucket,
       entry_key: item.drop_key,
       reason: item.reason || `obsoleted by newer entry ${item.newer_key}`,
+    })
+  }
+
+  for (const item of input.payload.off_scope ?? []) {
+    if (isProtected(item.drop_key)) {
+      dropped.push({ key: item.drop_key, reason: 'project-position cannot be dropped by compact' })
+      continue
+    }
+    if (usedKeys.has(item.drop_key)) {
+      dropped.push({ key: item.drop_key, reason: 'off_scope overlaps with earlier compact action' })
+      continue
+    }
+    const target = activeByKey.get(item.drop_key)
+    if (!target) {
+      dropped.push({ key: item.drop_key, reason: 'drop_key not active' })
+      continue
+    }
+    usedKeys.add(item.drop_key)
+    ops.push({
+      op: 'invalidate',
+      bucket: input.bucket,
+      entry_key: item.drop_key,
+      reason: item.reason ? `off_scope: ${item.reason}` : 'off_scope: entry does not belong in this bucket',
     })
   }
 

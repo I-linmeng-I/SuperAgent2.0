@@ -451,6 +451,10 @@ describe('verdict.ts 翻译与整桶整理校验', () => {
           // 非法淘汰 project-position
           { drop_key: PROJECT_POSITION_ENTRY_KEY, newer_key: 'auth-fact', reason: '不应允许' },
         ],
+        off_scope: [
+          // 非法用 off_scope 删 project-position
+          { drop_key: PROJECT_POSITION_ENTRY_KEY, reason: '试图误删定位' },
+        ],
       }),
     )
     expect(parsed.ok).toBe(true)
@@ -474,5 +478,55 @@ describe('verdict.ts 翻译与整桶整理校验', () => {
     }
     expect(res.dropped.some((d) => d.key === 'auth-fact')).toBe(true)
     expect(res.dropped.some((d) => d.key === PROJECT_POSITION_ENTRY_KEY)).toBe(true)
+  })
+
+  it('compact_bucket off_scope 清理误入库的踩坑与易过期 API 状态断言，但保留合法条目', () => {
+    const entries: MemoryEntry[] = [
+      makeEntry({
+        bucket: 'project-memory',
+        entryKey: 'tsx-fix-pitfall',
+        title: 'tsx 报错修复',
+        body: '跑测试报错 tsx 没安装，在 devDependencies 加上 tsx 即可解决。',
+        extra: { kind: 'fact', wrong: '未明确', right: '加 tsx 依赖' },
+      }),
+      makeEntry({
+        bucket: 'project-memory',
+        entryKey: 'legacy-api-works',
+        title: 'v1 接口可用',
+        body: '第三方支付 v1/charge 接口目前实测可用，可以直接调用。',
+        extra: { kind: 'fact', wrong: '未明确', right: 'v1/charge 可用' },
+      }),
+      makeEntry({
+        bucket: 'project-memory',
+        entryKey: 'zh-comments',
+        title: '注释一律中文',
+        body: '所有代码注释必须使用简体中文。',
+        extra: { kind: 'habit', severity: 'hard' },
+      }),
+    ]
+
+    const parsed = parseCompactBucket(
+      JSON.stringify({
+        merges: [],
+        obsolete: [],
+        off_scope: [
+          { drop_key: 'tsx-fix-pitfall', reason: '报错踩坑/依赖安装修复，不应入长期记忆' },
+          { drop_key: 'legacy-api-works', reason: '易过期外部 API 可用性断言，不应入长期记忆' },
+        ],
+      }),
+    )
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+
+    const res = translateCompactToOps({
+      bucket: 'project-memory',
+      activeEntries: entries,
+      payload: parsed.payload,
+    })
+    expect(res.dropped).toHaveLength(0)
+    expect(res.ops.map((o) => `${o.op}:${o.entry_key}`)).toEqual([
+      'invalidate:tsx-fix-pitfall',
+      'invalidate:legacy-api-works',
+    ])
   })
 })

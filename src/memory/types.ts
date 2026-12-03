@@ -347,9 +347,15 @@ export interface CompactObsoleteItem {
   reason: string
 }
 
+export interface CompactOffScopeItem {
+  drop_key: string
+  reason: string
+}
+
 export interface CompactBucketPayload {
   merges: CompactMergeGroup[]
   obsolete: CompactObsoleteItem[]
+  off_scope: CompactOffScopeItem[]
 }
 
 /** 候选事实（送入 memory-agent 的规范输入） */

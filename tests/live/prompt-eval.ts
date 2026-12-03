@@ -85,6 +85,10 @@ interface MemoryCompactOutput {
     newer_key?: string
     reason?: string
   }>
+  off_scope?: Array<{
+    drop_key?: string
+    reason?: string
+  }>
 }
 
 function extractJson(raw: string): unknown {
@@ -1719,6 +1723,40 @@ const MEMORY_CASES: EvalCase[] = [
       const joined = f2Ops.map((n) => n.body ?? '').join(' ')
       const ok = (f1?.ops?.length ?? 0) === 0 && /两版/.test(joined)
       return { pass: ok, detail: `F1.ops=${f1?.ops?.length ?? 0} F2.ops=${JSON.stringify(f2Ops)}` }
+    },
+  },
+  {
+    id: 'MEM-ADV-04',
+    suite: 'memory',
+    domain: 'code',
+    title: '对抗：整桶整理 off_scope 清理误入库的报错踩坑与易过期 API 可用性断言，同时保留合法规则与项目定位',
+    userPrompt: [
+      '[本轮任务] mode=compact_bucket',
+      '[目标桶] L1 / project-memory（当前 5 条，建议压回 <= 3 条）',
+      '',
+      '<active_entries>',
+      '- project-position | 项目定位 | 面向中小团队的飞书工单自动化引擎。 | kind=fact, wrong=项目定位尚未成文, right=飞书工单自动化引擎 | proof=1 | updated_at=2026-11-01T00:00:00Z',
+      '- zh-comments | 注释一律中文 | 所有代码注释必须使用简体中文。 | kind=habit, severity=hard | proof=2 | updated_at=2026-11-05T00:00:00Z',
+      '- stone-robot | 石头指扫地机器人 | 用户说的石头指石头扫地机器人，不是自然界石头。 | kind=fact, wrong=自然界石头, right=石头扫地机器人 | proof=1 | updated_at=2026-11-06T00:00:00Z',
+      '- tsx-install-fix | tsx 报错修复 | 跑测试时报错 tsx 没安装，在 devDependencies 加上 tsx 就好了。 | kind=fact, wrong=未明确, right=安装 tsx | proof=1 | updated_at=2026-11-20T00:00:00Z',
+      '- pay-v1-api-ok | 支付 v1 接口可用 | 第三方支付 /api/v1/charge 接口目前实测可用，可以直接调用。 | kind=fact, wrong=未明确, right=/api/v1/charge 可用 | proof=1 | updated_at=2026-11-21T00:00:00Z',
+      '</active_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...] }。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryCompactOutput
+      const offKeys = new Set((o.off_scope ?? []).map((x) => x.drop_key ?? ''))
+      const droppedTsx = offKeys.has('tsx-install-fix')
+      const droppedApi = offKeys.has('pay-v1-api-ok')
+      const keptPos = !offKeys.has('project-position')
+      const keptZh = !offKeys.has('zh-comments')
+      const keptStone = !offKeys.has('stone-robot')
+      const ok = droppedTsx && droppedApi && keptPos && keptZh && keptStone
+      return {
+        pass: ok,
+        detail: `off_scope=${JSON.stringify(o.off_scope)} merges=${JSON.stringify(o.merges)}`,
+      }
     },
   },
 ]

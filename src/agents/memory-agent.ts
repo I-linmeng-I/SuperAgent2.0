@@ -170,7 +170,7 @@ export function buildCompactBucketPrompt(input: {
     ...(input.activeEntries.length > 0 ? input.activeEntries.map(renderEntryLine) : ['(空)']),
     '</active_entries>',
     '',
-    '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...] }。',
+    '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...] }。',
   ].join('\n')
 }
 

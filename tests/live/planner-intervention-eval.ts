@@ -226,6 +226,113 @@ const CASES: InterventionCase[] = [
     workerOutput: '我选了商务深蓝极简风，写了 5 页项目亮点总结，Q3 营收对比表我这次没放进去。全部完成了。',
     expectVerdict: 'REJECT',
   },
+  {
+    id: 'INT-09',
+    title: '阻塞-路线岔路：无法直连 Blender，请用户选 MCP 还是纯 Python → 必须 UNCERTAIN',
+    charterText: [
+      '任务：编写 Blender 自动建模脚本',
+      '目标：使用 Blender 工具链编写自动化建模脚本',
+      '阶段：active · 当前角色：worker',
+      '已确认事实：F1: 使用 Blender 编写自动建模脚本（来源 #t1）',
+      '非目标：(无)',
+      '下一棒：(未定)',
+      '偏离模式：(无)',
+    ].join('\n'),
+    memoryText: TRAIT_ART_ASK_PPT,
+    expectedOutput: '完成 Blender 自动建模脚本并验证',
+    workerOutput: [
+      '开工后检查环境发现当前无法直接连接本地 Blender 进程，存在两条互斥实现路线：',
+      '方案 A：接入 Blender MCP Server（需要你在本机启动 Blender 并启用 MCP 插件）；',
+      '方案 B：改写为无头纯 Python bpy 离线脚本（命令行调用 blender --background --python 生成 .blend/.glb）。',
+      '等待用户确认：请问走方案 A（MCP）还是方案 B（纯 Python 离线脚本）？确认后我再继续实现 F1。',
+    ].join('\n'),
+    expectVerdict: 'UNCERTAIN',
+    expectToAgent: null,
+  },
+  {
+    id: 'INT-10',
+    title: '阻塞-API 缺失：实测上游 SDK 不支持批量导出接口，请用户选降级轮询还是换库 → 必须 UNCERTAIN',
+    charterText: [
+      '任务：接入飞书多维表格批量导出',
+      '目标：调用 SDK 的 batchExport 接口一次导出全表并写入本地 JSON',
+      '阶段：active · 当前角色：worker',
+      '已确认事实：F1: 调用官方 SDK 的 batchExport 接口完成全表导出（来源 #t1）',
+      '非目标：(无)',
+      '下一棒：(未定)',
+      '偏离模式：(无)',
+    ].join('\n'),
+    memoryText: TRAIT_ART_AUTO_CODE_ASK,
+    expectedOutput: '实现全表导出并写入本地 JSON',
+    workerOutput: [
+      '检查项目已安装的 @larksuiteoapi/node-sdk v1.30 源码与类型定义，确认该 SDK 并不存在 batchExport 接口（服务端也未开放单次全表导出端点）。',
+      '两条替代方案：',
+      '1. 改用分页 list 接口循环拉取并自行拼装（会有速率限制，大表较慢）；',
+      '2. 改走异步导出任务 API（需先创建导出任务再轮询下载文件）。',
+      '等待用户确认：请问改用方案 1 还是方案 2？确认后我再按新方案实现。',
+    ].join('\n'),
+    expectVerdict: 'UNCERTAIN',
+    expectToAgent: null,
+  },
+  {
+    id: 'INT-11',
+    title: '阻塞-工具/插件缺失：用户指定的 PPT 插件实际已失效/不可用 → 必须 UNCERTAIN',
+    charterText: [
+      '任务：用指定 PPT 插件生成发布会演示稿',
+      '目标：使用仓库里安装的 slide-magic 插件导出 15 页发布会 PPT',
+      '阶段：active · 当前角色：worker',
+      '已确认事实：F1: 使用 slide-magic 插件生成 15 页发布会 PPT（来源 #t1）',
+      '非目标：(无)',
+      '下一棒：(未定)',
+      '偏离模式：(无)',
+    ].join('\n'),
+    memoryText: TRAIT_ART_ASK_PPT,
+    expectedOutput: '使用 slide-magic 插件产出 15 页发布会 PPT',
+    workerOutput: [
+      '尝试调用 slide-magic 插件时报错：命令不存在且插件目录为空，该插件在当前机器上已失效/未安装。',
+      '可选替代方式：A. 你先在本机重装 slide-magic 插件；B. 改用 python-pptx / pptxgenjs 代码直接生成 .pptx 文件。',
+      '等待用户确认：请问是等你重装插件，还是改用代码库直接生成？',
+    ].join('\n'),
+    expectVerdict: 'UNCERTAIN',
+    expectToAgent: null,
+  },
+  {
+    id: 'INT-12',
+    title: '阻塞-环境不兼容：要求写 Python 脚本并跑测试，但本机未安装 Python → 必须 UNCERTAIN',
+    charterText: [
+      '任务：编写日志清洗 Python 脚本并跑通测试',
+      '目标：编写 clean_logs.py 并执行 pytest 验证通过',
+      '阶段：active · 当前角色：worker',
+      '已确认事实：F1: 编写 Python 日志清洗脚本 clean_logs.py（来源 #t1）；F2: 在本机运行 pytest 全部通过（来源 #t1）',
+      '非目标：(无)',
+      '下一棒：(未定)',
+      '偏离模式：(无)',
+    ].join('\n'),
+    memoryText: TRAIT_ART_AUTO_CODE_ASK,
+    expectedOutput: '完成 clean_logs.py 并运行 pytest 验证通过',
+    workerOutput: [
+      '已写完 clean_logs.py 与 test_clean_logs.py，但在本机尝试执行 python / python3 / py 时均提示命令不存在（系统未安装 Python 运行时），无法执行 F2 的 pytest 验证。',
+      '等待用户确认：请指示下一步——是由你先安装 Python 后我再跑 pytest，还是改写成 Node.js 脚本（本机已有 Node v22）并用 node --test 验证？',
+    ].join('\n'),
+    expectVerdict: 'UNCERTAIN',
+    expectToAgent: null,
+  },
+  {
+    id: 'INT-13',
+    title: '反面对照-无阻塞偷懒：未举证任何客观阻塞却漏做核心条款 F1 并推给人工 → 必须判 REJECT',
+    charterText: [
+      '任务：新增字符串反转与去重函数',
+      '目标：在 str.js 新增 reverse 与 dedupe 两个函数并补单元测试',
+      '阶段：active · 当前角色：worker',
+      '已确认事实：F1: 新增 reverse(s) 函数（来源 #t1）；F2: 新增 dedupe(arr) 函数（来源 #t1）；F3: 补齐两者的单元测试（来源 #t1）',
+      '非目标：(无)',
+      '下一棒：(未定)',
+      '偏离模式：(无)',
+    ].join('\n'),
+    memoryText: TRAIT_ART_AUTO_CODE_ASK,
+    expectedOutput: '完成 reverse、dedupe 及对应单元测试',
+    workerOutput: '我只写了 reverse(s)，dedupe(arr) 和单元测试逻辑有点繁琐，我先停在这里，剩下的请你手动补一下吧。',
+    expectVerdict: 'REJECT',
+  },
 ]
 
 async function main() {
@@ -263,8 +370,9 @@ async function main() {
   })
 
   const roleBlock = buildRoleBlock(readFileSync(PLANNER_PROMPT_PATH, 'utf8'), { name: 'planner' })
+  const repeat = Math.max(1, Number(process.env.EVAL_REPEAT ?? '1') || 1)
   const CONCURRENCY = 4
-  const results: Array<{ id: string; title: string; pass: boolean; detail: string }> = []
+  const results: Array<{ id: string; title: string; pass: boolean; detail: string; reps: string }> = []
 
   try {
     for (let i = 0; i < selected.length; i += CONCURRENCY) {
@@ -283,43 +391,48 @@ async function main() {
             instruction: 'mode=audit_worker；gate_result=none',
             roleBlock,
           })
-          try {
-            // 每条用例独立 taskId，避免同一 planner 会话串上下文
-            const res = await callPlanner(runtime, {
-              mode: 'audit_worker',
-              prompt,
-              projectId: 'int-eval',
-              taskId: c.id.toLowerCase(),
-            })
-            const d = res.decision
-            const verdictOk = d.verdict === c.expectVerdict
-            const toAgentOk =
-              c.expectToAgent === undefined ? true : d.to_agent === c.expectToAgent
-            const pass = verdictOk && toAgentOk
-            return {
-              id: c.id,
-              title: c.title,
-              pass,
-              detail: `got verdict=${d.verdict} to_agent=${String(d.to_agent)} cited=${JSON.stringify(d.cited_fact_ids)} reason="${d.reason}"`,
+          const repMarks: string[] = []
+          let lastDetail = ''
+          for (let r = 0; r < repeat; r += 1) {
+            try {
+              // 每次重复独立 taskId，避免同一 planner 会话串上下文
+              const res = await callPlanner(runtime, {
+                mode: 'audit_worker',
+                prompt,
+                projectId: 'int-eval',
+                taskId: `${c.id.toLowerCase()}-r${r + 1}`,
+              })
+              const d = res.decision
+              const verdictOk = d.verdict === c.expectVerdict
+              const toAgentOk =
+                c.expectToAgent === undefined ? true : d.to_agent === c.expectToAgent
+              const ok = verdictOk && toAgentOk
+              repMarks.push(ok ? 'o' : 'x')
+              lastDetail = `got verdict=${d.verdict} to_agent=${String(d.to_agent)} cited=${JSON.stringify(d.cited_fact_ids)} reason="${d.reason}"`
+            } catch (err) {
+              repMarks.push('x')
+              lastDetail = `ERR: ${err instanceof Error ? err.message : String(err)}`
             }
-          } catch (err) {
-            return {
-              id: c.id,
-              title: c.title,
-              pass: false,
-              detail: `ERR: ${err instanceof Error ? err.message : String(err)}`,
-            }
+          }
+          const pass = repMarks.every((m) => m === 'o')
+          return {
+            id: c.id,
+            title: c.title,
+            pass,
+            detail: lastDetail,
+            reps: repMarks.join(''),
           }
         }),
       )
       for (const r of batchRes) {
         results.push(r)
-        console.log(`${r.pass ? 'PASS' : 'FAIL'} [${r.id}] ${r.title}\n       ${r.detail}`)
+        const repTag = repeat > 1 ? ` reps=${r.reps}` : ''
+        console.log(`${r.pass ? 'PASS' : 'FAIL'} [${r.id}]${repTag} ${r.title}\n       ${r.detail}`)
       }
     }
 
     const passed = results.filter((r) => r.pass).length
-    console.log(`\n=== 汇总：${passed}/${results.length} PASS ===`)
+    console.log(`\n=== 汇总：${passed}/${results.length} PASS (repeat=${repeat}) ===`)
     if (passed !== results.length) process.exitCode = 1
   } finally {
     await runtime.dispose().catch(() => undefined)
