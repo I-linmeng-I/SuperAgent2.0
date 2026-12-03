@@ -8,6 +8,7 @@ import { join } from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
+import { createCommandPort } from '../../src/flows/exec.js'
 import {
   computeLockedHash,
   matchPattern,
@@ -214,5 +215,32 @@ describe('GATE 执行', () => {
     expect(result.tampered).toBe(true)
     expect(result.summary.failedId).toBe('lockedHash')
     expect(called).toBe(0)
+  })
+
+  it('GATE-09 传入 port 时向 command_pass 注入 PORT 与 SUPERAGENT_PORT，真实子进程可读到', async () => {
+    const checklist = parseChecklist(
+      serializeChecklist({
+        taskId: 't-port',
+        gates: [
+          {
+            id: 'C1',
+            type: 'command_pass',
+            cmd: process.execPath,
+            args: [
+              '-e',
+              'if (process.env.PORT !== "4432" || process.env.SUPERAGENT_PORT !== "4432") process.exit(2); console.log(process.env.PORT);',
+            ],
+          },
+        ],
+        body: '',
+      }),
+    )
+    const result = await runGates(
+      { command: createCommandPort(), listChangedFiles: async () => [] },
+      { checklist, worktreePath: tempRoot(), port: 4432 },
+    )
+    expect(result.tampered).toBe(false)
+    expect(result.summary.status).toBe('pass')
+    expect(result.summary.gates?.[0]?.outputTail?.trim()).toBe('4432')
   })
 })

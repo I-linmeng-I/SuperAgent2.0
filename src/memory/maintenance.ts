@@ -86,6 +86,28 @@ export interface CompactBucketResult {
   reason?: string
 }
 
+export interface RollbackTaskMemoriesResult {
+  /** L1 中引用数减少但仍保留的条目数 */
+  l1Decremented: number
+  /** L1 中引用归 0 被删除的条目数 */
+  l1Deleted: number
+  /** L1 中通过 before_json 恢复为 active 的旧条目数 */
+  l1Restored: number
+  /** L2 中引用数减少但仍保留的条目数 */
+  l2Decremented: number
+  /** L2 中引用归 0 被删除的条目数 */
+  l2Deleted: number
+  /** L2 中通过 before_json 恢复为 active 的旧条目数 */
+  l2Restored: number
+}
+
+export interface PruneDeadRefsResult {
+  l1Decremented: number
+  l1Deleted: number
+  l2Decremented: number
+  l2Deleted: number
+}
+
 const NON_NEGATIVE_INT_RE = /^\d+$/
 
 /** 用户消息中暗示「修改工作流/角色分工」的轻量触发词（命中或初始化任务时才跑 workflow 归纳） */
@@ -887,6 +909,220 @@ export class MemoryMaintenancePipeline {
       total += this.store.purgeInactive('L2', { bucket }).deleted
     }
     return total
+  }
+
+  /**
+   * 驳回任务精确回退（方案 1，零 LLM）：
+   * 1. 扫描本项目 L1（`project-memory`、`workflow`）与 L2（`auditor-identity`）的 active 条目，
+   *    剔除所有指向 `(projectId, taskId)` 的 `task_turn` 引用；
+   * 2. 仍有剩余引用 → 更新 `sourceRefs`、`proofCount` 减量保留；
+   * 3. 引用归 0 → `invalidate` + 物理删除，并检查 `memory_op_log.before_json`：
+   *    若该条目曾覆盖旧条目（`supersede`），自动将旧条目恢复为 `active`；
+   * 4. 级联扫描 L2 `user-preferences`：对所有归 0 被删的 L1 条目 ID，剔除对应 `l1_entry` 引用，
+   *    `proofCount` 减量，归 0 即删（同样支持 `before_json` 恢复）。
+   */
+  rollbackTaskMemories(projectId: string, taskId: string): RollbackTaskMemoriesResult {
+    const result: RollbackTaskMemoriesResult = {
+      l1Decremented: 0,
+      l1Deleted: 0,
+      l1Restored: 0,
+      l2Decremented: 0,
+      l2Deleted: 0,
+      l2Restored: 0,
+    }
+    const reason = `任务 ${taskId} 被用户驳回，回退该任务产生的记忆证据`
+    const removedL1Ids = new Set<string>()
+
+    const isTargetTaskRef = (ref: MemoryEntry['sourceRefs'][number]): boolean =>
+      ref.kind === 'task_turn' && ref.project_id === projectId && ref.task_id === taskId
+
+    const rollbackScopeEntries = (
+      scope: MemoryScope,
+      buckets: readonly MemoryBucket[],
+      scopeProjectId: string | undefined,
+      isDeadRef: (ref: MemoryEntry['sourceRefs'][number]) => boolean,
+    ): void => {
+      for (const bucket of buckets) {
+        const actives = this.store.listActiveEntries(scope, scopeProjectId, bucket)
+        for (const entry of actives) {
+          if (!entry.sourceRefs.some(isDeadRef)) continue
+          const remaining = entry.sourceRefs.filter((r) => !isDeadRef(r))
+          if (remaining.length > 0) {
+            if (this.store.updateActiveEntryRefs(scope, entry.id, remaining, scopeProjectId)) {
+              if (scope === 'L1') result.l1Decremented++
+              else result.l2Decremented++
+            }
+            continue
+          }
+
+          // 引用归 0：先查 supersede 之前的快照（在删除前留存），再 invalidate + 物理清理
+          const beforeSnap = this.store.findSupersededBeforeSnapshot(scope, entry.id, scopeProjectId)
+          const inv = this.store.commitBatch({
+            scope,
+            ...(scope === 'L1' ? { project_id: scopeProjectId } : {}),
+            trigger_source: 'task_close',
+            caller: 'flow',
+            ops: [{ op: 'invalidate', bucket, entry_key: entry.entryKey, reason }],
+          })
+          if (!inv.accepted) continue
+          this.store.purgeInactive(scope, { projectId: scopeProjectId, bucket })
+
+          if (scope === 'L1') {
+            result.l1Deleted++
+            removedL1Ids.add(entry.id)
+          } else {
+            result.l2Deleted++
+          }
+
+          // 恢复被覆盖的旧条目（仅当旧条自身不依赖当前被驳回的任务时才恢复）
+          if (beforeSnap) {
+            const safeRefs = beforeSnap.sourceRefs.filter((r) => !isDeadRef(r))
+            if (safeRefs.length > 0) {
+              const restored = this.store.restoreSnapshotAsActive(
+                scope,
+                { ...beforeSnap, sourceRefs: safeRefs, proofCount: safeRefs.length },
+                reason,
+                scopeProjectId,
+              )
+              if (restored) {
+                if (scope === 'L1') result.l1Restored++
+                else result.l2Restored++
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 1. 回退 L1（project-memory + workflow）与 L2（auditor-identity）
+    rollbackScopeEntries('L1', ['project-memory', 'workflow'], projectId, isTargetTaskRef)
+    rollbackScopeEntries('L2', ['auditor-identity'], undefined, isTargetTaskRef)
+
+    // 1b. 恢复被该任务直接 `invalidate`（`ends`）掉的旧条目（例如 workflow 跨 key 替换角色：ends worker + add custom）
+    const restoreInvalidatedByTask = (
+      scope: MemoryScope,
+      buckets: readonly MemoryBucket[],
+      scopeProjectId: string | undefined,
+    ): void => {
+      const snaps = this.store.findInvalidatedSnapshotsByTask(
+        scope,
+        buckets,
+        projectId,
+        taskId,
+        scopeProjectId,
+      )
+      for (const snap of snaps) {
+        const safeRefs = snap.sourceRefs.filter((r) => !isTargetTaskRef(r))
+        if (safeRefs.length === 0) continue
+        const restored = this.store.restoreSnapshotAsActive(
+          scope,
+          { ...snap, sourceRefs: safeRefs, proofCount: safeRefs.length },
+          reason,
+          scopeProjectId,
+        )
+        if (restored) {
+          if (scope === 'L1') result.l1Restored++
+          else result.l2Restored++
+        }
+      }
+    }
+    restoreInvalidatedByTask('L1', ['project-memory', 'workflow'], projectId)
+    restoreInvalidatedByTask('L2', ['auditor-identity'], undefined)
+
+    // 2. 级联回退 L2 user-preferences 中引用了已删 L1 条目的记录
+    if (removedL1Ids.size > 0) {
+      rollbackScopeEntries(
+        'L2',
+        ['user-preferences'],
+        undefined,
+        (ref) =>
+          ref.kind === 'l1_entry' &&
+          ref.project_id === projectId &&
+          removedL1Ids.has(ref.entry_id),
+      )
+    }
+
+    return result
+  }
+
+  /**
+   * 幽灵引用清理（方案 2，零 LLM）：
+   * 1. 检查本项目 L1（`project-memory`、`workflow`）与 L2（`auditor-identity`）中的 `task_turn` 引用：
+   *    若对应 `raw_turn.db` 中该轮已不存在（例如任务被驳回删目录或手工清理），剔除该引用；
+   *    `proofCount` 减量，归 0 即删除。
+   * 2. 检查 L2 `user-preferences` 中指向本项目（`projectId`）的 `l1_entry` 引用：
+   *    若本项目库仍在（`hasProjectDb`）但对应 L1 条目已不存在或不再 `active`
+   *    （例如用户手动在 L1 删了条目忘了删 L2），剔除该引用，`proofCount` 减量，归 0 即删除。
+   *    （注意：若整个老项目库已被删除则保守跳过，避免删老项目误杀跨项目全局习惯。）
+   */
+  pruneDeadRefs(projectId: string): PruneDeadRefsResult {
+    const result: PruneDeadRefsResult = {
+      l1Decremented: 0,
+      l1Deleted: 0,
+      l2Decremented: 0,
+      l2Deleted: 0,
+    }
+    const reason = '清理已失效的证据引用（原始轮次或源 L1 条目已不存在）'
+
+    const sweep = (
+      scope: MemoryScope,
+      buckets: readonly MemoryBucket[],
+      scopeProjectId: string | undefined,
+      isDeadRef: (ref: MemoryEntry['sourceRefs'][number]) => boolean,
+    ): void => {
+      for (const bucket of buckets) {
+        const actives = this.store.listActiveEntries(scope, scopeProjectId, bucket)
+        for (const entry of actives) {
+          if (entry.sourceRefs.length === 0) continue
+          if (!entry.sourceRefs.some(isDeadRef)) continue
+          const remaining = entry.sourceRefs.filter((r) => !isDeadRef(r))
+          if (remaining.length > 0) {
+            if (this.store.updateActiveEntryRefs(scope, entry.id, remaining, scopeProjectId)) {
+              if (scope === 'L1') result.l1Decremented++
+              else result.l2Decremented++
+            }
+          } else {
+            const inv = this.store.commitBatch({
+              scope,
+              ...(scope === 'L1' ? { project_id: scopeProjectId } : {}),
+              trigger_source: 'maintenance',
+              caller: 'flow',
+              ops: [{ op: 'invalidate', bucket, entry_key: entry.entryKey, reason }],
+            })
+            if (inv.accepted) {
+              this.store.purgeInactive(scope, { projectId: scopeProjectId, bucket })
+              if (scope === 'L1') result.l1Deleted++
+              else result.l2Deleted++
+            }
+          }
+        }
+      }
+    }
+
+    const isDeadTaskTurn = (ref: MemoryEntry['sourceRefs'][number]): boolean => {
+      if (ref.kind !== 'task_turn' || ref.project_id !== projectId) return false
+      return !this.transcriptReader.hasTurn(ref.project_id, ref.task_id, ref.turn_seq)
+    }
+
+    sweep('L1', ['project-memory', 'workflow'], projectId, isDeadTaskTurn)
+    sweep('L2', ['auditor-identity'], undefined, isDeadTaskTurn)
+
+    if (this.store.hasProjectDb(projectId)) {
+      const activeL1Ids = new Set(
+        this.store.listActiveEntries('L1', projectId, 'project-memory').map((e) => e.id),
+      )
+      sweep(
+        'L2',
+        ['user-preferences'],
+        undefined,
+        (ref) =>
+          ref.kind === 'l1_entry' &&
+          ref.project_id === projectId &&
+          !activeL1Ids.has(ref.entry_id),
+      )
+    }
+
+    return result
   }
 
   /**

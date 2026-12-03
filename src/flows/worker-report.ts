@@ -343,6 +343,7 @@ export async function auditRound(
     const gateResult = await deps.runGate({
       checklist: activeChecklist,
       worktreePath: input.worktreePath,
+      ...(snapshot.charter.web_port !== undefined ? { port: snapshot.charter.web_port } : {}),
     })
     gate = gateResult.summary
     tampered = gateResult.tampered

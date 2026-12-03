@@ -70,6 +70,8 @@ export class FileMemoryPort implements MemoryPort {
     }
 
     if (job.kind === 'close') {
+      // 方案 2：结单归纳前先扫一次已失效的幽灵引用（如手动清了 L1 忘了清 L2）
+      this.options.pipeline.pruneDeadRefs(job.projectId)
       await this.options.pipeline.consolidateL1({
         projectId: job.projectId,
         taskId: job.taskId,
@@ -81,6 +83,7 @@ export class FileMemoryPort implements MemoryPort {
     }
 
     if (job.kind === 'startup') {
+      this.options.pipeline.pruneDeadRefs(job.projectId)
       for (const taskId of job.taskIds) {
         await this.options.pipeline.consolidateL1({
           projectId: job.projectId,
@@ -214,10 +217,22 @@ export class FileMemoryPort implements MemoryPort {
     })
   }
 
-  /** 结单：入队 close 作业（归纳尾轮 + L2 提取 + 硬删）并 drain 等待完成 */
+  /** 结单：入队 close 作业（幽灵引用清理 + 归纳尾轮 + L2 提取 + 硬删）并 drain 等待完成 */
   async maintainOnClose(projectId: string, taskId: string): Promise<void> {
     void this.queue.enqueue({ kind: 'close', projectId, taskId })
     await this.queue.drain(this.closeDrainTimeoutMs)
+  }
+
+  /**
+   * 驳回任务：绝不跑 `onClose` 归纳，先取消排队中的该任务作业并等待在飞作业结束，
+   * 随后同步精确回退该任务的所有记忆证据（并从 `before_json` 恢复被覆盖的旧条目、级联减量/删除 L2）。
+   */
+  async maintainOnReject(projectId: string, taskId: string): Promise<void> {
+    this.queue.cancelTask(projectId, taskId)
+    await this.queue.drain(this.closeDrainTimeoutMs)
+    this.options.pipeline.rollbackTaskMemories(projectId, taskId)
+    this.options.pipeline.pruneDeadRefs(projectId)
+    this.options.pipeline.purgeAllInactive(projectId)
   }
 
   /** 启动扫尾：异步入队，不阻塞启动 */

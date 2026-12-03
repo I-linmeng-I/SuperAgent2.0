@@ -13,15 +13,17 @@ export interface MaintenanceDeps {
 }
 
 export interface MaintenanceScheduler {
-  /** 每轮 handoff 之后：rollup → update(三个 L1 桶) → dedup(L1) → dedup(L2) → prune(calibration) */
+  /** 每轮 handoff 之后异步入队增量归纳 */
   afterHandoff(
     projectId: string,
     taskId: string,
     opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
   ): Promise<boolean>
-  /** 结单：先补一轮 + reconcile + 硬删失效条目，再由调用方关任务 */
+  /** 结单：先清理死引用 + 补归纳 + L2 提取 + 硬删失效条目 */
   onClose(projectId: string, taskId: string): Promise<boolean>
-  /** 进程启动：扫描补跑 */
+  /** 驳回：不归纳，立刻取消该任务排队作业并回退该任务产生的记忆（恢复被覆盖旧条 + 级联 L2） */
+  onReject?(projectId: string, taskId: string): Promise<boolean>
+  /** 进程启动：清理死引用 + 扫描补跑 */
   onStartup(projectId: string): Promise<boolean>
 }
 
@@ -47,6 +49,15 @@ export function createMaintenanceScheduler(deps: MaintenanceDeps): MaintenanceSc
     async onClose(projectId, taskId) {
       try {
         await deps.memory.maintainOnClose(projectId, taskId)
+        return true
+      } catch (error) {
+        return degraded(projectId, taskId, error)
+      }
+    },
+
+    async onReject(projectId, taskId) {
+      try {
+        await deps.memory.maintainOnReject?.(projectId, taskId)
         return true
       } catch (error) {
         return degraded(projectId, taskId, error)

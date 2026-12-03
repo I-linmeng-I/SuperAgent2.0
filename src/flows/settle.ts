@@ -167,10 +167,15 @@ async function runCurrentGates(
   if (!deps.runGate) {
     return { blocked: failed('任务存在门禁清单，但门禁执行器未接入。') }
   }
+  const webPort = await deps
+    .loadSnapshot(input.projectId, input.taskId)
+    .then((snap) => snap.charter.web_port)
+    .catch(() => undefined)
   const gate = await deps.runGate({
     // 必须解析修复后的最新原文，不能复用修复前的 snapshot。
     checklist: parseChecklist(raw),
     worktreePath: deps.worktreePathFor(input.projectId, input.taskId),
+    ...(webPort !== undefined ? { port: webPort } : {}),
   })
   if (gate.tampered) {
     return { blocked: failed('门禁清单 lockedHash 校验失败，未提交、未发卡。') }

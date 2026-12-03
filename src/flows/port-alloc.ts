@@ -1,22 +1,23 @@
 /**
- * 网页类任务的本地端口分配。
+ * 任务本地端口分配与回收（TCP + UDP）。
  *
- * 单人项目不建反向隧道、不做预览路由：任务需要让用户看网页时，
- * 编排层在**建单时**分配一个端口写进章程，工人照着监听，
- * 用户在飞书里点 `http://127.0.0.1:<port>` 即可。
+ * 单人项目不建反向隧道、不做预览路由：任务需要起本地服务（网页、API、游戏服或
+ * 带端口的集成测试）时，编排层在**建单时**分配一个端口写进章程，工人与门禁测试
+ * 照着监听，用户按 `127.0.0.1:<port>` 访问即可。
  *
  * 分配时同时排除两类占用：
  * 1. 其他活跃任务章程里**已登记**的端口（服务还没起来也算占用）；
- * 2. 真在被监听的端口（上一个任务残留的 dev server）。
+ * 2. 真在被监听的端口（TCP 或 UDP，包含上一个任务残留的后台服务）。
  *
  * 分配时**不杀进程**：残留进程导致端口被占时，下次分配自然跳过它。
- * 但结单清 worktree 时**必须**回收：工人用 shell 工具起的 dev server 是 detach 出来的
+ * 但结单清 worktree 时**必须**回收：工人用 shell 工具起的后台服务是 detach 出来的
  * 孙进程，会话 `disconnect` 杀不到，而它的 cwd 就是 worktree（Windows 下目录删不掉）。
  *
  * 边界：只做端口选择与「按端口回收监听者」；不启动任何进程。
  */
 
 import { execFile } from 'node:child_process'
+import dgram from 'node:dgram'
 import net from 'node:net'
 
 import { TASK_WEB_PORT_END, TASK_WEB_PORT_START } from '../config/defaults.js'
@@ -25,12 +26,12 @@ import { TASK_WEB_PORT_END, TASK_WEB_PORT_START } from '../config/defaults.js'
 const PROBE_TIMEOUT_MS = 200
 
 /**
- * 探测端口是否已被监听（`true` = 已占用）。
+ * 探测 TCP 端口是否已被监听（`true` = 已占用）。
  *
  * 用 `net.connect` 而不是读系统端口表：跨平台、不依赖外部命令，
  * 且只关心「本机回环上这个端口还能不能绑」。
  */
-export function probePort(
+export function probeTcpPort(
   port: number,
   host = '127.0.0.1',
   timeoutMs = PROBE_TIMEOUT_MS,
@@ -50,6 +51,57 @@ export function probePort(
     socket.once('timeout', () => finish(false))
     socket.once('error', () => finish(false))
   })
+}
+
+/**
+ * 探测 UDP 端口是否已被占用（`true` = 已占用）。
+ *
+ * UDP 无连接，靠尝试独占绑定 `host:port`（`exclusive: true`）判断：
+ * 收到 `EADDRINUSE` / `EACCES` 视为已被占；绑上就立刻关闭并返回 `false`。
+ */
+export function probeUdpPort(
+  port: number,
+  host = '127.0.0.1',
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: false })
+    let settled = false
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    const finish = (occupied: boolean): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.removeAllListeners()
+      try {
+        socket.close()
+      } catch {
+        // 未打开或已关闭时忽略
+      }
+      resolve(occupied)
+    }
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      finish(error.code === 'EADDRINUSE' || error.code === 'EACCES')
+    })
+    socket.once('listening', () => finish(false))
+    try {
+      socket.bind({ port, address: host, exclusive: true })
+    } catch {
+      finish(true)
+    }
+  })
+}
+
+/**
+ * 探测端口是否已被占用（TCP 或 UDP 任一被占即返回 `true`）。
+ */
+export async function probePort(
+  port: number,
+  host = '127.0.0.1',
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  if (await probeTcpPort(port, host, timeoutMs)) return true
+  return probeUdpPort(port, host, timeoutMs)
 }
 
 export interface PortAllocOptions {
@@ -126,23 +178,38 @@ export async function killPortOwner(
 }
 
 async function windowsListenerPids(port: number, exec: PortProbeExec): Promise<number[]> {
-  const out = await exec('netstat', ['-ano', '-p', 'TCP']).catch(() => '')
+  const [tcpOut, udpOut] = await Promise.all([
+    exec('netstat', ['-ano', '-p', 'TCP']).catch(() => ''),
+    exec('netstat', ['-ano', '-p', 'UDP']).catch(() => ''),
+  ])
   const pids: number[] = []
-  for (const line of out.split(/\r?\n/)) {
+  const suffix = `:${port}`
+  for (const line of tcpOut.split(/\r?\n/)) {
     const cols = line.trim().split(/\s+/)
     // Proto · Local · Foreign · State · PID。不认 State 文案（部分语言会本地化），
     // 只认「外部地址 :0」= 本机在监听这一行；客户端连接的本地端口再撞上也排除。
     if (cols.length < 5 || !cols[2]?.endsWith(':0')) continue
-    if (!cols[1]?.endsWith(`:${port}`)) continue
+    if (!cols[1]?.endsWith(suffix)) continue
     const pid = Number(cols[4])
+    if (Number.isInteger(pid) && pid > 0) pids.push(pid)
+  }
+  for (const line of udpOut.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/)
+    // UDP 无 State 列：Proto · Local · Foreign(*:*) · PID
+    if (cols.length < 4 || cols[0]?.toUpperCase() !== 'UDP') continue
+    if (!cols[1]?.endsWith(suffix)) continue
+    const pid = Number(cols[3])
     if (Number.isInteger(pid) && pid > 0) pids.push(pid)
   }
   return [...new Set(pids)]
 }
 
 async function posixListenerPids(port: number, exec: PortProbeExec): Promise<number[]> {
-  const out = await exec('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN']).catch(() => '')
-  const pids = out
+  const [tcpOut, udpOut] = await Promise.all([
+    exec('lsof', ['-ti', `tcp:${port}`, '-sTCP:LISTEN']).catch(() => ''),
+    exec('lsof', ['-ti', `udp:${port}`]).catch(() => ''),
+  ])
+  const pids = `${tcpOut}\n${udpOut}`
     .split(/\s+/)
     .map((item) => Number(item))
     .filter((pid) => Number.isInteger(pid) && pid > 0)

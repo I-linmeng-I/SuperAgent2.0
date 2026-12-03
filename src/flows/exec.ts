@@ -50,6 +50,7 @@ export function createCommandPort(options: ExecOptions = {}): CommandPort {
         try {
           child = spawn(spec.cmd, spec.args, {
             cwd: spec.cwd,
+            ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
             shell: false,
             windowsHide: true,
             detached: process.platform !== 'win32',

@@ -91,6 +91,24 @@ export class MemoryWorkerQueue {
     })
   }
 
+  /** 取消尚未开始执行的同任务排队作业（用于驳回任务前防补跑） */
+  cancelTask(projectId: string, taskId: string): number {
+    let removed = 0
+    for (let i = this.queue.length - 1; i >= 0; i--) {
+      const item = this.queue[i]!
+      if (
+        (item.job.kind === 'consolidate' || item.job.kind === 'close') &&
+        item.job.projectId === projectId &&
+        item.job.taskId === taskId
+      ) {
+        this.queue.splice(i, 1)
+        item.resolve()
+        removed++
+      }
+    }
+    return removed
+  }
+
   get pendingCount(): number {
     return this.queue.length
   }

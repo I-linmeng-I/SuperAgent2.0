@@ -232,6 +232,8 @@ export interface GateDeps {
 export interface GateRunInput {
   checklist: Checklist
   worktreePath: string
+  /** 任务已分配的本地端口；提供时为门禁命令注入 `PORT` 与 `SUPERAGENT_PORT` */
+  port?: number
 }
 
 /**
@@ -291,11 +293,16 @@ export async function runGates(
           outcomes.push({ id: gate.id, type: gate.type, ok: false, ...(command ? { command } : {}) })
           return done({ status: 'fail', passedKinds: [...passedKinds], failedId: gate.id })
         }
+        const portEnv =
+          input.port !== undefined
+            ? { PORT: String(input.port), SUPERAGENT_PORT: String(input.port) }
+            : undefined
         const result = await deps.command.run({
           cmd: gate.cmd,
           args: gate.args ?? [],
           cwd: gate.cwd === 'worktree' || gate.cwd === undefined ? input.worktreePath : gate.cwd,
           timeoutMs: gate.timeoutMs ?? deps.defaultTimeoutMs ?? DEFAULT_ORCHESTRATION_CONFIG.gate.defaultTimeoutMs,
+          ...(portEnv ? { env: portEnv } : {}),
         })
         // stdout / stderr 分开留着，渲染层自己决定截哪些行 —— 这里是唯一的
         // 能拿到成功命令输出全文的地方，丢掉就再也拿不回来。

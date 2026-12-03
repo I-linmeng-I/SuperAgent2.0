@@ -51,6 +51,8 @@ export interface CommandPort {
     args: string[]
     cwd: string
     timeoutMs: number
+    /** 追加注入到子进程的环境变量（与 `process.env` 合并，同名覆盖） */
+    env?: Record<string, string>
   }): Promise<CommandResult>
 }
 
@@ -136,6 +138,8 @@ export interface MemoryPort {
     opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
   ): Promise<void>
   maintainOnClose(projectId: string, taskId: string): Promise<void>
+  /** 任务被用户驳回时立刻撤销该任务产生的记忆（并恢复被其覆盖的旧条、级联更新 L2） */
+  maintainOnReject?(projectId: string, taskId: string): Promise<void>
   maintainOnStartup(projectId: string): Promise<void>
   /** 手动触发整桶整理（面板/运维用） */
   compactBucket(p: {

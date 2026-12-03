@@ -415,6 +415,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       resolveProject(projectId).memory.maintainAfterHandoff(projectId, taskId, opts),
     maintainOnClose: (projectId, taskId) =>
       resolveProject(projectId).memory.maintainOnClose(projectId, taskId),
+    maintainOnReject: (projectId, taskId) =>
+      resolveProject(projectId).memory.maintainOnReject(projectId, taskId),
     maintainOnStartup: (projectId) => resolveProject(projectId).memory.maintainOnStartup(projectId),
     compactBucket: (p) =>
       resolveProject(p.projectId ?? primary.project.id).memory.compactBucket(p),

@@ -417,6 +417,224 @@ export class SqliteMemoryStore {
     return { deleted }
   }
 
+  /**
+   * 原子修订单条 active 条目的 `source_refs` 与 `proof_count`（用于驳回回退与死引用清理）。
+   * 仅更新引用数组与计数，不动正文、标题与 updated_at。
+   */
+  updateActiveEntryRefs(
+    scope: MemoryScope,
+    id: string,
+    nextRefs: readonly SourceRef[],
+    projectId?: string,
+  ): boolean {
+    if (nextRefs.length === 0) return false
+    const db = this.openExistingDb(scope, projectId)
+    if (!db) return false
+    const info = db
+      .prepare(
+        `UPDATE memory_entries
+         SET source_refs_json = ?, proof_count = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .run(JSON.stringify(nextRefs), nextRefs.length, id)
+    return Number(info.changes ?? 0) > 0
+  }
+
+  /**
+   * 查找创建 `entryId` 的 `supersede` 流水记录中保存的旧条目快照（`before_json`）。
+   * 用于驳回任务撤回新条目时，把被该任务覆盖的旧条目恢复为 `active`。
+   */
+  findSupersededBeforeSnapshot(
+    scope: MemoryScope,
+    entryId: string,
+    projectId?: string,
+  ): MemoryEntrySnapshot | undefined {
+    const db = this.openExistingDb(scope, projectId)
+    if (!db) return undefined
+    const row = db
+      .prepare(
+        `SELECT before_json FROM memory_op_log
+         WHERE affected_entry_id = ? AND op_type = 'supersede' AND before_json IS NOT NULL
+         ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(entryId) as { before_json: string } | undefined
+    if (!row?.before_json) return undefined
+    try {
+      const parsed: unknown = JSON.parse(row.before_json)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as MemoryEntrySnapshot
+      }
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+
+  /**
+   * 查找由指定 `(projectId, taskId)` 触发 `invalidate` 的流水记录中的旧条目快照（`before_json`）。
+   * 用于驳回任务时，把被该任务跨 key 删除（如 `workflow` 替换角色：`ends worker + add custom`）
+   * 或直接 `ends` 掉的旧条目恢复为 `active`。
+   */
+  findInvalidatedSnapshotsByTask(
+    scope: MemoryScope,
+    buckets: readonly MemoryBucket[],
+    projectId: string,
+    taskId: string,
+    scopeProjectId?: string,
+  ): MemoryEntrySnapshot[] {
+    const db = this.openExistingDb(scope, scopeProjectId)
+    if (!db || buckets.length === 0) return []
+    const placeholders = buckets.map(() => '?').join(', ')
+    const rows = db
+      .prepare(
+        `SELECT payload_json, before_json FROM memory_op_log
+         WHERE op_type = 'invalidate'
+           AND bucket IN (${placeholders})
+           AND before_json IS NOT NULL
+         ORDER BY rowid DESC`,
+      )
+      .all(...buckets) as unknown as Array<{ payload_json: string; before_json: string }>
+
+    const restored: MemoryEntrySnapshot[] = []
+    const seenSlots = new Set<string>()
+    for (const row of rows) {
+      let payload: { source_ref?: SourceRef } | null = null
+      try {
+        payload = JSON.parse(row.payload_json) as { source_ref?: SourceRef }
+      } catch {
+        continue
+      }
+      const ref = payload?.source_ref
+      if (!ref || ref.kind !== 'task_turn' || ref.project_id !== projectId || ref.task_id !== taskId) {
+        continue
+      }
+      try {
+        const snap = JSON.parse(row.before_json) as MemoryEntrySnapshot
+        if (!snap || typeof snap !== 'object') continue
+        const slot = `${snap.bucket}::${snap.entryKey}`
+        if (seenSlots.has(slot)) continue
+        seenSlots.add(slot)
+        restored.push(snap)
+      } catch {
+        continue
+      }
+    }
+    return restored
+  }
+
+  /**
+   * 原子恢复旧条目快照为 `active`（驳回任务回退 `supersede` / `invalidate` 时使用）。
+   * 仅当目标 `(bucket, entry_key)` 当前没有其他 active 条目时执行。
+   */
+  restoreSnapshotAsActive(
+    scope: MemoryScope,
+    snapshot: MemoryEntrySnapshot,
+    reason: string,
+    projectId?: string,
+  ): boolean {
+    let db: DatabaseSync | undefined
+    let inTx = false
+    try {
+      db = this.openDb(scope, projectId)
+      db.exec('BEGIN IMMEDIATE')
+      inTx = true
+
+      const existing = db
+        .prepare(
+          `SELECT id FROM memory_entries
+           WHERE bucket = ? AND entry_key = ? AND status = 'active'`,
+        )
+        .get(snapshot.bucket, snapshot.entryKey) as { id: string } | undefined
+      if (existing) {
+        db.exec('ROLLBACK')
+        inTx = false
+        return false
+      }
+
+      const byId = db
+        .prepare(`SELECT id FROM memory_entries WHERE id = ?`)
+        .get(snapshot.id) as { id: string } | undefined
+
+      if (byId) {
+        db.prepare(
+          `UPDATE memory_entries
+           SET title = ?, body = ?, extra_json = ?, status = 'active',
+               superseded_by_key = NULL, invalidated_reason = NULL,
+               proof_count = ?, source_refs_json = ?, created_at = ?, updated_at = ?
+           WHERE id = ?`,
+        ).run(
+          snapshot.title,
+          snapshot.body,
+          JSON.stringify(snapshot.extra),
+          Math.max(1, snapshot.proofCount),
+          JSON.stringify(snapshot.sourceRefs),
+          snapshot.createdAt,
+          snapshot.updatedAt,
+          snapshot.id,
+        )
+      } else {
+        db.prepare(
+          `INSERT INTO memory_entries (
+             id, bucket, entry_key, title, body, extra_json, status,
+             superseded_by_key, invalidated_reason, proof_count, source_refs_json,
+             created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, NULL, ?, ?, ?, ?)`,
+        ).run(
+          snapshot.id,
+          snapshot.bucket,
+          snapshot.entryKey,
+          snapshot.title,
+          snapshot.body,
+          JSON.stringify(snapshot.extra),
+          Math.max(1, snapshot.proofCount),
+          JSON.stringify(snapshot.sourceRefs),
+          snapshot.createdAt,
+          snapshot.updatedAt,
+        )
+      }
+
+      const now = new Date().toISOString()
+      const opId = `op_${defaultGenerateMemoryId().slice(4)}`
+      const batchId = `batch_${defaultGenerateMemoryId().slice(4)}`
+      db.prepare(
+        `INSERT INTO memory_op_log (
+           op_id, batch_id, bucket, op_type, entry_key, affected_entry_id,
+           trigger_source, payload_json, before_json, created_at
+         ) VALUES (?, ?, ?, 'add', ?, ?, 'task_close', ?, NULL, ?)`,
+      ).run(
+        opId,
+        batchId,
+        snapshot.bucket,
+        snapshot.entryKey,
+        snapshot.id,
+        JSON.stringify({
+          op: 'add',
+          bucket: snapshot.bucket,
+          entry_key: snapshot.entryKey,
+          title: snapshot.title,
+          body: snapshot.body,
+          extra: snapshot.extra,
+          source_ref: snapshot.sourceRefs[0] ?? null,
+          restored_reason: reason,
+        }),
+        now,
+      )
+
+      db.exec('COMMIT')
+      inTx = false
+      return true
+    } catch {
+      if (db && inTx) {
+        try {
+          db.exec('ROLLBACK')
+        } catch {
+          // ignore
+        }
+      }
+      return false
+    }
+  }
+
   getWatermark(
     scope: MemoryScope,
     bucket: MemoryBucket,

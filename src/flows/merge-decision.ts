@@ -29,7 +29,10 @@ export interface MergeDecisionDeps {
    *
    * 可选：缺省时只关任务，记忆靠下次启动的 #6 收敛。
    */
-  maintenance?: { onClose(projectId: string, taskId: string): Promise<boolean> }
+  maintenance?: {
+    onClose(projectId: string, taskId: string): Promise<boolean>
+    onReject?(projectId: string, taskId: string): Promise<boolean>
+  }
   /** 打回（rework）时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
   /**
@@ -543,7 +546,12 @@ async function runMergeDecision(
       // 同 `closeAsMerged`：任务目录也要删（审计会话 cwd = 任务目录）
       await deps.releaseSessions(input.projectId, input.taskId).catch(() => undefined)
       const cleaned = await cleanupWorktree(deps, input)
-      await deps.maintenance?.onClose(input.projectId, input.taskId)
+      // 驳回任务绝不跑 `onClose` 归纳：改为立刻回退该任务产生的记忆证据（并恢复被其覆盖的旧条）
+      if (deps.maintenance?.onReject) {
+        await deps.maintenance.onReject(input.projectId, input.taskId)
+      } else {
+        await deps.maintenance?.onClose(input.projectId, input.taskId)
+      }
       // 必须在 `closeTask` 之前读：章程条目关掉后读不到 `bootstrap` 标记。
       const charter = await deps.loadCharter(input.projectId, input.taskId)
       await deps.memory.closeTask({
