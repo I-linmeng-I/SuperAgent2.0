@@ -29,6 +29,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   store.closeAll()
   transcript.closeAll()
   rmSync(dataDir, { recursive: true, force: true })
@@ -45,6 +46,192 @@ function stubAgent(over: Partial<MemoryAgentPort> = {}): MemoryAgentPort {
 }
 
 describe('MemoryMaintenancePipeline v2', () => {
+  it('中文工作流意图词会触发 workflow 归纳', async () => {
+    transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '请让写手按体裁使用 skill，先出大纲，再交审校员审核。',
+    })
+    const consolidateWorkflow = vi.fn(async () => '{"facts":[]}')
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ consolidateWorkflow }),
+    })
+
+    await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
+
+    expect(consolidateWorkflow).toHaveBeenCalledOnce()
+  })
+
+  it('跨水位的工人方案与用户短确认合并归纳，并以用户确认轮次为证据', async () => {
+    const proposal = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content: '工作流：写手先出大纲和初稿，再交审校员做四轮审核。这样安排对吗？',
+    })
+    const seenCandidates: Array<{ factId: string; role: string; text: string }> = []
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({
+        consolidateWorkflow: vi.fn(async ({ candidates }) => {
+          seenCandidates.push(
+            ...candidates.map(({ factId, role, text }) => ({ factId, role, text })),
+          )
+          return JSON.stringify({
+            facts: [
+              {
+                fact_id: 'F2',
+                about: '工作流',
+                kind: 'lasting',
+                ops: [
+                  {
+                    bucket: 'workflow',
+                    action: 'changes',
+                    entry_key: 'worker',
+                    about: 'worker',
+                    existing_about: 'worker',
+                    title: '写手与审校员协作',
+                    body: '写手先出大纲和初稿，再交审校员做四轮审核。',
+                    extra: {
+                      role: 'worker',
+                      is_entry: true,
+                      expected_output: '写手出大纲和初稿，审校员审核四轮。',
+                      hands_off_to: ['worker'],
+                      max_reject_rounds: 4,
+                    },
+                    reason: '用户确认工人提出的工作流',
+                  },
+                ],
+              },
+            ],
+          })
+        }),
+      }),
+    })
+
+    const first = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
+    expect(first.llmCalls).toBe(0)
+    expect(first.watermarkSeq).toBe(proposal.turnSeq)
+
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'bootstrap',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'workflow',
+          entry_key: 'worker',
+          title: '初始化占位',
+          body: '初始化工作流占位。',
+          extra: {
+            role: 'worker',
+            is_entry: true,
+            expected_output: '按初始化剧本推进。',
+            hands_off_to: ['worker'],
+            max_reject_rounds: 0,
+          },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't1',
+            turn_seq: proposal.turnSeq,
+            ts: proposal.createdAt,
+          },
+        },
+      ],
+    })
+    transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '确认',
+    })
+
+    const result = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
+    const activeWorkflow = store.listActiveEntries('L1', 'p1', 'workflow')
+
+    expect(result.status).toBe('completed')
+    expect(activeWorkflow[0]!.extra.expected_output).toBe('写手出大纲和初稿，审校员审核四轮。')
+    expect(seenCandidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ factId: 'F1', role: 'context', text: proposal.content }),
+        expect.objectContaining({ factId: 'F2', role: 'user', text: '确认' }),
+      ]),
+    )
+    expect(activeWorkflow[0]!.sourceRefs.at(-1)).toMatchObject({
+      kind: 'task_turn',
+      task_id: 't1',
+      turn_seq: 2,
+    })
+  })
+
+  it('workflow 归纳的异常、解析失败与被丢弃 verdict 都有日志且不阻断 L1', async () => {
+    const parseFailure = 'not-json'
+    const disallowedVerdict = JSON.stringify({
+      facts: [
+        {
+          fact_id: 'F1',
+          about: '项目事实',
+          kind: 'lasting',
+          ops: [
+            {
+              bucket: 'project-memory',
+              action: 'add',
+              entry_key: 'unallowed',
+              title: '不允许写入',
+              body: '该 op 不属于 workflow 桶。',
+              extra: { kind: 'fact', wrong: '此前未明确', right: '不允许' },
+            },
+          ],
+        },
+      ],
+    })
+    const responses: Array<string | Error> = [
+      new Error('provider unavailable'),
+      parseFailure,
+      disallowedVerdict,
+    ]
+    const consolidateWorkflow = vi.fn(async () => {
+      const response = responses.shift()!
+      if (response instanceof Error) throw response
+      return response
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ consolidateWorkflow }),
+    })
+
+    for (const taskId of ['throw', 'parse', 'drop']) {
+      transcript.appendTurn('p1', taskId, {
+        sessionId: `s-${taskId}`,
+        speakerRole: 'user',
+        content: '请调整工作流中的审校员职责。',
+      })
+      const result = await pipeline.consolidateL1({ projectId: 'p1', taskId })
+      expect(result.status).toBe('completed')
+    }
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('workflow consolidation failed project=p1 task=throw'),
+      expect.any(Error),
+    )
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('workflow verdict parse failed project=p1 task=parse'),
+    )
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('workflow verdicts dropped project=p1 task=drop'),
+      expect.arrayContaining([
+        expect.objectContaining({ reason: expect.stringContaining('not allowed') }),
+      ]),
+    )
+  })
+
   it('单条坏 op 被拒时隔离丢弃且推进水位，不再永久卡死', async () => {
     const t1 = transcript.appendTurn('p1', 't1', {
       sessionId: 's1',

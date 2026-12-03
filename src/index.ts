@@ -501,13 +501,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     // workflow 不可用时降级为通用默认（原因交给编排层通知用户）：
     // 若在这里不处理，`handoffTargets([])` 为空会让 planner 的每个非 null 交接都被拒。
     const parsedWorkflow = parseWorkflow(await rt.memory.listActive('L1', projectId, 'workflow'))
-    const agentsDir = join(rt.project.repoPath, '.github', 'agents')
     const resolved = resolveWorkflow({
       roles: parsedWorkflow,
-      // 目录不存在 = 该仓库不使用 agent 定义文件，跳过 `.md` 检查（防误判）
-      ...(existsSync(agentsDir)
-        ? { hasAgentDoc: (role: string) => existsSync(join(agentsDir, `${role}.md`)) }
-        : {}),
     })
     // 任务级覆盖（`/default`）：本任务用通用默认单角色流程，且不再向模型
     // 注入项目 workflow（否则它会按 writer/checker 交接，被校验判非法）。

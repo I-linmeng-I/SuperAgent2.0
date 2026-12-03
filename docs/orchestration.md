@@ -321,7 +321,7 @@ interface TranscriptPort {
 }
 ```
 
-- `role` 用 `worker` 而**不是**自定义占位名：它是四个运行时角色之一，没有 `.md` 角色块也能跑；自定义名在仓库缺 `.github/agents/<role>.md` 时会被 §3.3 的 workflow 降级误判。
+- `role` 用 `worker` 作为初始化阶段的默认逻辑角色；它不是对项目角色名称或 Harness 配置的限制。编排层只校验工作流结构，不扫描项目角色文件，也不要求角色必须对应 Copilot `.md`、Claude 指令文件或 DSH profile；具体配置发现由所选 Harness 负责。
 - `expected_output` 是**固定剧本**（`BOOTSTRAP_SCRIPT`）：每轮原样注入「本棒产出要求」，用户原话改变不了它。
 - `hands_off_to` **自指**：空数组在 §6 步骤 6 的语义是「结单」，初始化尚未结束，不能空；自指同时保留 `to_agent = null` 的结单出口。自指只表示下一轮仍是同一角色，**不改变审计隔离**——审计始终在 `planner` 的另一条会话里。
 - `max_reject_rounds = 0`：没有第二个工人可打回。

@@ -1,6 +1,6 @@
 /**
  * workflow 降级判定（纯函数）：
- * T1 空 / T2 无入口 / T3 悬空交接 / T4 入口角色 .md 丢失。
+ * 空 / 无入口 / 悬空交接。
  *
  * 降级只换角色定义，审计 / 门禁 / 结单链路不受影响 —— 这里只验判定。
  */
@@ -74,6 +74,14 @@ describe('WF-RESOLVE 判定', () => {
     expect(result.workflow).toHaveLength(2)
   })
 
+  it('逻辑角色不依赖具体 Harness 的角色文件命名', () => {
+    const result = resolveWorkflow({
+      roles: [role({ role: 'writer', handsOffTo: ['reviewer'] }), role({ role: 'reviewer', isEntry: false })],
+    })
+    expect(result.reasons).toEqual([])
+    expect(result.workflow.map((r) => r.role)).toEqual(['writer', 'reviewer'])
+  })
+
   it('T1 空 workflow → 降级为通用默认', () => {
     const result = resolveWorkflow({ roles: [] })
     expect(result.reasons).toEqual(['empty'])
@@ -92,35 +100,6 @@ describe('WF-RESOLVE 判定', () => {
   it('T3 交接指向不存在的角色 → 降级', () => {
     const result = resolveWorkflow({ roles: [role({ handsOffTo: ['ghost'] })] })
     expect(result.reasons).toEqual(['dangling-handoff'])
-  })
-
-  it('T4 入口角色 .md 丢失 → 降级', () => {
-    const result = resolveWorkflow({
-      roles: [role({ role: 'reviewer' })],
-      hasAgentDoc: () => false,
-    })
-    expect(result.reasons).toEqual(['missing-agent-doc'])
-  })
-
-  it('T4 不误伤：.md 存在时不降级', () => {
-    const result = resolveWorkflow({
-      roles: [role({ role: 'reviewer' })],
-      hasAgentDoc: () => true,
-    })
-    expect(result.reasons).toEqual([])
-  })
-
-  it('T4 不查通用默认角色（worker 不需要 .md）', () => {
-    const result = resolveWorkflow({
-      roles: [role({ role: 'worker' })],
-      hasAgentDoc: () => false,
-    })
-    expect(result.reasons).toEqual([])
-  })
-
-  it('未提供 hasAgentDoc 时不做 .md 检查', () => {
-    const result = resolveWorkflow({ roles: [role({ role: 'reviewer' })] })
-    expect(result.reasons).toEqual([])
   })
 
   it('多条原因同时命中时全部记录', () => {

@@ -20,7 +20,6 @@ export type WorkflowFallbackReason =
   | 'empty'
   | 'no-entry'
   | 'dangling-handoff'
-  | 'missing-agent-doc'
 
 /**
  * 通用默认 workflow（百分百跨 harness）。
@@ -72,12 +71,6 @@ export function applyWorkflowOverride(
 export interface ResolveWorkflowInput {
   /** `parseWorkflow` 的产物（结构非法的条目已被跳过） */
   roles: readonly WorkflowRole[]
-  /**
-   * 角色在仓库 `/.github/agents/<role>.md` 是否存在。
-   *
-   * **目录不存在时不要传**（视为该仓库不使用 agent 定义文件，跳过本项检查）。
-   */
-  hasAgentDoc?: (role: string) => boolean
 }
 
 export interface ResolveWorkflowResult {
@@ -90,7 +83,6 @@ const REASON_LABELS: Record<WorkflowFallbackReason, string> = {
   empty: '没有可用的工作流条目',
   'no-entry': '没有入口角色（is_entry）',
   'dangling-handoff': '交接目标指向不存在的角色',
-  'missing-agent-doc': '入口角色的 agent 定义文件已不存在',
 }
 
 /** 降级原因 → 人读文本（拼进通知） */
@@ -103,7 +95,7 @@ export function describeWorkflowFallback(
 /**
  * 判定并（按需）替换 workflow。
  *
- * 四条触发条件互不排斥，全部记录，便于用户一次看清要修什么。
+ * 只检查工作流自身结构；角色如何由具体 Harness 解析，不在编排层判定。
  */
 export function resolveWorkflow(input: ResolveWorkflowInput): ResolveWorkflowResult {
   const roles = input.roles
@@ -117,16 +109,6 @@ export function resolveWorkflow(input: ResolveWorkflowInput): ResolveWorkflowRes
   const names = new Set(roles.map((role) => role.role))
   const dangling = roles.some((role) => role.handsOffTo.some((next) => !names.has(next)))
   if (dangling) reasons.push('dangling-handoff')
-
-  // `.md` 只查入口角色；通用默认角色不需要角色块，查它会把正确状态误判成缺失。
-  if (
-    input.hasAgentDoc !== undefined &&
-    entry !== undefined &&
-    entry.role !== UNIVERSAL_DEFAULT_WORKFLOW.role &&
-    !input.hasAgentDoc(entry.role)
-  ) {
-    reasons.push('missing-agent-doc')
-  }
 
   if (reasons.length === 0) return { workflow: [...roles], reasons }
   return { workflow: [cloneUniversalDefaultWorkflow()], reasons }

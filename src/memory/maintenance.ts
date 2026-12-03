@@ -10,7 +10,7 @@
  *    随后对全部桶执行 `purgeInactive`。
  */
 
-import type { TranscriptReadPort } from '../session/transcript.js'
+import type { RawTurnRecord, TranscriptReadPort } from '../session/transcript.js'
 import { DEFAULT_MEMORY_CONFIG } from '../config/defaults.js'
 import { MemoryReadChannel } from './read.js'
 import type { SqliteMemoryStore, WatermarkAdvance } from './store.js'
@@ -116,7 +116,54 @@ const NON_NEGATIVE_INT_RE = /^\d+$/
 
 /** 用户消息中暗示「修改工作流/角色分工」的轻量触发词（命中或初始化任务时才跑 workflow 归纳） */
 const WORKFLOW_INTENT_RE =
-  /(工作流|流程|角色|分工|交接|打回|串行|并行|单角色|多角色|workflow|agent|reviewer|writer|coder|planner|checker)/i
+  /(工作流|流程|角色|分工|交接|打回|串行|并行|单角色|多角色|写手|审校|技能|skills?|体裁|大纲|workflow|agent|reviewer|writer|coder|planner|checker)/i
+const WORKFLOW_CONFIRMATION_RE = /^(?:好|好的|可以|可以的|确认|确定|对|是|是的|没问题|同意|行|就这样)[。！!？?]*$/
+const WORKFLOW_PROPOSAL_RE =
+  /(工作流|流程|角色|分工|交接|写手|审校|技能|skills?|体裁|大纲|审核|审查|review|handoff)/i
+
+function candidateFromTurn(
+  turn: RawTurnRecord,
+  projectId: string,
+  taskId: string,
+  maxChars: number,
+): CandidateFact {
+  return {
+    factId: `F${turn.turnSeq}`,
+    text: truncateTurnText(turn.content, maxChars),
+    ts: turn.createdAt,
+    role: turn.speakerRole === 'user' ? 'user' : 'context',
+    sourceRef: {
+      kind: 'task_turn',
+      project_id: projectId,
+      task_id: taskId,
+      turn_seq: turn.turnSeq,
+      ts: turn.createdAt,
+    },
+  }
+}
+
+/** 用户短确认落在后续维护批次时，补入紧邻的工人方案作为判定上下文。 */
+function confirmedWorkflowContext(
+  turns: readonly RawTurnRecord[],
+  transcriptReader: TranscriptReadPort,
+  projectId: string,
+  taskId: string,
+  maxChars: number,
+): CandidateFact[] {
+  const context: CandidateFact[] = []
+  for (const turn of turns) {
+    if (turn.speakerRole !== 'user' || !WORKFLOW_CONFIRMATION_RE.test(turn.content.trim())) {
+      continue
+    }
+    const previous = transcriptReader
+      .getTurnWindow(projectId, taskId, turn.turnSeq, 1)
+      .find((candidate) => candidate.turnSeq === turn.turnSeq - 1)
+    if (previous?.speakerRole === 'worker' && WORKFLOW_PROPOSAL_RE.test(previous.content)) {
+      context.push(candidateFromTurn(previous, projectId, taskId, maxChars))
+    }
+  }
+  return context
+}
 
 function parseStrictTurnWatermark(
   raw: string | undefined,
@@ -319,19 +366,41 @@ export class MemoryMaintenancePipeline {
         const chunk = newTurns.slice(offset, offset + this.maxTurnsPerBatch)
         const maxSeq = chunk[chunk.length - 1]!.turnSeq
 
-        const candidates: CandidateFact[] = chunk.map((turn) => ({
-          factId: `F${turn.turnSeq}`,
-          text: truncateTurnText(turn.content, this.maxTurnChars),
-          ts: turn.createdAt,
-          role: turn.speakerRole === 'user' ? 'user' : 'context',
-          sourceRef: {
-            kind: 'task_turn',
-            project_id: input.projectId,
-            task_id: input.taskId,
-            turn_seq: turn.turnSeq,
-            ts: turn.createdAt,
-          },
-        }))
+        if (!chunk.some((turn) => turn.speakerRole === 'user')) {
+          const advanced = this.commitWithIsolation(
+            {
+              scope: 'L1',
+              project_id: input.projectId,
+              trigger_source: input.triggerSource ?? 'task_lifecycle',
+              caller: 'memory_agent',
+              ops: [],
+            },
+            {
+              watermark: {
+                bucket: 'project-memory',
+                sourceKey: input.taskId,
+                cvrs0rValue: String(maxSeq),
+              },
+            },
+          )
+          if (!advanced.accepted) {
+            return {
+              status: 'failed',
+              llmCalls: totalLlmCalls,
+              appliedCount: totalApplied,
+              droppedCount: totalDropped,
+              watermarkSeq: currentSeq,
+              isolatedFailures,
+              reason: advanced.reason ?? 'worker-only watermark advance failed',
+            }
+          }
+          currentSeq = maxSeq
+          continue
+        }
+
+        const candidates = chunk.map((turn) =>
+          candidateFromTurn(turn, input.projectId, input.taskId, this.maxTurnChars),
+        )
         const allowedSourceRefKeys = new Set(
           candidates.map((c) => serializeSourceRefKey(c.sourceRef)),
         )
@@ -391,33 +460,63 @@ export class MemoryMaintenancePipeline {
         const aiOps = cappedL1.ops.filter((op) => op.bucket === 'auditor-identity')
 
         let wfOps: MemoryOp[] = []
+        const confirmationContext = confirmedWorkflowContext(
+          chunk,
+          this.transcriptReader,
+          input.projectId,
+          input.taskId,
+          this.maxTurnChars,
+        )
         const shouldCheckWorkflow =
           input.includeWorkflow === true ||
           input.triggerSource === 'bootstrap' ||
-          chunk.some((t) => t.speakerRole === 'user' && WORKFLOW_INTENT_RE.test(t.content))
+          chunk.some((t) => t.speakerRole === 'user' && WORKFLOW_INTENT_RE.test(t.content)) ||
+          confirmationContext.length > 0
+        const workflowSourceRefKeys = new Set([
+          ...allowedSourceRefKeys,
+          ...confirmationContext.map((candidate) => serializeSourceRefKey(candidate.sourceRef)),
+        ])
 
         if (shouldCheckWorkflow && totalLlmCalls < maxLlmCalls) {
           const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')
+          const workflowCandidates = [...candidates, ...confirmationContext].sort((a, b) => {
+            if (a.sourceRef.kind !== 'task_turn' || b.sourceRef.kind !== 'task_turn') return 0
+            return a.sourceRef.turn_seq - b.sourceRef.turn_seq
+          })
           totalLlmCalls++
           try {
             const rawWF = await this.agent.consolidateWorkflow({
               projectId: input.projectId,
               activeWorkflow: activeWF,
-              candidates,
+              candidates: workflowCandidates,
             })
             const parsedWF = parseFactVerdict(rawWF)
             if (parsedWF.ok) {
               const translatedWF = translateVerdictsToOps({
                 allowedBuckets: new Set<MemoryBucket>(['workflow']),
                 activeEntries: activeWF,
-                candidates,
+                candidates: workflowCandidates,
                 payload: parsedWF.payload,
               })
               totalDropped += translatedWF.dropped.length
+              if (translatedWF.dropped.length > 0) {
+                console.warn(
+                  `[memory] workflow verdicts dropped project=${input.projectId} task=${input.taskId}`,
+                  translatedWF.dropped,
+                )
+              }
               wfOps = translatedWF.ops
+            } else {
+              console.warn(
+                `[memory] workflow verdict parse failed project=${input.projectId} task=${input.taskId}: ${parsedWF.reason}`,
+              )
             }
-          } catch {
-            // workflow 归纳失败不阻断主记忆落库
+          } catch (err) {
+            // 工作流归纳失败不阻断其他 L1 记忆写入，但必须留下可见记录。
+            console.warn(
+              `[memory] workflow consolidation failed project=${input.projectId} task=${input.taskId}`,
+              err,
+            )
           }
         }
 
@@ -446,7 +545,7 @@ export class MemoryMaintenancePipeline {
             ops: [...pmOps, ...wfOps],
           },
           {
-            allowedSourceRefKeys,
+            allowedSourceRefKeys: workflowSourceRefKeys,
             watermark: {
               bucket: 'project-memory',
               sourceKey: input.taskId,

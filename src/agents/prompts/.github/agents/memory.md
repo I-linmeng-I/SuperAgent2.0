@@ -58,7 +58,9 @@ description: L1/L2 常驻记忆归纳、提升与整理智能体（v2）
 
 ### 模式 2：`mode = "consolidate_workflow"`（工作流定义：`workflow`）
 
-- 仅在用户明确定义、修改或删除本项目角色与交接链路时才产 op；单轮临时安排一律判 `momentary`。
+- 用户明确提出流程，或**用户紧接着确认工人上一轮给出的具体流程方案**，都视为用户明确定义；确认可以是「可以」「确认」「对」「没问题」等短句。仅当相邻工人轮次明确描述了角色职责或交接链路、且确认指向该方案时，才可据此产 op；不得把对其他问题的短确认外推为工作流确认。
+- 工人方案轮次可能已越过增量水位；若输入同时提供紧邻的工人方案与用户短确认，必须结合两者判断。op 的 `fact_id` 必须指向用户确认轮次，不能只以工人自述作为写入证据。
+- 单轮临时安排一律判 `momentary`；工人未经用户确认的自述或猜测不得写入 `workflow`。
 - `extra`: `{"role": "kebab-case", "is_entry": true|false, "expected_output": "...", "hands_off_to": ["..."], "max_reject_rounds": 2}`，`entry_key` 必须等于 `role`。
 - 明确规定：
   - 当用户确立新工作流、且现有 `active_workflow` 里存在不再使用的旧角色（含 `bootstrap=true` 占位 `worker`）时，**必须同步输出 `action = "ends"` 删掉旧角色**，避免僵尸角色残留。
