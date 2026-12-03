@@ -362,11 +362,6 @@ export function translateVerdictsToOps(input: {
       continue
     }
 
-    if (candidate.role !== 'user') {
-      dropped.push({ factId: fact.fact_id, reason: 'context (worker) turn cannot emit memory ops' })
-      continue
-    }
-
     if (fact.kind !== 'lasting') {
       if (fact.ops.length > 0) {
         dropped.push({
@@ -384,6 +379,29 @@ export function translateVerdictsToOps(input: {
           reason: `bucket "${op.bucket}" is not allowed in current mode`,
         })
         continue
+      }
+
+      // 协作习惯（project-memory/habit）、用户画像（user-preferences）与审计自省（auditor-identity）
+      // 只能由用户亲口轮次产出；项目事实（project-memory/fact）与工作流（workflow）可由工人发言提炼。
+      if (candidate.role !== 'user') {
+        const slotTarget = activeBySlot.get(`${op.bucket}::${op.entry_key}`)
+        const opKind =
+          typeof op.extra?.kind === 'string'
+            ? op.extra.kind
+            : typeof slotTarget?.extra?.kind === 'string'
+              ? slotTarget.extra.kind
+              : undefined
+        const isUserOnlyOp =
+          op.bucket === 'user-preferences' ||
+          op.bucket === 'auditor-identity' ||
+          (op.bucket === 'project-memory' && opKind === 'habit')
+        if (isUserOnlyOp) {
+          dropped.push({
+            factId: fact.fact_id,
+            reason: `context (worker) turn cannot emit user-only op (${op.bucket}${opKind ? `/${opKind}` : ''})`,
+          })
+          continue
+        }
       }
 
       const slot = `${op.bucket}::${op.entry_key}`

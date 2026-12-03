@@ -72,7 +72,7 @@ function renderCandidates(candidates: readonly CandidateFact[]): string {
   return candidates
     .map((c) => {
       if (c.role === 'context') {
-        return `- [context·不可直接入库] ts=${c.ts} | ${c.text}`
+        return `- fact_id=${c.factId} | [worker·仅限项目事实与工作流] ts=${c.ts} | ${c.text}`
       }
       const extraTag = c.extraSummary ? ` | ${c.extraSummary}` : ''
       return `- fact_id=${c.factId} | ts=${c.ts}${extraTag} | ${c.text}`

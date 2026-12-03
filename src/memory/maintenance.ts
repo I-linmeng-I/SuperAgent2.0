@@ -312,40 +312,6 @@ export class MemoryMaintenancePipeline {
         }
         const chunk = newTurns.slice(offset, offset + this.maxTurnsPerBatch)
         const maxSeq = chunk[chunk.length - 1]!.turnSeq
-        const hasUserTurn = chunk.some((t) => t.speakerRole === 'user')
-
-        // 纯工人轮次不调 LLM，直接推进水位
-        if (!hasUserTurn) {
-          const advance = this.store.commitBatch(
-            {
-              scope: 'L1',
-              project_id: input.projectId,
-              trigger_source: input.triggerSource ?? 'task_lifecycle',
-              caller: 'memory_agent',
-              ops: [],
-            },
-            {
-              watermark: {
-                bucket: 'project-memory',
-                sourceKey: input.taskId,
-                cvrs0rValue: String(maxSeq),
-              },
-            },
-          )
-          if (!advance.accepted) {
-            return {
-              status: 'failed',
-              llmCalls: totalLlmCalls,
-              appliedCount: totalApplied,
-              droppedCount: totalDropped,
-              watermarkSeq: currentSeq,
-              isolatedFailures,
-              reason: advance.reason,
-            }
-          }
-          currentSeq = maxSeq
-          continue
-        }
 
         const candidates: CandidateFact[] = chunk.map((turn) => ({
           factId: `F${turn.turnSeq}`,
@@ -361,9 +327,7 @@ export class MemoryMaintenancePipeline {
           },
         }))
         const allowedSourceRefKeys = new Set(
-          candidates
-            .filter((c) => c.role === 'user')
-            .map((c) => serializeSourceRefKey(c.sourceRef)),
+          candidates.map((c) => serializeSourceRefKey(c.sourceRef)),
         )
 
         const activePM = this.store.listActiveEntries('L1', input.projectId, 'project-memory')

@@ -257,9 +257,14 @@ async function maintainQuietly(
   deps: Pick<InboundDeps, 'maintenance'>,
   projectId: string,
   taskId: string,
+  bootstrap?: boolean,
 ): Promise<void> {
   try {
-    await deps.maintenance.afterHandoff(projectId, taskId)
+    await deps.maintenance.afterHandoff(
+      projectId,
+      taskId,
+      bootstrap ? { triggerSource: 'bootstrap' } : undefined,
+    )
   } catch {
     // 记忆降级不该中断任务（R7）
   }
@@ -1607,7 +1612,7 @@ export async function continueTask(
           source_ref: sourceRef(msg.projectId, taskId, run.turnSeq, run.createdAt),
         },
       ])
-      await maintainQuietly(deps, msg.projectId, taskId)
+      await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
       await deps.notify.askUser({
         projectId: msg.projectId,
         taskId,
@@ -1701,7 +1706,7 @@ export async function continueTask(
       deps.limits?.circuit,
     )
     if (halted.halt) {
-      await maintainQuietly(deps, msg.projectId, taskId)
+      await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
       await deps.notify.askUser({
         projectId: msg.projectId,
         taskId,
@@ -1760,7 +1765,7 @@ export async function continueTask(
               source_ref: sourceRef(msg.projectId, taskId, run.turnSeq, run.createdAt),
             },
           ])
-          await maintainQuietly(deps, msg.projectId, taskId)
+          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
           await deps.notify.askUser({
             projectId: msg.projectId,
             taskId,
@@ -1814,11 +1819,15 @@ export async function continueTask(
           // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
           await deliverArtifacts(deps, msg.projectId, taskId, artifacts)
           // 提议合并出口也必须跑记忆维护：用户可能在这一轮直接确认了定位/偏好并宣告完成
-          await maintainQuietly(deps, msg.projectId, taskId)
+          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
           return
         }
         if (selfHandoff) selfHandoffs += 1
-        await deps.maintenance.afterHandoff(msg.projectId, taskId)
+        await deps.maintenance.afterHandoff(
+          msg.projectId,
+          taskId,
+          snapshot.charter.bootstrap ? { triggerSource: 'bootstrap' } : undefined,
+        )
         input = 'worker'
         payload = run.text
         continue
@@ -1847,7 +1856,7 @@ export async function continueTask(
         // `@用户` 已随交接消息一起投递（`auditRound` 的 `askUser`），此处不再重复发一条。
         // 记忆维护必须照跑：`UNCERTAIN` 是最常发生的出口，初始化任务每轮都判它，
         // 不跑就永远归纳不出 `project-position`，项目将卡在「未初始化」闸门里。
-        await maintainQuietly(deps, msg.projectId, taskId)
+        await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
         return
       }
       case 'RESTART': {
@@ -1884,7 +1893,7 @@ export async function continueTask(
         await writeBackWorkerSession(deps, msg, taskId, snapshot, restateRun)
 
         if (restateRun.stalled) {
-          await maintainQuietly(deps, msg.projectId, taskId)
+          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
           await deps.notify.askUser({
             projectId: msg.projectId,
             taskId,
@@ -1923,7 +1932,7 @@ export async function continueTask(
 
         const outcome = resolveRestateVerdict(restateAudit.decision.verdict)
         if (outcome.kind === 'ask_user') {
-          await maintainQuietly(deps, msg.projectId, taskId)
+          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
           await deps.notify.askUser({
             projectId: msg.projectId,
             taskId,
