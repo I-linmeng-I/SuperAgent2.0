@@ -408,6 +408,18 @@ async function unmergedFiles(runner: GitRunner, cwd: string): Promise<string[]> 
 }
 
 /**
+ * 把基线合入任务 worktree 的结果。
+ *
+ * `worktree-dirty` = **任务 worktree 自己**有未提交 / 未跟踪改动（工人产出的素材、
+ * `.DS_Store` 被系统改写等），git 拒绝合并 —— 不是内容冲突，也不是基线脏。
+ * 上层先 `commitWorktree` 落盘再重试即可；以前这种情况直接抛错，用户只看到
+ * 「操作失败：git merge origin/main into worktree failed」。
+ */
+export type MergeBaseResult =
+  | Exclude<MergeProbe, { status: 'blocked' }>
+  | { status: 'worktree-dirty'; files: string[]; detail: string }
+
+/**
  * 把基线合入任务 worktree。origin 存在时必须使用 origin/<baseBranch>；
  * 只有仓库确实没有 origin 才使用本地基线。fetch 失败直接抛错，不伪装成本地回退。
  * 冲突时绝不 abort：工人要在原 worktree 里看到并解决冲突。
@@ -415,7 +427,7 @@ async function unmergedFiles(runner: GitRunner, cwd: string): Promise<string[]> 
 export async function mergeBaseIntoWorktree(
   runner: GitRunner,
   input: { repoPath: string; worktree: string; baseBranch: string },
-): Promise<MergeProbe> {
+): Promise<MergeBaseResult> {
   const existingMerge = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
     cwd: input.worktree,
   })
@@ -456,9 +468,16 @@ export async function mergeBaseIntoWorktree(
     cwd: input.worktree,
   })
   if (pending.code === 0 && files.length > 0) return { status: 'conflict', files }
+  // 退出码非 0 也不等于冲突：worktree 有未提交 / 未跟踪改动时 git 同样拒绝合并
+  // （"Your local changes would be overwritten"），既没写 MERGE_HEAD 也没有
+  // unmerged 条目。区分出来交给上层落盘重试，而不是抛成「操作失败」。
+  const dirty = await dirtyFiles(runner, input.worktree)
+  if (dirty.length > 0) {
+    return { status: 'worktree-dirty', files: dirty, detail: mergeFailureDetail(merged) }
+  }
   throw new HarnessError(
     'runtime',
-    `git merge ${baseRef} into worktree failed: ${merged.stderr.trim() || merged.stdout.trim()}`,
+    `git merge ${baseRef} into worktree failed: ${mergeFailureDetail(merged)}`,
   )
 }
 
@@ -641,7 +660,11 @@ export async function diffNumstat(
 export interface GitPortLike {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
-  mergeBaseIntoWorktree(projectId: string, taskId: string, baseBranch: string): Promise<MergeProbe>
+  mergeBaseIntoWorktree(
+    projectId: string,
+    taskId: string,
+    baseBranch: string,
+  ): Promise<MergeBaseResult>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
   /** 提交基线工作区的未提交改动；已经干净返回 false */

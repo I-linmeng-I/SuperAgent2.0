@@ -88,6 +88,25 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
     expect((await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree })).code).not.toBe(0)
   })
 
+  it('任务目录有未跟踪文件挡住合并时返回 worktree-dirty，落盘后重试即干净', async () => {
+    const { repoPath, worktree } = await fixture()
+    // 真实场景：工人下载的素材与基线同名，用户把同一份素材也提交到了 main。
+    await writeFile(join(repoPath, 'asset.txt'), 'same\n')
+    await commitAll(repoPath, 'base adds asset')
+    await writeFile(join(worktree, 'asset.txt'), 'same\n')
+
+    const result = await mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' })
+    expect(result.status).toBe('worktree-dirty')
+    expect(result.status === 'worktree-dirty' ? result.files : []).toContain('asset.txt')
+    // 不是冲突：不留合并现场，MERGE_HEAD 也不该出现。
+    expect((await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree })).code).not.toBe(0)
+
+    await expect(commitWorktree(runner, { worktree, message: 'commit task work' })).resolves.toBe(true)
+    await expect(
+      mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
+    ).resolves.toEqual({ status: 'clean' })
+  })
+
   it('冲突保留 MERGE_HEAD 与 unmerged；未解决拒绝提交，无净差异解决后仍完成 merge commit', async () => {
     const { repoPath, worktree } = await fixture()
     await writeFile(join(worktree, 'file.txt'), 'task\n')

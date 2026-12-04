@@ -82,12 +82,27 @@ export type MergeCommitResult =
   | { status: 'conflict'; files: string[] }
   | { status: 'blocked'; files: string[]; detail: string }
 
+/**
+ * 把基线合入任务 worktree 的结果。
+ *
+ * `worktree-dirty` = **任务 worktree 自己**有未提交 / 未跟踪改动（工人产出的素材、
+ * `.DS_Store` 被系统改写等），git 拒绝合并 —— 不是内容冲突，也不是基线脏。
+ * 上层先 `commitWorktree` 落盘再重试；仍脏说明有进程在持续写盘，如实报错。
+ */
+export type MergeBaseResult =
+  | Exclude<MergeProbe, { status: 'blocked' }>
+  | { status: 'worktree-dirty'; files: string[]; detail: string }
+
 export interface GitPort {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   /** 在 worktree 里提交本任务全部改动（预演合并前必须调，否则 task 分支为空） */
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
   /** 把 base 合入任务 worktree；冲突时保留 MERGE_HEAD 与未合并文件，交给工人解决。 */
-  mergeBaseIntoWorktree(projectId: string, taskId: string, baseBranch: string): Promise<MergeProbe>
+  mergeBaseIntoWorktree(
+    projectId: string,
+    taskId: string,
+    baseBranch: string,
+  ): Promise<MergeBaseResult>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
   /** 提交基线工作区的未提交改动（「提交基线改动并合并」）；已经干净返回 false */

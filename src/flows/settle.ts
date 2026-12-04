@@ -215,6 +215,25 @@ async function finishDecision(
 }
 
 /**
+ * 删掉本轮编排中间文件。
+ *
+ * 必须在 `commitWorktree` **之前**删：`git add -A` 会把它们带进任务分支，最后
+ * 混进基线仓库。`progress.json` 在任务目录（worktree 之外），与另五个同批清。
+ */
+async function clearOrchestrationFiles(
+  deps: SettleTaskDeps,
+  input: SettleTaskInput,
+  worktreePath: string,
+): Promise<void> {
+  removeGatesFile(worktreePath)
+  await removeArtifactsFile(worktreePath)
+  await removeChangesFile(worktreePath)
+  await removeStatusFile(worktreePath)
+  await deps.progress?.remove(input.projectId, input.taskId)
+  await removeConflictResolutionFile(worktreePath)
+}
+
+/**
  * 聊天、卡片冲突修复与面板共用的唯一结算流水线。
  *
  * 失败返回而不抛给各入口，调用方负责把 message 送到自己的渠道；本服务不
@@ -230,6 +249,11 @@ export function createSettleTask(
         await deps.runtime.abort(`worker:${input.projectId}/${input.taskId}`)
       }
       return await deps.director.run(input.taskId, async () => {
+        // 驳回 = 作废任务，与基线无关：不读编排文件、不跑门禁、不提交、不合并。
+        // 以前与提交共用下面这条流水线，worktree 一脏就报「git merge ... failed」，
+        // 用户根本驳不掉任务。
+        if (input.mode === 'reject') return await finishDecision(deps, input)
+
         if (input.rewindLatestWorker) {
           // 目标必须是**被中止的那一轮**。拿 `lastWorkerTurn` 去回退会退到上一棒
           // 已完成轮的起点，把上一棒的产出一起删掉（见
@@ -250,12 +274,56 @@ export function createSettleTask(
           }
         }
 
+        // 门禁必须在落盘之前跑：`git_diff` 只看未提交改动，先 commit 就永远通过。
+        const gates = await runCurrentGates(deps, input)
+        if (gates.blocked) return gates.blocked
+
+        const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
+        // 无门禁的任务拿不到 summary.changedFiles，退回直接读 git numstat。
+        // 同样排除编排中间文件（与 `runGates` 同一口径），否则卡片上全是噪声。
+        const changedFiles = (
+          gates.summary?.changedFiles ??
+          (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
+        ).filter((file) => !isOrchestrationFile(file.path))
+        const gateOutcomes = gates.summary?.gates ?? []
+        // 先读后删：读给卡片，删是为了不被 `git add -A` 带进任务分支。
+        let artifacts = await readArtifactsFile(worktreePath)
+        let conflictNotes = await readConflictResolutionFile(worktreePath)
+        let changes = await readChangesFile(worktreePath)
+        await clearOrchestrationFiles(deps, input, worktreePath)
+
+        // 先落盘再对齐基线：worktree 有未提交或未跟踪文件时 `git merge` 会拒绝
+        // （"would be overwritten by merge"）。以前这里直接抛错，用户只看到「操作失败」。
+        await deps.git.commitWorktree(
+          input.projectId,
+          input.taskId,
+          `chore: settle ${input.taskId}`,
+        )
+
         const baseBranch = deps.baseBranchFor(input.projectId)
         let aligned = await deps.git.mergeBaseIntoWorktree(
           input.projectId,
           input.taskId,
           baseBranch,
         )
+        if (aligned.status === 'worktree-dirty') {
+          // 提交与合并之间又冒出新文件（工人后台进程、编辑器写盘）→ 再落盘一次。
+          await deps.git.commitWorktree(
+            input.projectId,
+            input.taskId,
+            `chore: settle ${input.taskId}`,
+          )
+          aligned = await deps.git.mergeBaseIntoWorktree(
+            input.projectId,
+            input.taskId,
+            baseBranch,
+          )
+        }
+        if (aligned.status === 'worktree-dirty') {
+          return failed(
+            `任务目录仍有未提交改动（${aligned.files.join('、') || '未列出文件'}），git 拒绝合并，未提交、未发卡。`,
+          )
+        }
         if (aligned.status === 'conflict') {
           const snapshot = await deps.loadSnapshot(input.projectId, input.taskId)
           const repair = await runRepairRound(
@@ -277,34 +345,26 @@ export function createSettleTask(
               `一轮修复后仍有冲突（${aligned.files.join('、') || '未列出文件'}），未提交、未发卡。`,
             )
           }
+          if (aligned.status === 'worktree-dirty') {
+            return failed(
+              `冲突修复后任务目录仍有未提交改动（${aligned.files.join('、') || '未列出文件'}），未提交、未发卡。`,
+            )
+          }
+          // 修复轮重写了编排文件：卡片用这一份，且同样不能进任务分支。
+          const freshArtifacts = await readArtifactsFile(worktreePath)
+          if (freshArtifacts.artifacts.length > 0) artifacts = freshArtifacts
+          conflictNotes =
+            (await readConflictResolutionFile(worktreePath)) ?? conflictNotes
+          const freshChanges = await readChangesFile(worktreePath)
+          if (freshChanges.summaries.size > 0) changes = freshChanges
+          await clearOrchestrationFiles(deps, input, worktreePath)
+          // 修复与合并结果必须落盘，否则随 worktree 删除一起消失。
+          await deps.git.commitWorktree(
+            input.projectId,
+            input.taskId,
+            `chore: settle ${input.taskId}`,
+          )
         }
-
-        const gates = await runCurrentGates(deps, input)
-        if (gates.blocked) return gates.blocked
-
-        const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
-        // 无门禁的任务拿不到 summary.changedFiles，退回直接读 git numstat。
-        // 同样排除编排中间文件（与 `runGates` 同一口径），否则卡片上全是噪声。
-        const changedFiles = (
-          gates.summary?.changedFiles ??
-          (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
-        ).filter((file) => !isOrchestrationFile(file.path))
-        const gateOutcomes = gates.summary?.gates ?? []
-        const artifacts = await readArtifactsFile(worktreePath)
-        const conflictNotes = await readConflictResolutionFile(worktreePath)
-        const changes = await readChangesFile(worktreePath)
-        removeGatesFile(worktreePath)
-        await removeArtifactsFile(worktreePath)
-        await removeChangesFile(worktreePath)
-        await removeStatusFile(worktreePath)
-        // `progress.json` 在任务目录（worktree 之外），与另四个编排文件同批清。
-        await deps.progress?.remove(input.projectId, input.taskId)
-        await removeConflictResolutionFile(worktreePath)
-        await deps.git.commitWorktree(
-          input.projectId,
-          input.taskId,
-          `chore: settle ${input.taskId}`,
-        )
 
         const probe = await deps.git.probeMerge(input.projectId, input.taskId)
         if (probe.status === 'conflict') {

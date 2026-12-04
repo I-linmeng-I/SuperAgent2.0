@@ -244,7 +244,9 @@ describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
     expect(result.status).toBe('failed')
     expect(result.message).toContain('一轮修复后仍有冲突')
     expect(harness.workerPrompts).toHaveLength(1)
-    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+    // 落盘发生在合并之前（worktree 脏会被 git merge 拒绝），所以失败路径也有一次；
+    // 「不提交」指的是修复后不再补提交，任务分支没有多出来的东西。
+    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(1)
     expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
   })
 
@@ -274,7 +276,8 @@ describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
     expect(result.status).toBe('failed')
     expect(result.message).toContain('timed out')
     expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(1)
-    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+    // 同上：那次是合并前的落盘，修复轮之后没有再提交。
+    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -435,5 +438,71 @@ describe('SETTLE-04 最终探针与三种出口', () => {
 
     expect(result.status).toBe('failed')
     expect(result.message).toContain(message)
+  })
+})
+
+describe('SETTLE-05 驳回是作废，与基线无关', () => {
+  it('不跑门禁、不提交、不合并、不探针 —— 门禁执行器未接入也能驳回', async () => {
+    // 默认 fixture 没接门禁执行器：card/approve 会因「门禁执行器未接入」失败，
+    // 驳回却能直接结单，正好证明它完全不碰这条流水线。
+    const { harness, decide, settle } = fixture()
+    decide.mockResolvedValue({ outcome: 'rejected', taskClosed: true })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'reject',
+      sourceId: 'panel:reject',
+    })
+
+    expect(result.status).toBe('rejected')
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+    expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
+    expect(harness.git.probeMerge).not.toHaveBeenCalled()
+    expect(harness.writeChecklist).not.toHaveBeenCalled()
+    expect(decide).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SETTLE-06 任务目录自己脏挡住合并：落盘后重试一次', () => {
+  it('第一次合并返回 worktree-dirty → 再提交一次 → 重试合并成功 → 发卡', async () => {
+    const { harness, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree
+      .mockResolvedValueOnce({ status: 'worktree-dirty', files: ['asset.txt'], detail: 'dirty' })
+      .mockResolvedValue({ status: 'clean' })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    // 一次是合并前的常规落盘，一次是重试前补提交 —— 不是死循环。
+    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(2)
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(2)
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+  })
+
+  it('重试后仍 worktree-dirty → 失败，不发卡', async () => {
+    const { harness, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree.mockResolvedValue({
+      status: 'worktree-dirty',
+      files: ['asset.txt'],
+      detail: 'dirty',
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('未提交改动')
+    expect(result.message).toContain('asset.txt')
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
   })
 })
