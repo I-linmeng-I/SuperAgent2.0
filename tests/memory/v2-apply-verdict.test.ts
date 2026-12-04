@@ -108,6 +108,59 @@ describe('apply.ts 硬校验与保护规则', () => {
     if (!badWf.accepted) expect(badWf.reason).toContain('must equal entry_key')
   })
 
+  it('全桶正文（含 active-tasks）均要求单行 <=240 字，拒绝换行与超长', () => {
+    const multilineTask = planMemoryBatch([], {
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'active-tasks',
+          entry_key: 't1',
+          title: '任务',
+          body: '第一行\n第二行',
+          extra: {
+            task_id: 't1',
+            topic_id: 'omt_1',
+            chat_id: 'oc_1',
+            root_message_id: 'om_1',
+            worker_session_id: 's1',
+            phase: 'active',
+            current_agent: 'worker',
+            next_step: '',
+            confirmed_facts: [],
+            non_goals: [],
+            counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
+            deviation_patterns: [],
+          },
+          source_ref: REF1,
+        },
+      ],
+    })
+    expect(multilineTask.accepted).toBe(false)
+
+    const summaryBatch = planMemoryBatch([], {
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      caller: 'flow',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'multi-line-summary',
+          title: '多行摘要',
+          body: '第一段\n第二段',
+          extra: { kind: 'habit', severity: 'soft' },
+          source_ref: REF1,
+        },
+      ],
+    })
+    expect(summaryBatch.accepted).toBe(false)
+  })
+
   it('memory_agent 硬禁止 invalidate project-position，flow/manual 允许', () => {
     const pos = makeEntry({
       bucket: 'project-memory',

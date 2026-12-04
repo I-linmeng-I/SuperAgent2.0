@@ -376,7 +376,7 @@ export interface SettingsModelView {
   id: string
   displayName: string
   provider: string
-  maxTokens?: number
+  contextLength?: number
 }
 
 /** `data/projects` 下的一个项目，供 `kind: 'project'` 字段做下拉选项 */
@@ -490,7 +490,7 @@ export async function listProjectOptions(dataDir = 'data'): Promise<ProjectOptio
  * 读服务商与模型。
  *
  * 模型有两个来源（向后兼容）：
- * 1. `config.json` 顶层 `models[]`（新格式，带 displayName / provider / maxTokens）；
+ * 1. `config.json` 顶层 `models[]`（新格式，带 displayName / provider / contextLength）；
  * 2. 旧格式 `providers.<name>.models[]`（只有 id，仅当顶层 `models` 缺失时用于派生）。
  *
  * 派生结果**不回写文件**，只在面板展示；保存时统一写成新格式。
@@ -519,7 +519,7 @@ export async function readProviderModels(dataDir: string): Promise<ProviderModel
       const displayName =
         typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName : item.id
       const model: SettingsModelView = { id: item.id, displayName, provider }
-      if (typeof item.maxTokens === 'number') model.maxTokens = item.maxTokens
+      if (typeof item.contextLength === 'number') model.contextLength = item.contextLength
       models.push(model)
     }
   } else {
@@ -640,7 +640,7 @@ export interface ModelPatch {
   id: string
   displayName?: string
   provider: string
-  maxTokens?: number | string | null
+  contextLength?: number | string | null
 }
 
 export interface SettingsPatch {
@@ -796,13 +796,13 @@ export async function saveSettings(dataDir = 'data', patch: SettingsPatch): Prom
             ? entry.displayName.trim()
             : id
         const record: Record<string, unknown> = { id, displayName, provider }
-        if (entry.maxTokens !== undefined && entry.maxTokens !== null && entry.maxTokens !== '') {
-          const maxTokens =
-            typeof entry.maxTokens === 'number' ? entry.maxTokens : Number(entry.maxTokens)
-          if (!Number.isInteger(maxTokens) || maxTokens < 0) {
-            throw new Error(`模型 ${id} 的 maxTokens 必须是非负整数`)
+        if (entry.contextLength !== undefined && entry.contextLength !== null && entry.contextLength !== '') {
+          const contextLength =
+            typeof entry.contextLength === 'number' ? entry.contextLength : Number(entry.contextLength)
+          if (!Number.isInteger(contextLength) || contextLength < 0) {
+            throw new Error(`模型 ${id} 的 contextLength 必须是非负整数`)
           }
-          record.maxTokens = maxTokens
+          record.contextLength = contextLength
         }
         nextModels.push(record)
       }

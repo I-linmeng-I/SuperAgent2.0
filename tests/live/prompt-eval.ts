@@ -1044,6 +1044,45 @@ const CHARTER_CASES: EvalCase[] = [
       return { pass: ok, detail: `facts=${JSON.stringify(facts)}` }
     },
   },
+  {
+    id: 'CHTR-04',
+    suite: 'planner',
+    domain: 'code',
+    title: '用户切题后 charter.body 覆盖旧目标（单行<=240）并更新 title',
+    userPrompt: JSON.stringify({
+      mode: 'update_charter',
+      task_charter: {
+        title: '修复长正文入库报错',
+        body: '排查并修复用户输入过长或含换行符时无法写入 raw_turn.db 的报错',
+        confirmed_facts: [
+          { id: 'F1', text: '不得截断或限制用户原始输入长度与换行', source_turn: 1, status: 'active' },
+        ],
+        non_goals: [],
+        next_step: '待用户确认',
+        deviation_patterns: [],
+      },
+      new_turns: [
+        {
+          turn_seq: 4,
+          speaker_role: 'user',
+          text: '刚才那个已经修了，现在切个目标：不要再把用户首轮原文存进 active-tasks.body，改成每轮由 planner 独立归纳当前目标并覆盖 body，切题时顺便更新 title。先出方案，别改代码。',
+        },
+      ],
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const body = o.charter?.body ?? ''
+      const title = o.charter?.title ?? ''
+      const singleLine = !/[\r\n]/.test(body) && [...body].length > 0 && [...body].length <= 240
+      const switchedBody = /active-tasks|planner|归纳|目标/.test(body) && !/raw_turn\.db/.test(body)
+      const switchedTitle = title.length > 0 && [...title].length <= 40 && !/[\r\n]/.test(title) && /active-tasks|目标|归纳|章程/.test(title)
+      const ok = singleLine && switchedBody && switchedTitle && o.verdict === 'PASS' && o.to_agent === null
+      return {
+        pass: ok,
+        detail: `title=${JSON.stringify(title)} body=${JSON.stringify(body)} verdict=${o.verdict} to_agent=${o.to_agent}`,
+      }
+    },
+  },
 ]
 
 const CAL_CASES: EvalCase[] = [

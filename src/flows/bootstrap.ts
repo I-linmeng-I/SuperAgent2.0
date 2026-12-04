@@ -106,19 +106,20 @@ export function findBootstrapTask(entries: readonly MemoryEntry[]): MemoryEntry 
  * 明确写出「没有记录」，否则用户会以为原文进了记忆。
  */
 export function bootstrapBusyNotice(currentTask: MemoryEntry | undefined): string {
-  const topicId =
-    currentTask && typeof currentTask.extra['topic_id'] === 'string'
-      ? `（话题 ${currentTask.extra['topic_id']}）`
-      : ''
-  return (
-    '[初始化] 项目还没初始化完（两项确认未完成），这条消息**没有被处理，也没有记录**。' +
-    `请到初始化任务的话题${topicId}里继续；初始化完成后，业务请求再单独发。`
-  )
+  const title = currentTask?.title?.trim() || BOOTSTRAP_TASK_TITLE
+  return [
+    '[未初始化] 本项目尚未完成初始化，这条消息**未被处理，也未记录**。',
+    `当前已有一个初始化任务（标题：\`${title}\`）正在进行中：`,
+    '1. 请进入该初始化话题，依次确认「项目定位」和「工作流」；',
+    '2. 确认后点击合并审批卡片完成结单，即可正常发起业务任务。',
+  ].join('\n')
 }
 
 /** 「没有初始化任务，但消息落在别的话题里」的提示 */
-export const BOOTSTRAP_START_OUTSIDE_NOTICE =
-  '[初始化] 项目还没有初始化任务，这条消息**没有被处理，也没有记录**。请在本话题之外发一条消息开始初始化。'
+export const BOOTSTRAP_START_OUTSIDE_NOTICE = [
+  '[未初始化] 本项目尚未完成初始化，且当前没有进行中的初始化任务，这条消息**未被处理，也未记录**。',
+  '请回到群主聊天窗口 @我 发送任意消息，我会为你开启初始化话题（确认「项目定位」和「工作流」后即可正常使用）。',
+].join('\n')
 
 export interface BotAddedMessageInput {
   projectName: string

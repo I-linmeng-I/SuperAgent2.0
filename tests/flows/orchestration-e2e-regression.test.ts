@@ -308,7 +308,7 @@ async function createE2ESandbox(options: E2EOptions) {
     return flows.handleInbound(msg)
   }
 
-  return { projectId, repoPath, flows, memory, store, runs, cards, asks, notices, sendUser }
+  return { projectId, repoPath, flows, memory, store, transcript, runs, cards, asks, notices, sendUser }
 }
 
 describe('编排层端到端硬漏洞回归与记忆闭环', () => {
@@ -678,5 +678,85 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(workerRun?.prompt).not.toContain('strict-code-review')
     expect(plannerRun?.prompt).toContain('no-console-log')
     expect(plannerRun?.prompt).toContain('strict-code-review')
+  })
+
+  it('REG-07 多行长正文建单成功、原文逐字落 raw_turns，目标由 planner 每轮归纳并在切题时覆盖更新', async () => {
+    const longText =
+      '需求如下：\n1. 支持多行输入\n2. 不要截断原文\n\n```ts\nconst a = 1\n```\n' +
+      '细节'.repeat(400)
+    let charterCall = 0
+    const sb = await createE2ESandbox({
+      handler: async (req, wt) => {
+        // 不给 title：路由层会拿整段用户原文当标题，验证建单不被换行/代码块炸掉
+        if (req.role === 'router') return JSON.stringify({ decision: 'create' })
+        if (req.prompt.includes('mode=update_charter')) {
+          charterCall += 1
+          if (charterCall === 1) {
+            return JSON.stringify({
+              verdict: 'PASS',
+              action: '更新章程',
+              to_agent: null,
+              cited_fact_ids: [],
+              reason: '首轮归纳目标',
+              charter: {
+                body: '支持多行与超长用户输入并完整保留原文',
+                confirmed_facts: [{ id: 'F1', text: '不得截断用户输入原文', status: 'active' }],
+              },
+            })
+          }
+          return JSON.stringify({
+            verdict: 'PASS',
+            action: '更新章程',
+            to_agent: null,
+            cited_fact_ids: [],
+            reason: '切题覆盖目标',
+            charter: {
+              title: '优化 active-tasks 归纳',
+              body: '目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖',
+            },
+          })
+        }
+        if (req.role === 'worker') {
+          writeFileSync(join(wt, 'long-input.txt'), 'ok\n', 'utf8')
+          return '已按当前目标处理。'
+        }
+        return JSON.stringify({
+          verdict: 'PASS',
+          action: '提议合并',
+          to_agent: null,
+          cited_fact_ids: [],
+          reason: '完成',
+        })
+      },
+    })
+
+    const out = await sb.sendUser(longText)
+    expect(out.kind).toBe('created')
+    const taskId = out.taskId!
+    // 原始流水逐字一致（用户原话不受长度与换行限制）
+    const userTurn = sb.transcript
+      .listTurns(sb.projectId, taskId)
+      .find((turn) => turn.speakerRole === 'user')
+    expect(userTurn?.content).toBe(longText)
+    // 首轮 active-tasks.body 已是 planner 归纳的单行目标，而非首轮长原文
+    let task = (await sb.memory.listActive('L1', sb.projectId, 'active-tasks')).find(
+      (entry) => entry.entryKey === taskId,
+    )
+    expect(task?.body).toBe('支持多行与超长用户输入并完整保留原文')
+    expect(task?.title).not.toContain('\n')
+    expect(task?.extra['confirmed_facts']).toEqual([
+      { id: 'F1', text: '不得截断用户输入原文', source_turn: 1, status: 'active' },
+    ])
+
+    // 次轮用户切题：planner 覆盖 body 并更新 title，工人立刻看到新目标
+    const runsBefore = sb.runs.length
+    await sb.sendUser('现在切换目标，改成优化 active-tasks 的归纳方式', taskId)
+    task = (await sb.memory.listActive('L1', sb.projectId, 'active-tasks')).find(
+      (entry) => entry.entryKey === taskId,
+    )
+    expect(task?.title).toBe('优化 active-tasks 归纳')
+    expect(task?.body).toBe('目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖')
+    const nextWorkerRun = sb.runs.slice(runsBefore).find((r) => r.role === 'worker')
+    expect(nextWorkerRun?.prompt).toContain('目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖')
   })
 })

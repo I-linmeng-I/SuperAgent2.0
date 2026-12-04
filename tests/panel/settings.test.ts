@@ -264,13 +264,13 @@ describe('saveSettings', () => {
     await saveSettings(dataDir, {
       providers: [baseProvider],
       models: [
-        { id: 'deepseek-flash', displayName: 'DeepSeek Flash', provider: 'teamorouter', maxTokens: 384000 },
-        { id: 'deepseek-pro', displayName: 'DeepSeek Pro', provider: 'teamorouter', maxTokens: '' },
+        { id: 'deepseek-flash', displayName: 'DeepSeek Flash', provider: 'teamorouter', contextLength: 384000 },
+        { id: 'deepseek-pro', displayName: 'DeepSeek Pro', provider: 'teamorouter', contextLength: '' },
       ],
     })
     const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
     expect(raw.models).toEqual([
-      { id: 'deepseek-flash', displayName: 'DeepSeek Flash', provider: 'teamorouter', maxTokens: 384000 },
+      { id: 'deepseek-flash', displayName: 'DeepSeek Flash', provider: 'teamorouter', contextLength: 384000 },
       { id: 'deepseek-pro', displayName: 'DeepSeek Pro', provider: 'teamorouter' },
     ])
     expect(raw.providers.teamorouter.models).toBeUndefined()

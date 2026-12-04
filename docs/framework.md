@@ -226,7 +226,7 @@ SuperAgent2.0/
 | `config/global.ts`  | 解析 `data/config.json`：强校验 `defaultProjectId`（必须指向合法项目），确定 `web.port`（缺省 4321）与 `web.openBrowser`（缺省 `bootstrap`）；`providers` 原样透传不校验。**「缺失 / 空 defaultProjectId / 指向不存在的项目」抛 `ConfigNotInitializedError`（供入口转 bootstrap），JSON 语法错等真问题仍抛普通 `Error`** | 不碰项目配置 |
 | `config/scaffold.ts` | `ensureDataScaffold`：建 `data/` + `data/projects/`，`config.json` 缺失时写一份最小骨架（`defaultProjectId` 空串），已存在不覆盖（`flag: 'wx'`）；`readBootstrapWebOptions` 宽松读 `web` 段（坏 JSON / 非法值回默认，保证 bootstrap 能起来） | 不校验、不修配置（读取仍归 `global.ts`） |
 | `config/project.ts` | 解析 `data/projects/<id>/project.json`：强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四角色；`githubToken` / `larkChatId` 可缺省；`saveProjectLarkChatId` 在 `botAdded` 首次绑定时只写该字段、保留其余内容 | 不碰全局配置             |
-| `config/resolve.ts` | 角色名 → `{provider, model, reasoningEffort, maxTokens}`；provider 不存在时报错退出                 | 不调 DSH、不调飞书       |
+| `config/resolve.ts` | 角色名 → `{provider, model, reasoningEffort, contextLength}`；provider 不存在时报错退出                 | 不调 DSH、不调飞书       |
 | `config/defaults.ts` | 四个模块配置的**契约与默认值**（零依赖、零 IO）。业务层的 `export const` 常量全部从这里派生，防两处数值漂移 | 不读盘、不校验 |
 | `config/modules.ts` | 解析 `data/{memory,orchestration,lark,harness}.json`：文件缺失用默认值（不写盘），字段类型/范围非法报错并指出文件与字段，未知字段忽略 | 不写盘（写盘在 `panel/settings.ts`） |
 
@@ -431,9 +431,9 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 「服务商」分组下是两段表格：
 
 - **服务商**：名称 · 接口地址 · 协议类型 · API Key（一行四栏，名称可改）。
-- **模型**：模型 ID · 显示名称 · 供应商 · Max Tokens（供应商下拉取自上面的服务商）。
+- **模型**：模型 ID · 显示名称 · 供应商 · 上下文窗口（供应商下拉取自上面的服务商）。
 
-`Max Tokens` = 单轮输出上限，真实下发到执行层；留空表示不声明、用服务商默认值。
+`上下文窗口`（配置键 `contextLength`）= prompt + 输出的总容量上限，映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（同值）。留空表示不声明、用服务商默认值。**单轮输出上限不在此设置**，全由服务商决定。
 
 改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
 
@@ -452,7 +452,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 
 ```ts
 /** 角色选型：harness + provider + model；provider 指向 data/config.json 的 providers 目录 */
-type ModelRef = { harness: 'copilot' | 'dsh'; provider: string; model: string; maxTokens?: number }
+type ModelRef = { harness: 'copilot' | 'dsh'; provider: string; model: string; contextLength?: number }
 
 interface AgentRuntimePort {
   run(req: {
@@ -549,7 +549,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
     }
   },
   "models": [
-    { "id": "deepseek-flash", "displayName": "DeepSeek Flash", "provider": "teamorouter", "maxTokens": 384000 },
+    { "id": "deepseek-flash", "displayName": "DeepSeek Flash", "provider": "teamorouter", "contextLength": 384000 },
     { "id": "deepseek-pro", "displayName": "DeepSeek Pro", "provider": "teamorouter" }
   ]
 }
@@ -557,14 +557,17 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
 - `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
-- `models` 是顶层登记表：面板展示、`maxTokens` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
-- **`maxTokens` 真实生效**，映射到 SDK 的 `inference.models[].maxOutputTokens`（`buildInference`）。两级来源，角色级覆盖模型级：
-  1. `config.json` 顶层 `models[].maxTokens` —— 模型级默认；
-  2. `project.json models.<role>.maxTokens` —— 角色级覆盖。
-  两级都没写时不声明该字段，**用服务商自己的默认上限**。
+  - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
+  - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：
+    1. `config.json` 顶层 `models[].contextLength` —— 模型级默认；
+    2. `project.json models.<role>.contextLength` —— 角色级覆盖。
+    两级都没写时不声明这两个字段，**用服务商 / SDK 自己的默认值**。
+  - **为什么必须同值写两个字段**：Copilot CLI 的上下文压缩阈值取 `max_prompt_tokens ?? max_context_window_tokens`，`max_prompt_tokens` 的默认值是 128K。只写 `maxContextWindowTokens` 的话，用户填的百万级毫无作用，压缩仍在 128K 触发。
+  - **单轮输出上限不可设置**，`inference.models[].maxOutputTokens` 恒不写，全交服务商决定。
+  - 旧键 `maxTokens` 静默忽略，不做迁移。
 - 旧格式 `providers.<name>.models`（字符串数组）仍可读：面板打开时派生为模型行，保存后写成新的顶层 `models`。
 
-> **实现状态（勿误读）：** `providers` 目前**未做启动期校验**（`config/global.ts` 只强校验 `defaultProjectId` 与 `web.port`）。`providers.<name>.models` 里的 `contextTokens` / `maxOutputTokens` 映射（`BYOK-03`）未实现；上下文窗口（`maxContextWindowTokens`）与输入上限（`maxPromptTokens`）目前不写。
+> **实现状态（勿误读）：** `providers` 目前**未做启动期校验**（`config/global.ts` 只强校验 `defaultProjectId` 与 `web.port`）。`providers.<name>.models` 里的 `contextTokens` 映射（`BYOK-03`）未实现；上下文窗口已改为由顶层 `models[].contextLength` 声明（见上），`providers.<name>.models` 里的同名字段不读。
 
 ```jsonc
 // data/projects/<id>/project.json —— 项目选型
@@ -600,7 +603,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 - `capabilities`：per harness × per role 的**全 allow-list**（未列出 = 禁用，`["*"]` 才全放，角色缺省 fail closed）。各 harness 能否兑现、不支持时如何降级，见 [harness-capabilities.md](harness-capabilities.md)。
 - `memory` 角色**有工具**，与其它三个角色一致；差别只是它必须产出 op。
 
-> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；**仓库可用性（非 git / 非仓库根 / `baseBranch` 不可解析）不在 `config/project.ts` 里判**，而在面板建 / 改项目时经 `checkRepoReady` 硬校验并返回 `repo_invalid`，见 §4.6；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `maxTokens` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`reasoning` 经 `config/resolve.ts` → `ModelSpec.reasoningEffort` → `harness/copilot/options.ts` 写进会话选项，同时在模型级声明 `capabilities.supports.reasoningEffort = true`（BYOK 模型不声明的话 SDK 会丢掉这个值）。链路已实测（`none` / `minimal` / `high` 均被 provider 接受，且**不**是单轮耗时主因，冷启动才是 —— 见 [test/harness-byok.md](test/harness-byok.md)）。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
+> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；**仓库可用性（非 git / 非仓库根 / `baseBranch` 不可解析）不在 `config/project.ts` 里判**，而在面板建 / 改项目时经 `checkRepoReady` 硬校验并返回 `repo_invalid`，见 §4.6；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `contextLength` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`reasoning` 经 `config/resolve.ts` → `ModelSpec.reasoningEffort` → `harness/copilot/options.ts` 写进会话选项，同时在模型级声明 `capabilities.supports.reasoningEffort = true`（BYOK 模型不声明的话 SDK 会丢掉这个值）。链路已实测（`none` / `minimal` / `high` 均被 provider 接受，且**不**是单轮耗时主因，冷启动才是 —— 见 [test/harness-byok.md](test/harness-byok.md)）。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
 
 另有一个已落地的可选块：
 
@@ -641,12 +644,12 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 | `providers.<id>.baseUrl` | `COPILOT_PROVIDER_BASE_URL` |
 | `providers.<id>.type` | `COPILOT_PROVIDER_TYPE`（目前只有 `openai`） |
 | `providers.<id>.apiKey` | `COPILOT_PROVIDER_API_KEY` |
-| `models.<model>.contextTokens` | `COPILOT_PROVIDER_MAX_PROMPT_TOKENS` |
-| `models.<model>.maxOutputTokens` | `COPILOT_PROVIDER_MAX_OUTPUT_TOKENS` |
+| `models.<model>.contextLength` | `COPILOT_PROVIDER_MAX_PROMPT_TOKENS`（同一值也须写 `..._MAX_CONTEXT_WINDOW_TOKENS`，见 §4.1） |
+| （无）单轮输出上限 | 不映射：v0 起即不下发 `maxOutputTokens`，全交服务商 |
 | `models.<role>.model` | `COPILOT_MODEL` |
 | （可选）`models.<model>.wireApi` | `COPILOT_PROVIDER_WIRE_API`（`completions` / `responses`） |
 
-`contextTokens` → `MAX_PROMPT_TOKENS` 的换算（是否扣掉输出额度）随该路径一并不采用；`tests/live/sdk-probe.ts` 里已用 SDK `inference` 跑通 BYOK 免登录。
+`contextLength` → `MAX_PROMPT_TOKENS` 的换算（是否扣掉输出额度）随该路径一并不采用；`tests/live/sdk-probe.ts` 里已用 SDK `inference` 跑通 BYOK 免登录。
 
 ### 7.3 能力面：单一全局 home + per-role 工具白名单
 

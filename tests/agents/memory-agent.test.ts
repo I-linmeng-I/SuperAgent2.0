@@ -85,7 +85,7 @@ describe('memory-agent v2 提示词投影与调用契约', () => {
     expect(prompt).toContain('mode=consolidate_l1')
     expect(prompt).toContain('kind=fact, wrong=项目定位尚未成文, right=自动化工厂')
     expect(prompt).toContain('no-nitpick | 文案微调不打回')
-    expect(prompt).toContain('[context·不可直接入库]')
+    expect(prompt).toContain('[worker·仅限项目事实与工作流]')
     expect(prompt).toContain('fact_id=F2')
   })
 

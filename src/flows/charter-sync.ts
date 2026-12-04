@@ -16,10 +16,15 @@
 
 import { callPlanner } from '../agents/planner.js'
 import { HarnessError } from '../domain/errors.js'
-import type { ActiveTaskExtra, ConfirmedFact } from '../memory/index.js'
+import {
+  ACTIVE_TASK_BODY_MAX_CHARS,
+  type ActiveTaskExtra,
+  type ConfirmedFact,
+} from '../memory/index.js'
 import type { RawTurnRecord } from '../session/transcript.js'
 import { validateConfirmedFacts } from './charter.js'
 import { buildHandoffPrompt } from './handoff.js'
+import { toSingleLineText, toTaskTitle } from './lifecycle.js'
 import type { AgentRuntimePort } from './ports.js'
 
 export interface CharterExtractRequest {
@@ -54,9 +59,11 @@ export interface CharterExtractDeps {
   listTurns: (projectId: string, taskId: string) => readonly RawTurnRecord[]
 }
 
-/** 提炼结果：条目正文 + 可维护的 extra 字段（都不含 flow 独占字段） */
+/** 提炼结果：标题 / 当前目标摘要 + 可维护的 extra 字段（都不含 flow 独占字段） */
 export interface CharterExtractResult {
-  /** `active-tasks` 条目正文（≤200 字，由 `memory/apply.ts` 再校验） */
+  /** 任务主题明显切换时更新的展示标题（≤40 字单行） */
+  title?: string
+  /** `active-tasks` 条目正文：当前核心目标摘要（≤240 字单行，切题直接覆盖旧目标） */
   body?: string
   extra: Partial<Pick<ActiveTaskExtra, 'confirmed_facts' | 'non_goals' | 'deviation_patterns'>>
 }
@@ -66,16 +73,16 @@ export function buildCharterExtractPrompt(input: CharterExtractRequest): string 
   const turnHint =
     input.userTurnSeq === undefined
       ? ''
-      : `；本条用户消息是 #t${input.userTurnSeq} 轮，新增事实的 source_turn 必须填 ${input.userTurnSeq}`
+      : `；本条用户消息是 #t${input.userTurnSeq} 轮，新增事实的 source_turn 填 ${input.userTurnSeq}（可省略，代码自动回填）`
   return buildHandoffPrompt({
     action: 'user',
     toAgent: 'planner',
     charterText: input.charterText,
     memoryText: '(无)',
     expectedOutput:
-      'mode=update_charter：只提炼用户轮次里的已确认事实与非目标，不改写工人产出、不审质量' +
+      'mode=update_charter：结合本会话上下文独立归纳本轮确立的核心目标（charter.body，≤240字单行，若用户切换目标直接覆盖旧目标，不拼历史流水账；主题明显切换时可选更新 charter.title ≤40字），并提炼用户轮次里的已确认事实与非目标，不改写工人产出、不审质量' +
       turnHint +
-      '；existing_facts 已有的条款原样返回，不要因为本轮没提到就删掉',
+      '；existing_facts 已有的条款原样返回（被新目标推翻的改 status=superseded），不要因为本轮没提到就删掉',
     userMessage: input.userMessage,
     instruction: 'mode=update_charter',
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
@@ -125,7 +132,8 @@ export async function extractCharterUpdate(
     const facts: ConfirmedFact[] = update.confirmed_facts.map((fact) => ({
       id: fact.id,
       text: fact.text,
-      source_turn: fact.source_turn,
+      // 模型省略 source_turn 时自动回填当轮用户轮次；显式填写的非法轮次仍交给 validateConfirmedFacts 拦截
+      source_turn: fact.source_turn ?? userTurnSeq ?? 0,
       status: fact.status,
     }))
     const check = validateConfirmedFacts({
@@ -143,17 +151,17 @@ export async function extractCharterUpdate(
     extra.deviation_patterns = update.deviation_patterns
   }
 
-  const body = update.body?.trim()
+  const title = update.title ? toTaskTitle(update.title) : ''
+  const body = update.body ? toSingleLineText(update.body, ACTIVE_TASK_BODY_MAX_CHARS) : ''
   const hasExtra =
     extra.confirmed_facts !== undefined ||
     extra.non_goals !== undefined ||
     extra.deviation_patterns !== undefined
 
-  if (!body && !hasExtra) return undefined
+  if (!title && !body && !hasExtra) return undefined
   return {
-    // 按 Unicode 码点截断：`slice` 按 UTF-16 码元切，会把 emoji / 代理对切成半个字符，
-    // 而 `memory/apply.ts` 的长度校验按码点计数，两边口径必须一致。
-    ...(body ? { body: [...body].slice(0, 200).join('') } : {}),
+    ...(title ? { title } : {}),
+    ...(body ? { body } : {}),
     extra,
   }
 }

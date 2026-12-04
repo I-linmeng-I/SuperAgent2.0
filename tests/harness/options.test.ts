@@ -79,18 +79,21 @@ describe('OPT 选项构造', () => {
     expect(options.inference.models[0]?.provider).toBe('deepseek')
   })
 
-  it('OPT-05b 模型的 maxOutputTokens 透传到 SDK 的 inference.models', () => {
+  it('OPT-05b 模型的 contextLength 同值透传到 maxContextWindowTokens 与 maxPromptTokens', () => {
     const withLimit: InferenceSpec = {
       ...inference,
-      models: [{ id: 'deepseek-flash', provider: 'deepseek', name: 'Flash', maxOutputTokens: 8192 }],
+      models: [{ id: 'deepseek-flash', provider: 'deepseek', name: 'Flash', contextLength: 8192 }],
     }
     const options = buildSessionOptions({ availableTools: [] }, withLimit)
-    expect(options.inference.models[0]?.maxOutputTokens).toBe(8192)
+    expect(options.inference.models[0]?.maxContextWindowTokens).toBe(8192)
+    expect(options.inference.models[0]?.maxPromptTokens).toBe(8192)
     expect(options.inference.models[0]?.name).toBe('Flash')
   })
 
-  it('OPT-05c 未声明 maxOutputTokens 时不写该字段', () => {
+  it('OPT-05c 未声明 contextLength 时不写上下文字段，且永不写 maxOutputTokens', () => {
     const options = buildSessionOptions({ availableTools: [] }, inference)
+    expect(options.inference.models[0]).not.toHaveProperty('maxContextWindowTokens')
+    expect(options.inference.models[0]).not.toHaveProperty('maxPromptTokens')
     expect(options.inference.models[0]).not.toHaveProperty('maxOutputTokens')
   })
 

@@ -57,10 +57,10 @@ function readModelIds(raw: unknown): string[] {
 /**
  * 顶层 `models[]` 登记表（`data/config.json`）→ `${provider}/${id}` 索引。
  *
- * 只取两个字段：显示名与输出上限。格式非法时静默跳过（登记表不是安全边界）。
+ * 只取两个字段：显示名与上下文窗口。格式非法时静默跳过（登记表不是安全边界）。
  */
-function modelRegistry(global: GlobalConfig): Map<string, { name?: string; maxTokens?: number }> {
-  const registry = new Map<string, { name?: string; maxTokens?: number }>()
+function modelRegistry(global: GlobalConfig): Map<string, { name?: string; contextLength?: number }> {
+  const registry = new Map<string, { name?: string; contextLength?: number }>()
   const list = global.models
   if (!Array.isArray(list)) return registry
 
@@ -71,12 +71,16 @@ function modelRegistry(global: GlobalConfig): Map<string, { name?: string; maxTo
     const provider = typeof entry.provider === 'string' ? entry.provider.trim() : ''
     if (!id || !provider) continue
 
-    const spec: { name?: string; maxTokens?: number } = {}
+    const spec: { name?: string; contextLength?: number } = {}
     if (typeof entry.displayName === 'string' && entry.displayName.trim()) {
       spec.name = entry.displayName.trim()
     }
-    if (typeof entry.maxTokens === 'number' && Number.isInteger(entry.maxTokens) && entry.maxTokens > 0) {
-      spec.maxTokens = entry.maxTokens
+    if (
+      typeof entry.contextLength === 'number' &&
+      Number.isInteger(entry.contextLength) &&
+      entry.contextLength > 0
+    ) {
+      spec.contextLength = entry.contextLength
     }
     registry.set(`${provider}/${id}`, spec)
   }
@@ -86,11 +90,11 @@ function modelRegistry(global: GlobalConfig): Map<string, { name?: string; maxTo
 /**
  * 角色选型 → `InferenceSpec`。
  *
- * `maxOutputTokens` 的两级来源（后者被前者覆盖）：
- * 1. `data/config.json` 顶层 `models[].maxTokens` —— 模型级默认；
- * 2. `project.json models.<role>.maxTokens` —— 角色级覆盖。
+ * `contextLength` 的两级来源（后者被前者覆盖）：
+ * 1. `data/config.json` 顶层 `models[].contextLength` —— 模型级默认；
+ * 2. `project.json models.<role>.contextLength` —— 角色级覆盖。
  *
- * 两级都没有时不写该字段，交给 SDK / provider 的默认值。
+ * 两级都没有时不写该字段，交给 SDK / provider 的默认值。单轮输出上限不在此列（全交 provider）。
  */
 export function buildInference(
   global: GlobalConfig,
@@ -100,8 +104,8 @@ export function buildInference(
   const providers = (global.providers ?? {}) as Record<string, unknown>
   const registry = modelRegistry(global)
   const used = new Map<string, Set<string>>()
-  /** `${provider}/${model}` → 角色级 maxTokens 覆盖（冲突时取更小的，宁可少给） */
-  const roleMaxTokens = new Map<string, number>()
+  /** `${provider}/${model}` → 角色级 contextLength 覆盖（冲突时取更小的，宁可少给） */
+  const roleContextLength = new Map<string, number>()
   /** `${provider}/${model}` → 角色级思考强度（冲突时取先出现的） */
   const roleReasoning = new Map<string, string>()
 
@@ -113,11 +117,11 @@ export function buildInference(
     used.set(config.provider, models)
 
     const key = `${config.provider}/${config.model}`
-    if (config.maxTokens !== undefined) {
-      const existing = roleMaxTokens.get(key)
-      roleMaxTokens.set(
+    if (config.contextLength !== undefined) {
+      const existing = roleContextLength.get(key)
+      roleContextLength.set(
         key,
-        existing === undefined ? config.maxTokens : Math.min(existing, config.maxTokens),
+        existing === undefined ? config.contextLength : Math.min(existing, config.contextLength),
       )
     }
     if (config.reasoning !== undefined && !roleReasoning.has(key)) {
@@ -135,13 +139,13 @@ export function buildInference(
     providerSpecs.push(readProvider(name, providers[name]))
     for (const model of models) {
       const registryEntry = registry.get(`${name}/${model}`)
-      const maxOutputTokens = roleMaxTokens.get(`${name}/${model}`) ?? registryEntry?.maxTokens
+      const contextLength = roleContextLength.get(`${name}/${model}`) ?? registryEntry?.contextLength
       const reasoningEffort = roleReasoning.get(`${name}/${model}`)
       modelSpecs.push({
         id: model,
         provider: name,
         ...(registryEntry?.name === undefined ? {} : { name: registryEntry.name }),
-        ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+        ...(contextLength === undefined ? {} : { contextLength }),
         ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       })
     }

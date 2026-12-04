@@ -28,7 +28,7 @@
 | `MEM-APL-01` | 全批原子拒绝 | 批内任一条 op 非法时整批拒绝，已有状态零变更 | 已验证 |
 | `MEM-APL-02` | 槽位唯一与同批冲突 | `add` 撞已有 `active` key 拒绝；`merge`/`supersede`/`invalidate` 未命中 `active` 拒绝；同批先改后删同一 key 拒绝；同批 `invalidate(old)` + `add(new)` 允许 | 已验证 |
 | `MEM-APL-03` | 引用池白名单与跨层隔离 | L1 仅接受 `task_turn` 且须命中本批 `project_id` 与允许引用池；L2 仅接受 `l1_entry` 且须命中允许引用池 | 已验证 |
-| `MEM-APL-04` | 格式与长度红线 | `title > 40`、`body > 200`、含 `# ` 标题 / `` ``` `` 代码块 / 非法换行符（`\n`/`\r`/`\u2028`/`\u2029`）、非法 `entry_key` 全部拒绝 | 已验证 |
+| `MEM-APL-04` | 格式与长度红线 | `title > 40`、全桶 `body > 240`、含 `# ` 标题 / `` ``` `` 代码块 / 非法换行符（`\n`/`\r`/`\u2028`/`\u2029`）、非法 `entry_key` 全部拒绝（用户原文逐字落 `raw_turn.db` 不受此限；`active-tasks.body` 由 `planner` 每轮归纳为单行摘要） | 已验证 |
 | `MEM-APL-05` | 7 分区 `extra_json` 契约 | 每个 bucket 校验必填字段与合法枚举，缺字段或非法枚举拒绝；`collaboration-*` 只要求 `severity`，旧 `applies_to` 写入时被确定性剥离 | 已验证 |
 | `MEM-APL-06` | 归一化文本防重与防旧事实倒灌 | 归一化后正文与已有 `active` 完全一致的 `add` 被拦截；`source_ref.ts` 早于目标 `updated_at` 的覆盖被拦截 | 已验证 |
 | `MEM-APL-07` | 模式限制与 `active-tasks` 分权 | `maintenance` 批次禁用 `add`；非 `flow`/`manual` 调用方修改 `active-tasks` 代码独占字段整批拒绝 | 已验证 |

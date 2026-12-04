@@ -17,7 +17,7 @@ export interface GlobalConfig {
   }
   providers?: Record<string, unknown>
   /**
-   * 顶层模型登记清单：`{ id, displayName, provider, maxTokens? }[]`。
+   * 顶层模型登记清单：`{ id, displayName, provider, contextLength? }[]`。
    *
    * 只是**登记**（面板展示与「项目引用的模型是否已登记」校验），不参与会话构造；
    * 实际调用目标仍由 `project.json models.<role>` 指定。

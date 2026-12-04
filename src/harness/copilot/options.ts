@@ -190,9 +190,14 @@ export function buildSessionOptions(
         provider: entry.provider,
         ...(entry.name === undefined ? {} : { name: entry.name }),
         ...(entry.wireModel === undefined ? {} : { wireModel: entry.wireModel }),
-        ...(entry.maxOutputTokens === undefined
+        // 上下文窗口同值写两个字段：CLI 的压缩阈值优先取 maxPromptTokens，
+        // 只写 maxContextWindowTokens 的话压缩仍按默认 128K 触发。单轮输出上限不声明，全交 provider。
+        ...(entry.contextLength === undefined
           ? {}
-          : { maxOutputTokens: entry.maxOutputTokens }),
+          : {
+              maxContextWindowTokens: entry.contextLength,
+              maxPromptTokens: entry.contextLength,
+            }),
         // BYOK 模型默认不支持推理力度：不声明的话 SDK 会把这个值当无效丢掉。
         ...(entry.reasoningEffort === undefined
           ? {}

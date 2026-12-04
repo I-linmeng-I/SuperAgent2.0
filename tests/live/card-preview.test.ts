@@ -67,7 +67,7 @@ const SELF_REPORTED_CHANGES = joinLines([
   '',
   '**assets.ts** `src/panel/`',
   '',
-  '> 设置页新增「模型」分组，读写 `data/harness.json` 的 `maxOutputTokens`；字段描述与默认值的单一来源仍是 `src/config/defaults.ts`。',
+  '> 设置页新增「模型」分组，读写 `data/harness.json` 的 `contextLength`；字段描述与默认值的单一来源仍是 `src/config/defaults.ts`。',
 ])
 
 const PLAN_SECTIONS = joinLines([
@@ -102,11 +102,11 @@ const BODY_FAILED = joinLines([
   '',
   '**assets.ts** `src/panel/`',
   '',
-  '> 设置页新增「模型」分组，读写 `data/harness.json` 的 `maxOutputTokens`。',
+  '> 设置页新增「模型」分组，读写 `data/harness.json` 的 `contextLength`。',
   '',
   '## 待办',
   '',
-  '- [ ] 补 `maxOutputTokens` 的写入用例',
+  '- [ ] 补 `contextLength` 的写入用例',
   '- [ ] 再跑一次全量测试',
 ])
 
@@ -164,7 +164,7 @@ const GATE_FAIL: GateResultSummary = {
       command: 'npm test',
       exitCode: 1,
       outputTail: joinLines([
-        ' FAIL  tests/panel/settings.test.ts > 设置页 > 写入 maxOutputTokens',
+        ' FAIL  tests/panel/settings.test.ts > 设置页 > 写入 contextLength',
         ' AssertionError: expected undefined to be 4096',
         '  ❯ tests/panel/settings.test.ts:41:24',
         '',
@@ -199,7 +199,7 @@ const DECISION_REJECT: TaskDecision = {
   action: '打回修改',
   to_agent: 'worker',
   cited_fact_ids: ['F1', 'F7'],
-  reason: '设置页没写入 maxOutputTokens，用例失败。',
+  reason: '设置页没写入 contextLength，用例失败。',
 }
 
 const DECISION_UNCERTAIN: TaskDecision = {

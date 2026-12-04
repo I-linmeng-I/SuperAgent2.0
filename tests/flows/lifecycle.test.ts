@@ -97,6 +97,35 @@ describe('建单 op', () => {
     }
   })
 
+  it('含换行/代码块/标题标记的标题在建单时折叠为单行纯文本，单行目标占位可被接受', () => {
+    const ops = buildCreateTaskOps({
+      projectId: 'p1',
+      taskId: 't1',
+      topicId: 'omt_1',
+      chatId: 'oc_1',
+      rootMessageId: 'om_1',
+      workerSessionId: 's1',
+      title: '## 标题带\n换行 ```ts```',
+      body: '标题带 换行 ts',
+      sourceRef: REF,
+      hasWorkflow: true,
+    })
+
+    const result = planMemoryBatch([], {
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      caller: 'flow',
+      ops,
+    })
+    expect(result.accepted).toBe(true)
+    if (result.accepted) {
+      const task = result.nextActive.find((item) => item.bucket === 'active-tasks')
+      expect(task?.title).toBe('标题带 换行 ts')
+      expect(task?.body).toBe('标题带 换行 ts')
+    }
+  })
+
   it('已有真实 workflow 时不再写默认条目', () => {
     const ops = buildCreateTaskOps({
       projectId: 'p1',

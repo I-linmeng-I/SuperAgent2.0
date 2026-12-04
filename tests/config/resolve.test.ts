@@ -1,9 +1,11 @@
 /**
- * `buildInference` 的 maxTokens 接线（`src/config/resolve.ts`）。
+ * `buildInference` 的 contextLength 接线（`src/config/resolve.ts`）。
  *
  * 验证两级来源与优先级：
- * 1. `data/config.json` 顶层 `models[].maxTokens` —— 模型级默认；
- * 2. `project.json models.<role>.maxTokens` —— 角色级覆盖。
+ * 1. `data/config.json` 顶层 `models[].contextLength` —— 模型级默认；
+ * 2. `project.json models.<role>.contextLength` —— 角色级覆盖。
+ *
+ * 单轮输出上限不在此列：`buildInference` 永不产出 maxOutputTokens。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -23,11 +25,11 @@ function globalConfig(models?: unknown): GlobalConfig {
   } as GlobalConfig
 }
 
-function project(maxTokens?: number): ProjectConfig {
+function project(contextLength?: number): ProjectConfig {
   const role = {
     provider: 'teamorouter',
     model: 'deepseek-flash',
-    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(contextLength === undefined ? {} : { contextLength }),
   }
   return {
     id: 'demo',
@@ -40,27 +42,32 @@ function project(maxTokens?: number): ProjectConfig {
   }
 }
 
-describe('buildInference maxOutputTokens', () => {
-  it('登记表有 maxTokens 时写入模型规格', () => {
+describe('buildInference contextLength', () => {
+  it('登记表的 contextLength 原样写入 ModelSpec.contextLength', () => {
     const inference = buildInference(
-      globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter', maxTokens: 384_000 }]),
+      globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter', contextLength: 384_000 }]),
       project(),
       ['worker'],
     )
-    expect(inference.models[0]).toMatchObject({ id: 'deepseek-flash', maxOutputTokens: 384_000 })
+    expect(inference.models[0]).toMatchObject({
+      id: 'deepseek-flash',
+      contextLength: 384_000,
+    })
+    expect(inference.models[0]!.maxOutputTokens).toBeUndefined()
   })
 
-  it('角色级 maxTokens 覆盖登记值', () => {
+  it('角色级 contextLength 覆盖登记值', () => {
     const inference = buildInference(
-      globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter', maxTokens: 384_000 }]),
+      globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter', contextLength: 384_000 }]),
       project(8192),
       ['worker'],
     )
-    expect(inference.models[0]!.maxOutputTokens).toBe(8192)
+    expect(inference.models[0]!.contextLength).toBe(8192)
   })
 
-  it('两级都没有时不写该字段（交给 provider 默认）', () => {
+  it('两级都没有时不写 contextLength（交给 provider 默认）', () => {
     const inference = buildInference(globalConfig([]), project(), ['worker'])
+    expect(inference.models[0]!.contextLength).toBeUndefined()
     expect(inference.models[0]!.maxOutputTokens).toBeUndefined()
   })
 
@@ -78,8 +85,8 @@ describe('buildInference maxOutputTokens', () => {
     const projectWithConflict: ProjectConfig = {
       ...base,
       models: {
-        router: { provider: 'teamorouter', model: 'deepseek-flash', maxTokens: 16_000 },
-        planner: { provider: 'teamorouter', model: 'deepseek-flash', maxTokens: 4_000 },
+        router: { provider: 'teamorouter', model: 'deepseek-flash', contextLength: 16_000 },
+        planner: { provider: 'teamorouter', model: 'deepseek-flash', contextLength: 4_000 },
         worker: { provider: 'teamorouter', model: 'deepseek-flash' },
         memory: { provider: 'teamorouter', model: 'deepseek-flash' },
       },
@@ -91,15 +98,16 @@ describe('buildInference maxOutputTokens', () => {
       'memory',
     ])
     expect(inference.models).toHaveLength(1)
-    expect(inference.models[0]!.maxOutputTokens).toBe(4_000)
+    expect(inference.models[0]!.contextLength).toBe(4_000)
   })
 
   it('非法登记值被忽略（不写字段、不抛错）', () => {
     const inference = buildInference(
-      globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter', maxTokens: -1 }]),
+      globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter', contextLength: -1 }]),
       project(),
       ['worker'],
     )
+    expect(inference.models[0]!.contextLength).toBeUndefined()
     expect(inference.models[0]!.maxOutputTokens).toBeUndefined()
   })
 })

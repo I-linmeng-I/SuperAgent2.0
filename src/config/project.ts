@@ -14,7 +14,8 @@ export interface RoleConfig {
    * `none` = 不思考（最快）；不写 = 不发送该字段，交给 provider 默认。
    */
   reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high'
-  maxTokens?: number
+  /** 上下文窗口总容量，映射到 SDK 的 `maxContextWindowTokens` + `maxPromptTokens`。不写 = 交给 provider 默认。 */
+  contextLength?: number
   tools?: string[]
 }
 

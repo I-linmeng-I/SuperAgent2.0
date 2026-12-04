@@ -29,7 +29,8 @@ export const GATE_TYPES: readonly GateType[] = [
 export interface CharterFactPatch {
   id: string
   text: string
-  source_turn: number
+  /** 首次确认该事实的用户轮次编号；模型可省略，由 `charter-sync` 自动回填当轮用户轮次 */
+  source_turn?: number
   status: 'active' | 'superseded'
 }
 

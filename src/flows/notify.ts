@@ -10,7 +10,7 @@
  */
 
 import type { TaskDecision } from '../agents/decision.js'
-import type { MergeCardInput } from '../domain/ports.js'
+import type { MergeCardInput, ReplyTarget } from '../domain/ports.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import { FAILURE_KIND_LABELS, type HarnessFailure } from '../harness/failures.js'
@@ -79,6 +79,7 @@ export interface NotifyLarkPort {
   askUser(input: {
     projectId: string
     taskId?: string
+    target?: ReplyTarget
     userId: string
     userName?: string
     text: string
@@ -476,6 +477,7 @@ export class Notifier {
   async askUser(input: {
     projectId: string
     taskId?: string
+    target?: ReplyTarget
     userId: string
     userName?: string
     text: string
@@ -484,6 +486,7 @@ export class Notifier {
     await this.deps.lark.askUser({
       projectId: input.projectId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.target ? { target: input.target } : {}),
       userId: input.userId,
       ...(input.userName ? { userName: input.userName } : {}),
       text: input.text,

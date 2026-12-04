@@ -6,6 +6,7 @@
  */
 
 import {
+  TITLE_MAX_CHARS,
   type ActiveTaskExtra,
   type ConfirmedFact,
   type MemoryEntry,
@@ -16,6 +17,29 @@ import { BOOTSTRAP_SCRIPT, BOOTSTRAP_WORKFLOW_TITLE } from './bootstrap.js'
 
 /** 普通任务在没有 workflow 时的默认工位名（与角色块 `worker` 不同：它是业务角色名） */
 export const DEFAULT_WORKER_ROLE = 'worker'
+
+/**
+ * 将自由文本规整为符合记忆硬校验的单行纯文本（去换行、代码围栏、Markdown 标题并按码点截断）。
+ *
+ * 用于 `active-tasks` 的展示标题与 `planner` 归纳出的单行目标摘要；
+ * **绝不用于** `raw_turns` 里的用户原文。
+ */
+export function toSingleLineText(text: string, maxChars: number): string {
+  const flat = text
+    .replace(/[\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029]+/g, ' ')
+    .replace(/```+/g, ' ')
+    .replace(/(^|\s)#+\s/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return [...flat].slice(0, maxChars).join('')
+}
+
+/**
+ * 任务标题是展示字段（飞书话题名、卡片头、活跃任务列表），必须单行纯文本。
+ */
+export function toTaskTitle(text: string): string {
+  return toSingleLineText(text, TITLE_MAX_CHARS)
+}
 
 /** workflow 分区里的一条角色定义（`extra` 的结构化视图） */
 export interface WorkflowRole {
@@ -117,8 +141,8 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
       op: 'add',
       bucket: 'active-tasks',
       entry_key: input.taskId,
-      title: input.title.slice(0, 40),
-      body: input.body.slice(0, 200),
+      title: toTaskTitle(input.title),
+      body: input.body,
       extra: { ...extra },
       source_ref: input.sourceRef,
     },
@@ -190,8 +214,8 @@ export function buildTaskPatchOp(input: PatchTaskInput): MemoryOp {
     op: 'merge',
     bucket: 'active-tasks',
     entry_key: input.taskId,
-    body: (nextBody ?? input.currentBody).slice(0, 200),
-    ...(nextTitle ? { title: nextTitle.slice(0, 40) } : {}),
+    body: nextBody ?? input.currentBody,
+    ...(nextTitle ? { title: toTaskTitle(nextTitle) } : {}),
     extra: { ...nextExtra },
     source_ref: input.sourceRef,
   }
@@ -245,7 +269,7 @@ export function buildResetOps(input: ResetInput): MemoryOp[] {
       op: 'merge',
       bucket: 'active-tasks',
       entry_key: input.taskId,
-      body: input.currentBody.slice(0, 200),
+      body: input.currentBody,
       extra: { ...nextExtra },
       source_ref: input.sourceRef,
     },

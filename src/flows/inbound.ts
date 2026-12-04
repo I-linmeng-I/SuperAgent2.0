@@ -8,11 +8,12 @@
 import { HarnessError } from '../domain/errors.js'
 import { toFailure } from '../harness/failures.js'
 import type { InboundMessage } from '../domain/message.js'
+import type { ReplyTarget } from '../domain/ports.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
 import { callPlanner } from '../agents/planner.js'
 import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
-import { buildCreateTaskOps, DEFAULT_WORKER_ROLE } from './lifecycle.js'
+import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, toTaskTitle } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
 import { evaluateCircuit, type CircuitLimits } from './circuit.js'
@@ -319,11 +320,26 @@ function mentionField(msg: InboundMessage): {
 }
 
 
+/** 话题内未查到任务绑定（已结单旧话题或普通非任务话题）时的明确提示 */
+export const UNBOUND_TOPIC_NOTICE = [
+  '[提示] 当前话题未绑定进行中的任务（可能已结单或不是任务话题），这条消息**未被处理**。',
+  '如需继续或发起新任务，请回到群主聊天窗口 @我 发送消息。',
+].join('\n')
+
+function replyTargetFrom(msg: InboundMessage): ReplyTarget {
+  return {
+    chatId: msg.chatId,
+    messageId: msg.messageId,
+    ...(msg.topicId ? { threadId: msg.topicId } : {}),
+  }
+}
+
 /**
  * 入口处理。
  *
  * 指令一律短路；`card_action` 不在这里处理（走 `merge-decision`）。
- */export async function handleInbound(
+ */
+export async function handleInbound(
   deps: InboundDeps,
   msg: InboundMessage,
 ): Promise<InboundOutcome> {
@@ -356,7 +372,7 @@ function mentionField(msg: InboundMessage): {
     }
 
     // 还没有初始化任务、消息也落在话题外：这就是「触发初始化」的那条，新建它
-    if (!bootstrapTask && !msg.taskId) {
+    if (!bootstrapTask && !msg.taskId && !msg.topicId) {
       const taskId = await createTask(deps, msg, BOOTSTRAP_TASK_TITLE, { bootstrap: true })
       return { kind: 'created', taskId }
     }
@@ -366,6 +382,7 @@ function mentionField(msg: InboundMessage): {
     await deps.notify.askUser({
       projectId: msg.projectId,
       ...(msg.taskId ? { taskId: msg.taskId } : {}),
+      target: replyTargetFrom(msg),
       userId: msg.userId,
       ...(msg.senderName ? { userName: msg.senderName } : {}),
       text: bootstrapTask ? bootstrapBusyNotice(bootstrapTask) : BOOTSTRAP_START_OUTSIDE_NOTICE,
@@ -377,6 +394,18 @@ function mentionField(msg: InboundMessage): {
     const taskId = msg.taskId
     await deps.director.run(taskId, () => continueTask(deps, msg, taskId, msg.text))
     return { kind: 'attached', taskId }
+  }
+
+  // 话题内但未命中活跃任务绑定（如已结单旧话题或普通话题）：不走项目包工头，原话题提示回群主聊天
+  if (msg.topicId) {
+    await deps.notify.askUser({
+      projectId: msg.projectId,
+      target: replyTargetFrom(msg),
+      userId: msg.userId,
+      ...(msg.senderName ? { userName: msg.senderName } : {}),
+      text: UNBOUND_TOPIC_NOTICE,
+    })
+    return { kind: 'ignored' }
   }
 
   // 话题外：归属判定
@@ -424,6 +453,7 @@ async function handleCommand(
     await deps.notify.askUser({
       projectId: msg.projectId,
       ...(msg.taskId ? { taskId: msg.taskId } : {}),
+      target: replyTargetFrom(msg),
       userId: msg.userId,
       text: `未知指令 /${command.cmd.name}。\n${helpText()}`,
     })
@@ -432,6 +462,7 @@ async function handleCommand(
   if (command.kind === 'scope-violation') {
     await deps.notify.askUser({
       projectId: msg.projectId,
+      target: replyTargetFrom(msg),
       userId: msg.userId,
       text: `/${command.cmd.name} 只能在任务话题内使用。`,
     })
@@ -443,6 +474,7 @@ async function handleCommand(
     await deps.notify.askUser({
       projectId: msg.projectId,
       ...(taskId ? { taskId } : {}),
+      target: replyTargetFrom(msg),
       userId: msg.userId,
       text: helpText(),
     })
@@ -455,6 +487,7 @@ async function handleCommand(
     await deps.notify.askUser({
       projectId: msg.projectId,
       ...(taskId ? { taskId } : {}),
+      target: replyTargetFrom(msg),
       userId: msg.userId,
       text,
     })
@@ -466,6 +499,7 @@ async function handleCommand(
     await deps.notify.askUser({
       projectId: msg.projectId,
       ...(taskId ? { taskId } : {}),
+      target: replyTargetFrom(msg),
       userId: msg.userId,
       text,
     })
@@ -484,6 +518,7 @@ async function handleCommand(
     if (!rest) {
       await deps.notify.askUser({
         projectId: msg.projectId,
+        target: replyTargetFrom(msg),
         userId: msg.userId,
         text: '用法：/default <这一轮要做的事>。话题内发 = 当前任务改用默认工作流；话题外发 = 新建一个用默认工作流的任务。',
       })
@@ -1099,7 +1134,7 @@ async function createTask(
       : options.workflowOverride
         ? '[planner] 收到，这条任务用默认单角色流程处理。'
         : '[planner] 收到，开始拆解这条任务。',
-    title: title.slice(0, 40),
+    title: toTaskTitle(title),
   })
   // 建 worktree 是任务的地基：失败必须通知到人，否则用户只看到「开始拆解」然后永远没下文。
   // 通知完仍要抛出去 —— 后面写 gates.json / artifacts.json 都依赖这个目录。
@@ -1143,6 +1178,7 @@ async function createTask(
     content: userText,
   })
 
+  const safeTitle = toTaskTitle(title) || '新任务'
   const createOps = buildCreateTaskOps({
     projectId: msg.projectId,
     taskId,
@@ -1150,9 +1186,11 @@ async function createTask(
     chatId: msg.chatId,
     rootMessageId: topic.rootMessageId,
     workerSessionId: `pending-${taskId}`,
-    title,
-    // 初始化任务的目标固定：用户原话里的业务请求不得经章程渗进审计提示词
-    body: bootstrap ? BOOTSTRAP_TASK_BODY : userText.slice(0, 200),
+    title: safeTitle,
+    // 初始化任务的目标固定：用户原话里的业务请求不得经章程渗进审计提示词；
+    // 普通任务建单只放单行占位，首轮及后续每轮用户发言后由 planner 在 update_charter
+    // 结合完整上下文独立归纳当前目标覆盖 body（用户原文完整保留在 raw_turn.db）。
+    body: bootstrap ? BOOTSTRAP_TASK_BODY : safeTitle,
     sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
     hasWorkflow: existingWorkflow.length > 0,
     ...(msg.userId ? { initiatorUserId: msg.userId } : {}),
@@ -1505,6 +1543,7 @@ export async function continueTask(
           ...mergeCharterPatch(snapshot.charter, extracted.extra),
         }
         const nextBody = extracted.body ?? snapshot.taskBody
+        const nextTitle = extracted.title ?? snapshot.taskTitle
         const refTurn = userTurn ?? deps.transcript.lastTurn(msg.projectId, taskId)
         if (refTurn) {
           await deps.commitOps(msg.projectId, taskId, [
@@ -1512,6 +1551,7 @@ export async function continueTask(
               op: 'merge',
               bucket: 'active-tasks',
               entry_key: taskId,
+              ...(extracted.title ? { title: extracted.title } : {}),
               body: nextBody,
               extra: mergedExtra,
               source_ref: sourceRef(msg.projectId, taskId, refTurn.turnSeq, refTurn.createdAt),
@@ -1520,6 +1560,7 @@ export async function continueTask(
         }
         snapshot.charter = mergedExtra
         snapshot.taskBody = nextBody
+        snapshot.taskTitle = nextTitle
       }
     }
 

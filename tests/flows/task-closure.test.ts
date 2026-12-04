@@ -90,7 +90,8 @@ describe('CLOSE 记忆维护出口', () => {
     })
 
     await continueTask(h.deps, msg(), TASK, '随便')
-    expect(h.maintenance.afterHandoff).toHaveBeenCalledWith(PROJECT, TASK)
+    // 非 bootstrap 路径的调用点显式传 opts=undefined，故按三参匹配
+    expect(h.maintenance.afterHandoff).toHaveBeenCalledWith(PROJECT, TASK, undefined)
   })
 
   it('CLOSE-04 停滞止损出口也跑 afterHandoff', async () => {
@@ -101,7 +102,7 @@ describe('CLOSE 记忆维护出口', () => {
 
     // 工人产出带「等待用户确认」标记 → 机械护栏转人工，不请模型再判
     await continueTask(h.deps, msg(), TASK, '开始')
-    expect(h.maintenance.afterHandoff).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(h.maintenance.afterHandoff).toHaveBeenCalledWith(PROJECT, TASK, undefined)
   })
 })
 

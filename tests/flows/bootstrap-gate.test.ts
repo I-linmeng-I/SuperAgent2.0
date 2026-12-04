@@ -15,7 +15,7 @@ import {
   BOOTSTRAP_START_OUTSIDE_NOTICE,
   findBootstrapTask,
 } from '../../src/flows/bootstrap.js'
-import { handleInbound } from '../../src/flows/inbound.js'
+import { UNBOUND_TOPIC_NOTICE, handleInbound } from '../../src/flows/inbound.js'
 import { PROJECT, TASK, decisionFixture, makeInboundHarness, memEntry } from './inbound-harness.js'
 
 function msg(over: Partial<InboundMessage> = {}): InboundMessage {
@@ -109,11 +109,12 @@ describe('未初始化期间的单任务闸门', () => {
     expect(h.plannerPrompts).toHaveLength(0)
     expect(h.writeChecklist).not.toHaveBeenCalled()
     expect(h.commitOps).not.toHaveBeenCalled()
-    // 原文不落盘：只有一句话回执
+    // 原文不落盘：只有一句话回执，且显式带 target 回复用户原消息
     expect(h.notify.askUser).toHaveBeenCalledTimes(1)
-    const text = String(h.notify.askUser.mock.calls[0]![0].text)
-    expect(text).toContain('没有被处理，也没有记录')
-    expect(text).toContain('omt_init')
+    const call = h.notify.askUser.mock.calls[0]![0] as { text: string; target?: unknown }
+    expect(call.text).toContain('未被处理，也未记录')
+    expect(call.text).toContain('active-tasks:t1')
+    expect(call.target).toEqual({ chatId: 'oc_1', messageId: 'om_1' })
   })
 
   it('落在别的任务话题 + 已有初始化任务 → 只在该话题回一句，不推进', async () => {
@@ -127,18 +128,39 @@ describe('未初始化期间的单任务闸门', () => {
 
     expect(outcome.kind).toBe('ignored')
     expect(h.workerPrompts).toHaveLength(0)
-    const call = h.notify.askUser.mock.calls[0]![0] as { taskId?: string }
+    const call = h.notify.askUser.mock.calls[0]![0] as { taskId?: string; target?: unknown }
     expect(call.taskId).toBe('t-other')
+    expect(call.target).toEqual({ chatId: 'oc_1', messageId: 'om_1' })
   })
 
   it('没有初始化任务 + 话题内发消息 → 提示到话题外开始，不落盘', async () => {
     const h = makeInboundHarness({ decisions: [decisionFixture()] })
 
-    const outcome = await handleInbound(h.deps, msg({ taskId: 't-old' }))
+    const outcome = await handleInbound(h.deps, msg({ taskId: 't-old', topicId: 'omt_old' }))
 
     expect(outcome.kind).toBe('ignored')
     expect(h.workerPrompts).toHaveLength(0)
-    expect(String(h.notify.askUser.mock.calls[0]![0].text)).toBe(BOOTSTRAP_START_OUTSIDE_NOTICE)
+    expect(h.notify.askUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: BOOTSTRAP_START_OUTSIDE_NOTICE,
+        target: { chatId: 'oc_1', messageId: 'om_1', threadId: 'omt_old' },
+      }),
+    )
+  })
+
+  it('没有初始化任务 + 未绑定旧话题（无 taskId 但有 topicId）→ 不新建初始化任务，回提示', async () => {
+    const h = makeInboundHarness({ decisions: [decisionFixture()] })
+
+    const outcome = await handleInbound(h.deps, msg({ topicId: 'omt_closed' }))
+
+    expect(outcome.kind).toBe('ignored')
+    expect(h.openedTopics).toHaveLength(0)
+    expect(h.notify.askUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: BOOTSTRAP_START_OUTSIDE_NOTICE,
+        target: { chatId: 'oc_1', messageId: 'om_1', threadId: 'omt_closed' },
+      }),
+    )
   })
 
   it('初始化完成后闸门不再生效（走正常归属判定）', async () => {
@@ -154,6 +176,28 @@ describe('未初始化期间的单任务闸门', () => {
 
     expect(outcome.kind).toBe('created')
     expect(h.routerPrompts).toHaveLength(1)
+  })
+
+  it('初始化完成后，未绑定话题内（有 topicId 无 taskId）→ 不走项目包工头，原话题提示', async () => {
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ to_agent: null, action: '结单' })],
+      routerDecision: { decision: 'create', title: '不应创建' },
+      entries: {
+        'project-memory': [memEntry('project-memory', 'project-position', { wrong: 'x', right: 'y' })],
+      },
+    })
+
+    const outcome = await handleInbound(h.deps, msg({ text: '继续', topicId: 'omt_closed' }))
+
+    expect(outcome.kind).toBe('ignored')
+    expect(h.routerPrompts).toHaveLength(0)
+    expect(h.openedTopics).toHaveLength(0)
+    expect(h.notify.askUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: UNBOUND_TOPIC_NOTICE,
+        target: { chatId: 'oc_1', messageId: 'om_1', threadId: 'omt_closed' },
+      }),
+    )
   })
 })
 

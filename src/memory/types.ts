@@ -25,7 +25,7 @@ export const DEFAULT_MAX_ADDS_PER_CALL = DEFAULT_MEMORY_CONFIG.maxAddsPerCall
  */
 export const PROJECT_POSITION_ENTRY_KEY = 'project-position'
 
-/** 单条标题/正文硬上限 */
+/** 单条标题/正文硬上限（`active-tasks.body` 由 planner 每轮归纳，与其余桶同为单行短摘要） */
 export const TITLE_MAX_CHARS = 40
 export const BODY_MAX_CHARS = 240
 export const ACTIVE_TASK_BODY_MAX_CHARS = 240

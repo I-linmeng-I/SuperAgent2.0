@@ -125,10 +125,30 @@ describe('CHTR 章程提炼', () => {
     expect(prompt).toContain('必须支持导出 CSV')
   })
 
-  it('CHTR-07 提炼包带上本轮用户轮次编号（source_turn 不能靠模型猜）', () => {
+  it('CHTR-07 提炼包带上本轮用户轮次编号（模型可省略，代码自动回填）', () => {
     const prompt = buildCharterExtractPrompt({ ...request, userTurnSeq: 7 })
     expect(prompt).toContain('#t7')
-    expect(prompt).toContain('source_turn 必须填 7')
+    expect(prompt).toContain('source_turn 填 7')
+    expect(prompt).toContain('charter.body')
+  })
+
+  it('CHTR-09 模型省略 source_turn 时自动回填当轮用户轮次，并带出 title 与单行清洗后的 body', async () => {
+    const result = await extractCharterUpdate(
+      {
+        runtime: fakeRuntime({
+          title: '## 优化\nactive-tasks',
+          body: '改为每轮由 planner\n独立归纳当前目标',
+          confirmed_facts: [{ id: 'F1', text: '不再存首轮原文', status: 'active' }],
+        }),
+        listTurns: () => TURNS,
+      },
+      { ...request, userTurnSeq: 1 },
+    )
+    expect(result?.title).toBe('优化 active-tasks')
+    expect(result?.body).toBe('改为每轮由 planner 独立归纳当前目标')
+    expect(result?.extra.confirmed_facts).toEqual([
+      { id: 'F1', text: '不再存首轮原文', source_turn: 1, status: 'active' },
+    ])
   })
 
   it('CHTR-08 mergeCharterPatch 按 id 合并，历史条款不丢', () => {

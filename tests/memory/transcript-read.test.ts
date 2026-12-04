@@ -139,6 +139,19 @@ describe('session/transcript + memory/read (T2 原版会话与下钻读通道)',
     expect(afterRaw).toBe(beforeRaw)
   })
 
+  it('MEM-TRN-05: 原始正文不受长度与换行限制，逐字落库并逐字读回', () => {
+    const big = `第一行\n第二行\n\n\`\`\`\ncode\n\`\`\`\n${'长'.repeat(60_000)}`
+    const rec = transcript.appendTurn('proj-a', 't_big', {
+      sessionId: 's_big',
+      speakerRole: 'user',
+      content: big,
+    })
+    expect(rec.content).toBe(big)
+    const back = transcript.listTurns('proj-a', 't_big')
+    expect(back).toHaveLength(1)
+    expect(back[0]?.content).toBe(big)
+  })
+
   it('MEM-TRN-04: closeTask 释放单任务句柄后任务目录可删，再次写入能重开', () => {
     transcript.appendTurn('proj-a', 't_1', {
       sessionId: 'sess_1',

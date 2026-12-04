@@ -5,6 +5,7 @@
  * **不判定语义、不拼交接包、不发消息。**
  */
 
+import { ACTIVE_TASK_BODY_MAX_CHARS, TITLE_MAX_CHARS } from '../memory/types.js'
 import type { StructuredOutputSchema } from '../harness/types.js'
 import {
   GATE_TYPES,
@@ -34,10 +35,11 @@ function parseFacts(value: unknown): CharterFactPatch[] | undefined {
       throw decisionParseError(`confirmed_facts[${index}] must be an object`)
     }
     const fact = raw as Record<string, unknown>
+    const hasTurn = fact.source_turn !== undefined && fact.source_turn !== null
     return {
       id: str(fact.id, `confirmed_facts[${index}].id`, { maxChars: 16 }),
       text: str(fact.text, `confirmed_facts[${index}].text`, { maxChars: 300 }),
-      source_turn: Number(fact.source_turn),
+      ...(hasTurn ? { source_turn: Number(fact.source_turn) } : {}),
       status: enumValue(fact.status, `confirmed_facts[${index}].status`, [
         'active',
         'superseded',
@@ -53,9 +55,9 @@ function parseCharter(value: unknown): CharterUpdate | undefined {
   }
   const charter = value as Record<string, unknown>
   const patch: CharterUpdate = {}
-  const title = optionalStr(charter.title, 'charter.title', 40)
+  const title = optionalStr(charter.title, 'charter.title', TITLE_MAX_CHARS)
   if (title) patch.title = title
-  const body = optionalStr(charter.body, 'charter.body', 200)
+  const body = optionalStr(charter.body, 'charter.body', ACTIVE_TASK_BODY_MAX_CHARS)
   if (body) patch.body = body
   const facts = parseFacts(charter.confirmed_facts)
   if (facts) patch.confirmed_facts = facts

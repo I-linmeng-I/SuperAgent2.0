@@ -198,4 +198,23 @@ describe('⑨ 失败播报可见', () => {
       vi.useRealTimers()
     }
   })
+
+  it('NOTIFY-ASK-01 askUser 透传显式 target（无 taskId 时不丢投递目标）', async () => {
+    const { notifier, lark } = makeNotifier()
+    const target = { chatId: 'oc_1', messageId: 'om_1', threadId: 'omt_1' }
+
+    await notifier.askUser({
+      projectId: 'p1',
+      target,
+      userId: 'u1',
+      text: '提示文案',
+    })
+
+    expect(lark.askUser).toHaveBeenCalledWith({
+      projectId: 'p1',
+      target,
+      userId: 'u1',
+      text: '提示文案',
+    })
+  })
 })

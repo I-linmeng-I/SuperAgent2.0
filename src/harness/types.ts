@@ -62,11 +62,12 @@ export interface ModelSpec {
   /** 线上模型名。 */
   wireModel?: string
   /**
-   * 单轮输出 token 上限，映射到 SDK 的 `inference.models[].maxOutputTokens`。
+   * 上下文窗口总容量（prompt + 输出），映射到 SDK 的 `maxContextWindowTokens`
+   * 与 `maxPromptTokens`（同值）。
    *
-   * 不写 = 不声明，交给 SDK / provider 默认。
+   * 不写 = 不声明，交给 SDK / provider 默认。单轮输出上限不可设置，全交 provider。
    */
-  maxOutputTokens?: number
+  contextLength?: number
   /**
    * 思考强度（`reasoning_effort`），映射到 SDK 的 `inference.reasoningEffort`。
    *

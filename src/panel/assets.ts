@@ -1474,7 +1474,7 @@ function bootSettings() {
       id: m.id,
       displayName: m.displayName,
       provider: m.provider,
-      maxTokens: m.maxTokens === undefined ? '' : m.maxTokens,
+      contextLength: m.contextLength === undefined ? '' : m.contextLength,
     }));
   };
 
@@ -1656,10 +1656,10 @@ function bootSettings() {
     const tokensInput = el('input');
     tokensInput.type = 'number';
     tokensInput.min = '0';
-    tokensInput.value = draft.maxTokens === '' ? '' : String(draft.maxTokens);
+    tokensInput.value = draft.contextLength === '' ? '' : String(draft.contextLength);
     tokensInput.placeholder = '可选';
     tokensInput.addEventListener('input', () => {
-      draft.maxTokens = tokensInput.value;
+      draft.contextLength = tokensInput.value;
       entityTouched = true;
       updateSavebar();
     });
@@ -1711,7 +1711,7 @@ function bootSettings() {
         id: '',
         displayName: '',
         provider: first ? first.name.trim() : '',
-        maxTokens: '',
+        contextLength: '',
       });
       entityTouched = true;
       render();
@@ -1719,9 +1719,13 @@ function bootSettings() {
     addWrap.append(addBtn);
     head.append(addWrap);
     panel.append(head);
-    panel.append(entityHead(['模型 ID', '显示名称', '供应商', 'Max Tokens'], 'model-row'));
+    panel.append(entityHead(['模型 ID', '显示名称', '供应商', '上下文窗口'], 'model-row'));
     panel.append(
-      el('div', 'empty-small', 'Max Tokens = 单轮输出上限；留空则不声明，用服务商默认值。保存后重启进程生效。'),
+      el(
+        'div',
+        'empty-small',
+        '上下文窗口 = contextLength（prompt + 输出总容量），留空则不声明、用服务商默认值。单轮输出上限不在此设置，全由服务商决定。保存后重启进程生效。',
+      ),
     );
     if (modelDraft.length === 0) {
       panel.append(el('div', 'empty-small', '尚未配置模型。'));
@@ -1809,7 +1813,7 @@ function bootSettings() {
         id: m.id,
         displayName: m.displayName,
         provider: m.provider,
-        maxTokens: m.maxTokens === '' ? undefined : m.maxTokens,
+        contextLength: m.contextLength === '' ? undefined : m.contextLength,
       }));
     }
     if (!payload.sections && !payload.providers) return;
