@@ -18,6 +18,7 @@
  */
 
 import type { TaskDecision, Verdict } from '../agents/decision.js'
+import type { PermissionCheckResult } from '../domain/channel-status.js'
 import type { FileChangeStat } from '../git/index.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 
@@ -277,6 +278,8 @@ export function renderMergeCardBody(input: {
   conflictFiles?: readonly string[]
   /** 工人自述的冲突处理说明（`conflict-resolution.md`） */
   conflictNotes?: string
+  /** 任务 worktree 的绝对路径（冲突块里直接摆出来，用户要进目录处理） */
+  worktreePath?: string
 }): string {
   const parts: string[] = [`任务 \`${input.taskId}\` 已完成，请审核合并。`]
   const changedFiles = input.changedFiles ?? []
@@ -297,6 +300,8 @@ export function renderMergeCardBody(input: {
       : '**⚠️ 存在冲突（工人尚未处理冲突，需在 worktree 内解决）：**'
     const stats = new Map(changedFiles.map((file) => [file.path, file]))
     const lines = [head]
+    // 冲突要在目录里处理：路径直接摆在冲突块里，不另起一段
+    if (input.worktreePath) lines.push(`\`${input.worktreePath}\``)
     for (const path of conflictFiles) {
       lines.push(renderConflictLine(path, stats.get(path)))
     }
@@ -457,4 +462,65 @@ export function renderHandoffCard(input: {
   return [merged, renderVerdict(input.decision, input.entryAgent)]
     .filter((part) => part.trim() !== '')
     .join(SECTION_SEPARATOR)
+}
+
+/* ------------------------------------------------------------------ *
+ * 权限报告（`/perms` 与权限卡共用同一份正文）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 一次性列出**全部**必检 + 可选权限及开通状态。
+ *
+ * 用户补权限时往往一次缺好几项：逐项「改一个、刷新一次」既慢又容易漏。这里把清单
+ * 摊平成一屏，`- [x]` / `- [ ]` 直接可对照飞书开放平台的权限页。
+ *
+ * `error` 存在时没有条目状态（查询都失败了），只讲失败原因与下一步。
+ */
+export function renderPermissionReport(result: PermissionCheckResult): string {
+  if (result.error !== undefined) {
+    return [
+      `[权限不足] 飞书权限查询失败：${result.error}`,
+      '',
+      '为避免在无法确认权限时开工，这条消息**未处理、未建任务**。',
+      '请检查应用凭据与网络后点卡片上的「重试」。',
+    ].join('\n')
+  }
+
+  const scopes = result.scopes ?? []
+  if (scopes.length === 0) {
+    return result.ok
+      ? `权限齐全：已开通 ${result.grantedScopes.length} 项。`
+      : `缺必检权限：${result.missingRequired.map((item) => item.scope).join(', ')}`
+  }
+
+  const render = (required: boolean): string[] => {
+    const items = scopes.filter((spec) => spec.required === required)
+    const granted = items.filter((spec) => spec.granted).length
+    const lines = [`${required ? '必检' : '可选'}权限（${granted}/${items.length} 已开通）：`]
+    for (const spec of items) {
+      lines.push(
+        `- [${spec.granted ? 'x' : ' '}] \`${spec.scope}\` ${spec.description}${
+          spec.granted ? '' : '  ← 缺失'
+        }`,
+      )
+    }
+    return lines
+  }
+
+  const missingRequired = result.missingRequired.length
+  return [
+    missingRequired > 0
+      ? `[权限不足] 飞书应用缺少 **${missingRequired}** 项必检权限，这条消息**未处理、未建任务**。`
+      : result.ok
+        ? '[权限正常] 飞书应用必检权限已全部开通。'
+        : '[权限不足] 飞书应用权限未通过预检，这条消息**未处理、未建任务**。',
+    '',
+    ...render(true),
+    '',
+    ...render(false),
+    '',
+    missingRequired > 0
+      ? '请到 飞书开放平台 → 应用 → 权限管理 把上面的缺失项**一次全部开通**（改完再回来，不必逐项刷新），然后点卡片上的「重试」。'
+      : '如需云空间附件能力，可另行开通可选权限。',
+  ].join('\n')
 }

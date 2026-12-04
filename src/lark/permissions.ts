@@ -32,6 +32,10 @@ export class PermissionInspector {
 
       const missingRequired = REQUIRED_SCOPES.filter(s => !grantedSet.has(s.scope))
       const missingOptional = OPTIONAL_SCOPES.filter(s => !grantedSet.has(s.scope))
+      const scopes = [...REQUIRED_SCOPES, ...OPTIONAL_SCOPES].map(spec => ({
+        ...spec,
+        granted: grantedSet.has(spec.scope),
+      }))
 
       return {
         projectId,
@@ -40,7 +44,8 @@ export class PermissionInspector {
         checkedAt: Date.now(),
         grantedScopes,
         missingRequired,
-        missingOptional
+        missingOptional,
+        scopes
       }
     } catch (err) {
       return {
@@ -51,6 +56,8 @@ export class PermissionInspector {
         grantedScopes: [],
         missingRequired: [],
         missingOptional: [],
+        // 查询失败时拿不到任何条目状态 —— 空表就是「未知」，不要伪造「全缺」
+        scopes: [],
         error: err instanceof Error ? err.message : String(err)
       }
     }

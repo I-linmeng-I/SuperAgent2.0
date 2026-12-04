@@ -36,7 +36,13 @@ export type MergeAction =
 
 /** 合并卡片上的一个按钮；`label` 由业务层给，通信层只管排版 */
 export interface MergeCardButton {
-  action: MergeAction
+  /**
+   * 回调 `value.action` 的值。
+   *
+   * 合并审批用 `MergeAction`，权限重试卡用 `retry-permission` —— 卡片层只负责
+   * 原样回传这个令牌，不认识它的语义（语义由 `src/index.ts` 分发）。
+   */
+  action: string
   label: string
   type: 'primary' | 'default' | 'danger'
 }
@@ -78,24 +84,35 @@ export interface AskUserInput {
 export interface MergeCardInput {
   projectId: string
   target?: ReplyTarget
-  taskId: string
+  /**
+   * 任务 id。合并审批卡必填；**权限卡没有任务**（还没建单），此时缺省，
+   * 投递目标完全由 `target` 决定。
+   */
+  taskId?: string
   /** 卡片标题（header 与消息摘要共用；正文不再重复一遍标题） */
   title: string
   /**
-   * 正文 markdown，由 `flows/render-card.ts` 的 `renderMergeCardBody` 渲染好传入。
+   * 正文 markdown，由 `flows/render-card.ts` 的渲染函数渲染好传入。
    *
    * 冲突文件清单、工人冲突处理说明、本轮修改、验证证据、摘要都在里面 ——
    * 排版属于业务层，通信层只负责套 header 与按钮。
    */
   body: string
-  /** header 配色：`warning` = 有冲突（橙），缺省蓝 */
+  /** header 配色：`warning` = 有冲突 / 有阻塞（橙），缺省蓝 */
   tone?: 'info' | 'warning'
   /**
    * 按钮组。缺省 = 批准 / 打回 / 驳回。
    *
-   * 「基线工作区待处理」卡把它换成两个自助选项 —— 文案属于业务层，`lark/` 只负责排版。
+   * 「基线工作区待处理」卡把它换成两个自助选项、权限卡换成单个「重试」——
+   * 文案属于业务层，`lark/` 只负责排版。
    */
   buttons?: readonly MergeCardButton[]
+  /**
+   * 按钮回调 `value` 的附加字段（与 `action` / `projectId` / `taskId` 合并）。
+   *
+   * 权限卡用它带 `token`：回调要能取回被打断的那次建单意图。
+   */
+  payload?: Record<string, unknown>
 }
 
 /** 开新任务并在原消息下建话题的输入 */
@@ -177,7 +194,14 @@ export interface ChannelStatusHubPort {
 
 /** 应用权限检查端口（供启动自检与 Web 面板主动检查复用） */
 export interface PermissionInspectorPort {
+  /** 强制实时查询飞书 */
   checkPermissions(projectId: string): Promise<PermissionCheckResult>
+  /**
+   * 带 TTL 的查询：仍在窗口内且上次通过就直接复用，避免每条消息打一次飞书 API。
+   *
+   * **只缓存通过的结果**：权限刚补完必须立刻生效，失败结果每次重查。
+   */
+  ensurePermissions(projectId: string, maxAgeMs?: number): Promise<PermissionCheckResult>
   checkAllPermissions(): Promise<PermissionCheckResult[]>
 }
 

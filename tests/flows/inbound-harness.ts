@@ -123,6 +123,10 @@ export interface HarnessOptions {
   allocatePort?: InboundDeps['allocatePort']
   /** 产物回传入口；缺省不回传 */
   deliverArtifacts?: InboundDeps['deliverArtifacts']
+  /** 通信层只读端口（`/perms` 与建单前的权限闸门）；缺省 = 未接入，闸门直接放行 */
+  channel?: InboundDeps['channel']
+  /** 被权限闸门挡下的建单意图（权限卡「重试」）；缺省 = 只回文字 */
+  pendingCreate?: InboundDeps['pendingCreate']
   /**
    * 每棒工人「干完」时回调（第 1 棒为 1），用来模拟工人在这一棒里写 `artifacts.json`。
    * 缺省什么都不写 —— 与「工人没产出可回传的文件」等价。
@@ -142,6 +146,7 @@ export interface InboundHarness {
     sendText: ReturnType<typeof vi.fn>
     askUser: ReturnType<typeof vi.fn>
     sendMergeCard: ReturnType<typeof vi.fn>
+    sendPermissionCard: ReturnType<typeof vi.fn>
   }
   commitOps: ReturnType<typeof vi.fn>
   writeChecklist: ReturnType<typeof vi.fn>
@@ -311,6 +316,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     }),
     askUser: vi.fn(async () => undefined),
     sendMergeCard: vi.fn(async () => undefined),
+    sendPermissionCard: vi.fn(async () => undefined),
     // ⑨ 失败可见性：吞掉的失败改为通知用户（`src/flows/inbound.ts` reportFailure）
     sendFailure: vi.fn(async () => undefined),
   }
@@ -367,6 +373,8 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     ...(options.extractCharter ? { extractCharter: options.extractCharter } : {}),
     ...(options.allocatePort ? { allocatePort: options.allocatePort } : {}),
     ...(options.deliverArtifacts ? { deliverArtifacts: options.deliverArtifacts } : {}),
+    ...(options.channel ? { channel: options.channel } : {}),
+    ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
     loadSnapshot: async (): Promise<TaskSnapshot> => ({
       charter: charterValue,
       taskTitle: '任务',

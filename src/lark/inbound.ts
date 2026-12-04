@@ -258,8 +258,11 @@ export function cardDedupKey(
   return `${projectId}:card:${messageId}:${operatorId}:${actionKey}`
 }
 
+const MAX_SENT_MESSAGE_IDS = 5_000
+
 export class InboundHandler {
   private botOpenId?: string
+  private readonly sentMessageIds = new Set<string>()
 
   constructor(private readonly opts: InboundHandlerOptions) {
     this.botOpenId = opts.botOpenId
@@ -267,6 +270,20 @@ export class InboundHandler {
 
   setBotOpenId(openId: string): void {
     this.botOpenId = openId
+  }
+
+  /** 登记本进程发出的消息 ID（含 sendArtifact 上传的文件/图片），防止回推混入入站与 5 分钟连发缓冲 */
+  recordSentMessageId(messageId: string): void {
+    if (!messageId) return
+    this.sentMessageIds.add(messageId)
+    if (this.sentMessageIds.size > MAX_SENT_MESSAGE_IDS) {
+      let dropped = 0
+      for (const id of this.sentMessageIds) {
+        this.sentMessageIds.delete(id)
+        dropped += 1
+        if (dropped >= 1_000) break
+      }
+    }
   }
 
   async handleMessage(
@@ -277,6 +294,7 @@ export class InboundHandler {
     if (msg.senderIsBot === true || msg.senderType === 'bot' || msg.senderType === 'app') return null
     if (msg.senderId?.startsWith('cli_')) return null
     if (this.botOpenId && this.opts.dedup.isSelfMessage(msg.senderId, this.botOpenId)) return null
+    if (this.sentMessageIds.has(msg.messageId)) return null
 
     const dedupKey = messageDedupKey(this.opts.projectId, msg.messageId)
     // 查与记分离：这里只判重，记账留给业务处理成功之后的 `markProcessed`。
@@ -290,9 +308,12 @@ export class InboundHandler {
 
     // 独立文件/图片/视频连发缓冲：
     // 飞书群聊发文件无法附带文字和 @，当收到无文本、无 @bot 且带附件的消息时，
-    // 先按 (chatId, threadId, senderId) 存入连发聚合区，等待紧随其后的文字指令一起打包下载。
+    // 仅当发送者是人类用户（非 bot/app/己方出站）才按 (chatId, threadId, senderId) 存入连发聚合区，
+    // 等待紧随其后的文字指令一起打包下载。
     const hasMention = msg.mentionedBot || (msg.mentions?.length ?? 0) > 0
+    const isHumanSender = !msg.senderType || msg.senderType === 'user'
     if (
+      isHumanSender &&
       downloadableResources.length > 0 &&
       !hasMention &&
       !msg.replyToMessageId &&
@@ -365,6 +386,7 @@ export class InboundHandler {
           kind: res.type,
           source: 'burst',
           sourceMessageId: buffered.messageId,
+          fileKey: res.fileKey,
           download: () =>
             client.downloadResource(buffered.messageId, res.fileKey, toDownloadResourceType(res.type)),
         })
@@ -381,6 +403,7 @@ export class InboundHandler {
         kind: res.type,
         source: 'direct',
         sourceMessageId: msg.messageId,
+        fileKey: res.fileKey,
         download: () =>
           client.downloadResource(msg.messageId, res.fileKey, toDownloadResourceType(res.type)),
       })
@@ -399,6 +422,7 @@ export class InboundHandler {
           kind: extracted.kind,
           source: 'merge_forward',
           sourceMessageId: extracted.messageId,
+          fileKey: extracted.fileKey,
           download: () =>
             client.downloadResource(
               extracted.downloadMessageId,
@@ -430,6 +454,7 @@ export class InboundHandler {
             kind: extracted.kind,
             source: extracted.isMergeForward ? 'merge_forward' : 'reply',
             sourceMessageId: extracted.messageId,
+            fileKey: extracted.fileKey,
             download: () =>
               client.downloadResource(
                 extracted.downloadMessageId,
@@ -454,6 +479,7 @@ export class InboundHandler {
           kind: 'file',
           source: 'drive',
           sourceMessageId: msg.messageId,
+          fileKey: token,
           download: () => dl(token),
         })
       }

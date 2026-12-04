@@ -88,6 +88,24 @@ describe('buildDirPickerSpec', () => {
     expect(spec?.cancelOnNonZero).toBe(false)
   })
 
+  it('Windows 脚本以 base64 回传，中文路径不经过控制台代码页', () => {
+    const spec = buildDirPickerSpec('win32')
+    expect(spec?.args.join(' ')).toContain('ToBase64String')
+    expect(spec?.args.join(' ')).not.toContain('Out.Write($d.SelectedPath)')
+
+    const picked = 'D:\\test_output\\1_PDFsam_w450（Ωk）'
+    const encoded = Buffer.from(picked, 'utf8').toString('base64')
+    expect(spec?.decodeStdout?.(encoded)).toBe(picked)
+    expect(spec?.parse(spec?.decodeStdout?.(encoded) ?? '')).toBe(picked)
+
+    // 取消：脚本输出空串
+    expect(spec?.decodeStdout?.('')).toBe('')
+    expect(spec?.parse(spec?.decodeStdout?.('') ?? '')).toBeNull()
+
+    // 兜底：万一收到明文（脚本异常），不能被当成 base64 解成垃圾
+    expect(spec?.decodeStdout?.('D:\\repo\\')).toBe('D:\\repo\\')
+  })
+
   it('Linux 优先 zenity，缺少时退回 kdialog', () => {
     const zenity = buildDirPickerSpec('linux', undefined, (bin) => bin === 'zenity')
     expect(zenity?.command).toBe('zenity')
@@ -141,10 +159,20 @@ describe('pickDirectory', () => {
     expect(result).toEqual({ ok: false, cancelled: true })
   })
 
-  it('Windows 输出带 \\r\\n 也能正确解析', async () => {
-    const run = vi.fn(async () => ({ stdout: 'D:\\Source\\repo\r\n', code: 0 }))
+  it('Windows 输出 base64(UTF-8)，中文路径原样还原', async () => {
+    const picked = 'D:\\测试目录\\1_PDFsam_w450（Ωk）'
+    const run = vi.fn(async () => ({
+      stdout: Buffer.from(picked, 'utf8').toString('base64'),
+      code: 0,
+    }))
     const result = await pickDirectory({}, { platform: 'win32', hasBinary: () => true, run })
-    expect(result).toEqual({ ok: true, path: 'D:\\Source\\repo' })
+    expect(result).toEqual({ ok: true, path: picked })
+  })
+
+  it('Windows 取消（空输出）视为取消而不是错误', async () => {
+    const run = vi.fn(async () => ({ stdout: '', code: 0 }))
+    const result = await pickDirectory({}, { platform: 'win32', hasBinary: () => true, run })
+    expect(result).toEqual({ ok: false, cancelled: true })
   })
 
   it('命令不可用时抛出可读错误', async () => {

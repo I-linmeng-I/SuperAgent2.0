@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { existsSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, resolve, isAbsolute } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
 import { reapProcessesUnder } from './reap.js'
@@ -835,4 +835,213 @@ export async function checkRepoReady(
   }
 
   return { ok: true }
+}
+
+// ---------------------------------------------------------------------------
+// 仓库探测与初始化（面板「仓库路径」一栏：路径选完才给分支下拉）
+// ---------------------------------------------------------------------------
+
+/** 面板仓库路径一栏需要的全部信息（一次调用拿全，避免前端连打几条 git 命令） */
+export interface RepoInspection {
+  path: string
+  /** 目录本身存在 */
+  exists: boolean
+  /** `git --version` 可用 */
+  gitAvailable: boolean
+  /** 处于某个 git 仓库内（任意层级） */
+  isGit: boolean
+  /** 是该仓库的根（工作区/任务 worktree 必须落在这里） */
+  isRoot: boolean
+  /** 在别的仓库内部时的外层仓库根 */
+  outerRoot?: string
+  /** 已有任何提交 */
+  hasCommit: boolean
+  /** 本地分支名 */
+  branches: string[]
+  /** 建议的 base 分支：当前分支 → origin/HEAD → main/master → 第一个分支；无提交时为空串 */
+  defaultBranch: string
+}
+
+/**
+ * 选仓库默认分支：先看 HEAD 指谁，再看 `origin/HEAD`，最后退到约定名。
+ * 全都不匹配（比如 detached HEAD 且只有怪异分支名）时取第一个。
+ */
+async function pickDefaultBranch(
+  runner: GitRunner,
+  cwd: string,
+  branches: string[],
+): Promise<string> {
+  const current = await runner(['symbolic-ref', '--short', '-q', 'HEAD'], { cwd })
+  const currentName = current.code === 0 ? current.stdout.trim() : ''
+  if (currentName && branches.includes(currentName)) return currentName
+
+  const remoteHead = await runner(['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'], {
+    cwd,
+  })
+  const remoteName =
+    remoteHead.code === 0 ? remoteHead.stdout.trim().replace(/^origin\//, '') : ''
+  if (remoteName && branches.includes(remoteName)) return remoteName
+
+  for (const preferred of ['main', 'master']) {
+    if (branches.includes(preferred)) return preferred
+  }
+  return branches[0] ?? ''
+}
+
+/** 只读探测：是否为仓库根、有哪些分支、建议的 base 分支 */
+export async function inspectRepo(
+  runner: GitRunner,
+  input: { path: string; probeCwd?: string },
+): Promise<RepoInspection> {
+  const target = input.path.trim()
+  const base: RepoInspection = {
+    path: target,
+    exists: false,
+    gitAvailable: false,
+    isGit: false,
+    isRoot: false,
+    hasCommit: false,
+    branches: [],
+    defaultBranch: '',
+  }
+  if (!target) return base
+
+  base.exists = existsSync(target)
+  const version = await runner(['--version'], { cwd: input.probeCwd ?? process.cwd() })
+  base.gitAvailable = version.code === 0
+  if (!base.exists || !base.gitAvailable) return base
+
+  const toplevel = await runner(['rev-parse', '--show-toplevel'], { cwd: target })
+  if (toplevel.code !== 0) return base
+
+  base.isGit = true
+  const root = toplevel.stdout.trim()
+  base.isRoot = samePath(root, target)
+  if (!base.isRoot) {
+    if (root) base.outerRoot = root
+    return base
+  }
+
+  const head = await runner(['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: target })
+  base.hasCommit = head.code === 0
+  if (!base.hasCommit) return base
+
+  const refs = await runner(['for-each-ref', '--format=%(refname:short)', 'refs/heads'], {
+    cwd: target,
+  })
+  base.branches = refs.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  base.defaultBranch = await pickDefaultBranch(runner, target, base.branches)
+  return base
+}
+
+export interface RepoInitResult {
+  ok: boolean
+  /** 实际执行的步骤（给人看的一行行说明） */
+  steps: string[]
+  message?: string
+  /** 初始化后的状态；失败时省略 */
+  inspection?: RepoInspection
+}
+
+const BRANCH_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/
+
+/**
+ * 把目录变成可用仓库：`git init` → `git add -A` → 初始提交 → 统一分支名。
+ *
+ * 只在「不是仓库」或「仓库还没有任何提交」时动手；已经可用的仓库原样返回。
+ * 提交用 `--allow-empty` 且临时指定 `user.name` / `user.email`，否则空目录、
+ * 或者没配过 git 身份的机器上这一步会失败。
+ */
+export async function initRepo(
+  runner: GitRunner,
+  input: { path: string; baseBranch?: string; probeCwd?: string },
+): Promise<RepoInitResult> {
+  const target = input.path.trim()
+  if (!target || !isAbsolute(target)) {
+    return { ok: false, steps: [], message: '仓库路径必须是绝对路径' }
+  }
+  if (!existsSync(target)) {
+    return { ok: false, steps: [], message: `目录不存在：${target}` }
+  }
+  const branch = (input.baseBranch ?? '').trim() || 'main'
+  if (!BRANCH_NAME_RE.test(branch) || branch.includes('..')) {
+    return { ok: false, steps: [], message: `分支名 "${branch}" 不合法` }
+  }
+
+  const version = await runner(['--version'], { cwd: input.probeCwd ?? process.cwd() })
+  if (version.code !== 0) {
+    return { ok: false, steps: [], message: '找不到可用的 git（`git --version` 执行失败）' }
+  }
+
+  const steps: string[] = []
+  const toplevel = await runner(['rev-parse', '--show-toplevel'], { cwd: target })
+  const root = toplevel.code === 0 ? toplevel.stdout.trim() : ''
+  if (root && !samePath(root, target)) {
+    return {
+      ok: false,
+      steps,
+      message: `该目录在另一个 git 仓库内（外层仓库：${root}），请改选仓库根目录或独立目录`,
+    }
+  }
+
+  if (root) {
+    const head = await runner(['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: target })
+    if (head.code === 0) {
+      // 已可用：不碰分支名，免得把用户现有分支改名
+      return {
+        ok: true,
+        steps,
+        inspection: await inspectRepo(runner, { path: target, probeCwd: input.probeCwd }),
+      }
+    }
+  } else {
+    const init = await runner(['init'], { cwd: target })
+    if (init.code !== 0) {
+      return { ok: false, steps, message: `git init 失败：${init.stderr.trim() || '未知错误'}` }
+    }
+    steps.push('git init')
+  }
+
+  const add = await runner(['add', '-A'], { cwd: target })
+  if (add.code !== 0) {
+    return { ok: false, steps, message: `git add -A 失败：${add.stderr.trim() || '未知错误'}` }
+  }
+  steps.push('git add -A')
+
+  const commit = await runner(
+    [
+      '-c',
+      'user.name=SuperAgent',
+      '-c',
+      'user.email=superagent@localhost',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'init',
+    ],
+    { cwd: target },
+  )
+  if (commit.code !== 0) {
+    return { ok: false, steps, message: `git commit 失败：${commit.stderr.trim() || '未知错误'}` }
+  }
+  steps.push('git commit -m "init"')
+
+  const rename = await runner(['branch', '-M', branch], { cwd: target })
+  if (rename.code !== 0) {
+    return {
+      ok: false,
+      steps,
+      message: `切到 ${branch} 失败：${rename.stderr.trim() || '未知错误'}`,
+    }
+  }
+  steps.push(`git branch -M ${branch}`)
+
+  return {
+    ok: true,
+    steps,
+    inspection: await inspectRepo(runner, { path: target, probeCwd: input.probeCwd }),
+  }
 }

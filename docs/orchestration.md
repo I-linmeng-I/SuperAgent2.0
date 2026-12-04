@@ -431,7 +431,7 @@ interface TranscriptPort {
 | `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
 | `/status` | `task` | 否 | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默） |
 | `/help` | 任意 | 否 | 指令清单（面板 `/help` 页同一份注册表） |
-| `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」） |
+| `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。一次列出**全部**必检 + 可选条目及开通状态，不再只报「缺的那几项」 |
 | `/outbox` | `project` | 否 | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`） |
 | `/verbose on\|off` | `task` | 否 | 临时覆盖播报控制项，不写配置（见 §5.1）。**已实现**：`src/flows/commands.ts` + `src/config/task-verbose.ts` |
 | `/default [文字]` | 任意 | 否 | 本任务回归默认单角色工作流，见 §4.3 |
@@ -535,6 +535,27 @@ interface TranscriptPort {
 
 测试：`tests/flows/default-workflow.test.ts`、`tests/flows/workflow-resolve.test.ts`（`WF-OVERRIDE`）。
 
+### 4.4 建单前的飞书权限闸门（2026-12-04）
+
+`createTask`（唯一建单入口：初始化任务 / 普通任务 / 话题外 `/default <文字>`）**第一件事**是查飞书权限，不通过就不建任务 —— 权限不全时连播报都发不出去，白占 worktree 与一轮模型调用。
+
+| 结果 | 处置 |
+| --- | --- |
+| `ok = true` | 放行 |
+| 缺必检 scope | 不建单，发一张**只有「重试」按钮**的卡片；正文一次列出**全部**必检 + 可选条目及开通状态 |
+| 查询抛错（`error`） | 同上：**飞书都查不清就不继续**，与缺权限同处置 |
+| `channel` 未接入（离线 / 未接线） | 放行，不误伤 |
+| 有 `pendingCreate` 暂存 | 卡片带 `token`；点「重试」→ **实时重查** → 通过就接着**原来那条消息**建单 |
+| 没有暂存能力 | 退回一段 markdown 文字，请用户补完权限后重发 |
+
+设计要点：
+
+- 只在**建单**时查（不是每条消息）；`ensurePermissions` 只缓存**通过**的结果（60 s），失败每次重查。
+- 重试幂等：先 `remove(token)` 认领再建单；仍失败就换新 token 发新卡 —— 旧卡点击只会得到「已失效」，不会建出第二个任务。
+- 启动预检失败写进程日志（`onPermissionAlert`）；面板直接读 `statusHub.permissions.scopes` 一次列全，不再「改一个刷新一次」。
+- 边界：缺 `im:message:send_as_bot` 时卡片本身也发不出去，只剩日志与面板红字。
+- 测试：`tests/flows/permission-gate.test.ts`、`tests/lark/permissions.test.ts`、`tests/lark/hardening.test.ts`（L8）、`tests/lark/merge-card.test.ts`（MERGE-CARD-10/11）。
+
 ---
 
 ## 5. 可见性：任务会话必须发言
@@ -589,6 +610,18 @@ interface TranscriptPort {
 | 门禁条目被代码忽略 | 不单独播报，只落 `handoff_logs`（`action = '门禁条目被忽略'`）+ 审计行里的 `gate_result` |
 | 人工追加条目 | `[planner] 清单追加 C4：{item}` |
 | 偏离模式累积 | `[planner] 偏离模式备忘：{pattern}` |
+
+**任务目录提示**（2026-12-04）：建单开场（含初始化任务）、`/reset`、`/status`、`/stop`、`/force-settle` 失败回执、合并冲突播报与合并卡冲突块，都在**原有文案尾部**追加同一句（单一实现 `src/flows/worktree-notice.ts`）：
+
+```markdown
+为了保证安全性，本次任务的实际目录：
+`<worktree 绝对路径>`
+可直接进入查看 / 修改。任务完成后会写回原仓库目录或抛弃；
+```
+
+建单开场走 `replyInThread` 的纯文本消息，路径**不加反引号**（会原样露出来）；其余走 markdown。**不另发独立消息**，避免每棒刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
+
+面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。
 
 ### 5.1 播报详细度（默认 `full`）
 
@@ -1060,7 +1093,7 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 
 两个理由：
 
-1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `checklist.md` / `attachfile/`，不放第三份源码副本。
+1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `checklist.md` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本；批准合并与驳回结单时一并清理。
 2. **收窄任务包工头的搜索面。** `planner` 的 cwd 是 `data/projects/<pid>/<tid>`，`glob` / `grep` 的默认搜索根就在该目录；worktree 移走后它**默认搜不到源码**，符合 [architecture.md](architecture.md) §2.2「它不读项目文档与代码」的要求。这是靠目录结构实现，不靠额外配置。
 
 不采用「`sandbox` + `deniedPaths`」的旧方案：sandbox 已否决（§10.1），一条 deny 路径本来也只需要一条。

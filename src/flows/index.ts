@@ -6,10 +6,10 @@
  */
 
 import type { InboundMessage } from '../domain/message.js'
-import type { MergeAction } from '../domain/ports.js'
+import type { MergeAction, ReplyTarget } from '../domain/ports.js'
 
 import { createMaintenanceScheduler, type MaintenanceScheduler } from './maintenance.js'
-import { handleInbound, type InboundDeps, type InboundOutcome } from './inbound.js'
+import { handleInbound, retryPermissionCreate, type InboundDeps, type InboundOutcome } from './inbound.js'
 import {
   handleMergeDecision,
   type MergeDecisionInput,
@@ -66,6 +66,8 @@ export interface FlowsOptions {
   roleBlockFor: (agent: string) => string | undefined
   /** 通信层只读状态（`/perms` `/outbox`）；缺省时指令如实回复「未接入」 */
   channel?: InboundDeps['channel']
+  /** 被权限闸门挡下的建单意图（权限卡「重试」用）；缺省 = 只能回文字让用户重发 */
+  pendingCreate?: InboundDeps['pendingCreate']
   /** 播报详细度：任务级 `/verbose` > 项目配置 > `full` */
   detailFor?: (projectId: string, taskId: string) => Promise<AnnounceDetail>
   /** `/verbose on|off` 的写入口 */
@@ -79,8 +81,10 @@ export interface FlowsOptions {
   extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
-  /** 合并被驳回时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachfile/` 全清） */
+  /** 结单（批准合并与驳回）时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachments/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
+  /** 将建单前暂存的附件原子迁入任务目录并入账（ORC-IN-04） */
+  promoteAttachments?: InboundDeps['promoteAttachments']
   /**
    * 结单时把任务从 L1 `active-tasks.md` 摘掉。
    *
@@ -121,10 +125,19 @@ export interface FlowTask {
   phase: string
   currentAgent: string
   updatedAt: string
+  /** 任务 worktree 绝对路径（面板 Active 任务里一键打开） */
+  worktreePath: string
 }
 
 export interface Flows {
   handleInbound(msg: InboundMessage): Promise<InboundOutcome>
+  /** 权限卡「重试」：重新校验权限，通过就接着被挡下的那次建单开工 */
+  retryPermissionCreate(input: {
+    projectId: string
+    token: string
+    target: ReplyTarget
+    operatorId?: string
+  }): Promise<InboundOutcome>
   handleMergeDecision(input: MergeDecisionInput): Promise<MergeDecisionResult>
   /** 面板与 `/force-settle` 共用的结算流水线。 */
   settleTask(input: SettleTaskInput): Promise<SettleTaskResult>
@@ -237,6 +250,8 @@ export function createFlows(options: FlowsOptions): Flows {
     toolsFor: options.toolsFor,
     roleBlockFor: options.roleBlockFor,
     ...(options.channel ? { channel: options.channel } : {}),
+    ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
+    ...(options.promoteAttachments ? { promoteAttachments: options.promoteAttachments } : {}),
     ...(options.detailFor ? { detailFor: options.detailFor } : {}),
     ...(options.setTaskVerbose ? { setTaskVerbose: options.setTaskVerbose } : {}),
     newTaskId: options.newTaskId ?? defaultTaskId,
@@ -251,6 +266,7 @@ export function createFlows(options: FlowsOptions): Flows {
     transcript: options.transcript,
     notify,
     maintenance,
+    worktreePathFor: options.worktreePathFor,
     // 结单删目录前先释放该任务的常驻会话：工人会话的 MCP 子进程 cwd 就是 worktree，
     // Windows 上不先断开，`git worktree remove --force` 照样被拒。
     releaseSessions: async (projectId, taskId) => {
@@ -333,6 +349,7 @@ export function createFlows(options: FlowsOptions): Flows {
     director,
     settleTask,
     handleInbound: (msg) => handleInbound(deps, msg),
+    retryPermissionCreate: (input) => retryPermissionCreate(deps, input),
     compactBucket: (p) => options.memory.compactBucket(p),
     listActiveTasks: async (projectId) => {
       const entries = await options.memory.listActive('L1', projectId, 'active-tasks')
@@ -345,6 +362,8 @@ export function createFlows(options: FlowsOptions): Flows {
             ? entry.extra['current_agent']
             : '',
         updatedAt: entry.updatedAt,
+        // 面板「Active 任务」里显示为可点链接（系统文件管理器打开）
+        worktreePath: options.worktreePathFor(projectId, entry.entryKey),
       }))
     },
     handleMergeDecision: (input) =>

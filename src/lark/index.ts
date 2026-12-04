@@ -240,7 +240,10 @@ export class LarkCommLayer implements LarkPort {
           if (!rt) {
             throw new Error(`Unknown projectId "${project.id}"`)
           }
-          await rt.client.sendMessage(msg)
+          const sent = await rt.client.sendMessage(msg)
+          if (sent?.messageId) {
+            rt.inbound.recordSentMessageId(sent.messageId)
+          }
         },
         this.dataDir,
         {
@@ -305,6 +308,12 @@ export class LarkCommLayer implements LarkPort {
 
     // 先把已见事件表载入内存，再去连 WS：否则重连后首批事件会重复处理。
     await this.dedup.init()
+    // 清理超 24h 未迁入的 _staging/attachments/ 孤儿目录（失败只告警，不阻塞启动）
+    await this.attachments.sweepStaleStaging().catch((err) => {
+      console.warn(
+        `[lark] 清理过期暂存附件失败：${err instanceof Error ? err.message : String(err)}`,
+      )
+    })
 
     const connectedRuntimes: ProjectRuntime[] = []
 
@@ -555,6 +564,9 @@ export class LarkCommLayer implements LarkPort {
       replyToMessageId: input.triggerMessageId,
       text: input.initialText,
     })
+    if (replyRes.messageId) {
+      rt.inbound.recordSentMessageId(replyRes.messageId)
+    }
     const threadId =
       replyRes.threadId ?? (await rt.client.lookupMessageThreadId?.(replyRes.messageId))
     if (threadId === undefined || threadId.trim() === '') {
@@ -682,6 +694,25 @@ export class LarkCommLayer implements LarkPort {
       this.onPermissionAlert?.(result)
     }
     return result
+  }
+
+  /**
+   * 带 TTL 的权限查询（建单闸门用）。
+   *
+   * 每条消息都打一次 `application.get` 既慢又容易被频控。只在「上次通过、且发生在
+   * 窗口内」时复用；失败结果不缓存 —— 用户刚补完权限必须立刻可用。
+   */
+  async ensurePermissions(projectId: string, maxAgeMs = 60_000): Promise<PermissionCheckResult> {
+    const cached = this.statusHub.getStatus(projectId)?.permissions
+    if (
+      cached &&
+      cached.ok &&
+      cached.error === undefined &&
+      Date.now() - cached.checkedAt < maxAgeMs
+    ) {
+      return cached
+    }
+    return this.checkPermissions(projectId)
   }
 
   /**

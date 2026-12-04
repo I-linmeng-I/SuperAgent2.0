@@ -244,6 +244,27 @@ async function readGlobalContext(
   return { ...(defaultProjectId ? { defaultProjectId } : {}), availableProviders, availableModels }
 }
 
+/**
+ * 首个项目自动成为默认项目。
+ *
+ * `defaultProjectId` 为空时进程只进引导模式（`loadGlobalConfig` 直接拒绝），用户还得
+ * 再去设置页手动选一次 —— 而首个项目根本没有别的候选。只在为空时写；已有值（哪怕
+ * 指向不存在的项目）交给人处理，不在这里偷偷改别人的配置。
+ */
+async function adoptAsDefaultWhenUnset(dataDir: string, id: string): Promise<void> {
+  const configPath = path.join(dataDir, 'config.json')
+  let root: Record<string, unknown>
+  try {
+    root = await readJsonFile(configPath, 'config.json 不存在')
+  } catch {
+    // 没有全局配置时 `createProjectConfig` 早已因缺 models 失败，这里不该发生
+    return
+  }
+  const current = typeof root.defaultProjectId === 'string' ? root.defaultProjectId.trim() : ''
+  if (current) return
+  await writeJsonAtomic(configPath, { ...root, defaultProjectId: id })
+}
+
 /** 跨项目检查 `appId` 唯一（`loadWorkspaceConfig` 启动时会强制这一条） */
 async function findProjectUsingAppId(
   dataDir: string,
@@ -601,6 +622,8 @@ export async function createProjectConfig(
       : {}),
     models,
   })
+  // 首个项目顺手补上默认项目：否则用户建完还得去设置页再选一次，否则重启仍是引导模式
+  await adoptAsDefaultWhenUnset(dataDir, id)
   return readProjectEditView(dataDir, id)
 }
 

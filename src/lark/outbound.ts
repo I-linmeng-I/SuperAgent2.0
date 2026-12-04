@@ -32,7 +32,12 @@ function decisionButton(
         behaviors: [
           {
             type: 'callback',
-            value: { action: button.action, taskId: input.taskId, projectId: input.projectId },
+            value: {
+              ...(input.payload ?? {}),
+              action: button.action,
+              ...(input.taskId ? { taskId: input.taskId } : {}),
+              projectId: input.projectId,
+            },
           },
         ],
       },

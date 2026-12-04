@@ -5,9 +5,15 @@
  * 不判定语义（`planner` 判）、不改写原文（逐字落盘后投递）。
  */
 
+import path from 'node:path'
 import { HarnessError } from '../domain/errors.js'
 import { toFailure } from '../harness/failures.js'
-import type { InboundMessage } from '../domain/message.js'
+import type {
+  AttachmentBundleManifest,
+  AttachmentFileRecord,
+  InboundMessage,
+} from '../domain/message.js'
+import type { RawTurnAttachment } from '../session/transcript.js'
 import type { ReplyTarget } from '../domain/ports.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
@@ -52,6 +58,9 @@ import {
   writeEmptyChangesFile,
 } from './changes-file.js'
 import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
+import { renderPermissionReport } from './render-card.js'
+import { withWorktreeNotice } from './worktree-notice.js'
+import { messageFromIntent, type PendingCreateStore } from './pending-create.js'
 import type { ChatCompletion, ProgressStore } from './progress-file.js'
 import {
   readArtifactsFile,
@@ -148,8 +157,16 @@ export interface InboundDeps {
    */
   channel?: {
     permissions(projectId: string): Promise<PermissionCheckResult>
+    /** 带 TTL 的查询（建单闸门用）；缺省时退回 `permissions`（每次实时查） */
+    ensurePermissions?(projectId: string): Promise<PermissionCheckResult>
     status(projectId: string): ProjectChannelStatus | undefined
   }
+  /**
+   * 被权限闸门挡下的建单意图（重试卡片用它接着原来的请求开工）。
+   *
+   * 缺省 = 不支持重试：闸门仍会拦截，但只能回一段文字让用户重发消息。
+   */
+  pendingCreate?: PendingCreateStore
   newTaskId: () => string
   now: () => string
   /**
@@ -158,19 +175,19 @@ export interface InboundDeps {
    * 单独给出注入点：真实探测会 `net.connect` 本机端口，离线测试不能依赖机器状态。
    */
   allocatePort?: (taken: readonly number[]) => Promise<number | undefined>
-  /**
-   * 产物回传（每棒结束、结单时调用）。
-   *
-   * `sourceId` 区分「哪一棒」：同一棒重放不重复发，不同棒的同名文件照发。
-   * **缺省 = 不回传**：离线测试与未接通信层的场合不发送任何附件。
-   * 生产由 `flows/index.ts` 接到 `Notifier.sendArtifact`。
-   */
+  /** 产物回传（每棒结束、结单时调用）。 */
   deliverArtifacts?: (input: {
     projectId: string
     taskId: string
     sourceId: string
     artifacts: readonly ResolvedArtifact[]
   }) => Promise<void>
+  /** 将建单前暂存于 `_staging/attachments/<message-id>/` 的附件迁入任务目录并入账（ORC-IN-04） */
+  promoteAttachments?: (
+    projectId: string,
+    taskId: string,
+    messageId: string,
+  ) => Promise<AttachmentBundleManifest | undefined>
   /** 单次入口最多允许自动推进几棒（防死循环） */
   maxRounds?: number
   /** 编排运行参数（来自 `data/orchestration.json`）；缺省全用代码默认 */
@@ -326,6 +343,94 @@ export const UNBOUND_TOPIC_NOTICE = [
   '如需继续或发起新任务，请回到群主聊天窗口 @我 发送消息。',
 ].join('\n')
 
+/**
+ * 将当轮入站附件转成 `raw_turns.attachments` 记录：
+ * - 普通文件 / 回退原样 `.zip` 记 1 条
+ * - 已安全解压的 `.zip` 将解压出的每个子文件分别记 1 条
+ */
+export function toRawTurnAttachments(
+  records: readonly AttachmentFileRecord[],
+): RawTurnAttachment[] {
+  const out: RawTurnAttachment[] = []
+  for (const r of records) {
+    if (r.archiveStatus === 'extracted' && r.extractedEntries && r.extractedEntries.length > 0) {
+      for (const sub of r.extractedEntries) {
+        out.push({
+          hash: sub.sha256,
+          filename: `${r.safeName}/${sub.relativePath}`,
+          mime: 'application/octet-stream',
+          size: sub.size,
+          path: sub.absolutePath,
+        })
+      }
+      continue
+    }
+    if (r.archiveStatus === 'extracted' && r.extractedFiles && r.extractedFiles.length > 0) {
+      for (const rel of r.extractedFiles) {
+        out.push({
+          hash: r.sha256,
+          filename: `${r.safeName}/${rel}`,
+          mime: 'application/octet-stream',
+          size: 0,
+          path: path.resolve(r.absolutePath, rel),
+        })
+      }
+      continue
+    }
+    out.push({
+      hash: r.sha256,
+      filename: r.safeName,
+      mime: r.mimeType,
+      size: r.size,
+      path: r.absolutePath,
+    })
+  }
+  return out
+}
+
+/**
+ * 渲染注入给工人的「本轮用户附件」清单（仅含当轮消息附件，不带历史轮次）。
+ */
+export function formatTurnAttachmentsForWorker(
+  records: readonly AttachmentFileRecord[],
+): string {
+  if (records.length === 0) return ''
+  const lines: string[] = ['[本轮用户附件（已下载并校验，仅限本轮）]']
+  for (const r of records) {
+    if (r.archiveStatus === 'extracted') {
+      lines.push(`- ${r.originalName}（已解压目录：${r.absolutePath}）`)
+      if (r.extractedEntries && r.extractedEntries.length > 0) {
+        for (const sub of r.extractedEntries) {
+          lines.push(`  - ${sub.relativePath} → ${sub.absolutePath}`)
+        }
+      } else if (r.extractedFiles && r.extractedFiles.length > 0) {
+        for (const rel of r.extractedFiles) {
+          lines.push(`  - ${rel} → ${path.resolve(r.absolutePath, rel)}`)
+        }
+      }
+    } else {
+      lines.push(`- ${r.originalName} → ${r.absolutePath}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+async function promoteStagedAttachmentsIfNeeded(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+): Promise<InboundMessage> {
+  if (!msg.attachmentBundle?.staged || !deps.promoteAttachments) return msg
+  const promoted = await deps.promoteAttachments(msg.projectId, taskId, msg.messageId)
+  if (!promoted) return msg
+  return {
+    ...msg,
+    taskId,
+    attachments: promoted.files,
+    attachmentBundle: promoted,
+  }
+}
+
 function replyTargetFrom(msg: InboundMessage): ReplyTarget {
   return {
     chatId: msg.chatId,
@@ -374,7 +479,7 @@ export async function handleInbound(
     // 还没有初始化任务、消息也落在话题外：这就是「触发初始化」的那条，新建它
     if (!bootstrapTask && !msg.taskId && !msg.topicId) {
       const taskId = await createTask(deps, msg, BOOTSTRAP_TASK_TITLE, { bootstrap: true })
-      return { kind: 'created', taskId }
+      return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
     }
 
     // 落到别处（群里 / 别的任务话题）：**只回一句**，不落盘、不推进、不新建任务或话题。
@@ -436,12 +541,14 @@ export async function handleInbound(
     const taskId = decision.task_id
     // 话题外发的消息要在旧任务话题内复述一条，否则用户看不到上下文（逐字投递，零改写）
     await deps.taskTopic.relay({ projectId: msg.projectId, taskId, text: msg.text })
-    await deps.director.run(taskId, () => continueTask(deps, msg, taskId, msg.text))
+    // 暂存附件原子迁入目标任务目录并入账，再刷新当轮附件路径（ORC-IN-04）
+    const promotedMsg = await promoteStagedAttachmentsIfNeeded(deps, msg, taskId)
+    await deps.director.run(taskId, () => continueTask(deps, promotedMsg, taskId, promotedMsg.text))
     return { kind: 'attached', taskId }
   }
 
   const taskId = await createTask(deps, msg, decision.title ?? msg.text)
-  return { kind: 'created', taskId }
+  return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
 }
 
 async function handleCommand(
@@ -490,6 +597,7 @@ async function handleCommand(
       target: replyTargetFrom(msg),
       userId: msg.userId,
       text,
+      format: 'markdown',
     })
     return
   }
@@ -554,7 +662,11 @@ async function handleCommand(
         projectId: msg.projectId,
         taskId,
         sourceId: `force-settle:${msg.messageId}`,
-        text: `强制结算失败：${result.message}`,
+        // 强制结算会回退被中止那一轮的文件 —— 顺带把目录摆出来
+        text: withWorktreeNotice(
+          `强制结算失败：${result.message}`,
+          deps.worktreePathFor(msg.projectId, taskId),
+        ),
         ...mentionField(msg),
       })
     }
@@ -654,7 +766,8 @@ async function handleCommand(
           projectId: msg.projectId,
           taskId,
           sourceId: `stop:${msg.messageId}`,
-          text: rewind.note,
+          // 回退会改文件：把 worktree 摆出来，用户能立刻核对还剩什么
+          text: withWorktreeNotice(rewind.note, deps.worktreePathFor(msg.projectId, taskId)),
           ...mentionField(msg),
         })
         .catch(reportFailure(deps, msg, taskId, '/stop 回退结果播报'))
@@ -732,7 +845,10 @@ async function handleCommand(
       projectId: msg.projectId,
       taskId,
       sourceId: `reset:${msg.messageId}`,
-      text: `已重开（${request.tier}）。新会话已建立。`,
+      text: withWorktreeNotice(
+        `已重开（${request.tier}）。新会话已建立。`,
+        deps.worktreePathFor(msg.projectId, taskId),
+      ),
       ...mentionField(msg),
     })
     return
@@ -788,21 +904,9 @@ export async function describePermissions(
   projectId: string,
 ): Promise<string> {
   if (!deps.channel) return '权限预检未接入（通信层未提供只读状态端口）。'
-  try {
-    const result = await deps.channel.permissions(projectId)
-    const missingRequired = result.missingRequired.map((item) => item.scope)
-    const missingOptional = result.missingOptional.map((item) => item.scope)
-    const granted = result.grantedScopes.length
-    if (result.error !== undefined) return `权限查询失败：${result.error}（已开通 ${granted} 项）`
-    if (missingRequired.length === 0) {
-      return `权限齐全：已开通 ${granted} 项${
-        missingOptional.length > 0 ? `；可选权限缺 ${missingOptional.join(', ')}` : ''
-      }`
-    }
-    return `缺必检权限：${missingRequired.join(', ')}（已开通 ${granted} 项）`
-  } catch (error) {
-    return `权限查询失败：${error instanceof Error ? error.message : String(error)}`
-  }
+  const result = await inspectPermissions(deps, projectId, 'fresh')
+  if (!result) return '权限预检未接入（通信层未提供只读状态端口）。'
+  return renderPermissionReport(result)
 }
 
 /** `/outbox`：连接状态与出站队列积压（未接入通信层时如实说明） */
@@ -833,7 +937,7 @@ function formatElapsed(ms: number): string {
  * 全部只读，零 LLM。
  */
 export async function describeStatus(
-  deps: Pick<InboundDeps, 'memory' | 'transcript' | 'runtime'>,
+  deps: Pick<InboundDeps, 'memory' | 'transcript' | 'runtime' | 'worktreePathFor'>,
   projectId: string,
   taskId: string,
 ): Promise<string> {
@@ -886,7 +990,7 @@ export async function describeStatus(
   }
 
   if (charter?.next_step) lines.push(`下一步：${charter.next_step}`)
-  return lines.join('\n')
+  return withWorktreeNotice(lines.join('\n'), deps.worktreePathFor(projectId, taskId))
 }
 
 /**
@@ -1114,26 +1218,197 @@ async function switchTaskToDefaultWorkflow(
   return true
 }
 
+interface CreateTaskOptions {
+  bootstrap?: boolean
+  workflowOverride?: 'default'
+  userText?: string
+}
+
+/** 权限卡标题：查询失败与缺权限是两回事，标题不要混着说 */
+function permissionCardTitle(result: PermissionCheckResult): string {
+  return result.error !== undefined
+    ? '飞书权限查询失败 —— 稍后点「重试」'
+    : '飞书权限不足 —— 开通后点「重试」'
+}
+
+/**
+ * 建单前的飞书权限闸门。
+ *
+ * 只在**建单**时查（不是每条消息）：权限不全时建出来的任务连播报都发不出去，
+ * 白白占一个 worktree 和一轮模型调用。缺权限 / 查询失败一律**不建任务**，
+ * 改发一张只有「重试」按钮的卡片；用户补完权限点一下，就接着原来那次建单开工。
+ *
+ * 返回 `true` = 放行；`false` = 已经回过卡片（或文字），本次到此为止。
+ */
+async function passPermissionGate(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  title: string,
+  options: CreateTaskOptions,
+): Promise<boolean> {
+  const result = await inspectPermissions(deps, msg.projectId, 'ensure')
+  if (!result || result.ok) return true
+
+  const body = renderPermissionReport(result)
+  const store = deps.pendingCreate
+  if (!store) {
+    // 没有暂存能力（离线 / 未接线）：如实回文字，让用户补完权限后重发消息
+    await deps.notify.askUser({
+      projectId: msg.projectId,
+      target: replyTargetFrom(msg),
+      userId: msg.userId,
+      ...(msg.senderName ? { userName: msg.senderName } : {}),
+      text: body,
+      format: 'markdown',
+    })
+    return false
+  }
+
+  const draft = {
+    projectId: msg.projectId,
+    chatId: msg.chatId,
+    messageId: msg.messageId,
+    ...(msg.topicId ? { topicId: msg.topicId } : {}),
+    userId: msg.userId,
+    ...(msg.senderName ? { senderName: msg.senderName } : {}),
+    text: options.userText ?? msg.text,
+    title,
+    bootstrap: options.bootstrap === true,
+    ...(options.workflowOverride ? { workflowOverride: options.workflowOverride } : {}),
+  }
+  const token = await store.create(draft)
+  await deps.notify.sendPermissionCard({
+    projectId: msg.projectId,
+    target: replyTargetFrom(msg),
+    title: permissionCardTitle(result),
+    body,
+    token,
+  })
+  return false
+}
+
+/**
+ * 权限查询（闸门专用）。
+ *
+ * 查询抛错也归一成一条 `ok: false`：**飞书都查不清就不该继续建任务**，
+ * 与缺权限同一处置（用户可点「重试」，不会因为一次网络抖动就永久卡死）。
+ */
+async function inspectPermissions(
+  deps: Pick<InboundDeps, 'channel'>,
+  projectId: string,
+  mode: 'ensure' | 'fresh',
+): Promise<PermissionCheckResult | undefined> {
+  const channel = deps.channel
+  if (!channel) return undefined
+  try {
+    const query =
+      mode === 'ensure' ? channel.ensurePermissions ?? channel.permissions : channel.permissions
+    return await query(projectId)
+  } catch (error) {
+    return {
+      projectId,
+      appId: '',
+      ok: false,
+      checkedAt: Date.now(),
+      grantedScopes: [],
+      missingRequired: [],
+      missingOptional: [],
+      scopes: [],
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+/**
+ * 权限卡的「重试」：接着**被挡下的那次建单**继续，不让用户把话重打一遍。
+ *
+ * 幂等靠 token：先 `remove` 认领再建单 —— 同一张卡连点、或两张旧卡先后被点，
+ * 后到的那次只会看到「已失效」，不会建出第二个任务。仍不通过就换新 token
+ * 重发一张卡（旧卡随旧 token 一起作废）。
+ */
+export async function retryPermissionCreate(
+  deps: InboundDeps,
+  input: { projectId: string; token: string; target: ReplyTarget; operatorId?: string },
+): Promise<InboundOutcome> {
+  const store = deps.pendingCreate
+  const intent = store ? await store.load(input.projectId, input.token) : undefined
+  if (!store || !intent) {
+    await deps.notify
+      .askUser({
+        projectId: input.projectId,
+        target: input.target,
+        userId: input.operatorId ?? '',
+        text: '这张权限卡已失效（可能已经重试过，或后面又发了一张新卡）。请用最新的卡片，或把原来的话再发一次。',
+      })
+      .catch(() => undefined)
+    return { kind: 'ignored' }
+  }
+
+  // 每次都实时查：用户刚在开放平台补完权限，不能被 TTL 缓存挡住
+  const result = await inspectPermissions(deps, input.projectId, 'fresh')
+  if (result && !result.ok) {
+    await store.remove(input.projectId, input.token)
+    const token = await store.create({
+      projectId: intent.projectId,
+      chatId: intent.chatId,
+      messageId: intent.messageId,
+      ...(intent.topicId ? { topicId: intent.topicId } : {}),
+      userId: intent.userId,
+      ...(intent.senderName ? { senderName: intent.senderName } : {}),
+      text: intent.text,
+      title: intent.title,
+      bootstrap: intent.bootstrap,
+      ...(intent.workflowOverride ? { workflowOverride: intent.workflowOverride } : {}),
+    })
+    await deps.notify.sendPermissionCard({
+      projectId: input.projectId,
+      target: input.target,
+      title: permissionCardTitle(result),
+      body: renderPermissionReport(result),
+      token,
+    })
+    return { kind: 'ignored' }
+  }
+
+  await store.remove(input.projectId, input.token)
+  const msg = messageFromIntent(intent)
+  const taskId = await createTask(deps, msg, intent.title, {
+    ...(intent.bootstrap ? { bootstrap: true } : {}),
+    ...(intent.workflowOverride ? { workflowOverride: intent.workflowOverride } : {}),
+    userText: intent.text,
+  })
+  return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
+}
+
 async function createTask(
   deps: InboundDeps,
   msg: InboundMessage,
   title: string,
-  options: { bootstrap?: boolean; workflowOverride?: 'default'; userText?: string } = {},
-): Promise<string> {
+  options: CreateTaskOptions = {},
+): Promise<string | undefined> {
+  // 权限闸门必须是第一件事：任何副作用（话题 / worktree / 轮次 / 会话）都不能在它之前
+  if (!(await passPermissionGate(deps, msg, title, options))) return undefined
+
   const bootstrap = options.bootstrap === true
   const userText = options.userText ?? msg.text
   const taskId = deps.newTaskId()
+  const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
   // 先建话题：后续所有 handoff 都靠 (projectId, taskId) 定位话题（sendToTask）
   const topic = await deps.taskTopic.open({
     projectId: msg.projectId,
     taskId,
     chatId: msg.chatId,
     triggerMessageId: msg.messageId,
-    initialText: bootstrap
-      ? BOOTSTRAP_OPENING
-      : options.workflowOverride
-        ? '[planner] 收到，这条任务用默认单角色流程处理。'
-        : '[planner] 收到，开始拆解这条任务。',
+    // 开场就把 worktree 摆出来（纯文本消息，不加反引号）：用户随时能进去看 / 改
+    initialText: withWorktreeNotice(
+      bootstrap
+        ? BOOTSTRAP_OPENING
+        : options.workflowOverride
+          ? '[planner] 收到，这条任务用默认单角色流程处理。'
+          : '[planner] 收到，开始拆解这条任务。',
+      worktreePath,
+      { markdown: false },
+    ),
     title: toTaskTitle(title),
   })
   // 建 worktree 是任务的地基：失败必须通知到人，否则用户只看到「开始拆解」然后永远没下文。
@@ -1172,10 +1447,14 @@ async function createTask(
     .catch(reportFailure(deps, msg, taskId, '建单时重启工人运行时'))
 
   const existingWorkflow = await deps.memory.listActive('L1', msg.projectId, 'workflow')
-  const userTurn = deps.transcript.appendTurn(msg.projectId, taskId, {
+  // 暂存附件在落盘用户轮次前原子迁入 <taskId>/attachments/<message-id>/（ORC-IN-04）
+  const effectiveMsg = await promoteStagedAttachmentsIfNeeded(deps, msg, taskId)
+  const turnAttachments = toRawTurnAttachments(effectiveMsg.attachments)
+  const userTurn = deps.transcript.appendTurn(effectiveMsg.projectId, taskId, {
     sessionId: `pending-${taskId}`,
     speakerRole: 'user',
     content: userText,
+    ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
   })
 
   const safeTitle = toTaskTitle(title) || '新任务'
@@ -1242,7 +1521,7 @@ async function createTask(
   // 排队跑：建单后第一棒若绕过 `director`，用户紧接着发的第二条消息会经 `director`
   // 立刻开跑，两轮同时打同一个工人会话 —— 串行保证被直接绕过。
   await deps.director.run(taskId, () =>
-    continueTask(deps, msg, taskId, bootstrap ? BOOTSTRAP_FIRST_INPUT : userText, {
+    continueTask(deps, effectiveMsg, taskId, bootstrap ? BOOTSTRAP_FIRST_INPUT : userText, {
       recordUserTurn: false,
     }),
   )
@@ -1455,10 +1734,12 @@ export async function continueTask(
   // 读的就是 `speaker_role = 'user'` 的轮次。原先只在建单时写过一条，后续回话全丢。
   let userTurn: { turnSeq: number; createdAt: string } | undefined
   if (options.recordUserTurn !== false) {
+    const turnAttachments = toRawTurnAttachments(msg.attachments)
     const appended = deps.transcript.appendTurn(msg.projectId, taskId, {
       sessionId: charterBefore?.worker_session_id ?? `pending-${taskId}`,
       speakerRole: 'user',
       content: text,
+      ...(turnAttachments.length > 0 ? { attachments: turnAttachments } : {}),
     })
     userTurn = { turnSeq: appended.turnSeq, createdAt: appended.createdAt }
   }
@@ -1578,9 +1859,13 @@ export async function continueTask(
         ? `${baseOutput}\n本任务已分配本地端口 ${webPort}：凡本棒启动的本地服务（网页、API、游戏服等，含 TCP/UDP）或需要绑定端口的测试，必须监听 127.0.0.1:${webPort}（门禁命令也会自动注入 PORT=${webPort} / SUPERAGENT_PORT=${webPort}），并在产出里写出该地址。`
         : baseOutput
 
+    const turnAttachmentsBlock =
+      input === 'user' && round === 1 ? formatTurnAttachmentsForWorker(msg.attachments) : ''
     const workerInputMessage =
       input === 'user'
-        ? payload
+        ? turnAttachmentsBlock
+          ? `${payload}\n\n${turnAttachmentsBlock}`
+          : payload
         : input === 'reject'
           ? `审计打回要求修改：\n${payload}`
           : `上一棒产出：\n${payload}`
@@ -1851,6 +2136,7 @@ export async function continueTask(
             title: `任务 ${taskId} 待合并`,
             ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
             ...(conflictNotes ? { conflictNotes } : {}),
+            worktreePath,
             ...(changedFiles.length > 0 ? { changedFiles } : {}),
             ...(audit.summary.gates ? { gates: audit.summary.gates } : {}),
             // changes.json 有内容就用它（结构化）；空则靠 workerText 兜底

@@ -78,7 +78,7 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
     expect(describeOutbox({}, 'p1')).toContain('未接入')
   })
 
-  it('权限齐全 / 缺必检权限两种口径', async () => {
+  it('权限齐全 / 缺必检权限两种口径（一次列全）', async () => {
     const ok = await describePermissions(
       {
         channel: {
@@ -90,13 +90,18 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
             grantedScopes: ['im:message', 'im:chat'],
             missingRequired: [],
             missingOptional: [{ scope: 'contact:user', description: '通讯录', required: false }],
+            scopes: [
+              { scope: 'im:message', description: '消息', required: true, granted: true },
+              { scope: 'im:chat', description: '群信息', required: true, granted: true },
+              { scope: 'contact:user', description: '通讯录', required: false, granted: false },
+            ],
           }),
           status: () => undefined,
         },
       },
       'p1',
     )
-    expect(ok).toContain('已开通 2 项')
+    expect(ok).toContain('必检权限（2/2 已开通）')
     expect(ok).toContain('contact:user')
 
     const missing = await describePermissions(
@@ -110,13 +115,35 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
             grantedScopes: ['im:message'],
             missingRequired: [{ scope: 'im:chat', description: '群信息', required: true }],
             missingOptional: [],
+            scopes: [
+              { scope: 'im:message', description: '消息', required: true, granted: true },
+              { scope: 'im:chat', description: '群信息', required: true, granted: false },
+            ],
           }),
           status: () => undefined,
         },
       },
       'p1',
     )
-    expect(missing).toContain('缺必检权限：im:chat')
+    expect(missing).toContain('未处理、未建任务')
+    expect(missing).toContain('- [ ] `im:chat`')
+    expect(missing).toContain('- [x] `im:message`')
+  })
+
+  it('权限查询抛错也按「未通过」如实返回', async () => {
+    const text = await describePermissions(
+      {
+        channel: {
+          permissions: async () => {
+            throw new Error('boom')
+          },
+          status: () => undefined,
+        },
+      },
+      'p1',
+    )
+    expect(text).toContain('boom')
+    expect(text).toContain('未处理、未建任务')
   })
 
   it('/outbox 报连接状态与积压条数', () => {

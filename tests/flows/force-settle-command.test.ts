@@ -70,7 +70,7 @@ describe('/force-settle', () => {
         projectId: PROJECT,
         taskId: TASK,
         sourceId: 'force-settle:om_force_1',
-        text: '强制结算失败：lockedHash 校验失败',
+        text: expect.stringContaining('强制结算失败：lockedHash 校验失败'),
         // 失败是要人处理的事，必须叫到发指令的人
         mention: expect.objectContaining({ userId: 'u_force' }),
       }),

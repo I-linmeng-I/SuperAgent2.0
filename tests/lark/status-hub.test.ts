@@ -44,7 +44,8 @@ describe('status-hub', () => {
         checkedAt: 0,
         grantedScopes: [],
         missingRequired: [{ scope: 'im:resource', description: 'test', required: true }],
-        missingOptional: []
+        missingOptional: [],
+        scopes: [{ scope: 'im:resource', description: 'test', required: true, granted: false }]
       } 
     })
     

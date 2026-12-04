@@ -17,6 +17,7 @@ import { computeEffectKey, type EffectStep } from './effect-key.js'
 import type { GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import type { Notifier } from './notify.js'
 import { buildResetProjectPositionOp, pickProjectPosition } from './project-position.js'
+import { withWorktreeNotice } from './worktree-notice.js'
 import type { SettleTaskInput, SettleTaskResult } from './settle.js'
 
 export interface MergeDecisionDeps {
@@ -62,6 +63,12 @@ export interface MergeDecisionDeps {
    */
   releaseSessions: (projectId: string, taskId: string) => Promise<void>
   loadCharter: (projectId: string, taskId: string) => Promise<ActiveTaskExtra | undefined>
+  /**
+   * 任务 worktree 的绝对路径。
+   *
+   * 冲突播报要告诉用户「去哪看、去哪改」；缺省时不写路径（不伪造位置）。
+   */
+  worktreePathFor?: (projectId: string, taskId: string) => string
   /** 打回后把任务推回 active 的补丁提交（`flows/` 独占字段） */
   patchCharter: (
     projectId: string,
@@ -147,11 +154,16 @@ async function reworkForConflict(
   }
   const source = input.sourceId ?? input.taskId
   const mention = await mentionTarget(deps, input)
+  const worktreePath = deps.worktreePathFor?.(input.projectId, input.taskId)
+  const notice = (text: string): string =>
+    worktreePath ? withWorktreeNotice(text, worktreePath) : text
   await deps.notify.sendText({
     projectId: input.projectId,
     taskId: input.taskId,
     sourceId: `merge-conflict-start:${source}`,
-    text: `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请你再次决定。`,
+    text: notice(
+      `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请你再次决定。`,
+    ),
     ...(mention ? { mention } : {}),
   })
   const settled = await deps.settleConflict({
@@ -167,7 +179,7 @@ async function reworkForConflict(
       projectId: input.projectId,
       taskId: input.taskId,
       sourceId: `merge-conflict-failed:${source}`,
-      text: `[planner] 冲突自动修复未完成：${settled.message} 任务未结单。`,
+      text: notice(`[planner] 冲突自动修复未完成：${settled.message} 任务未结单。`),
       ...(mention ? { mention } : {}),
     })
   }
@@ -240,7 +252,7 @@ export async function handleMergeDecision(
   const replayed = done ? replayMergeResult(done.payload) : undefined
   if (replayed) {
     // 上次记账成功但删目录失败（目录被占用 / 进程重启）：重放时补删，不重复播报
-    await dropRejectedTaskDir(deps, input, replayed)
+    await dropClosedTaskDir(deps, input, replayed)
     return replayed
   }
 
@@ -291,28 +303,28 @@ export async function handleMergeDecision(
    * 一旦排在前面，目录连同刚写好的 raw_turn.db 会被原样重建回来 ——
    * 用户看到的就是「说已清理，文件全在」。
    */
-  await dropRejectedTaskDir(deps, input, result)
+  await dropClosedTaskDir(deps, input, result)
   return result
 }
 
 /**
- * 驳回终态收尾：删整个任务目录（其它出口不动目录）。
+ * 结单终态收尾（批准合并与驳回）：删整个任务目录（含 `attachments/` 与 `attachments-index.jsonl`）。
  *
- * 只清理、不改结论：驳回在调用前已经结单并播报，删不掉只能留垃圾，
- * 不能把「已驳回」报成「处理失败」（进程占用 / 重启都会碰到）。
+ * 只清理、不改结论：结单与播报在调用前已经完成，删不掉只能留垃圾，
+ * 不能把「已结单」报成「处理失败」（进程占用 / 重启都会碰到）。
  * 记账已在调用前落盘，重放时会再试一次。
  */
-async function dropRejectedTaskDir(
+async function dropClosedTaskDir(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
   result: MergeDecisionResult,
 ): Promise<void> {
-  if (result.outcome !== 'rejected' || !deps.removeTaskDir) return
+  if (!result.taskClosed || !deps.removeTaskDir) return
   try {
     await deps.removeTaskDir(input.projectId, input.taskId)
   } catch (error) {
     console.warn(
-      `[merge] 驳回后任务目录删除失败（已驳回，留待重放清理）task=${input.projectId}/${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      `[merge] 结单后任务目录删除失败（已结单，留待重放清理）task=${input.projectId}/${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
     )
   }
 }

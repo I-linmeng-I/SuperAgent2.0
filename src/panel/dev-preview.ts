@@ -9,6 +9,13 @@ import { startPanelServer } from './server.js'
 import type { PanelDataSource } from './types.js'
 import type { ProjectEditPatch, ProjectEditView } from './projects.js'
 import type { ChannelStateSnapshot } from '../domain/channel-status.js'
+import { OPTIONAL_SCOPES, REQUIRED_SCOPES } from '../lark/permissions.js'
+
+/** 预览用：把「已开通」列表摊成逐项状态（真实实现见 `lark/permissions.ts`） */
+function previewScopes(granted: readonly string[]) {
+  const set = new Set(granted)
+  return [...REQUIRED_SCOPES, ...OPTIONAL_SCOPES].map((spec) => ({ ...spec, granted: set.has(spec.scope) }))
+}
 
 const now = Date.now()
 
@@ -32,6 +39,7 @@ const states: ChannelStateSnapshot[] = [
       grantedScopes: ['im:message', 'im:message.send_as_bot', 'im:chat'],
       missingRequired: [],
       missingOptional: [],
+      scopes: previewScopes(['im:message', 'im:message.send_as_bot', 'im:chat']),
     },
     updatedAt: now,
   },
@@ -55,6 +63,7 @@ const states: ChannelStateSnapshot[] = [
       grantedScopes: ['im:message'],
       missingRequired: [{ scope: 'im:message.send_as_bot', description: '以应用身份发消息', required: true }],
       missingOptional: [],
+      scopes: previewScopes(['im:message']),
     },
     updatedAt: now,
   },
@@ -107,6 +116,10 @@ const source: PanelDataSource = {
       baseBranch: input.baseBranch,
     })
     return previewView(input.id)
+  },
+  // 假重启：只证明顶栏按钮与「等面板回来」的轮询通路
+  restartService: async () => {
+    console.log('[dev-preview] 触发重启（假）')
   },
   // 假 MCP 清单：只证明「设置页打开即向 harness 要一次」这条通路与多选 UI
   readMcpServers: async () => [

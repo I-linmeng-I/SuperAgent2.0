@@ -32,6 +32,11 @@ export interface PermissionScopeSpec {
   required: boolean
 }
 
+/** 单条权限的最终状态（一次列全，面板与卡片同源） */
+export interface PermissionScopeStatus extends PermissionScopeSpec {
+  granted: boolean
+}
+
 /** 单个项目 Bot 的权限预检结果（供启动自检与 Web 面板主动检查复用） */
 export interface PermissionCheckResult {
   projectId: string
@@ -42,6 +47,13 @@ export interface PermissionCheckResult {
   grantedScopes: string[]
   missingRequired: PermissionScopeSpec[]
   missingOptional: PermissionScopeSpec[]
+  /**
+   * 必检 + 可选的**全部**条目及开通状态。
+   *
+   * 用户补权限一次往往缺好几项，逐项「改一个刷新一次」太蠢：面板与权限卡都从这里
+   * 一次列全，`grantedScopes` / `missingRequired` 只作为派生结果保留兼容。
+   */
+  scopes: PermissionScopeStatus[]
   error?: string
 }
 

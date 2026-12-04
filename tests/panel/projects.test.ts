@@ -234,6 +234,32 @@ describe('createProjectConfig', () => {
     baseInput.repoPath = repoDir
   })
 
+  async function patchConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const configPath = path.join(dataDir, 'config.json')
+    const current = JSON.parse(await fs.readFile(configPath, 'utf8')) as Record<string, unknown>
+    const next = { ...current, ...patch }
+    await fs.writeFile(configPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    return next
+  }
+
+  it('defaultProjectId 为空时把新项目设为默认，其他字段原样保留', async () => {
+    const before = await patchConfig({ defaultProjectId: '' })
+    const view = await createProjectConfig(dataDir, baseInput)
+    expect(view.isDefault).toBe(true)
+
+    const after = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
+    expect(after.defaultProjectId).toBe('p3')
+    expect(after.models).toEqual(before.models)
+    expect(after.providers).toEqual(before.providers)
+  })
+
+  it('已有默认项目时不覆盖', async () => {
+    const view = await createProjectConfig(dataDir, baseInput)
+    expect(view.isDefault).toBe(false)
+    const after = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
+    expect(after.defaultProjectId).toBe('p1')
+  })
+
   it('写完整配置，模型按登记表解析 provider', async () => {
     const view = await createProjectConfig(dataDir, {
       ...baseInput,

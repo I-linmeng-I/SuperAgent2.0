@@ -24,6 +24,7 @@ import {
   type ProjectEditView,
 } from './projects.js'
 import type {
+  OpenDirResult,
   PanelChannelSource,
   PanelDataSource,
   PanelMcpServer,
@@ -65,6 +66,7 @@ export type {
   PanelSnapshot,
   PanelSummary,
   PanelTask,
+  OpenDirResult,
 } from './types.js'
 
 /**
@@ -100,6 +102,8 @@ export function createPanelDataSource(
     closeProjectDb?: (projectId: string) => void
     /** 一键重启后端服务（进程内 shutdown → start）；未提供时面板按钮报 501 */
     restartService?: () => Promise<void>
+    /** 在系统文件管理器里打开任务 worktree；未提供时路径只显示纯文本 */
+    openPath?: (target: string) => Promise<OpenDirResult>
   } = {},
 ): PanelDataSource {
   const infos: PanelProjectInfo[] = projects.map((project) =>
@@ -165,5 +169,6 @@ export function createPanelDataSource(
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
     ...(options.settleTask ? { settleTask: options.settleTask } : {}),
+    ...(options.openPath ? { openPath: options.openPath } : {}),
   }
 }

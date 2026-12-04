@@ -247,6 +247,38 @@ describe('L8 权限缓存', () => {
 
     await comm.stop()
   })
+
+  it('ensurePermissions 只缓存通过的结果：失败每次重查', async () => {
+    const { comm, fake } = await createComm()
+    // 启动预检先制造一个「缺一项」的失败结果
+    fake.grantedScopes = REQUIRED_SCOPES.slice(1).map((s) => s.scope)
+    await comm.start(async () => {})
+
+    let calls = 0
+    fake.fetchGrantedScopes = async () => {
+      calls += 1
+      return [...fake.grantedScopes]
+    }
+
+    // 失败 → 不缓存：补完权限必须立刻生效
+    expect((await comm.ensurePermissions('proj-a')).ok).toBe(false)
+    expect((await comm.ensurePermissions('proj-a')).ok).toBe(false)
+    expect(calls).toBe(2)
+
+    // 通过 → 窗口内复用，不重复打飞书
+    fake.grantedScopes = [
+      ...REQUIRED_SCOPES.map((s) => s.scope),
+      ...OPTIONAL_SCOPES.map((s) => s.scope),
+    ]
+    expect((await comm.ensurePermissions('proj-a')).ok).toBe(true)
+    await comm.ensurePermissions('proj-a')
+    expect(calls).toBe(3)
+
+    // 面板/卡片同源：结果里带全部条目状态
+    expect(comm.getStatus('proj-a')?.permissions?.scopes.length).toBeGreaterThan(0)
+
+    await comm.stop()
+  })
 })
 
 describe('L9 开任务话题', () => {

@@ -17,6 +17,8 @@ import { execFileSync } from 'node:child_process'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import AdmZip from 'adm-zip'
+import { AttachmentService } from '../../src/lark/attachments.js'
 import { createFlows } from '../../src/flows/index.js'
 import { createCommandPort } from '../../src/flows/exec.js'
 import { FileMemoryPort } from '../../src/flows/memory-port.js'
@@ -224,6 +226,7 @@ async function createE2ESandbox(options: E2EOptions) {
     if (existsSync(p)) rmSync(p, { force: true })
   }
 
+  const attachmentsService = new AttachmentService(dataDir)
   const flows = createFlows({
     runtime,
     memory,
@@ -275,6 +278,8 @@ async function createE2ESandbox(options: E2EOptions) {
       transcript.closeTask(pid, tid)
       rmSync(join(dataDir, 'projects', pid, tid), { recursive: true, force: true })
     },
+    promoteAttachments: (pid, tid, msgId) =>
+      attachmentsService.promoteAttachmentsToTask(pid, tid, msgId),
     taskTopic: {
       async open(input) {
         return { topicId: `topic-${input.taskId}`, rootMessageId: `root-${input.taskId}` }
@@ -287,14 +292,18 @@ async function createE2ESandbox(options: E2EOptions) {
   })
 
   let msgCount = 0
-  const sendUser = (text: string, taskId?: string) => {
+  const sendUser = (
+    text: string,
+    taskId?: string,
+    extra?: { messageId?: string; attachments?: InboundMessage['attachments']; attachmentBundle?: InboundMessage['attachmentBundle'] },
+  ) => {
     msgCount += 1
     const msg: InboundMessage = {
       kind: 'message',
       projectId,
       isDefaultRoute: false,
       chatId: 'chat-1',
-      messageId: `msg-${msgCount}`,
+      messageId: extra?.messageId ?? `msg-${msgCount}`,
       userId: 'user-1',
       senderName: '测试用户',
       chatMode: 'group',
@@ -302,13 +311,14 @@ async function createE2ESandbox(options: E2EOptions) {
       deliveryMode: 'normal',
       at: Date.now(),
       text,
-      attachments: [],
+      attachments: extra?.attachments ?? [],
+      ...(extra?.attachmentBundle ? { attachmentBundle: extra.attachmentBundle } : {}),
       ...(taskId ? { taskId } : {}),
     }
     return flows.handleInbound(msg)
   }
 
-  return { projectId, repoPath, flows, memory, store, transcript, runs, cards, asks, notices, sendUser }
+  return { projectId, dataDir, repoPath, flows, memory, store, transcript, attachmentsService, runs, cards, asks, notices, sendUser }
 }
 
 describe('编排层端到端硬漏洞回归与记忆闭环', () => {
@@ -758,5 +768,108 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(task?.body).toBe('目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖')
     const nextWorkerRun = sb.runs.slice(runsBefore).find((r) => r.role === 'worker')
     expect(nextWorkerRun?.prompt).toContain('目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖')
+  })
+
+  it('REG-08 附件暂存迁入、按轮隔离注入工人提示词与 raw_turns、结单批准后连索引一并清理', async () => {
+    const sb = await createE2ESandbox({
+      handler: async (req, wt) => {
+        if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '附件隔离测试' })
+        if (req.prompt.includes('mode=update_charter')) {
+          return JSON.stringify({
+            verdict: 'PASS',
+            action: '更新章程',
+            to_agent: null,
+            cited_fact_ids: [],
+            reason: '同步',
+            charter: { body: '验证按轮附件注入与清理' },
+          })
+        }
+        if (req.role === 'worker') {
+          writeFileSync(join(wt, 'attach-ok.txt'), 'ok\n', 'utf8')
+          return '已处理当轮附件。'
+        }
+        return JSON.stringify({
+          verdict: 'PASS',
+          action: '提议合并',
+          to_agent: null,
+          cited_fact_ids: [],
+          reason: '完成',
+        })
+      },
+    })
+
+    // 第 1 轮：建单前先暂存 round1.zip（含 secret-r1.txt）
+    const zip1 = new AdmZip()
+    zip1.addFile('secret-r1.txt', Buffer.from('R1_SECRET_VALUE'))
+    const stagedBundle = await sb.attachmentsService.processAttachment(
+      sb.projectId,
+      undefined,
+      'om_round_1',
+      'round1.zip',
+      'application/zip',
+      zip1.toBuffer(),
+      'direct',
+      'fk_r1',
+    )
+    expect(stagedBundle.staged).toBe(true)
+
+    const out = await sb.sendUser('第1轮：看附件', undefined, {
+      messageId: 'om_round_1',
+      attachments: stagedBundle.files,
+      attachmentBundle: stagedBundle,
+    })
+    expect(out.kind).toBe('created')
+    const taskId = out.taskId!
+
+    // 暂存已迁入 <taskId>/attachments/om_round_1/，且写入 attachments-index.jsonl
+    const r1Index = await sb.attachmentsService.readTaskIndex(sb.projectId, taskId)
+    expect(r1Index.some((e) => e.parentArchive === 'round1.zip' && e.originalName === 'secret-r1.txt')).toBe(true)
+    const workerRun1 = sb.runs.find((r) => r.role === 'worker')
+    expect(workerRun1?.prompt).toContain('secret-r1.txt')
+    expect(workerRun1?.prompt).not.toContain('_staging')
+
+    // 第 2 轮：任务内发 round2.zip（含 secret-r2.txt）
+    const zip2 = new AdmZip()
+    zip2.addFile('secret-r2.txt', Buffer.from('R2_SECRET_VALUE'))
+    const round2Bundle = await sb.attachmentsService.processAttachment(
+      sb.projectId,
+      taskId,
+      'om_round_2',
+      'round2.zip',
+      'application/zip',
+      zip2.toBuffer(),
+      'direct',
+      'fk_r2',
+    )
+
+    const runsBeforeR2 = sb.runs.length
+    await sb.sendUser('第2轮：看新附件', taskId, {
+      messageId: 'om_round_2',
+      attachments: round2Bundle.files,
+      attachmentBundle: round2Bundle,
+    })
+
+    const workerRun2 = sb.runs.slice(runsBeforeR2).find((r) => r.role === 'worker')
+    expect(workerRun2?.prompt).toContain('secret-r2.txt')
+    // 关键约束：第 2 轮工人提示词绝不能带上第 1 轮的附件路径
+    expect(workerRun2?.prompt).not.toContain('secret-r1.txt')
+
+    // raw_turns 中两轮用户轮次各自只附当轮附件
+    const userTurns = sb.transcript
+      .listTurns(sb.projectId, taskId)
+      .filter((t) => t.speakerRole === 'user')
+    expect(userTurns).toHaveLength(2)
+    expect(userTurns[0]!.attachments.map((a) => a.filename)).toEqual(['round1.zip/secret-r1.txt'])
+    expect(userTurns[1]!.attachments.map((a) => a.filename)).toEqual(['round2.zip/secret-r2.txt'])
+
+    // 批准合并结单：整个 <taskId>/ 目录（含 attachments/ 与 attachments-index.jsonl）被清理
+    const mergeRes = await sb.flows.handleMergeDecision({
+      projectId: sb.projectId,
+      taskId,
+      action: 'approve',
+      operatorId: 'user-1',
+    })
+    expect(mergeRes.outcome).toBe('merged')
+    expect(existsSync(join(sb.dataDir, 'projects', sb.projectId, taskId))).toBe(false)
   })
 })

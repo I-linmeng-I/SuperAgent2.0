@@ -106,6 +106,8 @@ export function buildSnapshot(source: PanelDataSource, now: number = Date.now())
       manageTasks:
         typeof source.listActiveTasks === 'function' &&
         typeof source.settleTask === 'function',
+      restart: typeof source.restartService === 'function',
+      openPath: typeof source.openPath === 'function',
     },
   }
 }

@@ -66,6 +66,8 @@ export interface MergeCardParams {
   fileSummaries?: ReadonlyMap<string, string>
   /** 工人最近一轮原文（兜底：没有 `fileSummaries` 时才用） */
   workerText?: string
+  /** 任务 worktree 绝对路径：冲突块里直接摆出来，用户要进目录处理 */
+  worktreePath?: string
 }
 
 /** 只依赖通信层里实际用到的几个方法，便于测试换 fake */
@@ -510,6 +512,7 @@ export class Notifier {
       ...(input.workerText ? { workerText: input.workerText } : {}),
       ...(input.conflictFiles ? { conflictFiles: input.conflictFiles } : {}),
       ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
+      ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
     })
 
     await this.deps.lark.sendMergeCard({
@@ -518,6 +521,31 @@ export class Notifier {
       title: input.title,
       body,
       ...(input.conflictFiles && input.conflictFiles.length > 0 ? { tone: 'warning' as const } : {}),
+    })
+  }
+
+  /**
+   * 权限卡：建单前的权限闸门用它把「缺什么」一次列全，只给一个「重试」按钮。
+   *
+   * 此时**还没有任务**（不建单正是闸门的目的），投递目标只能显式给 —— 直接回复
+   * 触发的那条用户消息。按钮回传 `{ action: 'retry-permission', token }`，由
+   * `src/index.ts` 分发给 `retryPermissionCreate`。
+   */
+  async sendPermissionCard(input: {
+    projectId: string
+    target: ReplyTarget
+    title: string
+    body: string
+    token: string
+  }): Promise<void> {
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      target: input.target,
+      title: input.title,
+      body: input.body,
+      tone: 'warning',
+      buttons: [{ action: 'retry-permission', label: '重试', type: 'primary' }],
+      payload: { token: input.token },
     })
   }
 

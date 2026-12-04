@@ -38,5 +38,22 @@ describe('permissions', () => {
     
     expect(res.ok).toBe(false)
     expect(res.error).toBe('Network error')
+    // 查询失败 = 状态未知，不伪造「全缺」
+    expect(res.scopes).toEqual([])
+  })
+
+  it('一次列全：必检 + 可选的每一条都带 granted', async () => {
+    const granted = new Set(['im:message:readonly', ...OPTIONAL_SCOPES.map((s) => s.scope)])
+    const fetcher = { fetchScopes: vi.fn().mockResolvedValue([...granted]) }
+    const inspector = new PermissionInspector(fetcher)
+    const res = await inspector.check('proj1', 'app1', 'secret')
+
+    expect(res.scopes).toHaveLength(REQUIRED_SCOPES.length + OPTIONAL_SCOPES.length)
+    expect(res.scopes.find((s) => s.scope === 'im:message:readonly')?.granted).toBe(true)
+    expect(res.scopes.find((s) => s.scope === 'im:message.group_msg')?.granted).toBe(false)
+    // 每个必检项都能在列表里找到自己的状态，而不是只有「缺的」那一份
+    for (const spec of REQUIRED_SCOPES) {
+      expect(res.scopes.some((s) => s.scope === spec.scope && s.required)).toBe(true)
+    }
   })
 })

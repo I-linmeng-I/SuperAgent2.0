@@ -25,11 +25,21 @@ export type AttachmentSource =
   | 'merge_forward'
   | 'drive'
 
+/** 解压出的单个子文件记录 */
+export interface ExtractedZipFileRecord {
+  /** 相对于解压目录的路径（使用正斜杠） */
+  relativePath: string
+  /** 落盘绝对路径 */
+  absolutePath: string
+  size: number
+  sha256: string
+}
+
 /** 单个已落盘并完成完整性校验的附件记录 */
 export interface AttachmentFileRecord {
   originalName: string
   safeName: string
-  /** 相对于 attachfile/<hash>/ 的路径 */
+  /** 相对于 attachments/<message-id>/ 的路径 */
   relativePath: string
   /** 落盘绝对路径 */
   absolutePath: string
@@ -39,20 +49,54 @@ export interface AttachmentFileRecord {
   kind: 'image' | 'file' | 'audio' | 'video'
   source: AttachmentSource
   sourceMessageId?: string
+  /** 飞书 file_key / image_key 或云空间 token（用于跨轮幂等去重） */
+  fileKey?: string
   /** 仅压缩包存在：extracted = 已安全解压，fallback_raw = 解压失败/加密/越界回退保留原 .zip */
   archiveStatus?: 'extracted' | 'fallback_raw'
   extractedFiles?: string[]
+  /** 已安全解压时，每个子文件的落盘明细 */
+  extractedEntries?: ExtractedZipFileRecord[]
   fallbackReason?: string
+  /** true 表示命中同任务去重台账，跳过下载或复用已有落盘文件 */
+  reused?: boolean
+  /** 复用已有文件时指向原落盘绝对路径 */
+  duplicateOf?: string
 }
 
-/** 写入 attachfile/<hash>/manifest.json 的原子清单 */
+/** 写入 <taskId>/attachments/attachments-index.jsonl 的单条索引记录 */
+export interface AttachmentIndexEntry {
+  /** 所属当轮用户消息 ID */
+  messageId: string
+  /** 源资源所在消息 ID（直接/突发/引用/合并转发） */
+  sourceMessageId?: string
+  /** 飞书 file_key / image_key 或云空间 token */
+  fileKey?: string
+  source: AttachmentSource
+  kind: 'image' | 'file' | 'audio' | 'video'
+  originalName: string
+  safeName: string
+  /** 相对于 <taskId>/attachments/ 的路径 */
+  relativePath: string
+  absolutePath: string
+  size: number
+  mimeType: string
+  sha256: string
+  createdAt: number
+  archiveStatus?: 'extracted' | 'fallback_raw'
+  /** 若为 .zip 解压出的子文件，指向所属压缩包的 safeName */
+  parentArchive?: string
+  /** 命中去重复用时指向原落盘绝对路径 */
+  duplicateOf?: string
+}
+
+/** 写入 attachments/<message-id>/manifest.json 的原子清单 */
 export interface AttachmentBundleManifest {
   /** sha256(platformMessageId).slice(0, 12) */
   hash: string
   messageId: string
   projectId: string
   taskId?: string
-  /** true 表示当前暂存于 _staging/attachfile/<hash>/，待 promoteAttachmentsToTask 迁入 */
+  /** true 表示当前暂存于 _staging/attachments/<message-id>/，待 promoteAttachmentsToTask 迁入 */
   staged: boolean
   dirPath: string
   status: 'ready'

@@ -99,4 +99,79 @@ describe('merge_forward 附件下载使用容器消息 ID', () => {
     }
     expect(new Set(inbound!.attachments.map((a) => a.safeName)).size).toBe(2)
   })
+
+  it('己方出站 messageId 不进入 5 分钟连发缓冲，但用户主动引用该消息时仍允许下载', async () => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sa2-sent-guard-'))
+    tempDirs.push(dataDir)
+
+    const client = new FakeLarkBotClient({ appId: 'cli_p1', botOpenId: 'ou_bot_p1' })
+    const burstBuffer = new BurstAttachmentBuffer()
+    const handler = new InboundHandler({
+      projectId: 'p1',
+      botOpenId: 'ou_bot_p1',
+      router: new Router('p1', { getBinding: vi.fn().mockResolvedValue(undefined) } as any),
+      dedup: new Dedup(1000),
+      attachments: new AttachmentService(dataDir),
+      burstBuffer,
+      dispatcher: { isBusy: async () => false },
+    })
+
+    // 模拟 bot 通过 sendArtifact 上传了一张图并登记了出站 messageId
+    handler.recordSentMessageId('om_bot_artifact_1')
+
+    // 即使事件缺失 senderType: 'bot'，命中己方出站 ID 也不得进入 5 分钟连发缓冲
+    const echoed = {
+      messageId: 'om_bot_artifact_1',
+      chatId: 'oc_test',
+      senderId: 'ou_unknown_sender',
+      chatType: 'group',
+      chatMode: 'normal',
+      content: '[image]',
+      rawContentType: 'image',
+      resources: [{ type: 'image', fileKey: 'img_bot_1', fileName: 'preview.png' }],
+      mentions: [],
+      mentionAll: false,
+      mentionedBot: false,
+      createTime: Date.now(),
+    } as unknown as NormalizedMessage
+    expect(await handler.handleMessage(echoed, client)).toBeNull()
+    expect(burstBuffer.peekCount('oc_test', undefined, 'ou_unknown_sender')).toBe(0)
+
+    // 用户主动引用这条 bot 发出的消息：必须放行下载
+    client.rawMessages.set('om_bot_artifact_1', [
+      {
+        message_id: 'om_bot_artifact_1',
+        msg_type: 'image',
+        sender: { id: 'ou_bot_p1', sender_type: 'app' },
+        body: { content: JSON.stringify({ image_key: 'img_bot_1' }) },
+      } as unknown as ApiMessageItem,
+    ])
+    client.resources.set('om_bot_artifact_1:img_bot_1', async () => ({
+      buffer: Buffer.from('png-bytes'),
+      contentType: 'image/png',
+    }))
+
+    const userReply = {
+      messageId: 'om_user_reply_1',
+      chatId: 'oc_test',
+      senderId: 'ou_user_1',
+      senderType: 'user',
+      chatType: 'group',
+      chatMode: 'normal',
+      replyToMessageId: 'om_bot_artifact_1',
+      content: '这张图左边边距不对，改一下',
+      rawContentType: 'text',
+      resources: [],
+      mentions: [],
+      mentionAll: false,
+      mentionedBot: true,
+      createTime: Date.now(),
+    } as unknown as NormalizedMessage
+
+    const inbound = await handler.handleMessage(userReply, client)
+    expect(inbound).not.toBeNull()
+    expect(inbound!.attachments).toHaveLength(1)
+    expect(inbound!.attachments[0]!.source).toBe('reply')
+    expect(await fs.readFile(inbound!.attachments[0]!.absolutePath, 'utf8')).toBe('png-bytes')
+  })
 })

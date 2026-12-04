@@ -179,4 +179,36 @@ describe('buildMergeCard', () => {
     expect(buttons.map((b) => b.text.content)).toEqual(['提交基线改动并合并', '丢弃基线改动并合并'])
     expect(buttons.map((b) => b.type)).toEqual(['primary', 'danger'])
   })
+
+  it('MERGE-CARD-10 payload 合并进按钮 value（权限卡用它带 token）', () => {
+    const card = buildMergeCard(
+      baseInput({
+        taskId: undefined,
+        buttons: [{ action: 'retry-permission', label: '重试', type: 'primary' }],
+        payload: { token: 'tok-1' },
+      }),
+    )
+
+    const columnSet = elementsOf(card).find((el) => el.tag === 'column_set')
+    const button = (columnSet?.columns ?? [])[0]?.elements?.[0] as {
+      behaviors?: { value?: Record<string, unknown> }[]
+    }
+    expect(button.behaviors?.[0]?.value).toEqual({
+      token: 'tok-1',
+      action: 'retry-permission',
+      projectId: 'proj-1',
+    })
+  })
+
+  it('MERGE-CARD-11 没有任务也能渲染（权限卡还没建单）', () => {
+    const card = buildMergeCard({
+      projectId: 'proj-1',
+      title: '飞书权限不足',
+      body: '- [ ] `im:message`',
+      buttons: [{ action: 'retry-permission', label: '重试', type: 'primary' }],
+    })
+
+    expect(headerTitleOf(card)).toBe('飞书权限不足')
+    expect(buttonActions(card)).toEqual(['retry-permission'])
+  })
 })

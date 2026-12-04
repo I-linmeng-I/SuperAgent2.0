@@ -17,7 +17,7 @@
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 11 个文件 / 134 用例通过（133 通过 + 1 跳过）；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（已随 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 91 文件 / 830 用例（829 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务与正式任务同构结单：同样发合并卡、同样等批准）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → **每棒结束**就经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
-| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/config` 11 文件 / 154 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `/help`）、`snapshot.ts`（纯投影与汇总）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。数据源不提供 `reconnect` 时接口返回 501 且前端隐藏按钮 |
+| `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/git` 18 文件 / 216 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `GET/POST/PUT/DELETE /api/projects*` + `GET/POST /api/pick-dir` + `GET /api/repo-info` + `POST /api/repo-init` + `POST /api/open-path` + `POST /api/restart` + `/help`）、`snapshot.ts`（纯投影与汇总 + `capabilities.{reconnect,editProjects,createProject,manageTasks,restart,openPath}`）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`pick-dir.ts`（系统目录对话框：macOS `osascript` / Windows `FolderBrowserDialog` / Linux `zenity`·`kdialog`，后端只拉起对话框、不读写配置；**Windows 路径以 base64(UTF-8) 回传** —— 控制台代码页会把中文路径替换成 `?`，只能走字节）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**仓库路径一栏先定路径再给分支**：`inspectRepo` 列出本地分支并由前端渲染 base 分支下拉（默认选当前分支）；不是仓库 / 没有提交时可在面板直接 `initRepo`（`git init` + 初始提交 + 分支名）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。**新建项目的首个项目会自动写进 `config.json.defaultProjectId`**（为空时；已有值不覆盖），省掉引导期手动选默认。数据源不提供某项能力时接口返回 501 且前端隐藏对应按钮 |
 
 ## 1. 总原则
 
@@ -142,6 +142,8 @@ SuperAgent2.0/
 │  │  ├─ progress-file.ts    任务级 `progress.json` 跨轮累积 + 超限合并（裸 HTTP，降级截断）
 │  │  ├─ artifacts-file.ts   `artifacts.json` 读写 + 机械校验（产物由工人声明）
 │  │  ├─ port-alloc.ts       网页类任务本地端口分配（池 4400–4499，排除已占）
+│  │  ├─ worktree-notice.ts  「本次任务的实际目录」提示句（建单 / 各回执统一尾部追加）
+│  │  ├─ pending-create.ts   被权限闸门挡下的建单意图（权限卡「重试」接着原来那次开工）
 │  │  ├─ task-state.ts       任务阶段词表与转移断言
 │  │  ├─ exec.ts              CommandPort 实现（spawn / 超时 / 白名单）
 │  │  ├─ circuit.ts           熔断计数器与三情况分流（纯函数）
@@ -156,7 +158,10 @@ SuperAgent2.0/
 │     ├─ snapshot.ts          通道快照 → 面板快照（纯函数：健康度派生、项目合并、汇总）
 │     ├─ settings.ts          设置页读写：字段描述表、密钥打码、增量合并（保留未知字段）、原子写
 │     ├─ help.ts              指令页：从 flows/commands.ts 的 COMMANDS 现算 HTML
-│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/settings + /help
+│     ├─ projects.ts          项目新建/编辑/删除（只写 data/projects/*，写后需重启；首个项目自动设默认）
+│     ├─ pick-dir.ts          系统目录对话框（macOS osascript / Windows FolderBrowserDialog / Linux zenity·kdialog）
+│     ├─ open-path.ts         在系统文件管理器打开任务 worktree（仅回环、仅存在的目录，execFile 传 argv）
+│     ├─ server.ts            静态页 + /api/state + /api/events（SSE）+ 重连 + /api/projects* + /api/pick-dir + /api/restart + /api/settings + /help
 │     ├─ assets.ts            HTML / CSS / JS（内联为 TS 字符串，免打包）
 │     ├─ index.ts             对外出口 + createPanelDataSource（白名单投影，不外泄 appSecret）
 │     └─ dev-preview.ts       假数据本地预览
@@ -251,10 +256,10 @@ SuperAgent2.0/
 | `inbound.ts` | 原始事件 → `InboundMessage`；过滤 bot / 应用 / `cli_` 发送者；去重；突发附件聚合；路由；卡片展开；剥离 `@_user_N` | 不判定新任务 / 旧任务 |
 | `outbound.ts` | `send`、`sendToTask`（按 `(projectId,taskId)` 定位话题）、`sendWorkerReport`（`[agentX] 我完成了，交给 agentY。`）、`askUser`、`sendMergeCard`（默认批准 / 驳回 / 打回，按钮组可由 `flows/` 覆盖） | 不做聚合、不做限流；重试由 outbox 承担 |
 | `routing.ts` | 三条确定性规则：① 已绑定话题 → 只归该绑定项目（带 taskId）；② 被本 Bot 自身 @（`mentionedBot` 或 mentions 命中自身 openId）→ 本项目，@ 他人一律返回 null；③ 无 @ 且未绑定 → 仅 `defaultProjectId` 接管 | 不读记忆、不建任务、无跨 Bot 猜测 |
-| `attachments.ts` | 5 类来源统一下载到 `.tmp` 屏障目录，尺寸 + SHA-256 校验，`.zip` 安全解压（越界 `../` / 绝对路径 / 加密 / 损坏 → 回退原文件），写 `manifest.json`，原子 rename 到 `attachfile/<hash>/`；`_staging` → 任务目录原子迁入；`BurstAttachmentBuffer` 5 分钟窗口按 `chat::thread::sender` 聚合 | 不判断内容对错 |
+| `attachments.ts` | 5 类来源统一下载到 `.tmp` 屏障目录，尺寸 + SHA-256 校验，`.zip` 安全解压（越界 `../` / 绝对路径 / 加密 / 损坏 → 回退原文件），解压子文件分别入账 `attachments-index.jsonl`，下载前按 `(sourceMessageId, fileKey)` 跳过已下载文件、下载后按 `sha256` 同任务去重，写 `manifest.json` 并原子 rename 到 `attachments/<message-id>/`；`_staging` → 任务目录原子迁入 + 启动清理超 24h 孤儿；`BurstAttachmentBuffer` 5 分钟窗口按 `chat::thread::sender` 聚合且拦截己方出站 `messageId` | 不判断内容对错 |
 | `outbox.ts` | 每项目 `data/projects/<id>/outbox.jsonl` 持久化 FIFO；断开暂停、连接成功自动排空；失败暂停并落盘；**连续失败 `maxAttempts`（默认 5）次的毒消息移入 `<outbox>.dead.jsonl` 死信**（5 分钟衰减窗口内计数，不阻塞后续条目） | 不做业务顺序决策 |
 | `dedup.ts` | 消息与卡片回调 token 去重，TTL 可配；**判重与记账分离**：`isSeen` 只读、`markSeen` 在处理成功后才写（`isDuplicate` 保留为判+记的兼容写法） | 不记忆业务状态 |
-| `permissions.ts` | 启动自检：10 项必检 + 2 项可选 scope；查询异常容错并落为 `error` | 不自动申请权限 |
+| `permissions.ts` | 权限预检：10 项必检 + 2 项可选 scope；结果里带 `scopes` **全部条目及开通状态**（面板 / 权限卡同源，一次列全）；查询异常容错并落为 `error` | 不自动申请权限 |
 | `status-hub.ts` | 通道状态快照读写；`status_changed` / `outbox_changed` / `permission_alert` 事件广播；重连与 WS 细节变化也广播，无重复广播 | 不渲染 UI |
 | `failure-card.ts` | 执行层失败卡片渲染（`buildFailureCard`）与 `redactUrl` 凭据抹除；消费 `harness/failures.ts` 的 `FailureKind` 与 `FAILURE_KIND_LABELS` | 不发请求、不落盘；只读 harness 的纯类型与常量，不 import harness 实现 |
 | `topic-binding-file.ts` | 绑定写入 L1 `memory/active-tasks.md`，启动时全量扫描重建 `topicId ↔ (projectId, taskId)` 双向索引 | 不改写记忆正文语义 |
@@ -372,7 +377,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 
 - **为什么 `nested-repo` 要单独拒**：git 命令一律以 `cwd = repoPath` 执行。目录若只是外层仓库的子目录，命令照样成功，但 worktree 与提交会落进**外层仓库** —— 静默污染别人的库。这种「能跑但不能用」必须在这里拦掉。
 - **只校验会变的部分**：改项目时仅当 `repoPath` 或 `baseBranch` 真的变了才校验，否则仓库临时不可用会挡住改 appSecret / 换模型这类无关操作。
-- **错误码 `repo_invalid`**：面板返回 400 + `{ code, message, fix[] }`，页面渲染成命令块 +「复制命令」按钮。校验器纯函数式注入 `GitRunner`，单测不需要真仓库（`tests/git/repo-check.test.ts`）。
+- **错误码 `repo_invalid`**：面板返回 400 + `{ code, message, fix[] }`，页面渲染成命令块 +「复制命令」按钮。校验器纯函数式注入 `GitRunner`，单测不需要真仓库（`tests/git/repo-check.test.ts`）。同一栏还有 `inspectRepo`（分支清单 / 默认分支）与 `initRepo`（`git init` + 初始提交）：路径定下后 base 分支才以**下拉**出现；「不是仓库 / 没有提交」时按钮就地补好，不必先去终端敲命令（`tests/git/repo-inspect.test.ts`、`tests/panel/repo-route.test.ts`）。
 - **建单侧兜底**：即便如此，`createWorktree` 仍然可能失败（磁盘满、分支被占）。这条失败会经 `reportFailure` 转到 `Notifier.sendFailure`（场景「建单时创建任务 worktree」），不会静默。
 
 ### 4.7 memory（记忆的写通道、存储与维护管道，已实现）
@@ -397,7 +402,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 | ---------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------- |
 | `session/transcript.ts`          | `append(projectId, taskId, entry)`；`locate(ref)` 供 `read.ts` 用；`recordEffect` / `listUnfinishedTasks`（`flow_effects`）            | 只追加，不改写                   |
 | `flows/commands.ts` | 斜杠指令统一解析（`/cmd [args]`）与 `CommandRegistry` 注册表；`/stop` 双会话回退、`/reset` 三档重开 | 控制面短路，不进 LLM；不耦合飞书 |
-| `flows/inbound.ts` | 归一化 → 指令拦截（命中则短路）→ `router` → attach / create → `planner` → 派给 `worker` 或 @用户 | 不含判定规则本身 |
+| `flows/inbound.ts` | 归一化 → 指令拦截（命中则短路）→ **建单前飞书权限闸门**（不通过发「重试」卡，不建任务）→ `router` → attach / create → `planner` → 派给 `worker` 或 @用户 | 不含判定规则本身 |
 | `flows/worker-report.ts` | 工人产出 → 门禁 → `planner` 审计 → 派下一棒 / 打回 / 重开 / 转人工 | 不修改 L1（归 `memory-agent`） |
 | `flows/merge-decision.ts` | 卡片回调 → 批准 / 驳回 / 打回（另有基线自助卡的两个出口：提交 / 丢弃基线改动后合并）→ 调 `git` → 删或留 worktree → 记会话 | 不自行改判用户选择 |
 
@@ -420,7 +425,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 
 | 入口 | 接口 | 边界 |
 | --- | --- | --- |
-| `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect` | 只读；唯一写操作是手动重连（运维例外） |
+| `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect`、`GET/POST/PUT/DELETE /api/projects*`、`GET/POST /api/pick-dir`、`GET /api/repo-info`、`POST /api/repo-init`、`POST /api/open-path`、`POST /api/restart` | 写操作只有六类：手动重连（运维例外）、项目新建/编辑/删除（只写 `data/projects/*`）、系统目录对话框代选仓库路径（不读写配置）、仓库初始化（`git init` + 初始提交，仅本机回环、仅对非仓库/无提交目录生效）、在文件管理器打开任务 worktree（仅本机回环、仅绝对路径且存在的目录）、一键重启进程（重读 `data/*.json` 与角色提示词） |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
 
@@ -534,7 +539,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 | `memory.json` · `orchestration.json` · `lark.json` · `harness.json` | 各模块运行参数 | 面板设置页、手改 |
 | `projects/<id>/project.json` | 项目选型与凭据 | 手工 |
 
-以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户在面板里按「服务商 → 模型 → 新建项目 → 默认项目」顺序配完后重启即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
+以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户在面板里按「服务商 → 模型 → 新建项目」顺序配完（**首个项目会自动成为默认项目**，不需要再去设置页选；只在要换默认时才去改）后，点面板右上「↻ 重启」即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
 
 ```jsonc
 // data/config.json —— 全局：端口 / 打开面板策略 / 默认项目 / 服务商 / 模型登记

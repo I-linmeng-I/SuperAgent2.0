@@ -37,6 +37,13 @@ export interface DirPickerSpec {
   args: string[]
   /** 解析 stdout：未选中（取消）返回 `null` */
   parse: (stdout: string) => string | null
+  /**
+   * 先解码原始 stdout 再交给 `parse`。
+   *
+   * Windows 用 base64(UTF-8)：PowerShell 的 stdout 走控制台代码页（中文系统上是 GBK），
+   * 中文路径在子进程里就被替换成 `?`，之后无论怎么解码都救不回来 —— 只能走字节。
+   */
+  decodeStdout?: (raw: string) => string
   /** 非零退出码是否等价于「用户取消」（macOS / Linux 是；Windows 恒为 0） */
   cancelOnNonZero: boolean
 }
@@ -129,19 +136,51 @@ function buildMacSpec(initialDir?: string): DirPickerSpec {
   }
 }
 
+/**
+ * Windows 的路径以 base64(UTF-8) 回传。
+ *
+ * PowerShell 的 stdout 走控制台代码页：中文系统上是 GBK，路径里的非 ANSI 字符
+ * 在这一步就被替换成 `?`（已实测：`D:\test_output\1_PDFsam_…（Ωk）` 回来是问号）。
+ * 编码改成 UTF-8 也只在部分句柄下生效，所以干脆让脚本输出 `ToBase64String(...)`，
+ * 由 Node 端按字节还原 —— 与代码页彻底无关。
+ */
+function decodeBase64Utf8(raw: string): string {
+  const compact = raw.replace(/\s+/g, '')
+  if (!compact) return ''
+  // 脚本异常时可能吐明文：不是纯 base64 就原样交给 parse，别解出垃圾
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return raw
+  return Buffer.from(compact, 'base64').toString('utf8')
+}
+
 function buildWindowsSpec(initialDir?: string): DirPickerSpec {
+  // 1x1 置顶窗体当 owner：不给 owner 时对话框会弹到浏览器窗口后面，
+  // 用户以为「点了没反应」。
   const lines = [
     'Add-Type -AssemblyName System.Windows.Forms | Out-Null',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.ShowInTaskbar = $false',
+    '$owner.TopMost = $true',
+    '$owner.FormBorderStyle = 0',
+    '$owner.Width = 1',
+    '$owner.Height = 1',
+    '$owner.Show()',
     '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
     `$d.Description = '${escapePowerShell(LINUX_TITLE)}'`,
     '$d.ShowNewFolderButton = $true',
   ]
   if (initialDir) lines.push(`$d.SelectedPath = '${escapePowerShell(initialDir)}'`)
-  lines.push('if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }')
+  lines.push(
+    "$picked = ''",
+    'if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $picked = $d.SelectedPath }',
+    '$owner.Close()',
+    // base64(UTF-8) 回传：绕开控制台代码页对中文路径的破坏
+    '[Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($picked)))',
+  )
   return {
     command: 'powershell',
     args: ['-NoProfile', '-STA', '-Command', lines.join('; ')],
     parse: normalizePickedPath,
+    decodeStdout: decodeBase64Utf8,
     cancelOnNonZero: false,
   }
 }
@@ -236,6 +275,7 @@ export async function pickDirectory(
     throw new Error(`目录选择失败（退出码 ${code}）`)
   }
 
-  const picked = spec.parse(stdout)
+  const decoded = spec.decodeStdout ? spec.decodeStdout(stdout) : stdout
+  const picked = spec.parse(decoded)
   return picked ? { ok: true, path: picked } : { ok: false, cancelled: true }
 }

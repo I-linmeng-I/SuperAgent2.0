@@ -49,7 +49,14 @@ export interface PanelCapabilities {
   createProject: boolean
   /** 是否提供 active 任务列表与提交/驳回结算 */
   manageTasks: boolean
+  /** 是否提供一键重启后端服务（进程内先关停再 `start()`） */
+  restart: boolean
+  /** 是否能在系统文件管理器里打开任务 worktree（本机回环才可用） */
+  openPath: boolean
 }
+
+/** 打开系统文件管理器的结果；失败必须带原因（面板直接展示给用户） */
+export type OpenDirResult = { ok: true } | { ok: false; reason: string }
 
 export type PanelTask = FlowTask
 
@@ -77,6 +84,12 @@ export interface PanelDataSource {
   listActiveTasks?(projectId: string): Promise<PanelTask[]>
   /** 经共享结算流水线直接提交或驳回任务 */
   settleTask?(input: SettleTaskInput): Promise<SettleTaskResult>
+  /**
+   * 在系统文件管理器里打开一个文件夹（任务 worktree 的一键入口）。
+   *
+   * 只接受绝对路径且必须是存在的目录；未提供时接口 501、前端只显示纯文本路径。
+   */
+  openPath?(target: string): Promise<OpenDirResult>
   /**
    * 手动重连（运维例外，不属于业务控制面）。
    * 未提供时前端隐藏按钮，接口返回 501。

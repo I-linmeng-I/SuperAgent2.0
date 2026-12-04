@@ -46,6 +46,7 @@ import { RuntimeRouter } from './harness/router.js'
 import type { McpServerInfo } from './harness/types.js'
 import { parseChecklist } from './flows/gate.js'
 import { resetGatesFile } from './flows/gates-file.js'
+import { createPendingCreateStore } from './flows/pending-create.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
 import type { GitPort, MemoryPort } from './flows/ports.js'
 import { LarkCommLayer } from './lark/index.js'
@@ -55,6 +56,7 @@ import {
   type PanelChannelSource,
   type PanelServer,
 } from './panel/index.js'
+import { openDirectoryInSystem } from './panel/open-path.js'
 import { MemoryMaintenancePipeline } from './memory/maintenance.js'
 import { SqliteMemoryStore } from './memory/store.js'
 import { ProjectSessionRegistry } from './session/session-registry.js'
@@ -124,7 +126,7 @@ const EMPTY_CHANNEL_SOURCE: PanelChannelSource = {
  * 首次启动：只起面板，等用户按顺序配完再重启。
  *
  * 顺序不能倒：`createProjectConfig` 要求 `config.json` 的 `models[]` 已登记，
- * 所以指引固定为「服务商 → 模型 → 项目 → 默认项目 → 重启」。
+ * 所以指引固定为「服务商 → 模型 → 项目（首个自动设为默认）→ 重启」。
  */
 async function startBootstrapMode(
   scaffold: ScaffoldResult,
@@ -152,9 +154,9 @@ async function startBootstrapMode(
       '[superagent] 请在面板里按顺序完成：',
       '  1. 设置页 → 服务商：填接口地址与 API Key',
       '  2. 设置页 → 模型：登记至少一个模型',
-      '  3. 观察面 → 添加仓库（新建项目配置）',
-      '  4. 设置页 → 全局 → 默认项目 id：选刚建的项目',
-      '  5. 重启服务（面板右上「↻ 重启服务」，或关掉进程重跑 npm start）',
+      '  3. 观察面 → 添加仓库（新建项目配置；首个项目会自动设为默认项目）',
+      '  4. （可选）设置页 → 全局 → 默认项目 id：只在需要换默认项目时来改',
+      '  5. 重启服务（面板右上「↻ 重启」，或关掉进程重跑 npm start）',
       '='.repeat(64),
       '',
     ].join('\n'),
@@ -539,6 +541,23 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     projects: config.projects,
     defaultProjectId: config.global.defaultProjectId,
     dataDir,
+    /*
+     * 启动预检失败没人看得见 —— 原先这个回调根本没接线，用户只能自己去 `/perms`
+     * 或面板发现。面板读的是 `statusHub`（已含权限结果），这里补一条进程日志。
+     */
+    onPermissionAlert: (result) => {
+      log.write({
+        level: 'warn',
+        source: 'lark',
+        message: '飞书应用权限预检未通过',
+        detail: {
+          projectId: result.projectId,
+          appId: result.appId,
+          ...(result.error ? { error: result.error } : {}),
+          missingRequired: result.missingRequired.map((spec) => spec.scope),
+        },
+      })
+    },
     reconnect: {
       baseDelayMs: modules.lark.reconnect.baseDelayMs,
       maxDelayMs: modules.lark.reconnect.maxDelayMs,
@@ -615,6 +634,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     // 结单时摘掉 active-tasks.md 里的绑定：那份 md 是 planner 判定
     // 「新任务 vs 并入旧任务」的依据，不清等于把已结任务永久当活跃任务。
     removeTaskBinding: (projectId, taskId) => lark.removeTaskBinding(projectId, taskId),
+    // 建单/并入旧任务时将 `_staging/attachments/<message-id>/` 原子迁入任务目录并入账（ORC-IN-04）
+    promoteAttachments: (projectId, taskId, messageId) =>
+      lark.promoteAttachmentsToTask(projectId, taskId, messageId),
     // 工具面按**本任务所属项目**取，多项目同跑时不能用全局默认项目那一套
     toolsFor: (projectId, role) =>
       runtimes.get(projectId)?.project.models[role]?.tools ??
@@ -622,8 +644,13 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     roleBlockFor: (agent) => roleBlocks.get(agent) ?? roleBlocks.get('worker'),
     channel: {
       permissions: (projectId) => lark.checkPermissions(projectId),
+      ensurePermissions: (projectId) => lark.ensurePermissions(projectId),
       status: (projectId) => lark.getStatus(projectId),
     },
+    // 被权限闸门挡下的建单意图（权限卡「重试」要接着原来的请求开工）
+    pendingCreate: createPendingCreateStore((projectId) =>
+      join(dataDir, 'projects', projectId, 'pending-create.json'),
+    ),
     // 门禁由工人在 worktree 里写 gates.json，代码机械校验后编译成 checklist.md
     // 任务级 /verbose 覆盖 > 项目配置 orchestration.detail > full
     detailFor: async (projectId, taskId) => {
@@ -715,6 +742,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       readMcpServers: () => refreshMcpCatalog(primary.worker),
       listActiveTasks: flows.listActiveTasks,
       settleTask: flows.settleTask,
+      // 「Active 任务」里的路径链接：拉起系统文件管理器（只本机回环、只开已存在的目录）
+      openPath: (target) => openDirectoryInSystem(target),
       // 删项目前先关掉该项目的 SQLite 句柄，否则 Windows 上 fs.rm 会因文件被占用失败
       closeProjectDb: (projectId) => runtimes.get(projectId)?.memoryStore.closeProjectDb(projectId),
     }),
@@ -744,9 +773,42 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       )
       if (message.kind === 'card_action') {
         const value = message.cardAction?.value as
-          | { action?: unknown; taskId?: unknown }
+          | { action?: unknown; taskId?: unknown; token?: unknown }
           | undefined
         const action = value?.action
+        /*
+         * 权限卡的「重试」：重新校验权限 → 通过就接着**被挡下的那次建单**开工。
+         * 仍不通过时 `retryPermissionCreate` 自己会发一张新卡（旧 token 作废）。
+         */
+        if (action === 'retry-permission' && typeof value?.token === 'string') {
+          try {
+            const outcome = await flows.retryPermissionCreate({
+              projectId: message.projectId,
+              token: value.token,
+              // 卡片所在消息即投递目标：卡在哪条消息下，回执就回哪儿
+              target: { chatId: message.chatId, messageId: message.messageId },
+              ...(message.userId ? { operatorId: message.userId } : {}),
+            })
+            console.log(
+              `[perms] project=${message.projectId} retry outcome=${outcome.kind}` +
+                (outcome.taskId ? ` task=${outcome.taskId}` : ''),
+            )
+          } catch (error) {
+            console.error('[perms] 权限重试处理失败', error)
+            log.write({
+              level: 'error',
+              source: 'lark',
+              message: 'retryPermissionCreate 失败',
+              detail: {
+                projectId: message.projectId,
+                ...serializeError(error),
+              },
+            })
+            // 同合并卡：失败必须上抛，否则去重表记账后用户再也点不动
+            throw error
+          }
+          return
+        }
         if (
           (action === 'approve' ||
             action === 'reject' ||

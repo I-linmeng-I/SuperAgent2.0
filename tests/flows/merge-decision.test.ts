@@ -174,9 +174,10 @@ describe('MD-01 批准：干净合并 → 删 worktree + 结单', () => {
     expect(f.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({ sourceId: `merge-approve:${TASK}` }),
     )
-    // 成功路径不碰冲突出口
+    // 成功路径不碰冲突出口，并删任务目录（含 attachments/ 与 attachments-index.jsonl）
     expect(f.git.abortMerge).not.toHaveBeenCalled()
     expect(f.resetGatesFile).not.toHaveBeenCalled()
+    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
   })
 })
 

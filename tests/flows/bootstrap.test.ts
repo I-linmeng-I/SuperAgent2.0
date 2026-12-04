@@ -126,7 +126,7 @@ describe('BOOT 闸门', () => {
 
     // 固定开场 + 固定标题
     expect(h.openedTopics).toHaveLength(1)
-    expect(h.openedTopics[0]!.initialText).toBe(BOOTSTRAP_OPENING)
+    expect(h.openedTopics[0]!.initialText).toContain(BOOTSTRAP_OPENING)
     expect(h.openedTopics[0]!.title).toBe(BOOTSTRAP_TASK_TITLE)
 
     // 不调 router（未初始化不需要归属判定）

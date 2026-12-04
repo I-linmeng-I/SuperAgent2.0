@@ -101,6 +101,11 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 }
 .scopes { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
 .scopes code { background: var(--bg-elev-2); padding: 1px 6px; border-radius: 4px; color: var(--degraded); font-family: var(--mono); }
+.scopes .scope-row { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
+.scopes .scope-row .flag { flex: none; width: 12px; }
+.scopes .scope-row.granted .flag { color: var(--ok); }
+.scopes .scope-row.granted code { color: var(--text-dim); }
+.scopes .scope-row.missing .flag { color: var(--down); }
 
 .btn {
   margin-left: 8px; font: inherit; font-size: 12px; padding: 3px 12px; cursor: pointer;
@@ -118,6 +123,8 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 .task-main { min-width: 0; flex: 1; }
 .task-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-meta { margin-top: 3px; color: var(--text-dim); font: 11px var(--mono); overflow-wrap: anywhere; }
+.task-path { display: block; margin-top: 3px; max-width: 100%; color: var(--accent); font: 11px var(--mono); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.task-path:hover { text-decoration: underline; }
 .task-actions { display: flex; gap: 6px; flex: none; }
 .task-actions .btn { margin-left: 0; }
 .task-empty, .task-error { font-size: 12px; color: var(--text-dim); padding: 6px 0; }
@@ -148,6 +155,9 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
   background: var(--bg-elev);
 }
 .gear:hover { color: var(--text); border-color: var(--accent); }
+/* 「↻ 重启」是 <button>，样式跟 gear 链接一致 */
+button.gear { font: inherit; font-size: 12px; cursor: pointer; }
+button.gear:disabled { cursor: default; opacity: .7; }
 
 /* ---------- 指令页（/help） ---------- */
 .help-panel {
@@ -312,6 +322,16 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 .form-row .flabel { font-size: 13px; }
 .form-row .flabel .path { display: block; color: var(--unknown); font-family: var(--mono); font-size: 10px; }
 .form-row .fhint { grid-column: 2; color: var(--text-dim); font-size: 11px; }
+/* 仓库路径：输入框 + 「选择…」（系统目录对话框） */
+.path-pick { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.path-pick input { flex: 1; min-width: 0; }
+/* 仓库状态与「初始化 git」动作（base 分支下拉也在这块里） */
+.repo-status { font-size: 12px; color: var(--text-dim); margin: 2px 0 0; }
+.repo-status.ok { color: var(--ok); }
+.repo-status.warn { color: var(--degraded); }
+.repo-status.bad { color: var(--down); }
+.repo-action { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.repo-action:empty { display: none; }
 .role-section { margin-top: 18px; }
 .role-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
 .role-row {
@@ -355,7 +375,7 @@ const REASONING_OPTIONS = [
 ];
 
 let lastSnapshot = null;
-let capabilities = { reconnect: false, editProjects: false, manageTasks: false };
+let capabilities = { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false };
 const flash = new Map();
 const tasksByProject = new Map();
 const taskErrors = new Map();
@@ -458,6 +478,78 @@ function reconnectControls(row) {
   return wrap;
 }
 
+/* ---------- 一键重启（顶栏，全局动作） ---------- */
+
+const RESTART_LABEL = '↻ 重启';
+const RESTART_TITLE =
+  '重启后端服务：重新读 data/*.json 与角色提示词。改了面板 JS/CSS 或 .ts 代码仍需手动重跑 npm start。';
+let restarting = false;
+
+/** 重启后等面板自己回来：先避开关停窗口，再要求连续两次探通 */
+async function waitRestartDone() {
+  // 关停要断会话、关库，几秒内这条连接可能还命中旧进程，先等过这个窗口
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  let alive = 0;
+  for (let i = 0; i < 37; i++) {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      alive = res.ok ? alive + 1 : 0;
+      if (alive >= 2) return true;
+    } catch {
+      /* 关停期间连接会断，继续等 */
+      alive = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return false;
+}
+
+function restartControls() {
+  const btn = document.getElementById('restart');
+  if (!btn) return;
+  btn.hidden = !capabilities.restart;
+  if (btn.dataset.bound) return;
+  btn.dataset.bound = '1';
+  btn.title = RESTART_TITLE;
+
+  btn.addEventListener('click', () => {
+    if (restarting) return;
+    if (!window.confirm('重启后端服务？会先断开飞书连接，再重新拉起。只重读配置与角色提示词；改了面板 JS/CSS 或 .ts 代码仍需手动重跑 npm start。')) {
+      return;
+    }
+    restarting = true;
+    btn.disabled = true;
+    btn.textContent = '重启中…';
+    fetch('/api/restart', { method: 'POST' })
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.message || body.error || ('HTTP ' + res.status));
+        return body;
+      })
+      .then(waitRestartDone)
+      .then((done) => {
+        btn.textContent = done ? '已重启' : '重启超时';
+        btn.title = done ? '服务已重新拉起' : '40 秒内未等到面板恢复，请看 data/logs/app.log';
+        setTimeout(() => {
+          btn.textContent = RESTART_LABEL;
+          btn.title = RESTART_TITLE;
+        }, 4000);
+      })
+      .catch((err) => {
+        btn.textContent = '重启失败';
+        btn.title = '失败：' + err.message;
+        setTimeout(() => {
+          btn.textContent = RESTART_LABEL;
+          btn.title = RESTART_TITLE;
+        }, 6000);
+      })
+      .finally(() => {
+        restarting = false;
+        btn.disabled = false;
+      });
+  });
+}
+
 /* ---------- 项目编辑 / 删除 ---------- */
 
 async function refreshSnapshot() {
@@ -542,6 +634,253 @@ function formRow(label, path, control, hint) {
   return row;
 }
 
+/* ---------- 系统目录选择（仓库路径） ---------- */
+
+const dirPicker = { available: null, reason: '' };
+let dirPickerProbe = null;
+
+/** 探测一次并缓存：GET 无副作用，只用来决定按钮是否可点 */
+function checkDirPicker() {
+  if (!dirPickerProbe) {
+    dirPickerProbe = fetch('/api/pick-dir', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data) => {
+        dirPicker.available = !!data.available;
+        dirPicker.reason = data.reason || '';
+      })
+      .catch(() => {
+        dirPicker.available = false;
+        dirPicker.reason = '无法探测系统目录选择，请手动填写路径';
+      });
+  }
+  return dirPickerProbe;
+}
+
+async function pickIntoDir(input, btn, note, onPicked) {
+  btn.disabled = true;
+  note.className = 'btn-note';
+  note.textContent = '等待选择…';
+  try {
+    const initialDir = input.value.trim();
+    const res = await fetch('/api/pick-dir', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(initialDir ? { initialDir } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+    if (data.ok) {
+      input.value = data.path;
+      note.className = 'btn-note ok';
+      note.textContent = '已选择';
+      setTimeout(() => {
+        note.textContent = '';
+      }, 3000);
+      if (onPicked) onPicked();
+    } else {
+      // 用户取消：静默，保留原来的输入值
+      note.textContent = '';
+    }
+  } catch (err) {
+    note.className = 'btn-note bad';
+    note.textContent = '失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/*
+ * 仓库路径 + base 分支（一整块）。
+ *
+ * base 分支不是让用户手填的字符串：先定下路径，再问 git 有哪些本地分支，
+ * 下拉里选一个；不是仓库 / 没有提交时，直接在这里补 git init 与初始提交 ——
+ * 否则用户填完路径点保存，只会拿到「不是 git 仓库」四个字。
+ */
+function repoSection(initial) {
+  const initialBranch = (initial && initial.baseBranch) || '';
+
+  const input = textInput((initial && initial.repoPath) || '', '仓库绝对路径，例如 D:/SourceCode/foo');
+  const pickNote = el('span', 'btn-note', '');
+  const pickBtn = el('button', 'btn', '选择…');
+  pickBtn.type = 'button';
+  pickBtn.addEventListener('click', () => void pickIntoDir(input, pickBtn, pickNote, () => void inspect()));
+  void checkDirPicker().then(() => {
+    if (dirPicker.available === false) {
+      pickBtn.disabled = true;
+      pickBtn.title = dirPicker.reason || '当前系统不支持系统目录选择，请手动填写路径';
+    }
+  });
+  const pathBox = el('span', 'path-pick');
+  pathBox.append(input, pickBtn, pickNote);
+  const pathRow = formRow(
+    '仓库路径',
+    'repoPath',
+    pathBox,
+    '必须是 git 仓库根目录（不能是别的仓库的子目录）；不是仓库可以直接在这里初始化',
+  );
+
+  const branchSelect = el('select');
+  branchSelect.disabled = true;
+  const branchRow = formRow(
+    'base 分支',
+    'baseBranch',
+    branchSelect,
+    '新建任务从这个本地分支切出；默认选中仓库当前分支',
+  );
+  branchRow.hidden = true;
+
+  const status = el('div', 'repo-status', '');
+  const actions = el('div', 'repo-action');
+
+  const setStatus = (text, tone) => {
+    status.className = 'repo-status' + (tone ? ' ' + tone : '');
+    status.textContent = text;
+  };
+
+  const fillBranches = (info) => {
+    if (!info.isRoot || !info.hasCommit || !info.branches.length) {
+      branchRow.hidden = true;
+      branchSelect.replaceChildren();
+      branchSelect.disabled = true;
+      return;
+    }
+    const previous = branchSelect.value || initialBranch;
+    branchSelect.replaceChildren();
+    for (const name of info.branches) {
+      const opt = el('option', null, name);
+      opt.value = name;
+      branchSelect.append(opt);
+    }
+    const target = info.branches.includes(previous) ? previous : info.defaultBranch;
+    if (target) branchSelect.value = target;
+    branchSelect.disabled = false;
+    branchRow.hidden = false;
+  };
+
+  const doInit = (btn, note) => {
+    const path = input.value.trim();
+    if (!path) return;
+    if (!window.confirm('在 ' + path + ' 执行 git init（如需）与初始提交？会把该目录当前的全部文件提交到本地仓库（不推送远端）。')) {
+      return;
+    }
+    btn.disabled = true;
+    note.className = 'btn-note';
+    note.textContent = '初始化中…';
+    fetch('/api/repo-init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path }),
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+        return data;
+      })
+      .then((data) => {
+        const steps = data.steps && data.steps.length ? data.steps.join(' → ') : '无需改动';
+        if (data.inspection) apply(data.inspection);
+        setStatus('已初始化：' + steps, 'ok');
+      })
+      .catch((err) => {
+        note.className = 'btn-note bad';
+        note.textContent = '失败：' + err.message;
+        btn.disabled = false;
+      });
+  };
+
+  /** 不是仓库/没有提交时，给一个「补好它」的按钮 */
+  const showFix = (label) => {
+    branchRow.hidden = true;
+    const btn = el('button', 'btn', label);
+    btn.type = 'button';
+    const note = el('span', 'btn-note', '');
+    btn.addEventListener('click', () => doInit(btn, note));
+    actions.replaceChildren(btn, note);
+  };
+
+  const apply = (info) => {
+    actions.replaceChildren();
+    if (!info.exists) {
+      setStatus('目录不存在，请重新选择', 'bad');
+      branchRow.hidden = true;
+      return;
+    }
+    if (!info.gitAvailable) {
+      setStatus('找不到可用的 git（git --version 执行失败），任务隔离依赖 git', 'bad');
+      branchRow.hidden = true;
+      return;
+    }
+    if (!info.isGit) {
+      setStatus('这个目录还不是 git 仓库', 'warn');
+      showFix('初始化 git 仓库并做初始提交');
+      return;
+    }
+    if (!info.isRoot) {
+      setStatus('该目录在另一个 git 仓库内（外层：' + (info.outerRoot || '未知') + '），请改选仓库根目录', 'bad');
+      branchRow.hidden = true;
+      return;
+    }
+    if (!info.hasCommit) {
+      setStatus('仓库还没有任何提交，补一个初始提交后才能切出任务分支', 'warn');
+      showFix('创建初始提交');
+      return;
+    }
+    setStatus('git 仓库 · 本地分支 ' + info.branches.length + ' 个', 'ok');
+    fillBranches(info);
+  };
+
+  let seq = 0;
+  function inspect() {
+    const path = input.value.trim();
+    const mine = ++seq;
+    if (!path) {
+      actions.replaceChildren();
+      branchRow.hidden = true;
+      setStatus('', '');
+      return Promise.resolve();
+    }
+    setStatus('读取仓库信息…', '');
+    return fetch('/api/repo-info?path=' + encodeURIComponent(path), { cache: 'no-store' })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.message || data.error || ('HTTP ' + res.status));
+        return data;
+      })
+      .then((data) => {
+        // 输入变化很快时丢弃旧响应，避免旧仓库的分支盖掉新仓库的
+        if (mine === seq) apply(data.repo);
+      })
+      .catch((err) => {
+        if (mine !== seq) return;
+        setStatus('读取失败：' + err.message, 'bad');
+        branchRow.hidden = true;
+        actions.replaceChildren();
+      });
+  }
+
+  let timer;
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void inspect(), 450);
+  });
+  input.addEventListener('blur', () => {
+    clearTimeout(timer);
+    void inspect();
+  });
+
+  const node = el('div');
+  node.append(pathRow, branchRow, status, actions);
+  void inspect();
+
+  return {
+    node,
+    getRepoPath: () => input.value.trim(),
+    // 分支行没出现时退回原值：编辑场景里用户没动过仓库路径，不该丢掉已配的 base 分支
+    getBaseBranch: () => (branchRow.hidden ? initialBranch : branchSelect.value),
+    inspect,
+  };
+}
+
 async function fetchProjectView(projectId) {
   const res = await fetch('/api/projects/' + encodeURIComponent(projectId), { cache: 'no-store' });
   const data = await res.json().catch(() => ({}));
@@ -579,8 +918,7 @@ async function openProjectEditor(row) {
   }
 
   const nameInput = textInput(view.name, '项目名称');
-  const repoInput = textInput(view.repoPath, '仓库绝对路径');
-  const branchInput = textInput(view.baseBranch, 'main');
+  const repo = repoSection({ repoPath: view.repoPath, baseBranch: view.baseBranch });
   const appInput = textInput(view.appId, 'cli_xxx');
   const secretInput = textInput(
     '',
@@ -591,13 +929,7 @@ async function openProjectEditor(row) {
   const form = el('div');
   form.append(
     formRow('项目名称', 'name', nameInput),
-    formRow(
-      '仓库路径',
-      'repoPath',
-      repoInput,
-      '必须是 git 仓库根目录（不能是它的子目录），且 base 分支已有提交；改动会立即校验',
-    ),
-    formRow('base 分支', 'baseBranch', branchInput),
+    repo.node,
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '留空 = 保持原值'),
   );
@@ -690,8 +1022,8 @@ async function openProjectEditor(row) {
 
     const patch = {
       name: nameInput.value,
-      repoPath: repoInput.value,
-      baseBranch: branchInput.value,
+      repoPath: repo.getRepoPath(),
+      baseBranch: repo.getBaseBranch(),
       appId: appInput.value,
       workerMcpServers: mcpValue,
       models: {},
@@ -814,6 +1146,39 @@ async function loadActiveTasks(projectId) {
   }
 }
 
+async function openTaskPath(target) {
+  try {
+    const res = await fetch('/api/open-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.message || data.error || ('HTTP ' + res.status));
+    }
+  } catch (err) {
+    alert('打开文件夹失败：' + (err.message || String(err)));
+  }
+}
+
+/** 任务 worktree 路径：可点则渲染成链接（系统文件管理器打开），否则退化为纯文本 */
+function taskPathNode(target) {
+  if (!capabilities.openPath) {
+    const plain = el('div', 'task-path', target);
+    plain.title = target;
+    return plain;
+  }
+  const link = el('a', 'task-path', target);
+  link.href = '#';
+  link.title = '在文件管理器中打开：' + target;
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    void openTaskPath(target);
+  });
+  return link;
+}
+
 async function settleTask(projectId, taskId, action) {
   const pendingKey = projectId + '/' + taskId + '/' + action;
   if (pendingTaskActions.has(pendingKey)) return;
@@ -880,6 +1245,7 @@ function taskControls(projectId) {
       title.title = task.title || task.taskId;
       main.append(title, el('div', 'task-meta',
         task.taskId + ' · ' + task.phase + ' · ' + (task.currentAgent || '—')));
+      if (task.worktreePath) main.append(taskPathNode(task.worktreePath));
       const actions = el('div', 'task-actions');
       const approvePending = pendingTaskActions.has(projectId + '/' + task.taskId + '/approve');
       const rejectPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/reject');
@@ -944,17 +1310,27 @@ function renderCard(row) {
 
   const perms = channel.permissions;
   if (perms) {
-    if (perms.ok === false && perms.missingRequired.length > 0) {
-      const box = el('div', 'scopes', '缺少必需权限：');
-      for (const spec of perms.missingRequired) {
-        const code = el('code', null, spec.scope);
-        box.append(code, document.createTextNode(' ' + (spec.description || '') + '  '));
+    if (perms.error) {
+      card.append(el('div', 'scopes', '权限预检失败：' + perms.error + '（修好凭据/网络后点「重连」或刷新）'));
+    }
+    const scopes = perms.scopes || [];
+    if (scopes.length > 0) {
+      const granted = scopes.filter((s) => s.granted).length;
+      const box = el('div', 'scopes', '飞书应用权限（' + granted + '/' + scopes.length + ' 已开通）：');
+      for (const spec of scopes) {
+        const row = el('div', 'scope-row ' + (spec.granted ? 'granted' : 'missing'));
+        row.append(el('span', 'flag', spec.granted ? '✓' : '✗'));
+        row.append(el('code', null, spec.scope));
+        row.append(
+          document.createTextNode(
+            ' ' + (spec.description || '') + (spec.required ? '（必检）' : '（可选）'),
+          ),
+        );
+        box.append(row);
       }
       card.append(box);
-    } else if (perms.ok === true) {
+    } else if (!perms.error) {
       card.append(el('div', 'scopes', '权限预检通过（' + perms.grantedScopes.length + ' 项已开通）'));
-    } else if (perms.error) {
-      card.append(el('div', 'scopes', '权限预检失败：' + perms.error));
     }
   }
 
@@ -995,8 +1371,7 @@ async function openProjectCreator() {
 
   const idInput = textInput('', '英文 / 数字 / . _ -，作为目录名');
   const nameInput = textInput('', '项目名称');
-  const repoInput = textInput('', '仓库绝对路径，例如 D:/SourceCode/foo');
-  const branchInput = textInput('main', 'main');
+  const repo = repoSection({});
   const appInput = textInput('', 'cli_xxx');
   const secretInput = textInput('', '飞书应用 appSecret');
   secretInput.autocomplete = 'off';
@@ -1005,13 +1380,7 @@ async function openProjectCreator() {
   form.append(
     formRow('项目 id', 'id', idInput, '创建后不可改；决定 data/projects/<id> 目录名'),
     formRow('项目名称', 'name', nameInput),
-    formRow(
-      '仓库路径',
-      'repoPath',
-      repoInput,
-      '已存在的 git 仓库根目录（不能是它内部子目录）；base 分支必须已有提交，不合格会拒绝创建',
-    ),
-    formRow('base 分支', 'baseBranch', branchInput),
+    repo.node,
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '启动时要能连上飞书；仅测试可填占位值'),
   );
@@ -1078,7 +1447,7 @@ async function openProjectCreator() {
   );
   form.append(mcpSection);
 
-  form.append(el('div', 'modal-warn', '创建后需重启进程才会生效。仓库本身不会被改动。'));
+  form.append(el('div', 'modal-warn', '创建后需重启进程才会生效。首个项目会自动设为默认项目。仓库本身不会被改动。'));
 
   const errorBox = el('div', 'modal-error');
   errorBox.hidden = true;
@@ -1100,8 +1469,8 @@ async function openProjectCreator() {
     const payload = {
       id: idInput.value.trim(),
       name: nameInput.value.trim(),
-      repoPath: repoInput.value.trim(),
-      baseBranch: branchInput.value.trim(),
+      repoPath: repo.getRepoPath(),
+      baseBranch: repo.getBaseBranch(),
       appId: appInput.value.trim(),
       appSecret: secretInput.value.trim(),
       ...(mcpValue === null ? {} : { workerMcpServers: mcpValue }),
@@ -1127,7 +1496,9 @@ async function openProjectCreator() {
         throw failure;
       }
       note.className = 'modal-note ok';
-      note.textContent = '已创建 · 需重启进程生效';
+      note.textContent = data.project && data.project.isDefault
+        ? '已创建并设为默认项目 · 需重启进程生效'
+        : '已创建 · 需重启进程生效';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
@@ -1142,8 +1513,9 @@ async function openProjectCreator() {
 
 function render(snapshot) {
   lastSnapshot = snapshot;
-  capabilities = snapshot.capabilities || { reconnect: false, editProjects: false, createProject: false };
+  capabilities = snapshot.capabilities || { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false };
   renderSummary(snapshot.summary, snapshot.generatedAt);
+  restartControls();
   const main = document.getElementById('projects');
   main.replaceChildren();
   if (!snapshot.projects.length) {
@@ -1896,10 +2268,11 @@ export const PANEL_HTML = `<!doctype html>
       <div class="sub">
         <span><span id="link-dot" class="dot off"></span> <span id="link-text">连接中</span></span>
         <span id="generated">—</span>
-        <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 · 指令入口只有飞书</span>
+        <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 / 重启服务 · 指令入口只有飞书</span>
       </div>
     </div>
     <div class="header-actions">
+      <button class="gear" id="restart" type="button" hidden>↻ 重启</button>
       <a class="gear" id="help" href="/help">? 指令</a>
       <a class="gear" id="gear" href="/settings">⚙ 设置</a>
     </div>

@@ -73,6 +73,7 @@ describe('panel/snapshot', () => {
           grantedScopes: [],
           missingRequired: [{ scope: 'im:message', description: '', required: true }],
           missingOptional: [],
+          scopes: [{ scope: 'im:message', description: '', required: true, granted: false }],
         },
       }),
     ]
@@ -104,6 +105,30 @@ describe('panel/snapshot', () => {
     expect(silent?.channel).toBeUndefined()
   })
 
+  it('权限条目原样进快照：面板一次列全，不用逐项刷新', () => {
+    const state = channel({
+      projectId: 'a',
+      permissions: {
+        projectId: 'a',
+        appId: 'x',
+        ok: false,
+        checkedAt: NOW,
+        grantedScopes: ['s2'],
+        missingRequired: [{ scope: 's1', description: 'd1', required: true }],
+        missingOptional: [],
+        scopes: [
+          { scope: 's1', description: 'd1', required: true, granted: false },
+          { scope: 's2', description: 'd2', required: true, granted: true },
+        ],
+      },
+    })
+    const snapshot = buildSnapshot(
+      sourceOf([{ id: 'a', name: 'A', repoPath: '', baseBranch: '' }], [state]),
+      NOW,
+    )
+    expect(snapshot.projects[0]?.channel?.permissions?.scopes).toHaveLength(2)
+  })
+
   it('appends orphan channels instead of dropping them', () => {
     const snapshot = buildSnapshot(sourceOf([], [channel({ projectId: 'ghost', status: 'disconnected', health: 'down' })]), NOW)
     expect(snapshot.projects).toHaveLength(1)
@@ -117,6 +142,19 @@ describe('panel/snapshot', () => {
     delete (state as { health?: string }).health
     const snapshot = buildSnapshot(sourceOf([{ id: 'a', name: 'A', repoPath: '', baseBranch: '' }], [state]), NOW)
     expect(snapshot.summary.ok).toBe(1)
+  })
+
+  it('declares restart / openPath only when the source provides them', () => {
+    const base = sourceOf([], [])
+    expect(buildSnapshot(base, NOW).capabilities.restart).toBe(false)
+    expect(buildSnapshot(base, NOW).capabilities.openPath).toBe(false)
+    const withRestart: PanelDataSource = {
+      ...base,
+      restartService: async () => {},
+      openPath: async () => ({ ok: true }),
+    }
+    expect(buildSnapshot(withRestart, NOW).capabilities.restart).toBe(true)
+    expect(buildSnapshot(withRestart, NOW).capabilities.openPath).toBe(true)
   })
 })
 

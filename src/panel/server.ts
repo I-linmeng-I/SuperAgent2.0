@@ -3,7 +3,8 @@
  *
  * 两端职责：
  * - **观察面**（`/`）：静态页 + `GET /api/state` 首屏快照 + `GET /api/events` SSE 推送，只读；
- *   唯一写入口是手动重连（运维例外）。
+ *   写入口只有运维动作：手动重连、项目配置的新建/编辑/删除、系统目录挑选、仓库初始化、
+ *   一键重启进程。
  * - **设置页**（`/settings`）：`GET/PUT /api/settings`，只读写配置文件，不下达任何业务动作。
  *
  * 默认只绑 `127.0.0.1`，不做鉴权；要暴露到局域网请自行加反代与鉴权。
@@ -23,6 +24,13 @@ import {
 import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
 import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
+import {
+  createGitRunner,
+  initRepo,
+  inspectRepo,
+  type RepoInitResult,
+  type RepoInspection,
+} from '../git/index.js'
 import type { PanelDataSource } from './types.js'
 
 export interface PanelServerOptions {
@@ -41,6 +49,10 @@ export interface PanelServerOptions {
   detectDirPicker?: () => DirPickerStatus
   /** 拉起系统目录选择窗口。缺省走系统实现（`pick-dir.ts` 的 `pickDirectory`） */
   pickDirectory?: (options?: { initialDir?: string }) => Promise<DirPickResult>
+  /** 只读探测仓库（分支清单 / 默认分支）。缺省走真 git */
+  inspectRepo?: (target: string) => Promise<RepoInspection>
+  /** 初始化仓库（git init + 初始提交）。缺省走真 git */
+  initRepo?: (input: { path: string; baseBranch?: string }) => Promise<RepoInitResult>
 }
 
 export interface PanelServer {
@@ -169,6 +181,16 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       pickDirectory(pickOptions))
   /** 同时只允许一个原生窗口：两个窗口叠在一起时用户分不清哪个对应哪次请求 */
   let picking = false
+  const inspectRepoImpl =
+    options.inspectRepo ??
+    ((target: string): Promise<RepoInspection> =>
+      inspectRepo(createGitRunner(), { path: target, probeCwd: dataDir }))
+  const initRepoImpl =
+    options.initRepo ??
+    ((input: { path: string; baseBranch?: string }): Promise<RepoInitResult> =>
+      initRepo(createGitRunner(), { ...input, probeCwd: dataDir }))
+  /** 同时只允许一次初始化动作（git init + 初始提交不该并发） */
+  let repoInitializing = false
 
   const clients = new Set<ServerResponse>()
   let heartbeat: NodeJS.Timeout | undefined
@@ -338,6 +360,63 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       return
     }
 
+    // 在系统文件管理器里打开任务 worktree（面板「Active 任务」里的路径链接）。
+    // 会在服务所在机器上弹窗口，因此限本机回环；路径校验在 open-path.ts 里做。
+    if (url === '/api/open-path') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        sendJson(res, 403, {
+          ok: false,
+          error: 'loopback_only',
+          message: '打开文件夹只允许本机访问（远程会在服务所在机器上弹窗口）',
+        })
+        return
+      }
+      if (!source.openPath) {
+        sendJson(res, 501, { ok: false, error: 'open_path_not_supported' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      const rawPath = (body as { path?: unknown }).path
+      const target = typeof rawPath === 'string' ? rawPath.trim() : ''
+      if (target === '') {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '缺少 path' })
+        return
+      }
+      try {
+        const result = await source.openPath(target)
+        if (!result.ok) {
+          sendJson(res, 400, { ok: false, error: 'open_path_failed', message: result.reason })
+          return
+        }
+        sendJson(res, 200, { ok: true })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'open_path_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return
+    }
+
     // 系统目录选择：浏览器拿不到文件夹完整路径，由本机后台拉起原生对话框代选。
     // GET 只做能力探测（无副作用，任何来源都放行）；POST 才弹窗，限本机回环。
     if (url === '/api/pick-dir') {
@@ -408,6 +487,88 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         })
       } finally {
         picking = false
+      }
+      return
+    }
+
+    // 仓库探测：路径定下来之后才知道有哪些分支（面板据此渲染 base 分支下拉）。
+    // 会读本机文件系统，因此只允许回环访问。
+    if (url === '/api/repo-info') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        sendJson(res, 403, { ok: false, error: 'loopback_only', message: '仓库探测只允许本机访问' })
+        return
+      }
+      const target = (requestUrl.searchParams.get('path') ?? '').trim()
+      if (!target) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '缺少 path' })
+        return
+      }
+      try {
+        sendJson(res, 200, { ok: true, repo: await inspectRepoImpl(target) })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'repo_inspect_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return
+    }
+
+    // 初始化仓库：不是 git 或还没有提交时，面板可以直接补好（只允许本机触发）
+    if (url === '/api/repo-init') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        sendJson(res, 403, { ok: false, error: 'loopback_only', message: '仓库初始化只允许本机触发' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      if (repoInitializing) {
+        sendJson(res, 409, { ok: false, error: 'repo_init_busy', message: '已有一次初始化在执行' })
+        return
+      }
+      const rawPath = (body as { path?: unknown }).path
+      const rawBranch = (body as { baseBranch?: unknown }).baseBranch
+      const path = typeof rawPath === 'string' ? rawPath.trim() : ''
+      if (!path) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '缺少 path' })
+        return
+      }
+      const baseBranch = typeof rawBranch === 'string' ? rawBranch.trim() : undefined
+      repoInitializing = true
+      try {
+        const result = await initRepoImpl(baseBranch ? { path, baseBranch } : { path })
+        sendJson(res, result.ok ? 200 : 400, result)
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          steps: [],
+          error: 'repo_init_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      } finally {
+        repoInitializing = false
       }
       return
     }

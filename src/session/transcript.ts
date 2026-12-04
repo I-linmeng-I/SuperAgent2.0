@@ -25,6 +25,8 @@ export interface RawTurnAttachment {
   filename: string
   mime: string
   size: number
+  /** 落盘绝对路径（可选，兼容旧记录） */
+  path?: string
 }
 
 export interface AppendRawTurnInput {
