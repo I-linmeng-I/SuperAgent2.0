@@ -169,6 +169,131 @@ describe('MemoryMaintenancePipeline v2', () => {
     })
   })
 
+  it('用户短确认单独成批时补入紧邻工人轮，项目定位得以入库（真实事故回归）', async () => {
+    const positionTurn = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content: '项目定位：在千星奇域里玩的消消乐式小游戏。这样理解对吗？',
+    })
+    const seen: string[] = []
+    const consolidateL1 = vi.fn(async ({ candidates }) => {
+      seen.push(...candidates.map((c) => `${c.factId}:${c.role}`))
+      const confirm = candidates.find((c) => c.role === 'user')
+      if (!confirm) return '{"facts":[]}'
+      return JSON.stringify({
+        facts: [
+          {
+            fact_id: confirm.factId,
+            about: '项目定位',
+            kind: 'lasting',
+            ops: [
+              {
+                bucket: 'project-memory',
+                action: 'add',
+                entry_key: PROJECT_POSITION_ENTRY_KEY,
+                about: '项目定位',
+                existing_about: '',
+                title: '项目定位',
+                body: '在千星奇域里玩的消消乐式小游戏。',
+                extra: {
+                  kind: 'fact',
+                  wrong: '项目定位尚未成文',
+                  right: '千星奇域消消乐式小游戏',
+                },
+                reason: '',
+              },
+            ],
+          },
+        ],
+      })
+    })
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ consolidateL1 }),
+    })
+
+    // 工人方案轮单独成批（非初始化任务）：直接推水位、不进 LLM
+    const first = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
+    expect(first.llmCalls).toBe(0)
+    expect(first.watermarkSeq).toBe(positionTurn.turnSeq)
+
+    const confirmTurn = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '大概对了',
+    })
+    const result = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
+
+    expect(result.status).toBe('completed')
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        `F${positionTurn.turnSeq}:context`,
+        `F${confirmTurn.turnSeq}:user`,
+      ]),
+    )
+    const position = store
+      .listActiveEntries('L1', 'p1', 'project-memory')
+      .find((entry) => entry.entryKey === PROJECT_POSITION_ENTRY_KEY)
+    expect(position?.body).toBe('在千星奇域里玩的消消乐式小游戏。')
+  })
+
+  it('初始化任务里纯工人轮不再跳过归纳，项目定位可直接入库', async () => {
+    const positionTurn = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content: '项目定位：在千星奇域里玩的消消乐式小游戏。',
+    })
+    const consolidateL1 = vi.fn(async ({ candidates }) =>
+      JSON.stringify({
+        facts: [
+          {
+            fact_id: candidates[0]!.factId,
+            about: '项目定位',
+            kind: 'lasting',
+            ops: [
+              {
+                bucket: 'project-memory',
+                action: 'add',
+                entry_key: PROJECT_POSITION_ENTRY_KEY,
+                about: '项目定位',
+                existing_about: '',
+                title: '项目定位',
+                body: '在千星奇域里玩的消消乐式小游戏。',
+                extra: {
+                  kind: 'fact',
+                  wrong: '项目定位尚未成文',
+                  right: '千星奇域消消乐式小游戏',
+                },
+                reason: '',
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ consolidateL1 }),
+    })
+
+    const result = await pipeline.consolidateL1({
+      projectId: 'p1',
+      taskId: 't1',
+      triggerSource: 'bootstrap',
+    })
+
+    expect(consolidateL1).toHaveBeenCalledOnce()
+    expect(result.watermarkSeq).toBe(positionTurn.turnSeq)
+    const position = store
+      .listActiveEntries('L1', 'p1', 'project-memory')
+      .find((entry) => entry.entryKey === PROJECT_POSITION_ENTRY_KEY)
+    expect(position).toBeDefined()
+  })
+
   it('workflow 归纳的异常、解析失败与被丢弃 verdict 都有日志且不阻断 L1', async () => {
     const parseFailure = 'not-json'
     const disallowedVerdict = JSON.stringify({

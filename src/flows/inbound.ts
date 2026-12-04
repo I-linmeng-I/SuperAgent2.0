@@ -19,7 +19,7 @@ import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
 import { callPlanner } from '../agents/planner.js'
 import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
-import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, toTaskTitle } from './lifecycle.js'
+import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, entryAgentOf, parseWorkflow, toTaskTitle } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
 import { evaluateCircuit, type CircuitLimits } from './circuit.js'
@@ -1458,6 +1458,9 @@ async function createTask(
   })
 
   const safeTitle = toTaskTitle(title) || '新任务'
+  // 初始化任务的当前角色必须与项目已有 workflow 的入口一致：写死 `worker` 会让
+  // planner 沿用它、而 workflow 里没有这个角色，整条消息被交接校验拒绝。
+  const workflowEntryAgent = entryAgentOf(parseWorkflow(existingWorkflow))
   const createOps = buildCreateTaskOps({
     projectId: msg.projectId,
     taskId,
@@ -1472,6 +1475,7 @@ async function createTask(
     body: bootstrap ? BOOTSTRAP_TASK_BODY : safeTitle,
     sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
     hasWorkflow: existingWorkflow.length > 0,
+    ...(workflowEntryAgent ? { entryAgent: workflowEntryAgent } : {}),
     ...(msg.userId ? { initiatorUserId: msg.userId } : {}),
     ...(bootstrap ? { bootstrap: true } : {}),
     ...(options.workflowOverride ? { workflowOverride: options.workflowOverride } : {}),
@@ -1849,8 +1853,12 @@ export async function continueTask(
       snapshot.charter.current_agent ||
       snapshot.workflow.find((role) => role.isEntry)?.role ||
       'assistant'
+    // 初始化剧本与 workflow 条目解耦：项目已有真实 workflow 时不会再有 `worker` 占位条目，
+    // 从 workflow 里查不到剧本，本棒产出要求会退化成一句兜底文案。
     const baseOutput =
-      snapshot.workflow.find((role) => role.role === current)?.expectedOutput ?? '完成本棒'
+      snapshot.charter.bootstrap === true
+        ? BOOTSTRAP_SCRIPT
+        : (snapshot.workflow.find((role) => role.role === current)?.expectedOutput ?? '完成本棒')
     // 本地端口已在建单时分配好（避开其他任务与已监听端口），这里注入给工人，
     // 任何需要监听端口的服务（网页、API、游戏服或带端口的测试）都应绑定它。
     const webPort = snapshot.charter.web_port

@@ -144,6 +144,25 @@ describe('建单 op', () => {
     expect(ops).toHaveLength(1)
     expect(ops[0]?.bucket).toBe('active-tasks')
   })
+
+  it('初始化任务沿用已有 workflow 的入口角色，不再写死 worker', () => {
+    const ops = buildCreateTaskOps({
+      projectId: 'p1',
+      taskId: 't1',
+      topicId: 'omt_1',
+      chatId: 'oc_1',
+      rootMessageId: 'om_1',
+      workerSessionId: 's1',
+      title: 't',
+      body: 'b',
+      sourceRef: REF,
+      hasWorkflow: true,
+      bootstrap: true,
+      entryAgent: 'solo-executor',
+    })
+    const charter = ops[0]?.extra as ActiveTaskExtra
+    expect(charter.current_agent).toBe('solo-executor')
+  })
 })
 
 describe('推进 / 结单 / reset', () => {

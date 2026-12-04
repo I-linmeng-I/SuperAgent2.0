@@ -144,6 +144,8 @@ a.task-path:hover { text-decoration: underline; }
 }
 .add-card:hover { color: var(--text); border-color: var(--accent); background: rgba(88,166,255,.06); }
 .add-card .add-plus { font-size: 16px; line-height: 1; }
+.add-card.blocked { color: var(--degraded); border-color: rgba(210,153,34,.55); }
+.add-card.blocked:hover { color: var(--degraded); border-color: var(--degraded); background: rgba(210,153,34,.08); }
 
 /* ---------- 顶栏 ---------- */
 .header-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
@@ -376,6 +378,8 @@ const REASONING_OPTIONS = [
 
 let lastSnapshot = null;
 let capabilities = { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false };
+// 服务商 / 模型登记情况；null = 还没问到（按「可添加」处理，读不到不误挡）
+let modelRegistry = null;
 const flash = new Map();
 const tasksByProject = new Map();
 const taskErrors = new Map();
@@ -1341,7 +1345,40 @@ function renderCard(row) {
   return card;
 }
 
+function modelRegistryReady() {
+  return !modelRegistry || (modelRegistry.providers > 0 && modelRegistry.models > 0);
+}
+
+async function loadModelRegistry() {
+  try {
+    const res = await fetch('/api/project-defaults', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    modelRegistry = {
+      providers: (data.availableProviders || []).length,
+      models: (data.availableModels || []).length,
+    };
+    if (lastSnapshot) render(lastSnapshot);
+  } catch {
+    /* 读不到就退回「可点」，让创建接口报具体错误 */
+  }
+}
+
+const SETTINGS_PROVIDERS = '/settings?tab=providers';
+
 function renderAddCard() {
+  if (!modelRegistryReady()) {
+    const blocked = el('button', 'add-card blocked');
+    blocked.type = 'button';
+    blocked.title = '还没有配置服务商或模型：先去设置页填「服务商」与「模型」';
+    blocked.append(
+      el('span', 'add-plus', '⚙'),
+      el('span', null, '先设置服务商与模型，再添加仓库'),
+    );
+    blocked.addEventListener('click', () => { location.href = SETTINGS_PROVIDERS; });
+    return blocked;
+  }
+
   const card = el('button', 'add-card');
   card.type = 'button';
   card.append(el('span', 'add-plus', '＋'), el('span', null, '添加仓库（新建项目配置）'));
@@ -1368,6 +1405,13 @@ async function openProjectCreator() {
 
   const modelProviders = defaults.modelProviders || {};
   const firstModel = (defaults.availableModels && defaults.availableModels[0]) || '';
+  if (!(defaults.availableProviders || []).length || !(defaults.availableModels || []).length) {
+    const go = el('button', 'btn primary', '去设置服务商与模型');
+    go.addEventListener('click', () => { location.href = SETTINGS_PROVIDERS; });
+    const note = el('div', 'modal-note', '还没有配置服务商或模型。请先在设置页完成「服务商」与「模型」两步，再回来添加仓库。');
+    holder.replaceChildren(note, go);
+    return;
+  }
 
   const idInput = textInput('', '英文 / 数字 / . _ -，作为目录名');
   const nameInput = textInput('', '项目名称');
@@ -1550,6 +1594,7 @@ function startPolling() {
 }
 
 function connect() {
+  void loadModelRegistry();
   if (typeof EventSource === 'undefined') {
     startPolling();
     return;
@@ -1823,7 +1868,8 @@ function bootSettings() {
   let modelDraft = [];
   let entityTouched = false;
   let view = null;
-  let active = 'global';
+  // 观察面的「先设置服务商与模型」直接落到服务商面板
+  let active = new URLSearchParams(location.search).get('tab') === 'providers' ? 'providers' : 'global';
 
   const setDirty = (sectionId, path, value) => {
     const key = sectionId + '|' + path;

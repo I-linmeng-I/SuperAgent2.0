@@ -294,6 +294,12 @@ describe('createProjectConfig', () => {
     await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
   })
 
+  it('未配置服务商时拒绝创建，且不落配置', async () => {
+    await patchConfig({ providers: {} })
+    await expect(createProjectConfig(dataDir, baseInput)).rejects.toMatchObject({ code: 'invalid' })
+    await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
+  })
+
   it('必填为空 / id 非法 / 模型未登记报 invalid', async () => {
     await expect(createProjectConfig(dataDir, { ...baseInput, appSecret: ' ' })).rejects.toMatchObject({
       code: 'invalid',

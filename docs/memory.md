@@ -505,7 +505,7 @@ export interface MemoryOpBatch {
 - **`applies_to` 已废弃**（2026-12-03）：协作约束一律对读者全量适用，`collaboration-*` 只保留 `severity`。写入闸门（`apply.ts` 的 `stripDeprecatedExtra`）确定性剥离旧字段，`maintenance.normalizeBatch` 同步清理，合并时只取更严格 `severity`。
 - **预算**：`updateL1FromTask` 新增 `maxLlmCalls`（默认 50）；耗尽时返回 `status: 'partial'`，水位停在已消费批次，剩余轮次留待下次触发。
 - **同批同槽冲突**（`verdict.ts`）：同一 fact 既判 `repeats` 又给同名 `new` → 只并证据不覆盖；同批多条事实各自新建同名条目 → 后胜前。两种都不再触发整批拒绝。
-- **工人自述**：工人轮次可作为项目事实与工作流的上下文，但未经用户确认的猜测不得入库。若用户在下一轮以「可以」「确认」「对」等短句明确确认工人紧邻上一轮提出的具体工作流方案，归纳时必须同时提供两轮上下文；workflow op 的来源指针指向用户确认轮次。
+- **工人自述**：工人轮次可作为项目事实与工作流的上下文，但未经用户确认的猜测不得入库。若用户在下一轮以「可以」「确认」「对」「大概对了」等短句明确确认工人紧邻上一轮提出的具体方案（工作流**或**项目定位等 `project-memory` 事实），归纳时必须同时提供两轮上下文 —— 维护批次是逐轮触发的，工人方案轮那一批（纯工人轮）不进 LLM，代码据此在用户短确认批次里补入紧邻工人轮（`maintenance.confirmedPriorContext`）；`workflow` op 的来源指针指向用户确认轮次。初始化任务（`trigger_source = 'bootstrap'`）期间纯工人轮批次同样要归纳，否则只出现在工人轮里的定位会被水位越过、永远补不回来。
 
 ### 7.5 未确认 / 待讨论
 

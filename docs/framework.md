@@ -431,6 +431,8 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 
 顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
 
+**「添加仓库」先过服务商/模型这道闸**：观察面加载时向 `GET /api/project-defaults` 问一次 `providers` / `models` 登记情况，任一为空就把添加卡片渲染成琥珀色的「先设置服务商与模型，再添加仓库」，点击直达 `/settings?tab=providers`（设置页按该参数直接打开「服务商」分组）；直接打开创建弹层也会被同一判定换成引导按钮。后端同样拦：`createProjectConfig` 在 `config.json` 的 `providers` 或 `models[]` 为空时返回 `invalid`，不写 `project.json`。
+
 设置页布局：左列竖排分组（全局 / 服务商 / 记忆 / 编排熔断 / 飞书通信 / 执行层），右列行式条目（标签 · 控件 · 默认值与单位）。项目级设置不进设置页，留在观察面的项目卡片上。
 
 「服务商」分组下是两段表格：

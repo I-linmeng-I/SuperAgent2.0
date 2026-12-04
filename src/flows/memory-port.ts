@@ -15,6 +15,7 @@ import {
   type CandidateFact,
   type CommitBatchResult,
   type CompactBucketResult,
+  type ConsolidateL1Result,
   type ConsumerRole,
   type MemoryBucket,
   type MemoryEntry,
@@ -58,25 +59,48 @@ export class FileMemoryPort implements MemoryPort {
     return this.queue.drain(timeoutMs)
   }
 
+  /**
+   * 单条 op 被隔离丢弃时既不抛错、也不回退水位 —— 不打日志就永远查不到。
+   */
+  private warnConsolidate(
+    projectId: string,
+    taskId: string,
+    result: ConsolidateL1Result,
+  ): void {
+    if (result.status === 'failed') {
+      console.warn(
+        `[memory] consolidate failed project=${projectId} task=${taskId}: ${result.reason ?? 'unknown'}`,
+      )
+    }
+    if (result.isolatedFailures.length > 0) {
+      console.warn(
+        `[memory] ${result.isolatedFailures.length} op(s) rejected project=${projectId} task=${taskId}`,
+        result.isolatedFailures,
+      )
+    }
+  }
+
   private async executeJob(job: MemoryQueueJob): Promise<void> {
     if (job.kind === 'consolidate') {
-      await this.options.pipeline.consolidateL1({
+      const result = await this.options.pipeline.consolidateL1({
         projectId: job.projectId,
         taskId: job.taskId,
         ...(job.triggerSource ? { triggerSource: job.triggerSource } : {}),
         ...(job.includeWorkflow ? { includeWorkflow: true } : {}),
       })
+      this.warnConsolidate(job.projectId, job.taskId, result)
       return
     }
 
     if (job.kind === 'close') {
       // 方案 2：结单归纳前先扫一次已失效的幽灵引用（如手动清了 L1 忘了清 L2）
       this.options.pipeline.pruneDeadRefs(job.projectId)
-      await this.options.pipeline.consolidateL1({
+      const result = await this.options.pipeline.consolidateL1({
         projectId: job.projectId,
         taskId: job.taskId,
         triggerSource: 'task_close',
       })
+      this.warnConsolidate(job.projectId, job.taskId, result)
       await this.options.pipeline.rollupL2({ projectId: job.projectId })
       this.options.pipeline.purgeAllInactive(job.projectId)
       return
@@ -85,11 +109,12 @@ export class FileMemoryPort implements MemoryPort {
     if (job.kind === 'startup') {
       this.options.pipeline.pruneDeadRefs(job.projectId)
       for (const taskId of job.taskIds) {
-        await this.options.pipeline.consolidateL1({
+        const result = await this.options.pipeline.consolidateL1({
           projectId: job.projectId,
           taskId,
           triggerSource: 'task_lifecycle',
         })
+        this.warnConsolidate(job.projectId, taskId, result)
       }
       await this.options.pipeline.rollupL2({ projectId: job.projectId })
       this.options.pipeline.purgeAllInactive(job.projectId)

@@ -102,6 +102,11 @@ export interface CreateTaskInput {
   bootstrap?: boolean
   /** 已有真实 workflow 时传 true，不再写默认条目 */
   hasWorkflow: boolean
+  /**
+   * 已有真实 workflow 时的入口角色。初始化任务的 `current_agent` 必须取它：
+   * 写死 `worker` 会让章程里的当前角色不在 workflow 里，交接校验直接拒绝整条消息。
+   */
+  entryAgent?: string
   /** `/default` 建单：本任务忽略项目 workflow，直接用通用默认（不写 workflow 桶） */
   workflowOverride?: 'default'
   /** 建单时分配的本地网页端口（代码分配，见 `flows/port-alloc.ts`）；缺省不注入 */
@@ -122,7 +127,7 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
     root_message_id: input.rootMessageId,
     worker_session_id: input.workerSessionId,
     phase: 'active',
-    current_agent: input.bootstrap ? DEFAULT_WORKER_ROLE : '',
+    current_agent: input.bootstrap ? (input.entryAgent ?? DEFAULT_WORKER_ROLE) : '',
     next_step: '',
     confirmed_facts: [],
     non_goals: [],

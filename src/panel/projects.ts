@@ -574,6 +574,12 @@ export async function createProjectConfig(
   }
 
   const registry = await readModelRegistry(dataDir)
+  if (registry.providers.length === 0) {
+    throw new ProjectEditError(
+      'invalid',
+      'data/config.json 的 providers 未配置任何服务商，无法创建项目',
+    )
+  }
   const fallback = registry.models[0]
   if (!fallback) {
     throw new ProjectEditError(

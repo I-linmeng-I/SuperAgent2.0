@@ -117,9 +117,8 @@ const NON_NEGATIVE_INT_RE = /^\d+$/
 /** 用户消息中暗示「修改工作流/角色分工」的轻量触发词（命中或初始化任务时才跑 workflow 归纳） */
 const WORKFLOW_INTENT_RE =
   /(工作流|流程|角色|分工|交接|打回|串行|并行|单角色|多角色|写手|审校|技能|skills?|体裁|大纲|workflow|agent|reviewer|writer|coder|planner|checker)/i
-const WORKFLOW_CONFIRMATION_RE = /^(?:好|好的|可以|可以的|确认|确定|对|是|是的|没问题|同意|行|就这样)[。！!？?]*$/
-const WORKFLOW_PROPOSAL_RE =
-  /(工作流|流程|角色|分工|交接|写手|审校|技能|skills?|体裁|大纲|审核|审查|review|handoff)/i
+const SHORT_CONFIRMATION_RE =
+  /^(?:好|好的|可以|可以的|确认|确定|对|对的|是|是的|没错|没问题|同意|行|就这样|大概对了|差不多|基本对|OK|ok)(?:[了啦吧呀]|[。！!？?，,、\s])*$/i
 
 function candidateFromTurn(
   turn: RawTurnRecord,
@@ -142,8 +141,14 @@ function candidateFromTurn(
   }
 }
 
-/** 用户短确认落在后续维护批次时，补入紧邻的工人方案作为判定上下文。 */
-function confirmedWorkflowContext(
+/**
+ * 用户短确认单独成一个维护批次时，补入紧邻的工人轮作为判定上下文。
+ *
+ * 批次由 `afterHandoff` 逐轮触发：工人方案轮那一批（不含 user 轮）会直接跳过不调 LLM，
+ * 于是「用户说『大概对了』」这一批只剩一句两字的 candidate —— memory-agent 看不到被
+ * 确认的定位/分工正文，按保守原则只能判 `momentary`，项目定位因此永远进不了库。
+ */
+function confirmedPriorContext(
   turns: readonly RawTurnRecord[],
   transcriptReader: TranscriptReadPort,
   projectId: string,
@@ -152,13 +157,13 @@ function confirmedWorkflowContext(
 ): CandidateFact[] {
   const context: CandidateFact[] = []
   for (const turn of turns) {
-    if (turn.speakerRole !== 'user' || !WORKFLOW_CONFIRMATION_RE.test(turn.content.trim())) {
+    if (turn.speakerRole !== 'user' || !SHORT_CONFIRMATION_RE.test(turn.content.trim())) {
       continue
     }
     const previous = transcriptReader
       .getTurnWindow(projectId, taskId, turn.turnSeq, 1)
       .find((candidate) => candidate.turnSeq === turn.turnSeq - 1)
-    if (previous?.speakerRole === 'worker' && WORKFLOW_PROPOSAL_RE.test(previous.content)) {
+    if (previous?.speakerRole === 'worker') {
       context.push(candidateFromTurn(previous, projectId, taskId, maxChars))
     }
   }
@@ -366,7 +371,12 @@ export class MemoryMaintenancePipeline {
         const chunk = newTurns.slice(offset, offset + this.maxTurnsPerBatch)
         const maxSeq = chunk[chunk.length - 1]!.turnSeq
 
-        if (!chunk.some((turn) => turn.speakerRole === 'user')) {
+        if (
+          !chunk.some((turn) => turn.speakerRole === 'user') &&
+          // 初始化期间项目定位只出现在工人轮里：整批跳过的话，那一轮永远不会被任何
+          // 批次看到（水位已越过它），重新开初始化任务也补不回来。
+          input.triggerSource !== 'bootstrap'
+        ) {
           const advanced = this.commitWithIsolation(
             {
               scope: 'L1',
@@ -398,8 +408,20 @@ export class MemoryMaintenancePipeline {
           continue
         }
 
-        const candidates = chunk.map((turn) =>
-          candidateFromTurn(turn, input.projectId, input.taskId, this.maxTurnChars),
+        const candidates = confirmedPriorContext(
+          chunk,
+          this.transcriptReader,
+          input.projectId,
+          input.taskId,
+          this.maxTurnChars,
+        ).reduce<CandidateFact[]>(
+          (acc, extra) => {
+            if (!acc.some((c) => c.factId === extra.factId)) acc.push(extra)
+            return acc
+          },
+          chunk.map((turn) =>
+            candidateFromTurn(turn, input.projectId, input.taskId, this.maxTurnChars),
+          ),
         )
         const allowedSourceRefKeys = new Set(
           candidates.map((c) => serializeSourceRefKey(c.sourceRef)),
@@ -460,26 +482,15 @@ export class MemoryMaintenancePipeline {
         const aiOps = cappedL1.ops.filter((op) => op.bucket === 'auditor-identity')
 
         let wfOps: MemoryOp[] = []
-        const confirmationContext = confirmedWorkflowContext(
-          chunk,
-          this.transcriptReader,
-          input.projectId,
-          input.taskId,
-          this.maxTurnChars,
-        )
         const shouldCheckWorkflow =
           input.includeWorkflow === true ||
           input.triggerSource === 'bootstrap' ||
           chunk.some((t) => t.speakerRole === 'user' && WORKFLOW_INTENT_RE.test(t.content)) ||
-          confirmationContext.length > 0
-        const workflowSourceRefKeys = new Set([
-          ...allowedSourceRefKeys,
-          ...confirmationContext.map((candidate) => serializeSourceRefKey(candidate.sourceRef)),
-        ])
+          candidates.length > chunk.length
 
         if (shouldCheckWorkflow && totalLlmCalls < maxLlmCalls) {
           const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')
-          const workflowCandidates = [...candidates, ...confirmationContext].sort((a, b) => {
+          const workflowCandidates = [...candidates].sort((a, b) => {
             if (a.sourceRef.kind !== 'task_turn' || b.sourceRef.kind !== 'task_turn') return 0
             return a.sourceRef.turn_seq - b.sourceRef.turn_seq
           })
@@ -545,7 +556,7 @@ export class MemoryMaintenancePipeline {
             ops: [...pmOps, ...wfOps],
           },
           {
-            allowedSourceRefKeys: workflowSourceRefKeys,
+            allowedSourceRefKeys,
             watermark: {
               bucket: 'project-memory',
               sourceKey: input.taskId,
