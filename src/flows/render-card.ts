@@ -479,10 +479,9 @@ export function renderHandoffCard(input: {
 export function renderPermissionReport(result: PermissionCheckResult): string {
   if (result.error !== undefined) {
     return [
-      `[权限不足] 飞书权限查询失败：${result.error}`,
-      '',
-      '为避免在无法确认权限时开工，这条消息**未处理、未建任务**。',
-      '请检查应用凭据与网络后点卡片上的「重试」。',
+      '[权限不足] 暂时没法向飞书确认应用权限，为免中途卡住，你这条消息**未处理、未建任务**。',
+      '👉 建议操作：先点卡片上的「重试」再试一次；如果连点两次还是不行，请把这条消息截图发给管理员检查应用凭据和网络。',
+      `错误详情（反馈排查用）：飞书权限查询失败：${result.error}`,
     ].join('\n')
   }
 

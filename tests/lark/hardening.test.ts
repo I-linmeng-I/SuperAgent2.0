@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ProjectConfig } from '../../src/config/project.js'
 import type { InboundMessage } from '../../src/domain/message.js'
-import { LarkCommLayer, type LarkDiagnosticEvent } from '../../src/lark/index.js'
+import { LarkCommLayer, formatInboundErrorForUser, type LarkDiagnosticEvent } from '../../src/lark/index.js'
 import { OPTIONAL_SCOPES, REQUIRED_SCOPES } from '../../src/lark/permissions.js'
 import { TopicBindingFilePort } from '../../src/lark/topic-binding-file.js'
 import { FakeLarkBotClient } from './fake-client.js'
@@ -320,5 +320,22 @@ describe('L9 开任务话题', () => {
     expect(await comm.getTopicBinding('omt_real')).toBeDefined()
 
     await comm.stop()
+  })
+})
+
+describe('L10 飞书侧入站报错双层提示', () => {
+  it('按错误类型给出人话行动指引，同时保留错误详情供排查', () => {
+    const jsonMsg = formatInboundErrorForUser(new Error(`Unexpected token '<', "<｜DSML｜"... is not valid JSON`))
+    expect(jsonMsg).toContain('原样再发一遍')
+    expect(jsonMsg).toContain('错误详情（反馈排查用）')
+    expect(jsonMsg).toContain('is not valid JSON')
+
+    const authMsg = formatInboundErrorForUser(new Error('401 invalid apiKey'))
+    expect(authMsg).toContain('重发一般解决不了')
+    expect(authMsg).toContain('401 invalid apiKey')
+
+    const timeoutMsg = formatInboundErrorForUser(new Error('request timed out'))
+    expect(timeoutMsg).toContain('超时')
+    expect(timeoutMsg).toContain('稍等几秒')
   })
 })

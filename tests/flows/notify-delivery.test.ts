@@ -163,7 +163,7 @@ describe('⑨ 失败播报可见', () => {
     expect(transcript.recordEffect).not.toHaveBeenCalled()
   })
 
-  it('FAILVIS-04 播报内容含场景与原因，且原因超长截断', async () => {
+  it('FAILVIS-04 播报内容含场景、建议操作与原因，且原因超长截断', async () => {
     const { notifier, lark } = makeNotifier()
 
     await notifier.sendFailure(report({ scene: '工人执行', failure: failure('x'.repeat(1000)) }))
@@ -173,8 +173,9 @@ describe('⑨ 失败播报可见', () => {
     expect(lines[1]).toContain('t1')
     expect(lines[1]).toContain('p1')
     expect(content).toContain('工人执行')
-    expect(lines[2]!.length).toBeLessThan(400)
-    expect(lines[2]!.endsWith('…')).toBe(true)
+    expect(lines[2]).toContain('建议操作')
+    expect(lines[3]!.length).toBeLessThan(400)
+    expect(lines[3]!.endsWith('…')).toBe(true)
   })
 
   it('FAILVIS-05 投递失败不再抛错（失败的通知不能二次失败）', async () => {

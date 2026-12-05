@@ -149,6 +149,44 @@ interface ProjectRuntime {
 }
 
 /**
+ * 把入站处理异常整理成飞书提示：
+ * 上半段用大白话说清「怎么了 + 现在该干什么」（消除不知所措），
+ * 下半段保留原始报错摘要（用户不用看懂，截图转给管理员时一眼能定位）。
+ */
+export function formatInboundErrorForUser(err: Error): string {
+  const raw = (err.message || String(err)).trim()
+  const detail = raw.length > 240 ? `${raw.slice(0, 240)}…` : raw
+  const techLine = detail ? `\n错误详情（反馈排查用）：${detail}` : ''
+
+  if (/is not valid JSON|Unexpected token|JSON/i.test(raw)) {
+    return (
+      '⚠️ 刚才 AI 回复格式出了点小岔子，你这条消息处理失败、没有被执行（原有内容不受影响）。\n' +
+      '👉 建议操作：把刚才那句话原样再发一遍就行；如果连发两次还这样，请截图发给管理员。' +
+      techLine
+    )
+  }
+  if (/timeout|timed out|ETIMEDOUT|ECONNRESET|fetch failed|network|socket/i.test(raw)) {
+    return (
+      '⚠️ 刚才网络或 AI 响应超时，你这条消息处理失败、没有被执行。\n' +
+      '👉 建议操作：稍等几秒，把刚才那句话原样再发一遍就行；反复超时请截图发给管理员。' +
+      techLine
+    )
+  }
+  if (/auth|401|403|apiKey|model-not-found|permission/i.test(raw)) {
+    return (
+      '⚠️ 后台的模型或权限配置出了问题，你这条消息处理失败、没有被执行。\n' +
+      '👉 建议操作：重发一般解决不了，请直接把这条消息截图发给管理员处理。' +
+      techLine
+    )
+  }
+  return (
+    '⚠️ 系统刚才临时出了点故障，你这条消息处理失败、没有被执行（原有内容不受影响）。\n' +
+    '👉 建议操作：可以先试着把刚才那句话原样再发一遍；如果还是不行，请把这条消息截图发给管理员。' +
+    techLine
+  )
+}
+
+/**
  * 通信层总装配：管理多项目 Bot 连接、权限预检、L1 话题路由、附件下载屏障、
  * 繁忙自动插话检测、持久化 FIFO 离线出站队列与状态事件中心。
  */
@@ -941,12 +979,13 @@ export class LarkCommLayer implements LarkPort {
     })
     if (ctx.chatId) {
       // 尽力告知用户；队列暂停时也会落盘，恢复后补发。
+      // 飞书侧只发普通用户看得懂的人话提示；精确原始报错已进上方 statusHub（面板）与 onDiagnostic（日志）。
       void rt.outbox
         .enqueue({
           projectId: rt.project.id,
           chatId: ctx.chatId,
           format: 'text',
-          content: `⚠️ 这条消息处理失败，未被执行：${err.message}`,
+          content: formatInboundErrorForUser(err),
         })
         .catch(() => {})
     }

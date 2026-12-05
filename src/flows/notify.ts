@@ -248,6 +248,34 @@ const FAILURE_REPORT_MAX = 64
 /** 播报里的原因文本截断长度 */
 const FAILURE_REASON_MAX = 300
 
+/**
+ * 按执行层失败类别给出面向普通用户的行动指引。
+ * 目的：消除「甩一坨报错让人抓瞎」，让用户一眼知道该重发、等一会，还是截图找管理员。
+ */
+function failureAdviceForUser(failure: HarnessFailure): string {
+  const msg = failure.message || ''
+  if (/is not valid JSON|Unexpected token|JSON/i.test(msg)) {
+    return '刚才 AI 回复格式出了点小岔子，你可以把上一句话原样再发一遍；如果反复出现，请截图发给管理员。'
+  }
+  switch (failure.kind) {
+    case 'timeout':
+      return '这次处理耗时过长超时了，你可以稍等几秒把刚才的要求再发一遍，或拆成更小一步来提。'
+    case 'aborted':
+      return '本轮执行已被中途打断；如果想继续，直接再发一句说明即可。'
+    case 'provider':
+      return '后台模型服务暂时连不上或配置异常，重发一般解决不了，请把这条消息截图发给管理员处理。'
+    case 'permission-denied':
+      return '执行所需的操作权限被拦下了，请把这条消息截图发给管理员检查权限配置。'
+    case 'construction':
+      return '后台任务配置有误导致没法启动，重发一般解决不了，请把这条消息截图发给管理员检查。'
+    case 'lifecycle':
+      return '后台会话状态异常，可以先试着再发一遍消息，或发 `/reset` 重开会话；不行请截图找管理员。'
+    case 'runtime':
+    default:
+      return '系统刚才临时出了点故障（已有进度不受影响），可以先原样再试一次；如果还不行，请截图发给管理员。'
+  }
+}
+
 export class Notifier {
   /** 失败指纹 → 上次播报时间。`sendFailure` 专用，不落盘（进程重启重新开始抑制无妨）。 */
   private readonly failureReports = new Map<string, number>()
@@ -432,10 +460,12 @@ export class Notifier {
       input.failure.message.length > FAILURE_REASON_MAX
         ? `${input.failure.message.slice(0, FAILURE_REASON_MAX)}…`
         : input.failure.message
+    const advice = failureAdviceForUser(input.failure)
     const lines = [
       `**⚠️ ${label}**（${input.scene}）`,
       `任务：\`${input.taskId}\`　项目：\`${input.projectId}\``,
-      `原因：${reason}`,
+      `👉 建议操作：${advice}`,
+      `错误详情（反馈排查用）：${reason}`,
     ]
     const content = lines.join('\n')
     try {

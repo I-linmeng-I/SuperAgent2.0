@@ -664,7 +664,10 @@ async function handleCommand(
         sourceId: `force-settle:${msg.messageId}`,
         // 强制结算会回退被中止那一轮的文件 —— 顺带把目录摆出来
         text: withWorktreeNotice(
-          `强制结算失败：${result.message}`,
+          [
+            `⚠️ 强制结算失败：${result.message}`,
+            '👉 建议操作：先按下面的提示处理后再发 `/force-settle` 重试；如果看不懂或反复失败，请把这条消息截图发给管理员。',
+          ].join('\n'),
           deps.worktreePathFor(msg.projectId, taskId),
         ),
         ...mentionField(msg),
@@ -1956,7 +1959,10 @@ export async function continueTask(
         projectId: msg.projectId,
         taskId,
         userId: msg.userId,
-        text: `[planner] 已自动续跑 ${run.nudgeCount} 次仍未收敛，先停在这里。请给更具体的指令，或发 /reset 重开。`,
+        text: [
+          `[planner] 工人连续自动续跑了 ${run.nudgeCount} 次还没把这一步收尾，先停下来等你看看（已有进度都在，没丢）。`,
+          '👉 建议操作：直接告诉我你希望先重点做哪一小块，或者发 `/reset` 重开一次。',
+        ].join('\n'),
       })
       return
     }
@@ -2050,7 +2056,10 @@ export async function continueTask(
         projectId: msg.projectId,
         taskId,
         userId: msg.userId,
-        text: `自动化已暂停：${halted.reason}。回复「继续」或发 /reset。`,
+        text: [
+          `⚠️ 自动化已暂停：${halted.reason}（防止一直原地打转，原有进度不受影响）。`,
+          '👉 建议操作：如果觉得方向没错，回复「继续」就行；想换个思路或重来，直接说你的想法或发 `/reset`。',
+        ].join('\n'),
       })
       return
     }
