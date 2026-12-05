@@ -278,6 +278,9 @@ async function createE2ESandbox(options: E2EOptions) {
       transcript.closeTask(pid, tid)
       rmSync(join(dataDir, 'projects', pid, tid), { recursive: true, force: true })
     },
+    removeTaskAttachments: async (pid, tid) => {
+      rmSync(join(dataDir, 'projects', pid, tid, 'attachments'), { recursive: true, force: true })
+    },
     promoteAttachments: (pid, tid, msgId) =>
       attachmentsService.promoteAttachmentsToTask(pid, tid, msgId),
     taskTopic: {
@@ -770,7 +773,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(nextWorkerRun?.prompt).toContain('目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖')
   })
 
-  it('REG-08 附件暂存迁入、按轮隔离注入工人提示词与 raw_turns、结单批准后连索引一并清理', async () => {
+  it('REG-08 附件暂存迁入、按轮隔离注入工人提示词与 raw_turns、批准结单只清附件保留 raw_turn.db', async () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '附件隔离测试' })
@@ -862,7 +865,8 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(userTurns[0]!.attachments.map((a) => a.filename)).toEqual(['round1.zip/secret-r1.txt'])
     expect(userTurns[1]!.attachments.map((a) => a.filename)).toEqual(['round2.zip/secret-r2.txt'])
 
-    // 批准合并结单：整个 <taskId>/ 目录（含 attachments/ 与 attachments-index.jsonl）被清理
+    // 批准合并结单：只清理附件目录，任务目录与 raw_turn.db 必须保留
+    // （删掉 raw_turn.db 会让记忆条目的 source_ref 变成死引用，项目定位被连带清除）
     const mergeRes = await sb.flows.handleMergeDecision({
       projectId: sb.projectId,
       taskId,
@@ -870,6 +874,9 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
       operatorId: 'user-1',
     })
     expect(mergeRes.outcome).toBe('merged')
-    expect(existsSync(join(sb.dataDir, 'projects', sb.projectId, taskId))).toBe(false)
+    const taskDirAfterClose = join(sb.dataDir, 'projects', sb.projectId, taskId)
+    expect(existsSync(taskDirAfterClose)).toBe(true)
+    expect(existsSync(join(taskDirAfterClose, 'attachments'))).toBe(false)
+    expect(existsSync(join(taskDirAfterClose, 'raw_turn.db'))).toBe(true)
   })
 })

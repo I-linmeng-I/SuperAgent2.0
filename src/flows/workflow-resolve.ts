@@ -38,7 +38,7 @@ export const UNIVERSAL_DEFAULT_WORKFLOW: WorkflowRole = {
   role: DEFAULT_WORKER_ROLE,
   isEntry: true,
   expectedOutput:
-    '按用户要求完成本任务；本轮做完就在结论中说明改了哪些文件、如何验证，需要继续时说明下一步',
+    '按用户要求完成本任务；纯问答或讨论直接把话讲明白即可，无需改文件。如果做了改动或验证、而用户不在终端里看不清来龙去脉，就在正文里简明讲清楚；需要继续时说明下一步',
   handsOffTo: [DEFAULT_WORKER_ROLE],
   maxRejectRounds: 2,
 }

@@ -190,7 +190,8 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
         extra: {
           role: DEFAULT_WORKER_ROLE,
           is_entry: true,
-          expected_output: '按用户要求完成本任务，并在结论中说明改了哪些文件与如何验证',
+          expected_output:
+            '按用户要求完成本任务；纯问答或讨论直接把话讲明白即可，无需改文件。如果做了改动或验证、而用户不在终端里看不清来龙去脉，就在正文里简明讲清楚；需要继续时说明下一步',
           hands_off_to: [],
           max_reject_rounds: 2,
         },

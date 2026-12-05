@@ -411,6 +411,69 @@ describe('pruneDeadRefs（方案 2：手动删 L1 或丢失 raw_turn.db 后自�
     expect(store.listActiveEntries('L2', undefined, 'user-preferences')).toHaveLength(0)
   })
 
+  /*
+   * 回归护栏（2026-12-05 事故）：批准合并曾误删整个任务目录，raw_turn.db 随之消失，
+   * pruneDeadRefs 把所有 task_turn 引用判成死引用，连 project-position 一起
+   * invalidate + 物理删除，项目被判回未初始化 → 反复重初始化。
+   * project-position 现在免疫幽灵引用清理；其余条目照常清。
+   */
+  it('raw_turn.db 丢失时 project-position 不被清理，普通条目仍按死引用删除', () => {
+    const turn = transcript.appendTurn('p1', 't-vanished', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '这是订单系统；另外回复一律简短',
+    })
+    const ref = {
+      kind: 'task_turn' as const,
+      project_id: 'p1',
+      task_id: 't-vanished',
+      turn_seq: turn.turnSeq,
+      ts: turn.createdAt,
+    }
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'project-position',
+          title: '项目定位',
+          body: '电商订单系统',
+          extra: { kind: 'fact', wrong: '未定义', right: '电商订单系统' },
+          source_ref: ref,
+        },
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'short-reply',
+          title: '回复简短',
+          body: '回复一律简短。',
+          extra: { kind: 'habit', severity: 'soft' },
+          source_ref: ref,
+        },
+      ],
+    })
+
+    // 模拟整个任务目录被删（raw_turn.db 消失）
+    transcript.closeTask('p1', 't-vanished')
+    rmSync(join(dataDir, 'projects', 'p1', 't-vanished'), { recursive: true, force: true })
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent(),
+    })
+    pipeline.pruneDeadRefs('p1')
+
+    const activeKeys = store
+      .listActiveEntries('L1', 'p1', 'project-memory')
+      .map((e) => e.entryKey)
+    expect(activeKeys).toContain('project-position')
+    expect(activeKeys).not.toContain('short-reply')
+  })
+
   it('FileMemoryPort.maintainOnReject 取消排队归纳作业并立刻回退记忆', async () => {
     const tBad = transcript.appendTurn('p1', 't-bad', {
       sessionId: 's1',

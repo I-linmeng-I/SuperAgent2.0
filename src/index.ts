@@ -631,6 +631,21 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         retryDelay: 50,
       })
     },
+    /*
+     * 批准合并结单：只删下载来的附件目录。
+     *
+     * 绝不能删整个任务目录：记忆条目的 source_ref 指向 `<taskId>/raw_turn.db`，
+     * 目录一删引用全变死引用，`pruneDeadRefs` 会把 `calibration.project-position`
+     * 等项目记忆一块 invalidate + 物理删除，项目随即被判回未初始化（2026-12-05 事故）。
+     */
+    removeTaskAttachments: async (projectId, taskId) => {
+      await rm(join(dataDir, 'projects', projectId, taskId, 'attachments'), {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 50,
+      })
+    },
     // 结单时摘掉 active-tasks.md 里的绑定：那份 md 是 planner 判定
     // 「新任务 vs 并入旧任务」的依据，不清等于把已结任务永久当活跃任务。
     removeTaskBinding: (projectId, taskId) => lark.removeTaskBinding(projectId, taskId),

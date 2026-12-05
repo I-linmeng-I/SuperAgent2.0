@@ -231,7 +231,7 @@ describe('CARD renderVerdict', () => {
     expect(renderVerdict(decision({ verdict: 'REJECT', to_agent: 'writer' }))).toContain(
       '**planner 判定：驳回**',
     )
-    expect(renderVerdict(decision({ verdict: 'UNCERTAIN' }))).toContain('**planner 判定：不确定**')
+    expect(renderVerdict(decision({ verdict: 'UNCERTAIN' }))).toContain('**planner 判定：待你确认**')
     expect(renderVerdict(decision({ verdict: 'RESTART', to_agent: 'writer' }))).toContain(
       '**planner 判定：重做**',
     )
@@ -255,7 +255,7 @@ describe('CARD renderVerdict', () => {
 
   it('UNCERTAIN 只带理由', () => {
     expect(renderVerdict(decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待你拍板' }))).toBe(
-      '**planner 判定：不确定** —— 待你拍板',
+      '**planner 判定：待你确认** —— 待你拍板',
     )
   })
 
@@ -337,7 +337,7 @@ describe('CARD renderHandoffCard', () => {
       '### 命令验证',
       '## 任务进度',
       '## 风险',
-      '**planner 判定：不确定**',
+      '**planner 判定：待你确认**',
     ]
     let last = -1
     for (const marker of order) {

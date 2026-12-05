@@ -151,7 +151,7 @@ describe('合并播报（§5）', () => {
 
     expect(
       formatAuditLine({ decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '冲突' }) }),
-    ).toBe('[planner] 判定 不确定 · 需你确认：冲突')
+    ).toBe('[planner] 判定 待你确认 · 需你确认：冲突')
 
     expect(
       formatAuditLine({
@@ -190,7 +190,7 @@ describe('转人工播报：@ 合并进同一条消息', () => {
     expect(text.startsWith('## [worker]')).toBe(true)
     expect(text).toContain('这个项目是什么、给谁用，请确认')
     expect(text).not.toContain('我完成了')
-    expect(text).toContain('**planner 判定：不确定**')
+    expect(text).toContain('**planner 判定：待你确认**')
     expect(text).toContain('待确认')
   })
 

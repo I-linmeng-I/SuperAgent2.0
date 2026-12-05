@@ -1519,13 +1519,18 @@ async function createTask(
 
   // 门禁不在建单时设定：由工人每轮在 `gates.json` 里提出、代码机械校验（`syncGatesForRound`）。
   // 初始化任务天然没有门禁（`gates.json` 是空的），无需特殊分支。
-  // 初始化第一轮**不投递用户原话**：那句话里夹的业务请求不得出现在工人 prompt 里。
+  // 初始化第一轮保留引导前缀并附上用户原话，让工人能看见用户的真实诉求与语气、结合用户画像灵活沟通。
   // 用户原话已在上面（`createOps` 前）逐字落成 `user` 轮次，这里不再重复记。
   //
   // 排队跑：建单后第一棒若绕过 `director`，用户紧接着发的第二条消息会经 `director`
   // 立刻开跑，两轮同时打同一个工人会话 —— 串行保证被直接绕过。
+  const firstInput = bootstrap
+    ? userText.trim()
+      ? `${BOOTSTRAP_FIRST_INPUT}\n\n用户首条消息：\n${userText}`
+      : BOOTSTRAP_FIRST_INPUT
+    : userText
   await deps.director.run(taskId, () =>
-    continueTask(deps, effectiveMsg, taskId, bootstrap ? BOOTSTRAP_FIRST_INPUT : userText, {
+    continueTask(deps, effectiveMsg, taskId, firstInput, {
       recordUserTurn: false,
     }),
   )

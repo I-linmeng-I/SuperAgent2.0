@@ -78,7 +78,7 @@ describe('未初始化期间的单任务闸门', () => {
     expect(h.turns).toContainEqual({ speakerRole: 'user', content: '网页版五子棋' })
   })
 
-  it('建初始化任务时：原文落 user 轮次，但投递给工人的是固定输入', async () => {
+  it('建初始化任务时：原文落 user 轮次，首轮带引导前缀并透传用户原话且不多记假发言', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ to_agent: null, action: '结单' })],
       workflow: BOOTSTRAP_WORKFLOW,
@@ -87,11 +87,10 @@ describe('未初始化期间的单任务闸门', () => {
     const outcome = await handleInbound(h.deps, msg({ text: '顺便建个 hello.txt' }))
 
     expect(outcome.kind).toBe('created')
-    // 原文进 raw_turns（记忆归纳要用），
+    // 原文进 raw_turns（记忆归纳要用），且不会因为拼了引导前缀而多记一条假发言
     expect(h.turns).toContainEqual({ speakerRole: 'user', content: '顺便建个 hello.txt' })
-    // 但工人看不到它，也不会为它多记一条假发言
     expect(h.turns.filter((turn) => turn.speakerRole === 'user')).toHaveLength(1)
-    expect(h.workerPrompts[0]).not.toContain('hello.txt')
+    expect(h.workerPrompts[0]).toContain('hello.txt')
   })
 
   it('落在话题外 + 已有初始化任务 → 只回一句，不新建、不落盘、不调模型', async () => {

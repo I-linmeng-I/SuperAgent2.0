@@ -39,13 +39,23 @@ export interface MergeDecisionDeps {
   /**
    * 驳回（reject）时删整个任务目录 `data/projects/<pid>/<tid>/`。
    *
-   * 含 `raw_turn.db` / `checklist.md` / `attachfile/` / `flow_effects` —— 任务已作废，
+   * 含 `raw_turn.db` / `checklist.md` / `attachments/` / `flow_effects` —— 任务已作废，
    * 不留残骸。可选：缺省时只删 worktree（与旧行为一致）。
    *
    * **由 `handleMergeDecision` 在所有写入之后调用**：记账与播报都会 `openDb` 重建
    * `raw_turn.db`，在分支里删完再记账等于把目录又建回来。
+   *
+   * **批准合并绝不能走这条**：删掉 `raw_turn.db` 会让记忆条目的 `source_ref` 全部
+   * 变成死引用，`pruneDeadRefs` 随即把 `calibration.project-position` 等项目记忆
+   * invalidate + 物理删除，项目被判回未初始化（真实事故 2026-12-05）。
    */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 批准合并结单时只删 `<taskId>/attachments/`（下载来的入站附件与索引）。
+   *
+   * 保留 `raw_turn.db` / `checklist.md`：记忆条目的 `source_ref` 校验依赖前者。
+   */
+  removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
   /**
    * 结单时把任务从 L1 `active-tasks.md` 摘掉。
    *
@@ -308,10 +318,14 @@ export async function handleMergeDecision(
 }
 
 /**
- * 结单终态收尾（批准合并与驳回）：删整个任务目录（含 `attachments/` 与 `attachments-index.jsonl`）。
+ * 结单终态收尾。
  *
- * 只清理、不改结论：结单与播报在调用前已经完成，删不掉只能留垃圾，
- * 不能把「已结单」报成「处理失败」（进程占用 / 重启都会碰到）。
+ * - 批准合并（`merged`）：只删 `<taskId>/attachments/`，**保留** `raw_turn.db` / `checklist.md`。
+ *   任务目录一删，记忆条目的 `source_ref` 就成了死引用，`pruneDeadRefs` 会把
+ *   项目定位等项目记忆一起清掉（真实事故 2026-12-05）。
+ * - 驳回（`rejected`）：删整个任务目录，任务已作废。
+ *
+ * 只清理、不改结论：删不掉只能留垃圾，不能把「已结单」报成「处理失败」。
  * 记账已在调用前落盘，重放时会再试一次。
  */
 async function dropClosedTaskDir(
@@ -319,12 +333,15 @@ async function dropClosedTaskDir(
   input: MergeDecisionInput,
   result: MergeDecisionResult,
 ): Promise<void> {
-  if (!result.taskClosed || !deps.removeTaskDir) return
+  if (!result.taskClosed) return
+  const remove =
+    result.outcome === 'rejected' ? deps.removeTaskDir : deps.removeTaskAttachments
+  if (!remove) return
   try {
-    await deps.removeTaskDir(input.projectId, input.taskId)
+    await remove(input.projectId, input.taskId)
   } catch (error) {
     console.warn(
-      `[merge] 结单后任务目录删除失败（已结单，留待重放清理）task=${input.projectId}/${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+      `[merge] 结单后清理失败（已结单，留待重放清理）task=${input.projectId}/${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
     )
   }
 }

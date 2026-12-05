@@ -1330,6 +1330,17 @@ export class MemoryMaintenancePipeline {
       for (const bucket of buckets) {
         const actives = this.store.listActiveEntries(scope, scopeProjectId, bucket)
         for (const entry of actives) {
+          /*
+           * `project-position` 免疫幽灵引用清理。
+           *
+           * 它的真假只由「用户是否初始化过」决定，不由证据轮次是否存在决定；引用被
+           * 剔除等于把项目判回未初始化，接着又是一轮初始化（2026-12-05 事故：
+           * 批准结单删了任务目录 → `raw_turn.db` 消失 → 这里把项目定位连根删掉）。
+           * 撤销它只有 `/reinit` 与驳回初始化两条显式路径。
+           */
+          if (bucket === 'project-memory' && entry.entryKey === PROJECT_POSITION_ENTRY_KEY) {
+            continue
+          }
           if (entry.sourceRefs.length === 0) continue
           if (!entry.sourceRefs.some(isDeadRef)) continue
           const remaining = entry.sourceRefs.filter((r) => !isDeadRef(r))

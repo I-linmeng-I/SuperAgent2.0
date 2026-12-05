@@ -81,8 +81,10 @@ export interface FlowsOptions {
   extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
-  /** 结单（批准合并与驳回）时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachments/` 全清） */
+  /** 驳回时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachments/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
+  /** 批准合并时只删 `<taskId>/attachments/`，保留 `raw_turn.db`（记忆 `source_ref` 依据） */
+  removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
   /** 将建单前暂存的附件原子迁入任务目录并入账（ORC-IN-04） */
   promoteAttachments?: InboundDeps['promoteAttachments']
   /**
@@ -285,6 +287,9 @@ export function createFlows(options: FlowsOptions): Flows {
     },
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
           ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),
+          ...(options.removeTaskAttachments
+            ? { removeTaskAttachments: options.removeTaskAttachments }
+            : {}),
           ...(options.removeTaskBinding ? { removeTaskBinding: options.removeTaskBinding } : {}),
           loadCharter: (projectId, taskId) => options.memory.readCharter(projectId, taskId),
           patchCharter: async (projectId, taskId, patch) => {

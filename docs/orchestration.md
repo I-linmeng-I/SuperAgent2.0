@@ -1093,7 +1093,7 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 
 两个理由：
 
-1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `checklist.md` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本；批准合并与驳回结单时一并清理。
+1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `checklist.md` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本。**批准合并结单只删 `attachments/`，保留 `raw_turn.db`** —— 记忆条目的 `source_ref` 指向任务轮次，删掉 `raw_turn.db` 会让 `pruneDeadRefs` 把项目定位等项目记忆一并清掉（2026-12-05 真实事故）；驳回 = 任务作废，才删整个任务目录。
 2. **收窄任务包工头的搜索面。** `planner` 的 cwd 是 `data/projects/<pid>/<tid>`，`glob` / `grep` 的默认搜索根就在该目录；worktree 移走后它**默认搜不到源码**，符合 [architecture.md](architecture.md) §2.2「它不读项目文档与代码」的要求。这是靠目录结构实现，不靠额外配置。
 
 不采用「`sandbox` + `deniedPaths`」的旧方案：sandbox 已否决（§10.1），一条 deny 路径本来也只需要一条。

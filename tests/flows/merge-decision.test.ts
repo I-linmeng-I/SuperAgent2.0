@@ -46,6 +46,7 @@ interface Fakes {
   maintenance: { onClose: ReturnType<typeof vi.fn> }
   resetGatesFile: ReturnType<typeof vi.fn>
   removeTaskDir: ReturnType<typeof vi.fn>
+  removeTaskAttachments: ReturnType<typeof vi.fn>
   removeTaskBinding: ReturnType<typeof vi.fn>
   releaseSessions: ReturnType<typeof vi.fn>
   patchCharter: ReturnType<typeof vi.fn>
@@ -95,6 +96,7 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
   const maintenance = { onClose: vi.fn(async () => true) }
   const resetGatesFile = vi.fn(async () => undefined)
   const removeTaskDir = vi.fn(async () => undefined)
+  const removeTaskAttachments = vi.fn(async () => undefined)
   const removeTaskBinding = vi.fn(async () => {
     topicBinding.present = false
   })
@@ -129,7 +131,7 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     patchCharter,
     releaseSessions,
     ...(withOptional
-      ? { maintenance, resetGatesFile, removeTaskDir, removeTaskBinding }
+      ? { maintenance, resetGatesFile, removeTaskDir, removeTaskAttachments, removeTaskBinding }
       : {}),
   } as unknown as MergeDecisionDeps
 
@@ -142,6 +144,7 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     maintenance,
     resetGatesFile,
     removeTaskDir,
+    removeTaskAttachments,
     removeTaskBinding,
     releaseSessions,
     patchCharter,
@@ -174,10 +177,16 @@ describe('MD-01 批准：干净合并 → 删 worktree + 结单', () => {
     expect(f.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({ sourceId: `merge-approve:${TASK}` }),
     )
-    // 成功路径不碰冲突出口，并删任务目录（含 attachments/ 与 attachments-index.jsonl）
+    // 成功路径不碰冲突出口，只删附件目录
     expect(f.git.abortMerge).not.toHaveBeenCalled()
     expect(f.resetGatesFile).not.toHaveBeenCalled()
-    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.removeTaskAttachments).toHaveBeenCalledWith(PROJECT, TASK)
+    /*
+     * 回归护栏（2026-12-05 事故）：批准合并绝不能删整个任务目录。
+     * 删掉 raw_turn.db 会让记忆条目的 source_ref 全变死引用，
+     * pruneDeadRefs 随即把 calibration.project-position 等项目记忆一并清除。
+     */
+    expect(f.removeTaskDir).not.toHaveBeenCalled()
   })
 })
 

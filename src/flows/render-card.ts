@@ -36,7 +36,7 @@ export const CARD_COLORS = {
 export const VERDICT_CN: Record<Verdict, string> = {
   PASS: '通过',
   REJECT: '驳回',
-  UNCERTAIN: '不确定',
+  UNCERTAIN: '待你确认',
   RESTART: '重做',
 }
 
