@@ -6,6 +6,8 @@
 
 SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项目 + 任务」为坐标向包工头下达意图，由包工头拆解、派活、收口，而不是直接指挥单个 agent。
 
+**玩法：自举（2026-12-05 用户确认）。** 本仓库既是产品也是被开发对象——用 SuperAgent 开发 SuperAgent 自身。核心功能与测试用例已基本齐备，后续重心从「能不能用」转向「好不好用」：功能开发、体验优化、补齐缺失界面（例：记忆系统已完成，Web 端记忆显示页面尚不可用）。
+
 **当前状态：通信层、执行层（Copilot 封装）、记忆层（`src/memory/` + `src/session/`）已落地并验证，审计与记忆提示词已完成实测校准。**
 
 - `src/lark/` + `src/config/` + `src/domain/` 已实现并通过真实飞书联调（[docs/test/feishu-IO.md](docs/test/feishu-IO.md)）；含 `botAdded` 单群绑定（首次写 `project.json.larkChatId`，第二个群直接拒绝）。
@@ -29,17 +31,18 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 
 - 体系分层与飞书消息模型 → [docs/architecture.md](docs/architecture.md)
 - 代码分层、目录、端口、执行层约束 → [docs/framework.md](docs/framework.md)
-- 设计期的协作习惯与用户画像 → [docs/collaboration.md](docs/collaboration.md)
+- 人机协作方式与用户画像（你和我在这个仓库里怎么配合）→ [docs/collaboration.md](docs/collaboration.md)
 - 记忆系统 → [docs/memory.md](docs/memory.md)
 - 研究参考与论文索引 → [docs/references.md](docs/references.md)
 
 不要把这些文档的内容复制到别处，需要引用就链接。
 
-## 三条最容易搞错的地方
+## 四条最容易搞错的地方
 
 1. **三层，不是四层。** 项目包工头 → 任务包工头 → 工人。
 2. **用户只 @ 项目 bot。** 工人的产出由 bot 代为发出，形态是 `[agent 名] 我完成了，交给 agent 名2。` 工人对用户不直接可见。
 3. **任务会话与工人会话必须分离。** 理由不是成本，是判断独立性：两者要在不同上下文、不同思考链下判断。合并等于让工人自己审自己。
+4. **两套流程别混。** 前三条是 SuperAgent **系统自身**的运转模式（产品本身）；人 ↔ agent 在这个仓库里的开发协作走 [docs/collaboration.md](docs/collaboration.md)，比那套简单得多：单人、先方案再动手、一次只改一项、做完就停。
 
 ## 会话模型
 
