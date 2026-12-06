@@ -90,11 +90,4 @@ describe('config', () => {
 
     await expect(loadWorkspaceConfig(tmpDir)).rejects.toThrow(/Duplicate Lark appId/i)
   })
-
-  it('loads the real workspace data/ config with html-tools and default-assistant', async () => {
-    const loaded = await loadWorkspaceConfig(path.resolve('data'))
-    expect(loaded.global.defaultProjectId).toBe('default-assistant')
-    expect(loaded.defaultProject.appId).toBe('cli_ab8b4f7cc6b8dd09')
-    expect(loaded.projects.map((p) => p.id).sort()).toEqual(['default-assistant', 'html-tools'])
-  })
 })

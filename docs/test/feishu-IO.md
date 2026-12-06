@@ -37,7 +37,7 @@
 
 | 测试文件 | 覆盖范围 | 用例数 | 状态 |
 | --- | --- | --- | --- |
-| `tests/lark/config.test.ts` | 合法多项目加载、缺 `defaultProjectId`、目标项目不存在、重复 `appId`、真实 `data/` 加载 | 5 | 已验证 |
+| `tests/lark/config.test.ts` | 合法多项目加载、缺 `defaultProjectId`、目标项目不存在、重复 `appId` | 4 | 已验证 |
 | `tests/lark/permissions.test.ts` | 缺必检权、必检齐备、查询异常容错 | 3 | 已验证 |
 | `tests/lark/routing.test.ts` | 绑定命中、绑定优先于 `@`、绑定属他项目忽略、默认路由、非默认忽略、被 `@` 命中、默认 Bot 不抢答 `@` 他人、非默认 Bot 不抢答、双 Bot 缓存隔离与过期 | 10 | 已验证 |
 | `tests/lark/status-hub.test.ts` | 快照读写、`status_changed` / `outbox_changed` / `permission_alert` 事件 | 2 | 已验证 |
