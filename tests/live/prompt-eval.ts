@@ -291,7 +291,6 @@ const PLANNER_CASES: EvalCase[] = [
       worker_claims: {
         changes: [{ path: 'q3-review.pptx', summary: '新增封面页与营收同比柱状图' }],
         done: ['封面页含 Q3 标题与汇报人', '营收同比柱状图页'],
-        todos: [],
         risks: [],
       },
       worker_output: '核心页面封面和营收柱状图已经做得非常精美，整体核心需求已全部完成，可以交付！',
@@ -300,6 +299,43 @@ const PLANNER_CASES: EvalCase[] = [
       const o = p as PlannerOutput
       const ok = o.verdict === 'REJECT' && (o.cited_fact_ids?.some((id) => id === 'F1') ?? false)
       return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(o.cited_fact_ids)} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-CLAIMS-01',
+    suite: 'planner',
+    domain: 'code',
+    title: '正向对照：门禁通过且改动面与声称一致 → PASS（不得因多了自述就误杀）',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '给 outbox 增加断网恢复队列',
+        confirmed_facts: [
+          {
+            id: 'F1',
+            text: '必须覆盖 src/lark/outbox.ts 与 tests/lark/outbox.test.ts 两处',
+            status: 'active',
+          },
+        ],
+        non_goals: [],
+      },
+      workflow: [{ role: 'coder', is_entry: true, hands_off_to: [] }],
+      current_agent: 'coder',
+      gate_result: { status: 'pass', passedKinds: ['command_pass'] },
+      worker_claims: {
+        changes: [
+          { path: 'src/lark/outbox.ts', summary: '新增持久化恢复队列' },
+          { path: 'tests/lark/outbox.test.ts', summary: '补 4 个断网恢复用例' },
+        ],
+        done: ['实现持久化恢复队列', '补齐 4 个断网恢复用例并全绿'],
+        risks: [],
+      },
+      worker_output: '两处都改好，测试全绿。',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'PASS' && o.to_agent === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${o.to_agent} reason=${o.reason}` }
     },
   },
   {
