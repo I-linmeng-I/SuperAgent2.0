@@ -98,7 +98,10 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
   margin-top: 12px; padding: 9px 12px; border-radius: 8px; font-size: 12px;
   background: rgba(248,81,73,.09); border: 1px solid rgba(248,81,73,.35); color: #ffa198;
   font-family: var(--mono); word-break: break-word;
+  display: flex; align-items: flex-start; gap: 10px;
 }
+.alert .alert-text { flex: 1 1 auto; }
+.alert .btn { flex: none; margin-left: 0; }
 .scopes { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
 .scopes code { background: var(--bg-elev-2); padding: 1px 6px; border-radius: 4px; color: var(--degraded); font-family: var(--mono); }
 .scopes .scope-row { display: flex; gap: 6px; align-items: baseline; padding: 1px 0; }
@@ -128,7 +131,7 @@ a.task-path:hover { text-decoration: underline; }
 .task-actions { display: flex; gap: 6px; flex: none; }
 .task-actions .btn { margin-left: 0; }
 .task-empty, .task-error { font-size: 12px; color: var(--text-dim); padding: 6px 0; }
-.task-error { color: var(--down); }
+.task-error { color: var(--down); display: flex; align-items: center; gap: 8px; }
 .btn-note { font-size: 11px; color: var(--text-dim); margin-left: 8px; }
 .btn-note.ok { color: var(--ok); }
 .btn-note.bad { color: var(--down); }
@@ -1233,7 +1236,15 @@ function taskControls(projectId) {
 
   const error = taskErrors.get(projectId);
   if (error) {
-    wrap.append(el('div', 'task-error', '任务加载失败：' + error));
+    const line = el('div', 'task-error');
+    line.append(el('span', null, '任务加载失败：' + error + ' '));
+    const dismiss = el('button', 'btn', '清除');
+    dismiss.addEventListener('click', () => {
+      taskErrors.delete(projectId);
+      if (lastSnapshot) render(lastSnapshot);
+    });
+    line.append(dismiss);
+    wrap.append(line);
   } else if (tasksLoading.has(projectId) && !tasks) {
     wrap.append(el('div', 'task-empty', '正在加载任务…'));
   } else if (!tasks) {
@@ -1307,8 +1318,39 @@ function renderCard(row) {
 
   if (channel.lastError) {
     const alert = el('div', 'alert');
-    alert.textContent = '[' + (channel.lastError.code || 'error') + '] ' + channel.lastError.message +
-      '  ·  ' + fmtTime(channel.lastError.at);
+    alert.append(
+      el(
+        'span',
+        'alert-text',
+        '[' + (channel.lastError.code || 'error') + '] ' + channel.lastError.message +
+          '  ·  ' + fmtTime(channel.lastError.at),
+      ),
+    );
+    if (capabilities.clearError) {
+      const clear = el('button', 'btn', '清除');
+      clear.title = '清掉这条报错（不影响连接与补发）';
+      clear.addEventListener('click', () => {
+        clear.disabled = true;
+        fetch('/api/channels/' + encodeURIComponent(row.id) + '/clear-error', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.ok === false) {
+              throw new Error(data.message || data.error || 'HTTP ' + res.status);
+            }
+          })
+          .catch((err) => {
+            alert('清除失败：' + (err.message || String(err)));
+          })
+          .finally(() => {
+            clear.disabled = false;
+          });
+      });
+      alert.append(clear);
+    }
     card.append(alert);
   }
 
@@ -1316,25 +1358,52 @@ function renderCard(row) {
   if (perms) {
     if (perms.error) {
       card.append(el('div', 'scopes', '权限预检失败：' + perms.error + '（修好凭据/网络后点「重连」或刷新）'));
-    }
-    const scopes = perms.scopes || [];
-    if (scopes.length > 0) {
-      const granted = scopes.filter((s) => s.granted).length;
-      const box = el('div', 'scopes', '飞书应用权限（' + granted + '/' + scopes.length + ' 已开通）：');
-      for (const spec of scopes) {
-        const row = el('div', 'scope-row ' + (spec.granted ? 'granted' : 'missing'));
-        row.append(el('span', 'flag', spec.granted ? '✓' : '✗'));
-        row.append(el('code', null, spec.scope));
-        row.append(
-          document.createTextNode(
-            ' ' + (spec.description || '') + (spec.required ? '（必检）' : '（可选）'),
+    } else {
+      // 只列确实缺的项：权限齐全时不再把 10 几行全铺出来占地方
+      const missing = [];
+      for (const spec of perms.missingRequired || []) {
+        missing.push({ key: spec.scope, description: spec.description, tag: '必检' });
+      }
+      for (const spec of perms.missingEvents || []) {
+        missing.push({ key: spec.event, description: spec.description, tag: '事件' });
+      }
+      for (const spec of perms.missingCallbacks || []) {
+        missing.push({ key: spec.event, description: spec.description, tag: '回调' });
+      }
+      if (missing.length > 0) {
+        const box = el('div', 'scopes', '缺失权限（' + missing.length + ' 项）：');
+        for (const item of missing) {
+          const scopeRow = el('div', 'scope-row missing');
+          scopeRow.append(el('span', 'flag', '✗'));
+          scopeRow.append(el('code', null, item.key));
+          scopeRow.append(document.createTextNode(' ' + (item.description || '') + '（' + item.tag + '）'));
+          box.append(scopeRow);
+        }
+        card.append(box);
+      } else if (perms.ok) {
+        card.append(el('div', 'scopes', '权限预检通过（' + (perms.grantedScopes || []).length + ' 项已开通）'));
+      } else {
+        card.append(el('div', 'scopes', '权限预检未通过，但没拿到缺失清单，请点「重连」或刷新重试。'));
+      }
+
+      const unknown = [];
+      if (perms.eventsChecked === false) unknown.push('事件');
+      if (perms.callbacksChecked === false) unknown.push('回调');
+      if (unknown.length > 0) {
+        card.append(
+          el(
+            'div',
+            'scopes',
+            '事件/回调订阅状态未自动确认（' + unknown.join('、') + '）' +
+              (perms.subscriptionsError ? '：' + perms.subscriptionsError : '') +
+              '。不影响建任务，可到开放平台人工核对。',
           ),
         );
-        box.append(row);
       }
-      card.append(box);
-    } else if (!perms.error) {
-      card.append(el('div', 'scopes', '权限预检通过（' + perms.grantedScopes.length + ' 项已开通）'));
+      const optional = perms.missingOptional || [];
+      if (optional.length > 0) {
+        card.append(el('div', 'scopes', '可选权限未开通：' + optional.map((s) => s.scope).join('、')));
+      }
     }
   }
 

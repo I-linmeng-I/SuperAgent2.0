@@ -148,13 +148,16 @@ describe('panel/snapshot', () => {
     const base = sourceOf([], [])
     expect(buildSnapshot(base, NOW).capabilities.restart).toBe(false)
     expect(buildSnapshot(base, NOW).capabilities.openPath).toBe(false)
+    expect(buildSnapshot(base, NOW).capabilities.clearError).toBe(false)
     const withRestart: PanelDataSource = {
       ...base,
       restartService: async () => {},
       openPath: async () => ({ ok: true }),
+      clearChannelError: () => {},
     }
     expect(buildSnapshot(withRestart, NOW).capabilities.restart).toBe(true)
     expect(buildSnapshot(withRestart, NOW).capabilities.openPath).toBe(true)
+    expect(buildSnapshot(withRestart, NOW).capabilities.clearError).toBe(true)
   })
 })
 

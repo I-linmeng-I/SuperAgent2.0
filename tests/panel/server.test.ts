@@ -20,6 +20,7 @@ function state(patch: Partial<ChannelStateSnapshot> & { projectId: string }): Ch
 function harness(
   options: {
     reconnect?: (projectId: string) => Promise<void>
+    clearChannelError?: (projectId: string) => void
     readMcpServers?: () => Promise<PanelMcpServer[]>
   } = {},
 ) {
@@ -36,6 +37,7 @@ function harness(
       }
     },
     ...(options.reconnect ? { reconnect: options.reconnect } : {}),
+    ...(options.clearChannelError ? { clearChannelError: options.clearChannelError } : {}),
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
   }
 
@@ -290,5 +292,36 @@ describe('panel/server', () => {
       error: 'reconnect_failed',
       message: 'ws 句柄已失效',
     })
+  })
+
+  it('clears the channel error for a known project', async () => {
+    const calls: string[] = []
+    const h = harness({ clearChannelError: (projectId) => void calls.push(projectId) })
+    server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })
+
+    const res = await fetch(`${server.url}/api/channels/p1/clear-error`, { method: 'POST' })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, projectId: 'p1' })
+    expect(calls).toEqual(['p1'])
+  })
+
+  it('rejects bad clear-error requests', async () => {
+    const h = harness({ clearChannelError: () => {} })
+    server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })
+
+    const unknown = await fetch(`${server.url}/api/channels/nobody/clear-error`, { method: 'POST' })
+    expect(unknown.status).toBe(404)
+
+    const wrongMethod = await fetch(`${server.url}/api/channels/p1/clear-error`)
+    expect(wrongMethod.status).toBe(405)
+
+    await server.close()
+    server = undefined
+
+    const readOnly = harness()
+    server = await startPanelServer({ source: readOnly.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })
+    const unsupported = await fetch(`${server.url}/api/channels/p1/clear-error`, { method: 'POST' })
+    expect(unsupported.status).toBe(501)
+    expect(await unsupported.json()).toEqual({ ok: false, error: 'clear_error_not_supported' })
   })
 })

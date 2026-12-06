@@ -108,6 +108,7 @@ export function buildSnapshot(source: PanelDataSource, now: number = Date.now())
         typeof source.settleTask === 'function',
       restart: typeof source.restartService === 'function',
       openPath: typeof source.openPath === 'function',
+      clearError: typeof source.clearChannelError === 'function',
     },
   }
 }

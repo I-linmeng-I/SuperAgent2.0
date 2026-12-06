@@ -1253,8 +1253,11 @@ interface CreateTaskOptions {
 
 /** 权限卡标题：查询失败与缺权限是两回事，标题不要混着说 */
 function permissionCardTitle(result: PermissionCheckResult): string {
-  return result.error !== undefined
-    ? '飞书权限查询失败 —— 稍后点「重试」'
+  if (result.error !== undefined) return '飞书权限查询失败 —— 稍后点「重试」'
+  const subscriptionMissing =
+    (result.missingEvents?.length ?? 0) + (result.missingCallbacks?.length ?? 0)
+  return subscriptionMissing > 0
+    ? '飞书事件/回调订阅缺失 —— 添加后点「重试」'
     : '飞书权限不足 —— 开通后点「重试」'
 }
 

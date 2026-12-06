@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest'
-import { PermissionInspector, REQUIRED_SCOPES, OPTIONAL_SCOPES } from '../../src/lark/permissions.js'
+import {
+  OPTIONAL_SCOPES,
+  PermissionInspector,
+  REQUIRED_CALLBACKS,
+  REQUIRED_EVENTS,
+  REQUIRED_SCOPES,
+} from '../../src/lark/permissions.js'
 
 describe('permissions', () => {
   it('identifies missing scopes correctly', async () => {
@@ -55,5 +61,61 @@ describe('permissions', () => {
     for (const spec of REQUIRED_SCOPES) {
       expect(res.scopes.some((s) => s.scope === spec.scope && s.required)).toBe(true)
     }
+  })
+
+  it('缺事件/回调订阅时判定不通过，并分别列出缺失项', async () => {
+    const fetcher = {
+      fetchScopes: vi.fn().mockResolvedValue(REQUIRED_SCOPES.map((s) => s.scope)),
+      fetchSubscriptions: vi.fn().mockResolvedValue({
+        events: ['im.message.receive_v1'],
+        callbacks: [],
+        eventsChecked: true,
+        callbacksChecked: true,
+      }),
+    }
+    const inspector = new PermissionInspector(fetcher)
+    const res = await inspector.check('proj1', 'app1', 'secret')
+
+    expect(res.ok).toBe(false)
+    expect(res.missingEvents?.map((e) => e.event)).toEqual(['im.chat.member.bot.added_v1'])
+    expect(res.missingCallbacks?.map((e) => e.event)).toEqual(
+      REQUIRED_CALLBACKS.map((e) => e.event),
+    )
+    expect(res.eventsChecked).toBe(true)
+    expect(res.callbacksChecked).toBe(true)
+  })
+
+  it('订阅查询失败标为未知，不误判缺失', async () => {
+    const fetcher = {
+      fetchScopes: vi.fn().mockResolvedValue(REQUIRED_SCOPES.map((s) => s.scope)),
+      fetchSubscriptions: vi.fn().mockRejectedValue(new Error('no admin scope')),
+    }
+    const inspector = new PermissionInspector(fetcher)
+    const res = await inspector.check('proj1', 'app1', 'secret')
+
+    expect(res.ok).toBe(true)
+    expect(res.missingEvents).toEqual([])
+    expect(res.missingCallbacks).toEqual([])
+    expect(res.eventsChecked).toBe(false)
+    expect(res.callbacksChecked).toBe(false)
+    expect(res.subscriptionsError).toBe('no admin scope')
+  })
+
+  it('事件与回调全部订阅 = 通过', async () => {
+    const fetcher = {
+      fetchScopes: vi.fn().mockResolvedValue(REQUIRED_SCOPES.map((s) => s.scope)),
+      fetchSubscriptions: vi.fn().mockResolvedValue({
+        events: REQUIRED_EVENTS.map((e) => e.event),
+        callbacks: REQUIRED_CALLBACKS.map((e) => e.event),
+        eventsChecked: true,
+        callbacksChecked: true,
+      }),
+    }
+    const inspector = new PermissionInspector(fetcher)
+    const res = await inspector.check('proj1', 'app1', 'secret')
+
+    expect(res.ok).toBe(true)
+    expect(res.missingEvents).toEqual([])
+    expect(res.missingCallbacks).toEqual([])
   })
 })

@@ -561,6 +561,12 @@ export class LarkCommLayer implements LarkPort {
     rt.staleTimer.unref?.()
   }
 
+  /** 手动清除上一次连接 / 入站错误（面板「清除」按钮）；状态不存在时无操作 */
+  clearChannelError(projectId: string): void {
+    if (!this.statusHub.getStatus(projectId)) return
+    this.statusHub.updateStatus(projectId, { lastError: null })
+  }
+
   /** 手动重连入口（供 Web 面板「重连」按钮与运维脚本使用） */
   async reconnectProject(projectId: string): Promise<void> {
     const rt = this.runtimes.get(projectId)
@@ -737,6 +743,9 @@ export class LarkCommLayer implements LarkPort {
     }
     const inspector = new PermissionInspector({
       fetchScopes: async () => rt.client.fetchGrantedScopes(),
+      ...(rt.client.fetchSubscriptions
+        ? { fetchSubscriptions: async () => rt.client.fetchSubscriptions!() }
+        : {}),
     })
     const result = await inspector.check(rt.project.id, rt.project.appId, rt.project.appSecret)
     this.permissionsChecked.add(rt.project.id)

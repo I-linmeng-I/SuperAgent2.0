@@ -119,8 +119,8 @@ describe('PERM 建单前的飞书权限闸门', () => {
     expect(card.target).toEqual({ chatId: 'oc_1', messageId: 'om_1' })
     expect(card.body).toContain('未处理、未建任务')
     expect(card.body).toContain('im:message.group_msg')
-    // 一次性列全：已开通项也在同一张卡里
-    expect(card.body).toContain('im:message:readonly')
+    // 只列缺失项：已开通的权限不再铺进卡片
+    expect(card.body).not.toContain('im:message:readonly')
     expect(store.intents.get(card.token)?.messageId).toBe('om_1')
   })
 
@@ -273,5 +273,71 @@ describe('PERM 建单前的飞书权限闸门', () => {
       }),
     )
     expect(h.git.createWorktree).not.toHaveBeenCalled()
+  })
+
+  it('PERM-11 缺事件/回调订阅：同样拦住建单，并只列缺失项', async () => {
+    const { channel } = mutableChannel(
+      perm({
+        missingRequired: [],
+        missingEvents: [
+          { event: 'im.message.receive_v1', description: '接收用户消息', required: true },
+        ],
+        missingCallbacks: [
+          { event: 'card.action.trigger', description: '卡片按钮回调', required: true },
+        ],
+        eventsChecked: true,
+        callbacksChecked: true,
+      }),
+    )
+    const h = makeInboundHarness({ decisions: [], channel, pendingCreate: makeStore() })
+
+    const outcome = await handleInbound(h.deps, msg())
+
+    expect(outcome.kind).toBe('ignored')
+    expect(h.notify.sendPermissionCard).toHaveBeenCalledTimes(1)
+    const card = h.notify.sendPermissionCard.mock.calls[0]![0] as { title: string; body: string }
+    expect(card.title).toContain('事件/回调订阅缺失')
+    expect(card.body).toContain('im.message.receive_v1')
+    expect(card.body).toContain('card.action.trigger')
+    expect(card.body).not.toContain('im:message:readonly')
+    expect(h.git.createWorktree).not.toHaveBeenCalled()
+  })
+
+  it('PERM-12 权限与订阅全部就位：照常建单', async () => {
+    const { channel } = mutableChannel(
+      perm({
+        ok: true,
+        missingRequired: [],
+        missingOptional: [],
+        eventsChecked: true,
+        callbacksChecked: true,
+      }),
+    )
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ to_agent: null, action: '结单' })],
+      channel,
+      pendingCreate: makeStore(),
+    })
+
+    const outcome = await handleInbound(h.deps, msg())
+
+    expect(outcome.kind).toBe('created')
+    expect(h.notify.sendPermissionCard).not.toHaveBeenCalled()
+  })
+
+  it('PERM-13 订阅状态未知不误判为缺失：不拦建单，只提示未确认', async () => {
+    const { channel } = mutableChannel(
+      perm({ ok: true, missingRequired: [], missingOptional: [], subscriptionsError: 'no scope' }),
+    )
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ to_agent: null, action: '结单' })],
+      channel,
+      pendingCreate: makeStore(),
+    })
+
+    const outcome = await handleInbound(h.deps, msg())
+
+    expect(outcome.kind).toBe('created')
+    expect(h.notify.sendPermissionCard).not.toHaveBeenCalled()
   })
 })

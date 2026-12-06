@@ -126,6 +126,9 @@ export function createPanelDataSource(
     ...(channels.reconnectProject
       ? { reconnect: (projectId: string) => channels.reconnectProject!(projectId) }
       : {}),
+    ...(channels.clearChannelError
+      ? { clearChannelError: (projectId: string) => channels.clearChannelError!(projectId) }
+      : {}),
     // 项目编辑/删除：只写 project.json，需重启生效；内存清单同步更新，避免面板留着已删的行。
     readProject: (projectId: string) => readProjectEditView(dataDir, projectId),
     saveProject: async (projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView> => {

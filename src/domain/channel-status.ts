@@ -37,6 +37,23 @@ export interface PermissionScopeStatus extends PermissionScopeSpec {
   granted: boolean
 }
 
+/**
+ * 单条**事件 / 回调订阅**定义。
+ *
+ * 飞书的事件与卡片回调不在 OAuth scope 里：scope 决定「能不能调 API」，
+ * 订阅决定「事件 / 按钮点击会不会推过来」。两者都要检，任务才跑得动。
+ */
+export interface PermissionEventSpec {
+  /** 事件类型，如 `im.message.receive_v1` / `card.action.trigger` */
+  event: string
+  description: string
+  required: boolean
+}
+
+export interface PermissionEventStatus extends PermissionEventSpec {
+  granted: boolean
+}
+
 /** 单个项目 Bot 的权限预检结果（供启动自检与 Web 面板主动检查复用） */
 export interface PermissionCheckResult {
   projectId: string
@@ -54,6 +71,18 @@ export interface PermissionCheckResult {
    * 一次列全，`grantedScopes` / `missingRequired` 只作为派生结果保留兼容。
    */
   scopes: PermissionScopeStatus[]
+  /** 必检 + 可选的事件订阅状态（拿不到订阅信息时为空数组） */
+  events?: PermissionEventStatus[]
+  /** 必检 + 可选的卡片回调订阅状态（拿不到订阅信息时为空数组） */
+  callbacks?: PermissionEventStatus[]
+  missingEvents?: PermissionEventSpec[]
+  missingCallbacks?: PermissionEventSpec[]
+  /** 事件订阅是否真的查到了；false / undefined = 未知，不能当成「缺失」 */
+  eventsChecked?: boolean
+  /** 卡片回调订阅是否真的查到了；false / undefined = 未知，不能当成「缺失」 */
+  callbacksChecked?: boolean
+  /** 订阅信息查询失败时的原因（不影响 scope 查询结果） */
+  subscriptionsError?: string
   error?: string
 }
 

@@ -17,6 +17,7 @@ import type {
 } from '../domain/message.js'
 import type { DownloadedAttachmentData } from './attachments.js'
 import type { InboundClientCapabilities } from './inbound.js'
+import type { AppSubscriptions } from './permissions.js'
 
 export interface LarkBotClientEvents {
   onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void
@@ -48,6 +49,13 @@ export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientE
   /** 对指定消息以话题模式回复（reply_in_thread: true），用于开新任务建话题并获取真实 thread_id */
   replyInThread(params: { replyToMessageId: string; text: string }): Promise<ReplyInThreadResult>
   fetchGrantedScopes(): Promise<string[]>
+  /** 已订阅事件 / 卡片回调；拿不到的维度用 checked=false 标未知（Fake 客户端可不实现） */
+  fetchSubscriptions?(): Promise<AppSubscriptions>
+}
+
+function pickStrings(values: Array<string | undefined> | undefined): string[] {
+  if (!values) return []
+  return values.filter((value): value is string => typeof value === 'string' && value.length > 0)
 }
 
 interface ManagedCardEntry {
@@ -433,6 +441,96 @@ export class RealLarkBotClient implements LarkBotClient {
     }
     const scopes = data.data?.app?.scopes ?? []
     return scopes.map((s) => s.scope).filter((s): s is string => typeof s === 'string' && s.length > 0)
+  }
+
+  /**
+   * 查已订阅的事件与卡片回调。
+   *
+   * 飞书没有「查本应用订阅配置」的统一接口，按可用的权限分两条路：
+   * 1. `GET /application/v6/applications`（企业安装列表）同时带 `event` 与 `callback`，
+   *    需要高级权限 `admin:app.info:readonly`；
+   * 2. 退到 `GET /application/v6/applications/:app_id/app_versions`，只有 `events`，
+   *    需要 `application:application:self_manage` 或 `application:application.app_version:readonly`。
+   * 两条都不通就都标 checked=false —— 调用方据此提示「未确认」，不误判成缺失。
+   */
+  async fetchSubscriptions(): Promise<AppSubscriptions> {
+    const token = await this.fetchTenantAccessToken()
+
+    try {
+      const installed = await this.fetchInstalledAppSubscription(token)
+      if (installed) return installed
+    } catch {
+      // 权限不足 / 非自建应用：继续走应用版本兜底
+    }
+
+    try {
+      const events = await this.fetchVersionEvents(token)
+      return { events, callbacks: [], eventsChecked: true, callbacksChecked: false }
+    } catch {
+      return { events: [], callbacks: [], eventsChecked: false, callbacksChecked: false }
+    }
+  }
+
+  private async fetchInstalledAppSubscription(token: string): Promise<AppSubscriptions | undefined> {
+    const resp = await fetch(
+      `${this.baseUrl}/open-apis/application/v6/applications?lang=zh_cn&page_size=50`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    if (!resp.ok) return undefined
+    const data = (await resp.json()) as {
+      code?: number
+      msg?: string
+      data?: {
+        items?: Array<{
+          app_id?: string
+          event?: { subscribed_events?: string[] }
+          callback?: { subscribed_callbacks?: string[] }
+          callback_info?: { subscribed_callbacks?: string[] }
+          event_infos?: Array<{ event_type?: string }>
+        }>
+      }
+    }
+    if (data.code !== 0) return undefined
+    const app = (data.data?.items ?? []).find((item) => item.app_id === this.appId)
+    if (!app) return undefined
+    return {
+      events: pickStrings(
+        app.event?.subscribed_events ?? app.event_infos?.map((info) => info.event_type),
+      ),
+      callbacks: pickStrings(
+        app.callback?.subscribed_callbacks ?? app.callback_info?.subscribed_callbacks,
+      ),
+      eventsChecked: true,
+      callbacksChecked: true,
+    }
+  }
+
+  private async fetchVersionEvents(token: string): Promise<string[]> {
+    const resp = await fetch(
+      `${this.baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(
+        this.appId,
+      )}/app_versions?lang=zh_cn&page_size=20&order=0`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    if (!resp.ok) throw new Error(`Feishu app_versions failed: HTTP ${resp.status}`)
+    const data = (await resp.json()) as {
+      code?: number
+      msg?: string
+      data?: {
+        items?: Array<{
+          events?: string[]
+          status?: number
+          event_infos?: Array<{ event_type?: string }>
+        }>
+      }
+    }
+    if (data.code !== 0) {
+      throw new Error(`Feishu app_versions failed: code=${data.code} msg=${data.msg ?? ''}`)
+    }
+    const items = data.data?.items ?? []
+    // 只认审核通过（status=1）的版本；没有则退回列表首个（与开发者后台看到的顺序一致）
+    const latest = items.find((item) => item.status === 1) ?? items[0]
+    return pickStrings(latest?.events ?? latest?.event_infos?.map((info) => info.event_type))
   }
 
   private async fetchTenantAccessToken(): Promise<string> {
