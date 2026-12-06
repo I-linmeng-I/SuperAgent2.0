@@ -6,6 +6,7 @@ import {
   REQUIRED_EVENTS,
   REQUIRED_SCOPES,
 } from '../../src/lark/permissions.js'
+import { pickEvents } from '../../src/lark/client.js'
 
 describe('permissions', () => {
   it('identifies missing scopes correctly', async () => {
@@ -117,5 +118,38 @@ describe('permissions', () => {
     expect(res.ok).toBe(true)
     expect(res.missingEvents).toEqual([])
     expect(res.missingCallbacks).toEqual([])
+  })
+
+  // 版本接口的 `events` 是中文显示名（「接收消息」），标识只在 event_infos 里
+  it('pickEvents 用 event_infos 的 event_type 而不是中文显示名', () => {
+    const events = pickEvents(['接收消息', '机器人进群'], [
+      { event_type: 'im.message.receive_v1' },
+      { event_type: 'im.chat.member.bot.added_v1' },
+    ])
+
+    expect(events).toContain('im.message.receive_v1')
+    expect(events).toContain('im.chat.member.bot.added_v1')
+    expect(pickEvents(['接收消息'], undefined)).toEqual(['接收消息'])
+    expect(pickEvents(undefined, undefined)).toEqual([])
+  })
+
+  it('已订阅但只给了中文显示名时不再误判缺失', async () => {
+    const fetcher = {
+      fetchScopes: vi.fn().mockResolvedValue(REQUIRED_SCOPES.map((s) => s.scope)),
+      fetchSubscriptions: vi.fn().mockResolvedValue({
+        events: pickEvents(['接收消息', '机器人进群'], [
+          { event_type: 'im.message.receive_v1' },
+          { event_type: 'im.chat.member.bot.added_v1' },
+        ]),
+        callbacks: [],
+        eventsChecked: true,
+        callbacksChecked: false,
+      }),
+    }
+    const inspector = new PermissionInspector(fetcher)
+    const res = await inspector.check('proj1', 'app1', 'secret')
+
+    expect(res.missingEvents).toEqual([])
+    expect(res.ok).toBe(true)
   })
 })

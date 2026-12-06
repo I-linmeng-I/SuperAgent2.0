@@ -58,6 +58,17 @@ function pickStrings(values: Array<string | undefined> | undefined): string[] {
   return values.filter((value): value is string => typeof value === 'string' && value.length > 0)
 }
 
+/**
+ * 事件订阅取并集：飞书返回的 `events` 是中文显示名（如「接收消息」），
+ * 机器标识只在 `event_infos[].event_type` 里 —— 只看 `events` 会把已订阅判成缺失。
+ */
+export function pickEvents(
+  labeled: string[] | undefined,
+  infos: Array<{ event_type?: string }> | undefined,
+): string[] {
+  return pickStrings([...(infos ?? []).map((info) => info.event_type), ...(labeled ?? [])])
+}
+
 interface ManagedCardEntry {
   kind: 'card-id' | 'raw-card'
   cardId?: string
@@ -494,9 +505,7 @@ export class RealLarkBotClient implements LarkBotClient {
     const app = (data.data?.items ?? []).find((item) => item.app_id === this.appId)
     if (!app) return undefined
     return {
-      events: pickStrings(
-        app.event?.subscribed_events ?? app.event_infos?.map((info) => info.event_type),
-      ),
+      events: pickEvents(app.event?.subscribed_events, app.event_infos),
       callbacks: pickStrings(
         app.callback?.subscribed_callbacks ?? app.callback_info?.subscribed_callbacks,
       ),
@@ -530,7 +539,7 @@ export class RealLarkBotClient implements LarkBotClient {
     const items = data.data?.items ?? []
     // 只认审核通过（status=1）的版本；没有则退回列表首个（与开发者后台看到的顺序一致）
     const latest = items.find((item) => item.status === 1) ?? items[0]
-    return pickStrings(latest?.events ?? latest?.event_infos?.map((info) => info.event_type))
+    return pickEvents(latest?.events, latest?.event_infos)
   }
 
   private async fetchTenantAccessToken(): Promise<string> {
