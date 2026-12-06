@@ -14,7 +14,6 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { GATES_FILE_LIMITS } from '../../src/domain/gates.js'
 import { runGates } from '../../src/flows/gate.js'
-import { computeLockedHash, parseChecklist } from '../../src/flows/gate.js'
 import {
   GATES_FILE_NAME,
   gateTypesOf,
@@ -206,86 +205,58 @@ describe('ORC-GFILE-05 建任务写空文件 / 合并前删除', () => {
   })
 })
 
-describe('ORC-GFILE-06 syncGatesFromWorktree 落清单并锁哈希', () => {
-  it('有门禁 → 写 checklist.md，能读回且哈希自洽', async () => {
+describe('ORC-GFILE-06 syncGatesFromWorktree 直接交出可执行门禁', () => {
+  it('有门禁 → 返回机械校验后的 gates，不再落清单文件', async () => {
     const root = makeTempRoot()
     await fs.writeFile(
       join(root, GATES_FILE_NAME),
       JSON.stringify({ gates: [{ type: 'file_exists', path: 'hello.txt' }] }),
       'utf8',
     )
-    const written: string[] = []
 
-    const result = await syncGatesFromWorktree(
-      {
-        writeChecklist: async (_p, _t, content) => {
-          written.push(content)
-        },
-        removeChecklist: async () => {
-          throw new Error('不该被调用')
-        },
-      },
-      { projectId: 'p1', taskId: 't-1', worktreePath: root },
-    )
+    const result = await syncGatesFromWorktree({ worktreePath: root })
 
     expect(result.gateTypes).toEqual(['file_exists'])
-    expect(written).toHaveLength(1)
-    const parsed = parseChecklist(written[0]!)
-    expect(parsed.taskId).toBe('t-1')
-    expect(parsed.gates).toEqual([{ id: 'C1', type: 'file_exists', path: 'hello.txt' }])
-    expect(computeLockedHash(parsed.raw)).toBe(parsed.lockedHash)
+    expect(result.gates).toEqual([{ id: 'C1', type: 'file_exists', path: 'hello.txt' }])
   })
 
-  it('门禁被清空 → 删掉旧清单（否则会一直跑上一轮的命令）', async () => {
+  it('门禁被清空 → 返回空 gates（没有清单文件需要删除）', async () => {
     const root = makeTempRoot()
     await writeEmptyGatesFile(root)
-    const removeChecklist = vi.fn(async () => undefined)
 
-    const result = await syncGatesFromWorktree(
-      { writeChecklist: vi.fn(async () => undefined), removeChecklist },
-      { projectId: 'p1', taskId: 't-1', worktreePath: root },
-    )
+    const result = await syncGatesFromWorktree({ worktreePath: root })
 
     expect(result.gates).toEqual([])
     expect(result.gateTypes).toEqual([])
-    expect(removeChecklist).toHaveBeenCalledWith('p1', 't-1')
   })
 })
 
 describe('ORC-GFILE-07 gates.json 不参与 git_diff 判定', () => {
-  it('改动清单里有 gates.json 时只按其余文件判', async () => {
-    const root = makeTempRoot()
-    const raw = `---\ntaskId: t-1\nlockedHash:\ngates:\n  - id: D1\n    type: git_diff\n    allow: ["src/**"]\n---\n\nbody\n`
-    const hash = computeLockedHash(raw)
-    const checklist = parseChecklist(raw.replace('lockedHash:', `lockedHash: ${hash}`))
+  const gates = [{ id: 'D1', type: 'git_diff' as const, allow: ['src/**'] }]
 
+  it('改动清单里有 gates.json 时只按其余文件判', async () => {
     const result = await runGates(
       {
         command: { run: vi.fn() as never },
         listChangedFiles: async () => ['gates.json', 'src/a.ts'],
       },
-      { checklist, worktreePath: root },
+      { gates, worktreePath: makeTempRoot() },
     )
 
-    expect(result.summary.status).toBe('pass')
-    expect(result.summary.passedKinds).toContain('git_diff')
+    expect(result.status).toBe('pass')
+    expect(result.passedKinds).toContain('git_diff')
   })
 
   it('真实越界改动仍然挡住', async () => {
-    const root = makeTempRoot()
-    const raw = `---\ntaskId: t-1\nlockedHash:\ngates:\n  - id: D1\n    type: git_diff\n    allow: ["src/**"]\n---\n\nbody\n`
-    const hash = computeLockedHash(raw)
-    const checklist = parseChecklist(raw.replace('lockedHash:', `lockedHash: ${hash}`))
-
     const result = await runGates(
       {
         command: { run: vi.fn() as never },
         listChangedFiles: async () => ['gates.json', 'docs/x.md'],
       },
-      { checklist, worktreePath: root },
+      { gates, worktreePath: makeTempRoot() },
     )
 
-    expect(result.summary.status).toBe('fail')
-    expect(result.summary.violations).toEqual(['docs/x.md'])
+    expect(result.status).toBe('fail')
+    expect(result.violations).toEqual(['docs/x.md'])
   })
 })

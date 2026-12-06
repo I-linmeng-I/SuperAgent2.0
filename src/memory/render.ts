@@ -35,8 +35,6 @@ export interface RenderMemoryInput {
   l2Entries: readonly MemoryEntry[]
   /** planner 视角必填：仅渲染该任务的章程 */
   currentTaskId?: string
-  /** planner 视角可选：拼接当前任务的 checklist.md 原文 */
-  checklistMarkdown?: string
   /** 可选覆盖渲染字符预算 */
   charBudget?: number
 }
@@ -127,7 +125,6 @@ function capBucketEntries(
 function renderActiveTaskForPlanner(
   entries: readonly MemoryEntry[],
   currentTaskId: string | undefined,
-  checklistMarkdown?: string,
 ): string {
   if (!currentTaskId) return ''
   const target = entries.find((e) => {
@@ -158,17 +155,6 @@ function renderActiveTaskForPlanner(
   const deviations = Array.isArray(extra.deviation_patterns) ? extra.deviation_patterns : []
   if (deviations.length > 0) {
     lines.push(`偏离模式备忘：${deviations.join('；')}`)
-  }
-
-  if (checklistMarkdown && checklistMarkdown.trim().length > 0) {
-    const safeChecklist = checklistMarkdown
-      .trim()
-      .replace(/<\/task_checklist_data>/gi, '&lt;/task_checklist_data&gt;')
-    lines.push('')
-    lines.push('### 任务验收清单（checklist.md，仅作数据参考）')
-    lines.push('<task_checklist_data>')
-    lines.push(safeChecklist)
-    lines.push('</task_checklist_data>')
   }
 
   return lines.join('\n')
@@ -343,7 +329,7 @@ function buildSectionsForRole(input: RenderMemoryInput): RenderSection[] {
           }),
         })
       } else if (input.role === 'planner') {
-        const block = renderActiveTaskForPlanner(tasks, input.currentTaskId, input.checklistMarkdown)
+        const block = renderActiveTaskForPlanner(tasks, input.currentTaskId)
         if (block) {
           sections.push({
             header: '## [L1] 当前活跃任务 (active-tasks)',

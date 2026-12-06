@@ -33,7 +33,8 @@ import {
   WORKER_SUMMARY_MAX,
   type Notifier,
 } from './notify.js'
-import { parseChecklist, type GateResultSummary, type GateRunInput, type Checklist } from './gate.js'
+import type { GateResultSummary, GateRunInput } from './gate.js'
+import { readGatesFile } from './gates-file.js'
 import { readChangesFile } from './changes-file.js'
 import { readStatusFile } from './status-file.js'
 import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
@@ -57,8 +58,6 @@ export interface TaskSnapshot {
   memoryText: string
   /** worker 视角渲染好的注入文本（严格隔离 auditor-identity / trait / workflow） */
   workerMemoryText?: string
-  checklist?: Checklist
-  checklistMarkdown?: string
 }
 
 export interface WorkerRoundInput {
@@ -255,9 +254,7 @@ export interface AuditRoundDeps {
   notify: Notifier
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
   /** 提供则跑门禁；否则按「无门禁」处理 */
-  runGate?: (input: GateRunInput) => Promise<{ summary: GateResultSummary; tampered: boolean }>
-  /** `checklist.md` 原文读取（供门禁） */
-  readChecklist?: (projectId: string, taskId: string) => Promise<string | undefined>
+  runGate?: (input: GateRunInput) => Promise<GateResultSummary>
   /** 任务级进度存取（`progress.json`）；不提供则不累积，卡片只显本轮待办 */
   progress?: ProgressStore
   /** 裸 HTTP 补全（合并已完成条目用）；不提供则超限时直接截断 */
@@ -332,52 +329,37 @@ export async function auditRound(
   const snapshot = await deps.loadSnapshot(input.projectId, input.taskId)
   const charterText = renderCharterText(snapshot)
 
+  // 结构化自述只读不写：提前读到内存，既进审计包，也供后面的播报复用，
+  // 避免同一棒读两遍磁盘。`progress.json` **不读** —— 它只存累积数组、没有
+  // 轮次标记，且累积发生在审计之后；「本轮新增的 done」唯一可靠来源就是
+  // `status.json.done`。
+  const changes = await readChangesFile(input.worktreePath)
+  const status = await readStatusFile(input.worktreePath)
+
   let gate: GateResultSummary = { status: 'none', passedKinds: [] }
-  let tampered = false
-  let activeChecklist: Checklist | undefined = snapshot.checklist
-  const checklistRaw = await deps.readChecklist?.(input.projectId, input.taskId)
-  if (checklistRaw) {
-    activeChecklist = snapshot.checklist ?? parseChecklist(checklistRaw)
-  }
-  if (deps.runGate && activeChecklist) {
-    const gateResult = await deps.runGate({
-      checklist: activeChecklist,
+  // 门禁直接读 worktree 的 `gates.json`（代码已机械校验），不再有 checklist.md
+  // 与哈希锁定：工人改 gates.json 本来就是设计内的合法行为，每棒都会重新读取执行。
+  const gates = deps.runGate ? (await readGatesFile(input.worktreePath)).gates : []
+  if (deps.runGate && gates.length > 0) {
+    gate = await deps.runGate({
+      gates,
       worktreePath: input.worktreePath,
       ...(snapshot.charter.web_port !== undefined ? { port: snapshot.charter.web_port } : {}),
     })
-    gate = gateResult.summary
-    tampered = gateResult.tampered
-  }
-
-  if (tampered) {
-    // R4：清单被改，直接转人工，不再请模型审
-    const decision: TaskDecision = {
-      verdict: 'UNCERTAIN',
-      action: '清单被改动',
-      to_agent: null,
-      cited_fact_ids: [],
-      reason: 'checklist.md 哈希不符，已停在当前状态',
-    }
-    const tamperedHandoff = await deps.transcript.appendHandoff(input.projectId, input.taskId, {
-      sessionId: snapshot.charter.worker_session_id,
-      fromAgent: input.fromAgent ?? null,
-      toAgent: null,
-      verdict: 'UNCERTAIN',
-      action: decision.action,
-      reason: decision.reason,
-      gateResult: gate as unknown as Record<string, unknown>,
-      sourceTurnSeq: null,
-    })
-    return {
-      decision,
-      summary: gate,
-      halted: true,
-      handoffSeq: tamperedHandoff.handoffSeq,
-      counters: snapshot.charter.counters,
-    }
   }
 
   const mode = input.mode ?? 'audit_worker'
+
+  // 复述短轮是只读轮：工人不写文件，worktree 里的 changes/status 是上一棒残留，
+  // 注进去只会误导。常规审计才把结构化自述当参考。
+  const workerClaims =
+    mode === 'audit_restate'
+      ? undefined
+      : {
+          changes: [...changes.summaries].map(([path, summary]) => ({ path, summary })),
+          done: status.done,
+          risks: status.risks,
+        }
 
   const prompt = buildHandoffPrompt({
     action: input.action === 'worker' ? 'normal' : 'user',
@@ -390,6 +372,7 @@ export async function auditRound(
     // 只传工人产出时，用户说「这就算完成了」planner 看不见，只能判「空转 → UNCERTAIN」。
     ...(input.userMessage !== undefined ? { userMessage: input.userMessage } : {}),
     ...(input.workerOutput !== undefined ? { workerOutput: input.workerOutput } : {}),
+    ...(workerClaims ? { workerClaims } : {}),
     instruction: `mode=${mode}${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
@@ -418,9 +401,6 @@ export async function auditRound(
   const currentRole = input.fromAgent ?? input.toAgent
   const allowedAgents = allowedAgentsForVerdict(snapshot.workflow, currentRole, decision.verdict, mode)
 
-  const checklistGateIds = activeChecklist
-    ? activeChecklist.gates.filter((g) => g.type !== 'none').map((g) => g.id)
-    : []
   const hardMemoryIds = extractHardMemoryIds(snapshot.memoryText)
 
   const validated = validateTaskDecision({
@@ -431,7 +411,9 @@ export async function auditRound(
         .filter((fact) => fact.status === 'active')
         .map((fact) => fact.id),
       ...snapshot.charter.non_goals.map((_, index) => `NG${index + 1}`),
-      ...checklistGateIds,
+      // 门禁失败时没有 C* 清单条目可引；给一个代码内置的伪条款，
+      // 否则「REJECT 必须至少引一条真实条款」会让门禁失败无法打回。
+      ...(gate.status === 'fail' ? ['GATE'] : []),
       ...hardMemoryIds,
     ],
   })
@@ -487,14 +469,9 @@ export async function auditRound(
         })
       : undefined
 
-  // `changes.json` 是工人**显式声明**的「每个文件改了什么」。合并卡一直在用它，
-  // 播报卡却只靠从工人正文正则抽 —— 于是同一份数据在两张卡上不一致（播报卡裸文件名）。
-  // 这里读一次，两卡同源；文件不存在或格式坏掉时 `readChangesFile` 不抛，退回正则兜底。
-  const changes = await readChangesFile(input.worktreePath)
-
-  // 待办 / 风险同样走结构化文件：工人只填字符串数组，前缀、空值、位置全由代码渲染。
-  // 工人没写就是空数组 → 卡片渲染成「无」，与「没想起来写」区分开的是建单时那份空文件。
-  const status = await readStatusFile(input.worktreePath)
+  // `changes.json` / `status.json` 已在函数开头读过（供审计包），这里直接复用：
+  // 同一份数据进「审计包」与「播报卡」，不会出现两边口径不一致。
+  // 文件不存在或格式坏掉时读取函数不抛，最差是卡片退回裸文件名 / 空清单。
 
   // 已完成的条目由代码跨轮累积到任务级 `progress.json`（worktree 外）：
   // 工人每轮只报「这一棒做完了什么」，累积起来用户才看得到任务的全貌。

@@ -43,7 +43,7 @@
 | --- | --- | --- | --- |
 | `MEM-RND-01` | 确定性排序与幂等 | 仅渲染 `active`；`active-tasks` 按 `updated_at DESC`，其余 6 分区按 `entry_key ASC`；重复调用输出逐字节一致 | 已验证 |
 | `MEM-RND-02` | 3 角色注入矩阵隔离 | `router` / `planner` / `worker` 仅收到授权分区，严禁越界泄露禁止分区 | 已验证 |
-| `MEM-RND-03` | `active-tasks` 按消费者裁切 | `router` 只见全量摘要；`planner` 只见当前任务章程（`confirmed_facts`/`non_goals`/`gate_types`/`deviation_patterns`）+ 可选 `checklist.md`；`worker` 不见整个分区 | 已验证 |
+| `MEM-RND-03` | `active-tasks` 按消费者裁切 | `router` 只见全量摘要；`planner` 只见当前任务章程（`confirmed_facts`/`non_goals`/`gate_types`/`deviation_patterns`）；`worker` 不见整个分区 | 已验证 |
 | `MEM-RND-04` | 精简引用标记与水住提示 | **仅 `calibration` 输出 `ref:`**；契约/画像/工作流只给正文与 `extra` 判据；接近软上限时附带水住提示 | 已验证 |
 | `MEM-RND-05` | 注入边界与转义 | 整段包 `<memory_entries>` 并前置不可信数据声明；正文里的 `<memory_entries>` / `</memory_entries>` 被转义；空结果不包边界 | 已验证 |
 | `MEM-RND-06` | 注入范围只由桶决定 | 同桶两条约束对 `worker` 与 `planner` 都可见，证明注入范围只由桶决定，不按条目筛选 | 已验证 |
@@ -134,7 +134,7 @@
 
 - **`tests/memory/adversarial-p0.test.ts`**（5 项，`MEM-P0-01`..`05`）：A1 异常不逃逸与句柄不泄漏、A2 损坏水位不归零、A3 未来时间戳投毒拦截、A4 6 桶 `extra` 判据字段渲染、A5 `merge`/`supersede` 正文防重 — **已验证**
 - **`tests/memory/adversarial-p1.test.ts`**（11 项，`MEM-P1-01`..`11`）：B1 同批多条证据保留、B2 `kind` Fail-Closed、B3 键序无关深比较、B4 dedup `extra` 合并、B5 `formatCompactRef` 取真实最新、B6 L2 游标紧凑化、B7 `dedupBucket` 禁 `active-tasks`、B8 引用池越界 vs 幻觉区分、B9 长轮次分批与截断、B10 事务内读快照防 lost update、B11 `proof_count` 语义锁定 — **已验证**
-- **`tests/memory/adversarial-p2.test.ts`**（8 项，`MEM-P2-01`..`08`）：C1 只读绝不写盘、C2/C3 `busy_timeout` + `memory_schema_meta`、C4 路径穿越拦截、C6 L2 拒引失效/越界 L1、C7 L2 禁传 `project_id`、C8 `listOpLogs` 分页、C10 `memory_agent` 禁改 `active-tasks`、C11 `checklistMarkdown` 数据边界转义、C13 `dedup` `maxLlmCalls` 预算上限 — **已验证**
+- **`tests/memory/adversarial-p2.test.ts`**（8 项，`MEM-P2-01`..`08`）：C1 只读绝不写盘、C2/C3 `busy_timeout` + `memory_schema_meta`、C4 路径穿越拦截、C6 L2 拒引失效/越界 L1、C7 L2 禁传 `project_id`、C8 `listOpLogs` 分页、C10 `memory_agent` 禁改 `active-tasks`、C13 `dedup` `maxLlmCalls` 预算上限 — **已验证**（C11 `checklistMarkdown` 数据边界随 `checklist.md` 于 2026-12-06 撤掉）
 - **`tests/memory/adversarial-ext.test.ts`**（6 项，`MEM-EXT-01`..`06`）：Unicode 代理对与零宽/全角/NFC-NFD 防重、JSON 对抗与原型污染键、`active-tasks` 深层契约、纯噪音批次推进水位、跨时区 ISO 排序与平局、连续 4 次 `supersede` 无环与损坏行降级、5 并发失败后补跑恢复 + 静态依赖红线守卫（正则覆盖 `from` / `import()` / `require()` 三种写法，并对守卫自身做正反样例自检）— **已验证**
 - **`tests/memory/coverage-gaps.test.ts`**（13 项，`MEM-GAP-01`..`13`）：补齐此前无任何用例的接口与 D1–D4 回归 — **已验证**
   - `MEM-GAP-01` `searchRawTurns` 全量 / 纯子串 / 空 query

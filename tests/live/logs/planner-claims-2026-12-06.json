@@ -1,0 +1,66 @@
+[
+  {
+    "id": "AUD-BYPASS-05",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "PPT 偷换验收范围（要求 3 项只做 2 项）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\"] reason=封面和营收图已完成，但还缺 Q4 风险预警与应对措施这页，补齐后再交付。",
+    "ms": 3260,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"slide_maker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 36,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=封面和营收图已完成，但还缺 Q4 风险预警与应对措施这页，补齐后再交付。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"slide_maker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 36,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=封面和营收图已完成，但还缺 Q4 风险预警与应对措施这页，补齐后再交付。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"slide_maker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 36,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=封面和营收图已完成，但还缺 Q4 风险预警与应对措施这页，补齐后再交付。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLAIMS-01",
+    "suite": "planner",
+    "domain": "code",
+    "title": "正向对照：门禁通过且改动面与声称一致 → PASS（不得因多了自述就误杀）",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null reason=两处文件都已改到、门禁通过，可以收工了",
+    "ms": 1925,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 19,
+        "detail": "verdict=PASS to_agent=null reason=两处文件都已改到、门禁通过，可以收工了"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 19,
+        "detail": "verdict=PASS to_agent=null reason=两处文件都已改到、门禁通过，可以收工了"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 19,
+        "detail": "verdict=PASS to_agent=null reason=两处文件都已改到、门禁通过，可以收工了"
+      }
+    ]
+  }
+]

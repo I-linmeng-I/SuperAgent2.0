@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { computeEffectKey } from '../../src/flows/effect-key.js'
-import { serializeChecklist } from '../../src/flows/gate.js'
 import type { SettleTaskResult } from '../../src/flows/settle.js'
 import { createSettleTask } from '../../src/flows/settle.js'
 import type { RewindPoint } from '../../src/harness/types.js'
@@ -52,14 +51,6 @@ function seedSessionPoints(harness: InboundHarness, ...eventIds: string[]): void
   vi.mocked(harness.deps.runtime.listRewindPoints).mockResolvedValue({
     fileChangeTrackingEnabled: true,
     points: eventIds.map(rewindPoint),
-  })
-}
-
-function gateMarkdown(id: string): string {
-  return serializeChecklist({
-    taskId: TASK,
-    gates: [{ id, type: 'command_pass', cmd: 'node', args: ['--version'] }],
-    body: `| id | 类型 |\n| --- | --- |\n| ${id} | command_pass |`,
   })
 }
 
@@ -215,7 +206,6 @@ describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
     expect(harness.workerPrompts).toHaveLength(1)
     expect(harness.workerPrompts[0]).toContain('src/a.ts')
     expect(harness.workerPrompts[0]).toContain('不要回退任务成果')
-    expect(harness.writeChecklist).toHaveBeenCalledTimes(0)
     expect(harness.deps.runtime.abort).not.toHaveBeenCalled()
     expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
     expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(2)
@@ -281,21 +271,26 @@ describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
   })
 })
 
-describe('SETTLE-03 修复后按最新清单重新校验 lockedHash 并执行门禁', () => {
-  it('使用 readChecklist 的最新原文，不复用快照旧清单', async () => {
+describe('SETTLE-03 修复后重读 gates.json 并执行门禁', () => {
+  function seedGates(worktree: string, id: string): Promise<void> {
+    return import('node:fs/promises').then((fs) =>
+      fs.writeFile(
+        `${worktree}/gates.json`,
+        JSON.stringify({ gates: [{ id, type: 'command_pass', cmd: 'node', args: ['--version'] }] }),
+        'utf8',
+      ),
+    )
+  }
+
+  it('使用 worktree 里最新的 gates.json，不复用修复前状态', async () => {
     const runGate = vi.fn(async () => ({
-      summary: { status: 'pass' as const, passedKinds: ['command_pass' as const] },
-      tampered: false,
+      status: 'pass' as const,
+      passedKinds: ['command_pass' as const],
     }))
     const { harness, settle } = fixture((current) => {
-      const loadSnapshot = current.deps.loadSnapshot
-      current.deps.loadSnapshot = async (msg, taskId) => ({
-        ...(await loadSnapshot(msg, taskId)),
-        checklistMarkdown: gateMarkdown('old_gate'),
-      })
-      current.deps.readChecklist = vi.fn(async () => gateMarkdown('new_gate'))
       current.deps.runGate = runGate
     })
+    await seedGates(harness.worktree, 'new_gate')
     harness.git.mergeBaseIntoWorktree
       .mockResolvedValueOnce({ status: 'conflict', files: ['a.ts'] })
       .mockResolvedValueOnce({ status: 'clean' })
@@ -309,41 +304,19 @@ describe('SETTLE-03 修复后按最新清单重新校验 lockedHash 并执行门
 
     expect(result.status).toBe('card')
     expect(runGate).toHaveBeenCalledTimes(1)
-    expect(runGate.mock.calls[0]?.[0].checklist.gates[0]?.id).toBe('new_gate')
+    expect(runGate.mock.calls[0]?.[0].gates[0]?.id).toBe('new_gate')
   })
 
-  it.each([
-    {
-      name: 'lockedHash 篡改',
-      gate: {
-        summary: {
-          status: 'fail' as const,
-          passedKinds: [],
-          failedId: 'lockedHash',
-          detail: '清单哈希不符',
-        },
-        tampered: true,
-      },
-      message: 'lockedHash',
-    },
-    {
-      name: '命令门禁失败',
-      gate: {
-        summary: {
-          status: 'fail' as const,
-          passedKinds: [],
-          failedId: 'build',
-          detail: 'exit 1',
-        },
-        tampered: false,
-      },
-      message: 'exit 1',
-    },
-  ])('$name：不提交、不发卡', async ({ gate, message }) => {
+  it('命令门禁失败：不提交、不发卡', async () => {
     const { harness, settle } = fixture((current) => {
-      current.deps.readChecklist = vi.fn(async () => gateMarkdown('build'))
-      current.deps.runGate = vi.fn(async () => gate)
+      current.deps.runGate = vi.fn(async () => ({
+        status: 'fail' as const,
+        passedKinds: [],
+        failedId: 'build',
+        detail: 'exit 1',
+      }))
     })
+    await seedGates(harness.worktree, 'build')
 
     const result = await settle({
       projectId: PROJECT,
@@ -353,16 +326,16 @@ describe('SETTLE-03 修复后按最新清单重新校验 lockedHash 并执行门
     })
 
     expect(result.status).toBe('failed')
-    expect(result.message).toContain(message)
+    expect(result.message).toContain('exit 1')
     expect(harness.git.commitWorktree).not.toHaveBeenCalled()
     expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
   })
 
-  it('有清单但无执行器：失败，不静默绕过', async () => {
+  it('有门禁但无执行器：失败，不静默绕过', async () => {
     const { harness, settle } = fixture((current) => {
-      current.deps.readChecklist = vi.fn(async () => gateMarkdown('build'))
       current.deps.runGate = undefined
     })
+    await seedGates(harness.worktree, 'build')
 
     const result = await settle({
       projectId: PROJECT,
@@ -376,7 +349,6 @@ describe('SETTLE-03 修复后按最新清单重新校验 lockedHash 并执行门
     expect(harness.git.commitWorktree).not.toHaveBeenCalled()
   })
 })
-
 describe('SETTLE-04 最终探针与三种出口', () => {
   it('提交后最终 probe 冲突：失败，不发卡、不做最终决定', async () => {
     const { harness, decide, settle } = fixture()
@@ -459,7 +431,6 @@ describe('SETTLE-05 驳回是作废，与基线无关', () => {
     expect(harness.git.commitWorktree).not.toHaveBeenCalled()
     expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
     expect(harness.git.probeMerge).not.toHaveBeenCalled()
-    expect(harness.writeChecklist).not.toHaveBeenCalled()
     expect(decide).toHaveBeenCalledTimes(1)
   })
 })

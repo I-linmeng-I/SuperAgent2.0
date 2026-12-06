@@ -41,17 +41,12 @@ export interface FlowsOptions {
   git: GitPort
   command: CommandPort
   lark: NotifyLarkPort
-  /** 任务快照（章程 + workflow + 注入文本 + checklist） */
+  /** 任务快照（章程 + workflow + 注入文本） */
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
-  readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
   /** 任务级进度存取（`progress.json`，落在任务目录、worktree 之外） */
   progress?: InboundDeps['progress']
   /** 裸 HTTP 补全（已完成条目超限时合并用） */
   chatCompletion?: InboundDeps['chatCompletion']
-  writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
-  /** 门禁被清空时删掉 `checklist.md` */
-  removeChecklist: (projectId: string, taskId: string) => Promise<void>
-  checkpointPath: (projectId: string, taskId: string) => string
   worktreePathFor: (projectId: string, taskId: string) => string
   /**
    * 工具面：按**任务所属项目**解析，而不是永远取全局默认项目。
@@ -81,7 +76,7 @@ export interface FlowsOptions {
   extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
-  /** 驳回时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachments/` 全清） */
+  /** 驳回时删整个任务目录（`raw_turn.db` / `progress.json` / `attachments/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
   /** 批准合并时只删 `<taskId>/attachments/`，保留 `raw_turn.db`（记忆 `source_ref` 依据） */
   removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
@@ -177,7 +172,7 @@ export function createFlows(options: FlowsOptions): Flows {
 
   const runGate = options.enableGates === false
     ? undefined
-    : async (input: GateRunInput): Promise<{ summary: GateResultSummary; tampered: boolean }> => {
+    : async (input: GateRunInput): Promise<GateResultSummary> => {
         if (!options.listChangedFiles) {
           throw new Error('gate: listChangedFiles is required for git_diff')
         }
@@ -219,12 +214,8 @@ export function createFlows(options: FlowsOptions): Flows {
       }
     },
     loadSnapshot: options.loadSnapshot,
-    readChecklist: options.readChecklist,
     ...(options.progress ? { progress: options.progress } : {}),
     ...(options.chatCompletion ? { chatCompletion: options.chatCompletion } : {}),
-    writeChecklist: options.writeChecklist,
-    removeChecklist: options.removeChecklist,
-    checkpointPath: options.checkpointPath,
     worktreePathFor: options.worktreePathFor,
     commitOps: async (_projectId, _taskId, ops) => {
       const result = await options.memory.commitBatch({
