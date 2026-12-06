@@ -106,7 +106,6 @@ describe('未初始化期间的单任务闸门', () => {
     expect(h.openedTopics).toHaveLength(0)
     expect(h.workerPrompts).toHaveLength(0)
     expect(h.plannerPrompts).toHaveLength(0)
-    expect(h.writeChecklist).not.toHaveBeenCalled()
     expect(h.commitOps).not.toHaveBeenCalled()
     // 原文不落盘：只有一句话回执，且显式带 target 回复用户原消息
     expect(h.notify.askUser).toHaveBeenCalledTimes(1)

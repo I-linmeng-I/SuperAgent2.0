@@ -233,8 +233,8 @@ function extractRawContentJson(msg: NormalizedMessage): string | undefined {
  * 消息事件的去重键。
  *
  * 只用 `messageId`，**不用** `event_id`：事件去重键必须能由
- * `InboundMessage` 自身重新算出来，业务处理成功后才能在 `markProcessed`
- * 里补记账。`messageId` 在飞书重投时保持稳定，够用。
+ * `InboundMessage` 自身重新算出来（收到即占位与 `markProcessed` 都要靠它）。
+ * `messageId` 在同一条消息的重复送达中保持稳定，够用。
  */
 export function messageDedupKey(projectId: string, messageId: string): string {
   return `${projectId}:msg:${messageId}`
@@ -297,9 +297,18 @@ export class InboundHandler {
     if (this.sentMessageIds.has(msg.messageId)) return null
 
     const dedupKey = messageDedupKey(this.opts.projectId, msg.messageId)
-    // 查与记分离：这里只判重，记账留给业务处理成功之后的 `markProcessed`。
-    // 若在这里就记账，处理失败后飞书重投会被当成重复丢弃，用户看到的是「发了消息机器人没反应」。
+    /*
+     * 收到即占位（2026-12-06 改）。
+     *
+     * 原先「业务成功才记账」：同一条消息在第一条还没处理完时被再送一次，两条都
+     * 判「没见过」→ 并发进入业务层，工人被驱动两遍。
+     * 现在查到未见就立刻记账：重复送达直接丢弃。
+     *
+     * **失败不撤销占位**：失败会发失败播报 / 失败卡片（带重试按钮），用户能知道
+     * 发生了什么并主动重试；靠重复送达碰运气重试弊大于利（会把工人再叫起来跑一遍）。
+     */
     if (this.opts.dedup.isSeen(dedupKey)) return null
+    this.opts.dedup.markSeen(dedupKey)
 
     const downloadableResources = (msg.resources ?? []).filter(
       (r): r is ResourceDescriptor & { type: 'image' | 'file' | 'audio' | 'video' } =>
@@ -598,11 +607,11 @@ export class InboundHandler {
   }
 
   /**
-   * 业务处理成功后回执：把这条入站事件记为已处理。
+   * 业务处理成功后的回执：把这条入站事件记为已处理。
    *
-   * 飞书对投递失败/超时的事件会重投，这条回执是「重投时可以被安全丢弃」的唯一凭据。
-   * 因此它必须由**确认处理成功**的调用方触发（`LarkBridge.dispatchInbound` 之后），
-   * 而不是在 `handleMessage` 里一进门就记账 —— 那样一次失败就等于事件永久丢失。
+   * 入站**消息**已在 `handleMessage` 里「收到即占位」，这里对它只是幂等刷新；
+   * **卡片回调**仍走「成功才记账」—— 卡片失败需要用户能再点一次，提前占位会把
+   * 重试按钮自己锁死。
    */
   markProcessed(message: InboundMessage): void {
     const key = this.dedupKeyOf(message)

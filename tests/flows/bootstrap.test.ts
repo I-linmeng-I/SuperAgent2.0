@@ -112,8 +112,6 @@ describe('BOOT 闸门', () => {
     // 不调 router（未初始化不需要归属判定）
     expect(h.routerPrompts).toHaveLength(0)
 
-    // 不设门禁：没有 checklist 被写出（空 `gates.json` = 显式无门禁）
-    expect(h.writeChecklist).not.toHaveBeenCalled()
 
     // 写入 bootstrap 工作流：worker 自交接 + 剧本作为产出要求
     const workflowOp = h.ops.find(

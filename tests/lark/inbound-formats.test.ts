@@ -38,6 +38,10 @@ describe('inbound-formats', () => {
     expect(res?.text).toBe('hello')
     expect(res?.projectId).toBe('proj1')
 
+    // 收到即占位：同一条消息再送一次直接被挡掉，不会再驱动一遍业务层
+    const again = await handler.handleMessage(msg, client)
+    expect(again).toBeNull()
+
     const cardEvt = {
       messageId: 'm2',
       chatId: 'c1',

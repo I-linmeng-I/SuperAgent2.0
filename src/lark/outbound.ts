@@ -9,6 +9,7 @@ import type {
   WorkerReportInput,
 } from '../domain/ports.js'
 import type { OutboundMessage } from '../domain/message.js'
+import { buildFailureCard, type FailureCardInput } from './failure-card.js'
 
 /** 缺省按钮组：批准 / 打回 / 驳回（与 `MergeAction` 的常规三出口一致） */
 const DEFAULT_BUTTONS: readonly MergeCardButton[] = [
@@ -157,6 +158,40 @@ export class OutboundHandler {
   async sendMergeCard(input: MergeCardInput): Promise<void> {
     const card = buildMergeCard(input)
     const target = await this.resolveReplyTarget(input.projectId, input.taskId, input.target)
+    await this.send({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      chatId: target.chatId,
+      ...(target.threadId ? { topicId: target.threadId } : {}),
+      replyToMessageId: target.messageId,
+      replyInThread: Boolean(target.threadId),
+      format: 'card',
+      content: card,
+    })
+  }
+
+  /** 失败卡片（带「重试 / 放弃」按钮）：卡片构造在 `failure-card.ts`，这里只管投递 */
+  async sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: string
+    reason: string
+    attemptNo: number
+    at: number
+    role?: string
+  }): Promise<void> {
+    const card = buildFailureCard({
+      kind: input.kind as FailureCardInput['kind'],
+      title: input.title,
+      taskId: input.taskId,
+      projectId: input.projectId,
+      reason: input.reason,
+      attemptNo: input.attemptNo,
+      at: input.at,
+      ...(input.role ? { role: input.role } : {}),
+    })
+    const target = await this.resolveReplyTarget(input.projectId, input.taskId, undefined)
     await this.send({
       projectId: input.projectId,
       taskId: input.taskId,

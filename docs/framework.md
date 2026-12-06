@@ -16,7 +16,7 @@
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
 | `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures,router}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 11 个文件 / 134 用例通过（133 通过 + 1 跳过）；`router.ts` 的 `sessionKey → sessionId` / 双 client / rewind 透传由 `tests/flows/router.test.ts` 覆盖；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（已随 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 13 文件 / 108 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归）；已含项目定位固定键 `project-position`、schema v4（`bootstrap` 触发源）；`workflow` 只由 LLM 归纳维护（对账函数 `planWorkflowRebuild` 已于 2026-11-28 废弃）；`raw_turn.db` 已含 `flow_effects` 幂等表与 `listUnfinishedTasks`，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 91 文件 / 830 用例（829 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务与正式任务同构结单：同样发合并卡、同样等批准）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → `checklist.md`**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → **每棒结束**就经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
+| `src/flows/` 编排层、`src/git/` | 部分完成（S0–S3）、已验证（离线） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude 'tests/live/**'` → 91 文件 / 830 用例（829 通过 + 1 跳过）全绿。已建：`flows/{ports,spec,effect-key,charter,charter-sync,deviation,commands,circuit,handoff,gate,gates-file,artifacts-file,port-alloc,exec,lifecycle,director,notify,maintenance,memory-port,worker-report,inbound,merge-decision,task-state,index}.ts`、`git/index.ts`、`config/resolve.ts`、`config/task-verbose.ts`、`src/index.ts`；已接线：§9.2 看门狗+自动续跑（三触发维度）、`/stop` 工人会话回退、`/perms` `/outbox` `/verbose` `/default`（任务级回归默认工作流）、结单前记忆兜底维护、**结单链路**（审计包同时带用户原话 + 工人产出、`update_charter` 经 `charter-sync.ts` 接线、非 PASS 出口也跑记忆维护、用户回话重置 `phase`、初始化任务与正式任务同构结单：同样发合并卡、同样等批准）、任务阶段状态机断言、`calibration` 自动 prune + 面板手动入口、**门禁由工人 `gates.json` 提出 → 代码机械校验 → 直接执行**、**产物回传**（工人声明 `artifacts.json` → 机械校验 → **每棒结束**就经 `Notifier.sendArtifact` 发飞书）、**网页端口建单分配**（`port-alloc.ts` 写进章程并注入本棒产出要求）、`detail: full|compact` 播报、**指令写回保留任务正文**（`/stop` `/reset` `/default` 经 `currentTaskBody`）、**合并幂等不靠退出码**（`up-to-date` 一等结果）、**R5 批准按钮只认建单时那个人**、**指令落地失败也要通知到人**（`Notifier.sendFailure`，60 s 去重）、**工人 `sessionId` 由执行层自己落回章程**；未验证：真实飞书 + 真实模型全链路（见 [test/e2e-real.md](test/e2e-real.md)） |
 | `src/panel/` Web 面板 | 部分完成、已验证（观察面 + 设置页 + 指令页） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/panel tests/git` 18 文件 / 216 用例通过。已实现 `server.ts`（静态页 + `GET /api/state` + `GET /api/events` SSE + `POST /api/channels/:projectId/reconnect` + `GET/PUT /api/settings` + `GET/POST/PUT/DELETE /api/projects*` + `GET/POST /api/pick-dir` + `GET /api/repo-info` + `POST /api/repo-init` + `POST /api/open-path` + `POST /api/restart` + `/help`）、`snapshot.ts`（纯投影与汇总 + `capabilities.{reconnect,editProjects,createProject,manageTasks,restart,openPath}`）、`settings.ts`（字段描述 / 密钥打码读取 / 增量原子写）、`help.ts`（指令页，从 `flows/commands.ts` 现算，不维护第二份清单）、`pick-dir.ts`（系统目录对话框：macOS `osascript` / Windows `FolderBrowserDialog` / Linux `zenity`·`kdialog`，后端只拉起对话框、不读写配置；**Windows 路径以 base64(UTF-8) 回传** —— 控制台代码页会把中文路径替换成 `?`，只能走字节）、`types.ts`（面板自有数据源契约，不引用 `ports.ts`）、`dev-preview.ts`（假数据预览，`npx tsx src/panel/dev-preview.ts`）。**仓库路径一栏先定路径再给分支**：`inspectRepo` 列出本地分支并由前端渲染 base 分支下拉（默认选当前分支）；不是仓库 / 没有提交时可在面板直接 `initRepo`（`git init` + 初始提交 + 分支名）。**设置页只读写 `data/*.json`**，不下达任何业务动作；指令入口仍只有飞书。**新建项目的首个项目会自动写进 `config.json.defaultProjectId`**（为空时；已有值不覆盖），省掉引导期手动选默认。数据源不提供某项能力时接口返回 501 且前端隐藏对应按钮 |
 
 ## 1. 总原则
@@ -136,7 +136,7 @@ SuperAgent2.0/
 │  │  ├─ worker-report.ts     工人产出回路上链路
 │  │  ├─ merge-decision.ts    审批卡片回调
 │  │  ├─ handoff.ts           交接包拼装（纯函数）+ 角色块
-│  │  ├─ gate.ts              checklist 锁定、解析与执行
+│  │  ├─ gate.ts              门禁执行与结果结构
 │  │  ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出）
 │  │  ├─ status-file.ts      `status.json` 读写 + 机械校验（本轮完成 / 待办 / 风险由工人填）
 │  │  ├─ progress-file.ts    任务级 `progress.json` 跨轮累积 + 超限合并（裸 HTTP，降级截断）
@@ -194,7 +194,7 @@ SuperAgent2.0/
       ├─ _staging/attachfile/<hash>/   新任务尚未分配 taskId 时的附件暂存
       └─ <taskId>/
          ├─ raw_turn.db       原始会话与交接记录（SQLite，追加写，见 memory.md §6.2）
-         ├─ checklist.md      动态验收/测试清单（由 flows/ 锁定写入，对工人只读，机械门禁唯一真源）
+         ├─ progress.json     任务级累积进度（done / todos，跨轮保留）
          ├─ attachfile/<hash>/ 入站附件 + manifest.json
 ```
 
@@ -258,7 +258,7 @@ SuperAgent2.0/
 | `routing.ts` | 三条确定性规则：① 已绑定话题 → 只归该绑定项目（带 taskId）；② 被本 Bot 自身 @（`mentionedBot` 或 mentions 命中自身 openId）→ 本项目，@ 他人一律返回 null；③ 无 @ 且未绑定 → 仅 `defaultProjectId` 接管 | 不读记忆、不建任务、无跨 Bot 猜测 |
 | `attachments.ts` | 5 类来源统一下载到 `.tmp` 屏障目录，尺寸 + SHA-256 校验，`.zip` 安全解压（越界 `../` / 绝对路径 / 加密 / 损坏 → 回退原文件），解压子文件分别入账 `attachments-index.jsonl`，下载前按 `(sourceMessageId, fileKey)` 跳过已下载文件、下载后按 `sha256` 同任务去重，写 `manifest.json` 并原子 rename 到 `attachments/<message-id>/`；`_staging` → 任务目录原子迁入 + 启动清理超 24h 孤儿；`BurstAttachmentBuffer` 5 分钟窗口按 `chat::thread::sender` 聚合且拦截己方出站 `messageId` | 不判断内容对错 |
 | `outbox.ts` | 每项目 `data/projects/<id>/outbox.jsonl` 持久化 FIFO；断开暂停、连接成功自动排空；失败暂停并落盘；**连续失败 `maxAttempts`（默认 5）次的毒消息移入 `<outbox>.dead.jsonl` 死信**（5 分钟衰减窗口内计数，不阻塞后续条目） | 不做业务顺序决策 |
-| `dedup.ts` | 消息与卡片回调 token 去重，TTL 可配；**判重与记账分离**：`isSeen` 只读、`markSeen` 在处理成功后才写（`isDuplicate` 保留为判+记的兼容写法） | 不记忆业务状态 |
+| `dedup.ts` | 消息与卡片回调 token 去重，TTL 可配；**入站消息收到即占位**（`isSeen` 后立即 `markSeen`）：同一条重复送达直接丢弃，避免两条并发进入业务层、把工人驱动两遍。失败**不撤销占位** —— 失败会发失败卡片（带「重试 / 放弃」）或文字播报，用户可主动重试，比「靠重复送达碰运气」可靠（`isDuplicate` 保留为判+记的兼容写法） | 不记忆业务状态 |
 | `permissions.ts` | 权限预检：10 项必检 + 2 项可选 scope，另检必检事件（`im.message.receive_v1` / `im.chat.member.bot.added_v1`）与卡片回调（`card.action.trigger`）；结果里仍带 `scopes` 全部条目，但面板与权限卡**只展示缺失项**；订阅查询分两条路（安装列表拿事件+回调 / 应用版本只拿事件），拿不到标 `checked=false` 当未知、不误判缺失；scope 查询异常落为 `error` | 不自动申请权限 |
 | `status-hub.ts` | 通道状态快照读写；`status_changed` / `outbox_changed` / `permission_alert` 事件广播；重连与 WS 细节变化也广播，无重复广播 | 不渲染 UI |
 | `failure-card.ts` | 执行层失败卡片渲染（`buildFailureCard`）与 `redactUrl` 凭据抹除；消费 `harness/failures.ts` 的 `FailureKind` 与 `FAILURE_KIND_LABELS` | 不发请求、不落盘；只读 harness 的纯类型与常量，不 import harness 实现 |
@@ -389,7 +389,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 | `schema.ts` | L1/L2 SQLite 初始化（`WAL` + `foreign_keys` + `busy_timeout=5000` + `memory_schema_meta` + 按库附加 `bucket CHECK` + `memory_watermarks`） | 只负责 DDL，不含业务逻辑 |
 | `verdict.ts` | 剥离 `<think>` 与代码围栏、解析 `FactVerdict` / `DedupDecision`、`kind` Fail-Closed（仅 `'lasting'` 放行）、近似名校验、同批多证据保留、1-by-1 仲裁 Fail-Closed 默认 `keep` | 纯函数，不碰磁盘、不调 LLM |
 | `apply.ts` | 全批原子硬校验（槽位唯一、7 分区 `extra_json` 与深层契约、原型污染防护、NFKC+零宽归一化全写操作防重、引用池白名单、时间戳防倒灌、`maintenance` 禁 `add`、`active-tasks` 三方分权与键序无关深比较）→ 确定性变更计划；含 `bodyMaxCharsFor`（项目定位 150 字） | 纯函数，不碰磁盘、不调 LLM |
-| `render.ts` | 确定性内存拼装（按 3 角色注入矩阵过滤、输出 6 桶 `extra` 判据字段、`active-tasks` 按 UTC epoch 排序与消费者裁切、`checklistMarkdown` 数据边界隔离、`ref:` 取真实最新、容量水位提示） | 纯函数，不落盘 `.md`、不调 LLM |
+| `render.ts` | 确定性内存拼装（按 3 角色注入矩阵过滤、输出 6 桶 `extra` 判据字段、`active-tasks` 按 UTC epoch 排序与消费者裁切、`ref:` 取真实最新、容量水位提示） | 纯函数，不落盘 `.md`、不调 LLM |
 | `store.ts` | 唯一碰 `memory.db` 的 IO 层：异常全收敛、初始化失败关句柄、`BEGIN IMMEDIATE` 内读快照、单事务写入条目+审计+游标、只读不建库、路径穿越拦截、L1 真实时间戳核验、L2 `active` 状态与来源桶校验、`listOpLogs` 分页 | 不判断语义对错、不调 LLM |
 | `read.ts` | 按 `SourceRef` 下钻 `raw_turn.db` / L1 条目返回原文与上下文窗口 | 只读不写、不返回摘要、不引入向量库 |
 | `maintenance.ts` | 编排 `update`（分批 + 截断 + 损坏游标不归零）/ `dedup`（禁 `active-tasks` + `maxLlmCalls` 预算 + `extra` 合并 + 0-edits 早停）/ `rollup(L1→L2)`（仅读 L1 + 游标紧凑化）；同桶串行防重入且 `processing` 后新增量不丢 | 不碰飞书/git，LLM 通过注入端口调用 |
@@ -618,7 +618,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 "orchestration": { "detail": "full" }   // full | compact
 ```
 
-- **门禁命令不来自配置。** 由工人在 worktree 里写 `gates.json`，代码机械校验后编译成 `checklist.md`（详见 [orchestration.md](orchestration.md) §8.0）。曾短暂存在 `gates.presets`（用户配命令清单），**已删除**：用户也不一定知道本仓库有哪些可用命令，且它同时诱导工人与 planner 去迎合清单。
+- **门禁命令不来自配置。** 由工人在 worktree 里写 `gates.json`，代码机械校验后直接执行（详见 [orchestration.md](orchestration.md) §8.0）。曾短暂存在 `gates.presets`（用户配命令清单），**已删除**：用户也不一定知道本仓库有哪些可用命令，且它同时诱导工人与 planner 去迎合清单。
 - `orchestration.detail` 写 `notable` 会报错并说明原因（该模式已否决，见 orchestration.md §5.1）。
 
 ## 7. 执行层：Copilot CLI（v0 主力）
@@ -701,7 +701,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 
 理由：任务包工头在项目目录之内、工人在 worktree 目录之内，路径本身就是坐标；工人的 worktree 里就是被接管仓库的工作副本，因此施工条件与源项目一致。
 
-**worktree 不放在任务目录下（2026-11-27 定）**：放在 `.worktrees/<projectId>/<taskId>`，与 `data/` 平级。两个理由：① 任务目录只存 `raw_turn.db` / `checklist.md` / 附件这类运行产物，不放第三份源码副本；② 任务包工头的 cwd 是 `data/projects/<projectId>/<taskId>`，其 `glob` / `grep` 默认搜索根就在该目录，worktree 移走后它**默认搜索不到源码**，审计输入面自然收窄（[architecture.md](architecture.md) §2.2 要求它只读章程与工人产出）。
+**worktree 不放在任务目录下（2026-11-27 定）**：放在 `.worktrees/<projectId>/<taskId>`，与 `data/` 平级。两个理由：① 任务目录只存 `raw_turn.db` / `progress.json` / 附件这类运行产物，不放第三份源码副本；② 任务包工头的 cwd 是 `data/projects/<projectId>/<taskId>`，其 `glob` / `grep` 默认搜索根就在该目录，worktree 移走后它**默认搜索不到源码**，审计输入面自然收窄（[architecture.md](architecture.md) §2.2 要求它只读章程与工人产出）。
 
 > **未确认（开写实现前必须先测）：** 包工头 cwd 为 `data/projects`，它位于 `SuperAgent2.0` 仓库内，该仓库根目录有 `AGENTS.md`。`enableConfigDiscovery: true` 是否会向上发现并注入这份文件 **未验证**（G2 探针的 cwd 是临时目录，没覆盖这个情形）。若会，包工头必须额外显式 `instructions: { skipCustomInstructions: true }`，否则包工头的判断会被本项目的开发规矩污染。
 

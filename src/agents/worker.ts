@@ -12,7 +12,7 @@ import type { AgentRuntimePort } from './runtime.js'
 /**
  * 慢轮看门狗阈值（docs/orchestration.md §9.2）。
  *
- * 触发任一：单轮 `elapsedMs > 10 min`、`toolCalls > 80`，
+ * 触发任一：单轮 `elapsedMs > 40 min`、`toolCalls > 200`，
  * 或**同一工具 + 同一参数连续 ≥ 5 次**（原地打转）。
  * 触发后**中止本轮**并向同一会话发「继续」，不弹卡片（用户看不到思考链，
  * 唯一能给的答案就是「继续」，直接代发等价且能重置模型对齐）。

@@ -69,6 +69,23 @@ export interface AgentRunResult {
   entryEventId?: string
 }
 
+/**
+ * 运行中快照（`/status` 与长轮进度播报共用）。
+ *
+ * 三个 `*Tail` 都是可选的：上游不输出推理 / 还没产出消息时就缺失，
+ * 渲染方必须能只靠 `elapsedMs + toolCalls` 出一行，不得把它当错误。
+ */
+export interface AgentProgress {
+  elapsedMs: number
+  toolCalls: number
+  /** 最近一次工具调用的人读摘要（路径 / 命令），可能带入工具名 */
+  lastTool?: string
+  /** 最近一个推理块末尾（执行层已截到 2000 字内） */
+  reasoningTail?: string
+  /** 最近一条助手消息末尾（执行层已截到 2000 字内） */
+  textTail?: string
+}
+
 export interface AgentRuntimePort {
   run(req: AgentRunRequest): Promise<AgentRunResult>
   abort(sessionKey: string): Promise<void>
@@ -88,5 +105,8 @@ export interface AgentRuntimePort {
     mode: RewindMode,
   ): Promise<RewindResult>
   restart(projectId: string, sessionKey: string): Promise<{ sessionId: string }>
-  progress(sessionKey: string): { elapsedMs: number; toolCalls: number } | undefined
+  /**
+   * 运行中快照（`/status` 与进度播报同源）。未在跑时 `undefined`。
+   */
+  progress(sessionKey: string): AgentProgress | undefined
 }

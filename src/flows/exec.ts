@@ -40,75 +40,96 @@ function killTree(pid: number | undefined): void {
   }
 }
 
+/**
+ * Windows 上 `npm` / `npx` / `tsc` 是 `.cmd` 脚本，`spawn(..., { shell: false })`
+ * 会直接 ENOENT。回退交给 ComSpec 执行一次：命令来自 `gates.json` 的机械校验，
+ * 参数逐项加引号，避免空格把参数拆开。
+ */
+function quoteWinArg(arg: string): string {
+  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg
+}
+
 export function createCommandPort(options: ExecOptions = {}): CommandPort {
   const limit = options.maxTailBytes ?? DEFAULT_TAIL
 
-  return {
-    run(spec): Promise<CommandResult> {
-      return new Promise((resolve) => {
-        let child
-        try {
-          child = spawn(spec.cmd, spec.args, {
-            cwd: spec.cwd,
-            ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
-            shell: false,
-            windowsHide: true,
-            detached: process.platform !== 'win32',
-          })
-        } catch {
-          resolve({
-            exitCode: null,
-            stdoutTail: '',
-            stderrTail: '',
-            timedOut: false,
-            rejected: 'spawn-failed',
-          })
-          return
-        }
-
-        let stdout = ''
-        let stderr = ''
-        let timedOut = false
-        let settled = false
-
-        const finish = (result: CommandResult): void => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          resolve(result)
-        }
-
-        const timer = setTimeout(() => {
-          timedOut = true
-          killTree(child.pid)
-        }, spec.timeoutMs)
-
-        child.stdout?.on('data', (chunk: Buffer) => {
-          stdout = tail(stdout + chunk.toString('utf8'), limit * 4)
+  const runSpec = (
+    cmd: string,
+    args: string[],
+    spec: { cwd: string; timeoutMs: number; env?: Record<string, string> },
+  ): Promise<CommandResult> => {
+    return new Promise((resolve) => {
+      let child
+      try {
+        child = spawn(cmd, args, {
+          cwd: spec.cwd,
+          ...(spec.env ? { env: { ...process.env, ...spec.env } } : {}),
+          shell: false,
+          windowsHide: true,
+          detached: process.platform !== 'win32',
         })
-        child.stderr?.on('data', (chunk: Buffer) => {
-          stderr = tail(stderr + chunk.toString('utf8'), limit * 4)
+      } catch {
+        resolve({
+          exitCode: null,
+          stdoutTail: '',
+          stderrTail: '',
+          timedOut: false,
+          rejected: 'spawn-failed',
         })
+        return
+      }
 
-        child.on('error', () => {
-          finish({
-            exitCode: null,
-            stdoutTail: tail(stdout, limit),
-            stderrTail: tail(stderr, limit),
-            timedOut,
-            rejected: 'spawn-failed',
-          })
-        })
+      let stdout = ''
+      let stderr = ''
+      let timedOut = false
+      let settled = false
 
-        child.on('close', (code) => {
-          finish({
-            exitCode: timedOut ? null : code,
-            stdoutTail: tail(stdout, limit),
-            stderrTail: tail(stderr, limit),
-            timedOut,
-          })
+      const finish = (result: CommandResult): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true
+        killTree(child.pid)
+      }, spec.timeoutMs)
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        stdout = tail(stdout + chunk.toString('utf8'), limit * 4)
+      })
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr = tail(stderr + chunk.toString('utf8'), limit * 4)
+      })
+
+      child.on('error', () => {
+        finish({
+          exitCode: null,
+          stdoutTail: tail(stdout, limit),
+          stderrTail: tail(stderr, limit),
+          timedOut,
+          rejected: 'spawn-failed',
         })
       })
+
+      child.on('close', (code) => {
+        finish({
+          exitCode: timedOut ? null : code,
+          stdoutTail: tail(stdout, limit),
+          stderrTail: tail(stderr, limit),
+          timedOut,
+        })
+      })
+    })
+  }
+
+  return {
+    async run(spec): Promise<CommandResult> {
+      const result = await runSpec(spec.cmd, spec.args, spec)
+      if (process.platform !== 'win32' || result.rejected !== 'spawn-failed') return result
+      const comspec = process.env.ComSpec ?? 'cmd.exe'
+      const line = [spec.cmd, ...spec.args].map(quoteWinArg).join(' ')
+      return runSpec(comspec, ['/d', '/s', '/c', line], spec)
     },
   }
 }

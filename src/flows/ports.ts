@@ -125,7 +125,6 @@ export interface MemoryPort {
     q: {
       projectId: string
       taskId?: string
-      checklistMarkdown?: string
       omitBuckets?: readonly MemoryBucket[]
     },
   ): Promise<string>

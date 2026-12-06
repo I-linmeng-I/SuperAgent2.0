@@ -136,7 +136,6 @@ export class FileMemoryPort implements MemoryPort {
     q: {
       projectId: string
       taskId?: string
-      checklistMarkdown?: string
       omitBuckets?: readonly MemoryBucket[]
     },
   ): Promise<string> {
@@ -152,7 +151,6 @@ export class FileMemoryPort implements MemoryPort {
       l1Entries: l1,
       l2Entries: l2,
       ...(q.taskId ? { currentTaskId: q.taskId } : {}),
-      ...(q.checklistMarkdown ? { checklistMarkdown: q.checklistMarkdown } : {}),
     })
   }
 

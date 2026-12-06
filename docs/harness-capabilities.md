@@ -248,7 +248,7 @@ G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_po
 不用它也能跑 `npx tsc --noEmit` 一类的验收指令，有两条现成路径：
 
 1. **工人跑**：工人是 `coding-agent` 全开，本来就能执行命令。
-2. **机械门禁由代码跑**：`checklist.md` + `gate_types`（`command_pass` / `git_diff` / `file_exists`）按设计由 `flows/` 代码执行，包工头只读 `gate_result`（见 [architecture.md](architecture.md) §6.1 原则 4「控制流与数据流隔离」）。
+2. **机械门禁由代码跑**：`gates.json` + `gate_types`（`command_pass` / `git_diff` / `file_exists`）按设计由 `flows/` 代码执行，包工头只读 `gate_result`（见 [architecture.md](architecture.md) §6.1 原则 4「控制流与数据流隔离」）。
 
 ⇒ 建议保持默认不给；若最终仍要，只需在该角色的 `builtIn` 里加这 4 个名字，无需改代码。
 

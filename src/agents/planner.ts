@@ -25,7 +25,6 @@ export type PlannerMode =
   | 'update_charter'
   | 'locate_deviation'
   | 'audit_restate'
-  | 'extract_checklist'
 
 function parseFacts(value: unknown): CharterFactPatch[] | undefined {
   if (value === undefined || value === null) return undefined
@@ -81,7 +80,6 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
     reason: { type: 'string', maxLength: 80 },
     deviation_pattern: { type: ['string', 'null'], maxLength: 60 },
     rewind_event_id: { type: ['string', 'null'] },
-    append_checklist_items: { type: 'array', items: { type: 'string' } },
     charter: { type: 'object' },
   },
   parse(value) {
@@ -95,10 +93,6 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
     const reason = str(value.reason, 'reason', { maxChars: 80 })
     const deviation = optionalStr(value.deviation_pattern, 'deviation_pattern', 60)
     const rewindEventId = optionalStr(value.rewind_event_id, 'rewind_event_id', 200)
-    const appendItems =
-      value.append_checklist_items === undefined
-        ? undefined
-        : strArray(value.append_checklist_items, 'append_checklist_items')
     const charter = parseCharter(value.charter)
 
     return {
@@ -109,7 +103,6 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
       reason,
       ...(deviation ? { deviation_pattern: deviation } : {}),
       ...(rewindEventId ? { rewind_event_id: rewindEventId } : {}),
-      ...(appendItems ? { append_checklist_items: appendItems } : {}),
       ...(charter ? { charter } : {}),
     }
   },

@@ -681,6 +681,19 @@ export class LarkCommLayer implements LarkPort {
     await this.outbound.sendMergeCard(input)
   }
 
+  async sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: string
+    reason: string
+    attemptNo: number
+    at: number
+    role?: string
+  }): Promise<void> {
+    await this.outbound.sendFailureCard(input)
+  }
+
   async promoteAttachmentsToTask(
     projectId: string,
     taskId: string,

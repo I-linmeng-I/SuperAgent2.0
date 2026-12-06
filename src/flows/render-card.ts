@@ -280,8 +280,15 @@ export function renderMergeCardBody(input: {
   conflictNotes?: string
   /** 任务 worktree 的绝对路径（冲突块里直接摆出来，用户要进目录处理） */
   worktreePath?: string
+  /** 合并前必须让用户知道的风险（例：回退失败会留半成品） */
+  warnings?: readonly string[]
 }): string {
   const parts: string[] = [`任务 \`${input.taskId}\` 已完成，请审核合并。`]
+  // 风险排在最前面：用户要看完全卡才决定点哪个按钮，埋在末尾等于没说
+  const warnings = input.warnings ?? []
+  if (warnings.length > 0) {
+    parts.push(warnings.map((text) => `**⚠️ ${text}**`).join('\n'))
+  }
   const changedFiles = input.changedFiles ?? []
   const summaries =
     input.fileSummaries && input.fileSummaries.size > 0

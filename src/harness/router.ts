@@ -106,6 +106,23 @@ interface SessionSlot {
 interface ProgressTracker {
   startedAt: number
   toolCalls: number
+  /** 最近一次工具调用的人读摘要 */
+  lastTool?: string
+  /** 最近一个推理块末尾 */
+  reasoningTail?: string
+  /** 最近一条助手消息末尾 */
+  textTail?: string
+}
+
+/**
+ * 运行中尾巴保留长度。
+ *
+ * 播报只取末尾几百字，这里留 2000 字是给截断/压平留余量；再多只是白占内存。
+ */
+const PROGRESS_TAIL_MAX = 2_000
+
+function tail(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(text.length - max)
 }
 
 export class RuntimeRouter {
@@ -131,7 +148,14 @@ export class RuntimeRouter {
     // 一次性会话不参与 `progress()`：同名 key 并发时会把彼此的进度串起来
     if (!req.ephemeral) this.running.set(req.sessionKey, tracker)
     const off = handle.on((event) => {
-      if (event.type === 'tool-call') tracker.toolCalls += 1
+      if (event.type === 'tool-call') {
+        tracker.toolCalls += 1
+        tracker.lastTool = event.detail ?? event.name
+      } else if (event.type === 'reasoning') {
+        tracker.reasoningTail = tail(event.text, PROGRESS_TAIL_MAX)
+      } else if (event.type === 'message') {
+        tracker.textTail = tail(event.text, PROGRESS_TAIL_MAX)
+      }
     })
 
     try {
@@ -289,10 +313,18 @@ export class RuntimeRouter {
     return slot.handle.rewind(eventId, mode)
   }
 
-  progress(sessionKey: string): { elapsedMs: number; toolCalls: number } | undefined {
+  progress(sessionKey: string):
+    | { elapsedMs: number; toolCalls: number; lastTool?: string; reasoningTail?: string; textTail?: string }
+    | undefined {
     const tracker = this.running.get(sessionKey)
     if (!tracker) return undefined
-    return { elapsedMs: this.now() - tracker.startedAt, toolCalls: tracker.toolCalls }
+    return {
+      elapsedMs: this.now() - tracker.startedAt,
+      toolCalls: tracker.toolCalls,
+      ...(tracker.lastTool === undefined ? {} : { lastTool: tracker.lastTool }),
+      ...(tracker.reasoningTail === undefined ? {} : { reasoningTail: tracker.reasoningTail }),
+      ...(tracker.textTail === undefined ? {} : { textTail: tracker.textTail }),
+    }
   }
 
   /** 当前生效的 sessionId（未建过返回 undefined）；不需要建会话的能力面查询用 */

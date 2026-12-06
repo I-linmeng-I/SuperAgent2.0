@@ -52,6 +52,15 @@ export interface OrchestrationConfig {
     }
     /** 看门狗中止后自动续跑次数上限 */
     nudgeLimit: number
+    /**
+     * 长轮进度播报间隔（**分钟**）；`0` = 关闭。
+     *
+     * 一轮动辄一小时，用户在此之前完全看不到过程（只能手发 `/status` 采样）。
+     * 播报只读执行层的运行中快照，不落库、不进任何会话历史。
+     */
+    progressEveryMinutes: number
+    /** 播报里附带的思考链末尾字数（0 = 不附） */
+    progressReasoningChars: number
   }
   inbound: {
     /** 单条消息驱动的内部轮数上限 */
@@ -129,16 +138,21 @@ export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
     autoRestart: 1,
     rejectStreak: 2,
     gateFailStreak: 2,
-    nudgeCount: 2,
+    // 必须 ≥ `worker.nudgeLimit`：本棒没 stalled 时也会把 nudgeCount 交给熔断判，
+    // 两边不一致会让「续跑到第 3 次」被熔断提前误杀。
+    nudgeCount: 3,
     restateRound: 1,
   },
   worker: {
     watchdog: {
-      maxElapsedMs: 10 * 60 * 1000,
-      maxToolCalls: 80,
+      // 真实任务一小时起步，10 分钟会把正常轮次反复掐断 → 只留硬止损。
+      maxElapsedMs: 40 * 60 * 1000,
+      maxToolCalls: 200,
       maxIdenticalToolCalls: 5,
     },
-    nudgeLimit: 2,
+    nudgeLimit: 3,
+    progressEveryMinutes: 5,
+    progressReasoningChars: 300,
   },
   inbound: { maxRounds: 6 },
   gate: { defaultTimeoutMs: 600_000 },

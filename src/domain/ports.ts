@@ -227,6 +227,22 @@ export interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort 
   sendWorkerReport(input: WorkerReportInput): Promise<void>
   askUser(input: AskUserInput): Promise<void>
   sendMergeCard(input: MergeCardInput): Promise<void>
+  /**
+   * 失败卡片（带「重试 / 放弃」按钮）。
+   *
+   * `kind` 取 `harness/failures.ts` 的 `FailureKind` 字面值；这里用 `string`
+   * 是为了不让领域层 import 执行层，`lark/` 负责转成强类型。
+   */
+  sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: string
+    reason: string
+    attemptNo: number
+    at: number
+    role?: string
+  }): Promise<void>
   /** 将暂存于 _staging/attachfile/<hash>/ 的新任务附件原子迁入 <taskId>/attachfile/<hash>/ */
   promoteAttachmentsToTask(
     projectId: string,

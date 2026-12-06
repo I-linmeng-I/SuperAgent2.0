@@ -57,8 +57,6 @@ export interface TaskDecision {
   deviation_pattern?: string
   /** 情况 1：`planner` 给出的回退点 */
   rewind_event_id?: string
-  /** `extract_checklist` 模式：只增不删 */
-  append_checklist_items?: string[]
   /** `update_charter` 模式 */
   charter?: CharterUpdate
 }

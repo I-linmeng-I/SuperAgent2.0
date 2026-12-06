@@ -23,7 +23,7 @@
 | 入站消息 → 串行副作用链 | `flows/inbound.ts` |
 | 工人产出 → 下一棒 / 打回 / 重开 / 找人 | `flows/worker-report.ts` |
 | 决策 → 代码动作（零自由改写） | `flows/handoff.ts` |
-| 独占写 `checklist.md`、`active-tasks` 的 flow 字段、`handoff_logs`、熔断计数、效果日志 | `flows/{gate,charter,director}.ts` |
+| 独占写门禁执行结果、`active-tasks` 的 flow 字段、`handoff_logs`、熔断计数、效果日志 | `flows/{gate,charter,director}.ts` |
 | 任务级串行、幂等、崩溃续跑 | `flows/director.ts` |
 | 事件驱动记忆维护 | `flows/maintenance.ts` |
 | 所有用户可见通知的唯一出口 | `flows/notify.ts` |
@@ -77,8 +77,8 @@ flowchart TB
   R -->|attach| LC
   LC --> W[worker<br/>worktree 内一轮 + 写 gates.json]
   W --> TR[transcript.append]
-  TR --> GS[gates-file.ts<br/>机械校验 + 写 checklist.md]
-  GS --> G[gate.ts<br/>checklist 锁定 + 执行]
+  TR --> GS[gates-file.ts<br/>机械校验]
+  GS --> G[gate.ts<br/>直接执行]
   G --> PR[planner<br/>audit_worker（只读 gate_result）]
   PR --> H[handoff.ts<br/>拼交接包 + 角色块]
   H --> CI{circuit.ts<br/>熔断}
@@ -104,7 +104,7 @@ src/flows/
 ├─ worker-report.ts    落盘 → gate → planner(audit) → 派发/打回/重开/找人
 ├─ merge-decision.ts   卡片回调 → git → 收尾
 ├─ handoff.ts          交接包拼装（纯函数）+ injectRoleBlock
-├─ gate.ts             checklist 解析 / 哈希锁定 / 执行 / 结果结构
+├─ gate.ts             门禁执行 / 结果结构
 ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出，不来自配置）
 ├─ status-file.ts      `status.json` 读写 + 机械校验（本轮完成 / 待办 / 风险由工人填）
 ├─ progress-file.ts    任务级 `progress.json` 跨轮累积 `done` + 超限合并（裸 HTTP 一次补全，失败降级截断）
@@ -169,7 +169,7 @@ interface CommandPort {
 }
 
 interface MemoryPort {
-  renderFor(role: ConsumerRole, q: { projectId: string; taskId?: string; checklistMarkdown?: string }): Promise<string>
+  renderFor(role: ConsumerRole, q: { projectId: string; taskId?: string }): Promise<string>
   readCharter(projectId: string, taskId: string): Promise<ActiveTaskExtra | undefined>
   commitCharter(batch: MemoryOpBatch): Promise<CommitBatchResult>
   /** `triggerSource = 'bootstrap'`：初始化任务（无真实 workflow 时用默认条目） */
@@ -210,7 +210,7 @@ interface TranscriptPort {
 | --- | --- | --- |
 | `AgentRuntimePort.run` | `createHarnessClient` → `client.createSession/resumeSession` → `handle.send(prompt, { responseSchema, timeoutMs })`；`abort` / `rewind` / `listRewindPoints` 已在 `SessionHandle` 上（`src/harness/types.ts:338`） | `src/harness/router.ts`（按 `sessionKey` 缓存 handle + 两组 client，见下） |
 | `AgentRuntimePort.progress` | `SessionHandle.on(handler)` 已暴露 `tool-call` / `message` / `idle` | 无（`router` 内累计 `toolCalls`、记 `startedAt`，**不碰 SDK**） |
-| `MemoryPort.renderFor` | `renderMemoryForRole({ role, l1Entries, l2Entries, currentTaskId, checklistMarkdown })`（`src/memory/render.ts:249`） | 无（只拼 `l1Entries = store.listActiveEntries('L1', pid)` 与 `('L2')` 两个数组） |
+| `MemoryPort.renderFor` | `renderMemoryForRole({ role, l1Entries, l2Entries, currentTaskId })`（`src/memory/render.ts:249`） | 无（只拼 `l1Entries = store.listActiveEntries('L1', pid)` 与 `('L2')` 两个数组） |
 | `MemoryPort.readCharter` | `store.listActiveEntries('L1', pid, 'active-tasks')` 取 `entryKey === taskId` 的 `extra` | 无（`extra` 已是 `ActiveTaskExtra` 形状） |
 | `MemoryPort.commitCharter` | `store.commitBatch(batch, { caller: 'flow' })`；`apply.ts` 的分权深比较已实现 | `flows/charter.ts` 只组装 `MemoryOp[]`，**不改校验** |
 | `MemoryPort.openTask` / `closeTask` | `commitBatch`（`add` / `invalidate`）+ `buildCreateTaskOps()` 的默认 workflow 条目（初始化任务的剧本由 `flows/bootstrap.ts` 提供） | 同上 |
@@ -261,6 +261,7 @@ interface TranscriptPort {
 [任务章程 <task_charter>]      数据边界，随任务变化
 [记忆注入文本]                 按 ROLE_VISIBLE_BUCKETS，变化极慢
 [本棒输入 <worker_output>|<user_message>]   每轮变
+[本轮结构化自述 <worker_claims>]  每轮变：文件改动 / 本轮完成 / 风险（不含待办）
 [角色块]                       每轮现算，恒在末尾
 ```
 
@@ -452,7 +453,7 @@ interface TranscriptPort {
    - `rewind('review:…', 本棒起始事件, 'conversation')` → 任务会话忘记本轮它做过的判决。
 
    > **实现状态（2026-11-28）：** 工人侧**已接线** —— `runWorkerRound` 按 `turn_seq` 把 `entryEventId` 写成 `flow_effects(kind='rewind-point')`，`/stop` 用同一个 `effectKey` 取回后回退。**任务（`review:`）会话这一半未接线**（其回退点尚未落库），故只回退文件与工人上下文，`outcome !== 'success'` 时如实提示而不是假装成功。测试：`tests/flows/stop-rewind.test.ts`。
-3. `active-tasks.phase = 'waiting_user'`，`checklist` 不动，计数器不动。
+3. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
 4. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户中止'`。
 5. 话题内回一行：`已中止并回退到本轮开始前。请说明下一步。`
 6. 释放任务锁，**不自动派活**。
@@ -483,7 +484,7 @@ interface TranscriptPort {
 | worker session | **新 sessionId** | 同 | 同 |
 | 任务章程 `confirmed_facts` / `non_goals` | **保留** | 保留 | **清空**（回到建任务前） |
 | `deviation_patterns` | **保留** | 保留 | **保留**（`/reset all purge` 才清） |
-| `checklist.md` | **保留** | 保留 | **重生成**（工人重写 `gates.json` 后由代码覆盖） |
+| `gates.json` | **保留** | 保留 | **重生成**（工人重写，代码每棒重读执行） |
 | worktree 未提交改动 | **保留**（并提示存在改动） | **丢弃**（`git reset --hard <base>` + `clean -fd`） | 同 hard |
 | `counters` | `auto_restart / reject_streak / gate_fail_streak` 归零 | 同 | 同 |
 | `handoff_logs` | 追加 `RESET` 一行 | 同 | 同 |
@@ -664,9 +665,10 @@ interface TranscriptPort {
 | `deviation_pattern` | 60 字 | 同 |
 | `action` / `gate_types` 等枚举 | 原样 | 非法值整条判 `UNCERTAIN` |
 | `<worker_output>` | **3000 字** | 保留头 2000 + 尾 1000，中间标 `[…已截断，完整原文见 raw_turn.db#t12]` |
+| `<worker_claims>` | **1400 字**；文件改动 12 条、完成 10 条、风险 6 条 | 段内截断并标注；超总量时优先压它 |
 | `<user_message>` | **4000 字** | 同上，但**优先保留全文**；超限先提示用户确认是否截断 |
 | `<task_charter>` | 按 `memory/` 现有渲染 | 不变 |
-| 单次 handoff prompt 总量 | **8000 字** | 超限时按 `<worker_output>` → 记忆注入 → 章程的顺序压缩，压缩动作写进 `handoff_logs` |
+| 单次 handoff prompt 总量 | **42000 字**（`HANDOFF_LIMITS.total`） | 超限时按 `<worker_output>` → `<worker_claims>` → 章程的顺序压缩，压缩动作写进 `handoff_logs` |
 
 为什么 `reason` 50 字够用（四个真实样例，均 ≤ 40 字）：
 
@@ -693,7 +695,7 @@ interface TranscriptPort {
 4. 调 `worker` / `planner`（角色块在末尾，`agentMode: 'interactive'`）。
 5. 解析 JSON：调用时带 `responseSchema`（§6.1）；仍非法 → 带错重试 1 次 → 再失败 → `UNCERTAIN`（§9.3 卡片 R2）。
 6. 校验合法性：`cited_fact_ids` 必须命中章程；`to_agent` 必须在 workflow 的 `hands_off_to` 内。
-7. **门禁同步**：读工人写的 `gates.json` → 机械校验 → 写/删 `checklist.md` 并锁哈希（§8.0）。同一棒内完成，所以本棒审计就能拿到证据。
+7. **门禁同步**：读工人写的 `gates.json` → 机械校验 → 直接执行（§8.0）。同一棒内完成，所以本棒审计就能拿到证据。
 8. 机械门禁（若有）：`flows` 自己跑命令，不采信工人日志（§8）。
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
@@ -806,7 +808,7 @@ interface TranscriptPort {
 ```mermaid
 flowchart LR
   A[代码建 worktree<br/>写入空 gates.json] --> B[工人干活<br/>改写 gates.json]
-  B --> C[代码读 + 机械校验<br/>编译 checklist.md 锁哈希]
+  B --> C[代码读 + 机械校验]
   C --> D[代码跑门禁<br/>取 exitCode]
   D --> E[planner 只读 gate_result]
 ```
@@ -839,7 +841,7 @@ flowchart LR
 | --- | --- | --- |
 | 建 worktree 后 | 代码（零 LLM） | 写 `{"gates": []}`，让工人有东西可覆盖，且「空」是显式语义 |
 | 工人每一棒 | 工人 | 改写 `gates.json`（早写晚写都行，本棒结束前得是最新的） |
-| 工人本轮结束后 | 代码（零 LLM） | 读文件 → 机械校验 → 有门禁就写 `checklist.md` 并锁哈希；没有就删清单 |
+| 工人本轮结束后 | 代码（零 LLM） | 读文件 → 机械校验 → 交出可执行门禁条目，本棒审计直接执行 |
 | 同一轮审计 | 代码 → planner | 代码跑门禁取 `exitCode`；`planner` 只读 `gate_result` |
 | 提议合并前 | 代码（零 LLM） | 删掉 `gates.json`，再 `git add -A` 提交（否则会被带进任务分支） |
 | 合并被打回 | 代码（零 LLM） | 重建空 `gates.json`，把门禁重新交还工人 |
@@ -857,48 +859,24 @@ flowchart LR
 | `id` 非法 / 撞车 | 改成 `C<n>` / 加后缀（不让失败归因串味） |
 | 整个文件坏 JSON / 缺 `gates` | 按无门禁处理 + 记一条问题 |
 
+**Windows 上的命令形态（2026-12-06 踩坑）**：`CommandPort` **不经 shell**，而 `npx` / `npm` 在 Windows 上是 `.cmd` —— `spawn` 直接起会 `ENOENT`，整条门禁变成 `spawn-failed`（表现为 `gate_result.status = "fail"`，但代码本身是好的）。Windows 上请写 `node <js 入口>` 形态，例如 `{"type":"command_pass","cmd":"node","args":["node_modules/typescript/bin/tsc","--noEmit"]}`；worktree 在 `.worktrees/<pid>/<tid>` 时入口路径要用 `../../../node_modules/...`。
+
 **降级一律是「无门禁」，不是「打回」**：工人不写、写坏、或用户明确不要门禁，都不打回、不重开、不重试。校验问题只落一行 `handoff_logs`（`action = '门禁条目被忽略'`）。
 
 > **取舍（用户 2026-11-29 明确）**：不指望提示词能解决模型的幻觉、边界与自测问题 —— 真能靠几条规则解决，模型厂商早就内置了。本项目的定位是**减少人工沟通成本**，不是让模型无限可靠。所以这里只做「能把证据拿到手就拿到手」，不做「拿不到就惩罚工人」。
 
 `gates.presets` / `plan_gate` 模式 / `TaskDecision.gates` **已全部删除**。
 
-### 8.1 `checklist.md` 格式（唯一真源，工人只读）
+### 8.1 `gates.json` 是唯一真源
 
-```markdown
----
-taskId: t_01J...
-lockedHash: <写入后计算的 sha256>
-gates:
-  - id: C1
-    type: command_pass
-    cmd: npx
-    args: ["vitest", "run", "tests/lark"]
-    cwd: worktree
-    timeoutMs: 600000
-  - id: C2
-    type: file_exists
-    path: docs/design.md
-  - id: C3
-    type: git_diff
-    allow: ["src/**"]
-    deny: ["docs/**"]
----
+`gates.json` 的条目不落任何中间文件：代码读完、机械校验后**直接执行**（2026-12-06 起撤掉 `checklist.md` 与 `lockedHash`）。工人只能改 worktree 里的 `gates.json`，每棒都会被重新读取执行，所以不需要「清单被改」这一层防护 —— 改它就是设计内的合法行为。
 
-| id | 说明 | 来源 |
-| --- | --- | --- |
-| C1 | 通信层单测全绿 | 用户 CHTR-01 |
-```
-
-规则：
+规则（与 §8.0 的机械校验表同源）：
 
 - `type` 只有 `none` / `file_exists` / `command_pass` / `git_diff`。
 - `cmd` + `args` **分离**，不经 shell。这是唯一的命令层硬边界（注入面消掉）。
 - **命令白名单不做**（§14.3-4）：命令类型无法穷举，挡不住参数层风险。`CommandPort` 保留 `rejected` 通道以备将来接入 `sandbox`，但 v0 不填白名单。
 - 改动范围由 `git_diff` 的 `allow` / `deny` 兜底，而非靠限制命令。
-- 文件位置在 **`<taskId>/checklist.md`（`data/` 下，worker cwd 之外）**；工人能读到的是 `render.ts` 注入的副本。
-- **没有强制层铺底**（§10.1）：真正的防线是 `lockedHash`——每次执行前重算哈希，不匹配即判失败并出 R4 卡片，且门禁执行**不采信**工人提交的任何 `checklist` 修改。
-- 每次执行前核对 `lockedHash`；不匹配 → 门禁失败 + 篡改卡片（R4），并**忽略**工人提交的任何 `checklist` 修改。
 - `gate_result.status = 'none'` 时，证据充分性**不构成**判决维度（`planner.md` §二.1 已定）。
 
 ### 8.2 执行
@@ -947,7 +925,7 @@ gates:
 | `gate_fail_streak` | 2 | 同上 |
 | LLM 解析失败 | 重试 1 次 | 再失败 → `UNCERTAIN` |
 | `restate_round` | 1 | 复述失败直接 `@用户`，不进执行轮 |
-| `nudge_count`（每棒） | 2 | 停止 nudge，转 `UNCERTAIN` |
+| `nudge_count`（每棒） | 3 | 停止 nudge，转 `UNCERTAIN`（必须与 `worker.nudgeLimit` 同步） |
 
 ### 9.1.1 自交接空转护栏（2026-11-30 加，零 LLM）
 
@@ -962,7 +940,7 @@ gates:
 
 ### 9.2 长轮次 / 疑似死循环 → 静默 nudge（用户 2026-11-27 定）
 
-**触发**（任一）：单轮 `elapsedMs > 10 min`｜`toolCalls > 80`｜同一工具名连续出现 ≥ 5 次。
+**触发**（任一）：单轮 `elapsedMs > 40 min`｜`toolCalls > 200`｜同一工具**同参数**连续出现 ≥ 5 次。
 
 **动作（不发卡片）**：
 
@@ -972,19 +950,54 @@ gates:
 
 **理由**：用户看不到思考链。弹「任务耗时过长，是否继续？」的卡片，用户唯一能给的答案就是"继续"，多一次建模与点击毫无信息增益。直接代发 `"继续"` 等价，且新 user 消息会重置模型的对齐，能打破死循环。
 
-**上限与止损**：同一棒 `nudge_count` 达 2 次仍超限 → 停止 nudge，转 `UNCERTAIN` `@用户` 并附「已自动续跑 2 次仍未收敛」。
+**上限与止损**：同一棒 `nudge_count` 达 3 次仍超限 → 停止 nudge，转 `UNCERTAIN` `@用户` 并附「已自动续跑 3 次仍未收敛」。
 
 **不回退工作区**：nudge 只在会话层续跑，不动 worktree。若本轮改错了，由后续审计判 `REJECT`。**刻意选择**，避免丢已完成的工作。
 
 **与真超时的关系（用户 2026-12-02 定）**：**单轮默认不设时限**。身份与审计一轮实测 68–97s 起步，真实会话可达几十分钟，任何固定上限都会把正常轮次判成超时并落一条空产出。执行层因此把「未指定」统一换成 `NO_LIMIT_TIMEOUT_MS`（24h 硬顶，防 timer 溢出，非业务上限）；只有探针/短轮显式传 `timeoutMs`。`TurnResult.timedOut === true` 仍走 harness 的 timeout 分支（已自动 `abort`，见 `session.ts`）。
 
-**三条触发全部已接线（2026-11-28）**：`elapsedMs > 10 min`、`toolCalls > 80`、**同一工具 + 同一参数连续 ≥ 5 次**。
+**三条触发全部已接线（2026-11-28）**：`elapsedMs > 40 min`、`toolCalls > 200`、**同一工具 + 同一参数连续 ≥ 5 次**。
 
 第三条为什么不是「同一工具名连续 N 次」：工人连读 5 个文件、连改 5 个文件都是正常工作形态，按工具名判会大量误杀；真正的病态是**同名 + 同参数反复重试**。指纹在 `harness/copilot/session.ts` 的 `toolCallFingerprint`（参数按键名字典序序列化后取 sha1，避免键序抖动导致永远数不到阈值）。
 
-链路：`TurnWatchdog` → `session.ts` 每秒轮询达阈 `abort()` → `TurnResult.nudged = true` + `nudgeReason`（**不是** `timedOut`）→ `agents/worker.ts` 向同一会话发「继续」，最多 2 次（`WORKER_NUDGE_LIMIT`），超限 `stalled` → `flows/worker-report.ts` 每次续跑落 `handoff_logs`（`action = '自动续跑'`，reason 带真实触发维度）→ `flows/inbound.ts` 见 `stalled` 转 `waiting_user` 并 `@用户`。单测 `tests/flows/nudge.test.ts`。
+链路：`TurnWatchdog` → `session.ts` 每秒轮询达阈 `abort()` → `TurnResult.nudged = true` + `nudgeReason`（**不是** `timedOut`）→ `agents/worker.ts` 向同一会话发「继续」，最多 3 次（`WORKER_NUDGE_LIMIT`），超限 `stalled` → `flows/worker-report.ts` 每次续跑落 `handoff_logs`（`action = '自动续跑'`，reason 带真实触发维度）→ `flows/inbound.ts` 见 `stalled` 转 `waiting_user` 并 `@用户`。单测 `tests/flows/nudge.test.ts`。
 
 **与 autopilot 的关系**：这是 autopilot 的手工等价物。**v0 不开 autopilot**（§10.2）。
+
+### 9.2.1 长轮进度播报（2026-12-06 加，用户「太折磨」反馈）
+
+**问题**：真实任务一棒一小时起步，此前的**唯一**过程可见性是用户手发 `/status` 采样一次 —— 用户既不知道工人在干什么，又必须在 `stalled` 后手打「继续」，观感等同于坐牢。
+
+**动作**：`runWorkerRound` 期间起独立定时器，每 `worker.progressEveryMinutes`（默认 5 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
+
+```
+⏳ 工人还在跑（已 12m40s，工具 38 次）
+最近在做：edit src/flows/inbound.ts
+思考链（末尾）：确认了 settle 的顺序问题，先改 reject 分支……
+```
+
+**数据来源**（`AgentRuntimePort.progress()`，与 `/status` 同源；`tick` 时同步读取，不阻塞本轮）：
+
+| 字段 | 来源 |
+| --- | --- |
+| `elapsedMs` / `toolCalls` | `RuntimeRouter` 的 `ProgressTracker` |
+| `lastTool` | `tool.execution_start` 的参数摘要（路径 / 命令，`session.ts` 的 `toolCallDetail`） |
+| `reasoningTail` | `assistant.reasoning` 完整块末尾（**不是** `reasoning_delta`：单轮上千条） |
+| `textTail` | `assistant.message` 末尾（无推理块时兜底） |
+
+**三条硬约束**：
+
+1. **不 @ 用户** —— 走 `sendToTask`，不然每 5 分钟一条会推成手机骚扰；
+2. **思考链截断** —— 只取末尾 `worker.progressReasoningChars`（默认 300）字，折叠换行、去代码块围栏（`domain/progress-note.ts`）；
+3. **绝不落库** —— 不写 `raw_turns`、不写记忆。否则下一棒 `resume` 时工人会读到自己的「剧透」，审计上下文也被污染。
+
+**失败处理**：`Notifier.sendProgress` 与 `startProgressReport` 都吞掉异常 —— 播报是旁路，丢一条无所谓，**绝不能把它判成这一棒失败**；本棒结束由 `finally` 清理定时器，`unref()` 保证播报不替进程续命。
+
+**开关**：`worker.progressEveryMinutes = 0` 即关闭；面板设置页可调（`progressEveryMinutes` / `progressReasoningChars`）。
+
+**覆盖范围**：三个工人入口共用 `progressReportFromLimits()` —— 主工人轮、复述短轮（`RESTATE` 分支）、冲突修复轮（`settle.ts` 的 `runRepairRound`）。任一轮跑久都会播报。
+
+**已验证（2026-12-06）**：`npx tsx tests/live/thinking-probe.ts` → `[PASS] THK-01`（exit 0）。BYOK `deepseek-flash` 两次实测均收到 1 个完整推理块（9698 字 / 24.4 s；1435 字 / 38.7 s）。注意该模型的推理是**英文内部独白**（「The user asks in Chinese: …」），播报附的末尾 300 字可能仍是英文；不返回推理的 provider 会自动降级为「最近工具 + 文本尾部」，播报仍可用。单测 `tests/domain/progress-note.test.ts`、`tests/flows/progress-report.test.ts`。
 
 ### 9.3 报错卡片全覆盖（`flows/notify.ts` 唯一出口）
 
@@ -993,7 +1006,6 @@ gates:
 | R1 | harness 失败（`FailureKind` 7 类） | 现有 `failure-card.ts` | 重试 / 放弃 |
 | R2 | 模型输出非法 JSON（重试后） | 灰色「判定无法解析」 | 重试判定 / 转人工 |
 | R3 | 门禁命令失败 / 超时 / spawn 失败 | 红色「门禁未通过」，附 cmd、退出码、输出尾部 | 重试门禁 / 转人工 |
-| R4 | `checklist.md` 哈希不符（篡改） | **深红「清单被改动」**，附 diff | 恢复清单 / 转人工 |
 | R5 | 合并预演 / 原子合并撞冲突 | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 驳回 / 打回 |
 | R6 | worktree 创建失败 / 磁盘满 | 橙色「环境不可用」 | 重试 / 转人工 |
 | R7 | 记忆写入失败 | **不发卡片**，任务继续，审计行尾附 `（记忆降级）` | — |
@@ -1097,7 +1109,7 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 
 两个理由：
 
-1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `checklist.md` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本。**批准合并结单只删 `attachments/`，保留 `raw_turn.db`** —— 记忆条目的 `source_ref` 指向任务轮次，删掉 `raw_turn.db` 会让 `pruneDeadRefs` 把项目定位等项目记忆一并清掉（2026-12-05 真实事故）；驳回 = 任务作废，才删整个任务目录。
+1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `progress.json` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本。**批准合并结单只删 `attachments/`，保留 `raw_turn.db`** —— 记忆条目的 `source_ref` 指向任务轮次，删掉 `raw_turn.db` 会让 `pruneDeadRefs` 把项目定位等项目记忆一并清掉（2026-12-05 真实事故）；驳回 = 任务作废，才删整个任务目录。
 2. **收窄任务包工头的搜索面。** `planner` 的 cwd 是 `data/projects/<pid>/<tid>`，`glob` / `grep` 的默认搜索根就在该目录；worktree 移走后它**默认搜不到源码**，符合 [architecture.md](architecture.md) §2.2「它不读项目文档与代码」的要求。这是靠目录结构实现，不靠额外配置。
 
 不采用「`sandbox` + `deniedPaths`」的旧方案：sandbox 已否决（§10.1），一条 deny 路径本来也只需要一条。
@@ -1325,7 +1337,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-HANDOFF-01` | 5 段顺序固定，角色块恒在末尾 |
 | `ORC-HANDOFF-02` | `worker_output` 原文零改写进入 `<worker_output>` |
 | `ORC-HANDOFF-03` | 记忆注入文本按 `ROLE_VISIBLE_BUCKETS` 过滤（router 无 `user-profile` / `auditor-identity` / `workflow`） |
-| `ORC-HANDOFF-04` | `checklist` 副本包数据边界并转义闭合标签 |
+| `ORC-HANDOFF-04` | `<worker_output>` 包数据边界并转义闭合标签 |
 | `ORC-HANDOFF-05` | `RESTART` 包只含 `deviation_pattern`，不含旧历史 |
 | `ORC-STATE-01..04` | 五态转移合法 / 非法转移被拒 / 终态不可回 / `phase` 与 `counters` 同事务 |
 | `ORC-LINT-01` | `planner.md` / `memory.md` 无「你 / 您」 |
@@ -1409,24 +1421,24 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `GATE-05` | `args` 含 `;` / `&&` / `|` 不被解释（无 shell） |
 | `GATE-06` | `file_exists` 相对 worktree 判定 |
 | `GATE-07` | `git_diff` 的 `allow` / `deny` 命中判定 |
-| `GATE-08` | `lockedHash` 被改 → 失败 + R4 篡改卡片 |
-| `GATE-09` | 人工追加条目只增不删，`lockedHash` 重算 |
+| `GATE-08` | 已退役（`checklist.md` / `lockedHash` 于 2026-12-06 撤掉） |
+| `GATE-09` | 传入 port 时向 `command_pass` 注入 `PORT` / `SUPERAGENT_PORT` |
 | `GATE-10` | 连续 2 次失败 → `gate_fail_streak` 触顶 → `@用户` |
 
 | `GATE-11` | `gates.json` 是 `{gates:[]}` / 裸数组两种形态都能读；缺文件 / 坏 JSON 一律「无门禁」且**不抛错** |
 | `GATE-12` | `cmd` 含空格或 shell 元字符的条被丢；`path` 含 `..` / 绝对路径的条被丢；`git_diff` 全空的条被丢 |
 | `GATE-13` | 超过 8 条截断；`timeoutMs` 夹到 `[1s, 10min]`；`id` 撞车加后缀、非法改 `C<n>` |
-| `GATE-14` | 同步出的 `checklist.md` 能被 `parseChecklist` 读回且 `lockedHash` 自洽 |
-| `GATE-15` | 门禁被清空 → `checklist.md` 被删（否则会一直跑上一轮的命令） |
+| `GATE-14` | `syncGatesFromWorktree` 交出的 gates 与 `gates.json` 逐条一致（无中间文件可读回） |
+| `GATE-15` | 门禁被清空 → 交出空 gates，本棒按「无门禁」处理 |
 | `GATE-16` | `gates.json` **不参与 `git_diff` 判定**（它是编排层中间文件） |
 
 验收：真实 `git` 在临时目录建仓库跑完 16 项；`npx vitest run tests/git tests/flows`。
 
-> **状态（2026-11-29）：`GATE-11..16` 已落地（`tests/flows/gates-file.test.ts`，23 例）。** `GATE-01..08` 见 `tests/flows/gate.test.ts`。`writeChecklist` 的生产调用方是 `inbound.ts` 的 `syncGatesForRound`（每棒工人结束后），**真实飞书上仍未验证**。
+> **状态（2026-12-06）：`checklist.md` 与 `lockedHash` 已撤掉。** 门禁由 `gates.json` 机械校验后直接执行；`GATE-11..16` 见 `tests/flows/gates-file.test.ts`（23 例），`GATE-01..09` 见 `tests/flows/gate.test.ts`。**真实飞书上仍未验证**。
 >
 > **不再需要任何项目级配置**：门禁命令由工人读仓库后提出，两个沙箱项目即使没有 `package.json` 也能跑（工人会写 `file_exists` 或留空）。
 
-> **状态（2026-11-28）：实现已完成，验证分两块。** `flow.ts` 已接 `gate.ts`（`lockedHash`、四类门禁）与 `exec.ts`（无 shell 的 `spawn`）；`gate.ts` 的离线下测覆盖 `GATE-01..08`（`tests/flows/gate.test.ts`，命令用 fake 端口）。`src/git/index.ts` 已实现 `addWorktree` / `removeWorktree` / `probeMerge` / `commitMerge` / `abortMerge` / `listChangedFiles`，但 **`GIT-01..06` 尚未写真实临时仓库用例（未验证）**。
+> **状态（2026-11-28）：实现已完成，验证分两块。** `flow.ts` 已接 `gate.ts`（四类门禁，直接执行解析后的条目）与 `exec.ts`（无 shell 的 `spawn`）；`gate.ts` 的离线下测覆盖 `GATE-01..09`（`tests/flows/gate.test.ts`，命令用 fake 端口）。`src/git/index.ts` 已实现 `addWorktree` / `removeWorktree` / `probeMerge` / `commitMerge` / `abortMerge` / `listChangedFiles`，但 **`GIT-01..06` 尚未写真实临时仓库用例（未验证）**。
 
 ### S4 真实执行层单角色（真实 BYOK 模型）
 
@@ -1440,7 +1452,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `LIVE-04` | `planner` 的 `glob` / `grep` 在 cwd 下搜不到源码（worktree 在 `.worktrees/`）；`worker` 在 `.worktrees/<pid>/<tid>` 内能正常读写 |
 | `LIVE-05` | 单轮超时自动 `abort`，`timedOut=true` 且不残留在跑 |
 | `LIVE-06` | 长轮次触发 nudge：`abort` → 发「继续」→ 会话继续产出，**不弹卡片** |
-| `LIVE-07` | nudge 2 次仍超限 → 转 `UNCERTAIN` `@用户` |
+| `LIVE-07` | nudge 3 次仍超限 → 转 `UNCERTAIN` `@用户` |
 | `LIVE-08` | `resumeSession` 指向已删磁盘会话 → 返回可判定失败，`router` 据此重建（§3.4） |
 
 验收：探针脚本 `tests/live/orchestration-probe.ts`，逐项打印 PASS/FAIL 与原始输出。
@@ -1477,7 +1489,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `FIO-03` | 飞书断开 | 出站进 outbox，恢复后按序排空 |
 | `FIO-04` | 模型持续输出非法 JSON | 重试 1 次 → R2 卡片，不无限重试 |
 | `FIO-05` | 门禁命令挂死 | 超时杀进程树，R3 卡片 |
-| `FIO-06` | 工人改 `checklist.md` | R4 卡片，门禁不采用其修改 |
+| `FIO-06` | 工人改 `gates.json` | 每棒重读执行；改它本来就是设计内的合法行为 |
 | `FIO-07` | 工人进入重复工具调用循环 | nudge 触发并打破，任务继续 |
 | `FIO-08` | 记忆库写失败 | 任务继续，审计行标注「记忆降级」 |
 | `FIO-09` | 两个同 `messageId` 事件并发到达 | 只处理一次 |
@@ -1547,13 +1559,13 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 | 论文（`references.md`） | 编排层机制 | 代码落点 | 测试条目 |
 | --- | --- | --- | --- |
-| CaMeL（2503.18813）控制流/数据流隔离 | 门禁命令由 `flows` 自己跑取 `exitCode`，不采信工人日志；`checklist` 锁定哈希；`<worker_output>` 包数据边界 | `gate.ts` / `exec.ts` / `handoff.ts` | `GATE-02` `GATE-08` `ORC-HANDOFF-04` |
-| Deliberative Alignment（2412.16339）判决必引条款 | `cited_fact_ids` 必须命中章程的 `F*` / `NG*` / `H*` / `C*`，引用不出改判 `UNCERTAIN` | `worker-report.ts` + `planner.md` | `ORC-LOOP-03` `ORC-LOOP-05` |
+| CaMeL（2503.18813）控制流/数据流隔离 | 门禁命令由 `flows` 自己跑取 `exitCode`，不采信工人日志；`<worker_output>` 包数据边界 | `gate.ts` / `exec.ts` / `handoff.ts` | `GATE-02` `ORC-HANDOFF-04` |
+| Deliberative Alignment（2412.16339）判决必引条款 | `cited_fact_ids` 必须命中章程的 `F*` / `NG*` / `H*`（门禁失败时另有内置伪条款 `GATE`），引用不出改判 `UNCERTAIN` | `worker-report.ts` + `planner.md` | `ORC-LOOP-03` `ORC-LOOP-05` |
 | Constitutional Classifiers（2501.18837）误拒预算 | 防误杀硬约束（不因主观质量打回、`soft` 不单独打回）+ 误拒率目标 `< 3%` | `planner.md` §二 | `PRM-03` |
 | Instruction Hierarchy（2404.13208）信任层级 | 交接包分段 + 四层优先级（事实 > 门禁 > 画像/硬习惯 > 工人自述） | `handoff.ts` / `planner.md` | `ORC-HANDOFF-01` `ORC-HANDOFF-02` |
 | ShieldGemma（2407.21772）概率化判决 | 三态 `PASS` / `REJECT` / `UNCERTAIN`，灰区直接 `@用户` | `circuit.ts` / `notify.ts` | `ORC-CIRCUIT-05` |
 | Constitutional Classifiers++（2601.04603）Exchange Classifiers | 审计输入带完整任务上下文（章程 + 本轮 + 上一棒），不孤立审单条产出 | `handoff.ts` §3.2 五段 | `ORC-HANDOFF-03` |
-| Control Illusion（2502.15851）+ Attacker Moves Second（2510.09023）纯提示词防御不足 | 熔断计数器、`lockedHash`、`phase` 全部代码独占，LLM 不可绕 | `circuit.ts` / `gate.ts` / `charter.ts` | `ORC-CIRCUIT-01..06` `GATE-08` `ORC-CHARTER-02` |
+| Control Illusion（2502.15851）+ Attacker Moves Second（2510.09023）纯提示词防御不足 | 熔断计数器、`phase` 全部代码独占，LLM 不可绕 | `circuit.ts` / `gate.ts` / `charter.ts` | `ORC-CIRCUIT-01..06` `ORC-CHARTER-02` |
 | ToolSafe（2601.10156）步骤级事前护栏 | 重开第 1 轮「复述短轮」（Restate-before-Act），动手前先拦截偏离 | `deviation.ts` | `ORC-DEV-03` `PRM-07` |
 | AgentDoG（2601.18491）三维归因 | `handoff_logs` 结构化记 `verdict` + `cited_fact_ids` + `deviation_pattern`，触顶时可清晰归因 | `session/transcript.ts` | `IDM-04` `ORC-LOOP-03` |
 | 记忆投毒（2606.04329） | `confirmed_facts` 只认用户原文 + 真实 `source_turn`，严禁采纳工人自述 | `charter.ts` | `ORC-CHARTER-01` |

@@ -33,6 +33,14 @@ import {
 } from './settle.js'
 import type { MergeDecisionDeps } from './merge-decision.js'
 import { killPortOwner } from './port-alloc.js'
+import {
+  handleRetryCardAction,
+  reportRetryableFailure,
+  RetryRegistry,
+  type RetryCardOutcome,
+} from './retry.js'
+import { RetryGate } from '../domain/retry.js'
+import type { FailureKind } from '../harness/failures.js'
 
 export interface FlowsOptions {
   runtime: AgentRuntimePort
@@ -41,17 +49,12 @@ export interface FlowsOptions {
   git: GitPort
   command: CommandPort
   lark: NotifyLarkPort
-  /** 任务快照（章程 + workflow + 注入文本 + checklist） */
+  /** 任务快照（章程 + workflow + 注入文本） */
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
-  readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
   /** 任务级进度存取（`progress.json`，落在任务目录、worktree 之外） */
   progress?: InboundDeps['progress']
   /** 裸 HTTP 补全（已完成条目超限时合并用） */
   chatCompletion?: InboundDeps['chatCompletion']
-  writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
-  /** 门禁被清空时删掉 `checklist.md` */
-  removeChecklist: (projectId: string, taskId: string) => Promise<void>
-  checkpointPath: (projectId: string, taskId: string) => string
   worktreePathFor: (projectId: string, taskId: string) => string
   /**
    * 工具面：按**任务所属项目**解析，而不是永远取全局默认项目。
@@ -81,7 +84,7 @@ export interface FlowsOptions {
   extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
-  /** 驳回时删整个任务目录（`raw_turn.db` / `checklist.md` / `attachments/` 全清） */
+  /** 驳回时删整个任务目录（`raw_turn.db` / `progress.json` / `attachments/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
   /** 批准合并时只删 `<taskId>/attachments/`，保留 `raw_turn.db`（记忆 `source_ref` 依据） */
   removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
@@ -155,6 +158,23 @@ export interface Flows {
     force?: boolean
   }): Promise<CompactBucketResult>
   director: TaskDirector
+  /** 可重试失败登记处（`src/index.ts` 用它判断「要不要发失败卡片」） */
+  retryRegistry: RetryRegistry
+  /** 发失败卡片（带「重试 / 放弃」）：只在已登记可重放的失败上生效 */
+  reportRetryableFailure(input: {
+    projectId: string
+    taskId: string
+    kind: FailureKind
+    reason: string
+    title?: string
+    role?: string
+  }): Promise<void>
+  /** 处理失败卡片上的「重试 / 放弃」 */
+  handleRetryCardAction(input: {
+    projectId: string
+    value: unknown
+    messageId: string
+  }): Promise<RetryCardOutcome>
 }
 
 let taskCounter = 0
@@ -168,6 +188,9 @@ function defaultTaskId(): string {
 export function createFlows(options: FlowsOptions): Flows {
   const notify = new Notifier({ lark: options.lark, transcript: options.transcript })
   const director = new TaskDirector()
+  // 可重试失败：登记「哪一次入站调用失败了」+ 卡片回调的幂等门（进程内）
+  const retryRegistry = new RetryRegistry()
+  const retryGate = new RetryGate()
   const maintenance: MaintenanceScheduler = createMaintenanceScheduler({
     memory: options.memory,
     onDegraded: (info) => {
@@ -177,7 +200,7 @@ export function createFlows(options: FlowsOptions): Flows {
 
   const runGate = options.enableGates === false
     ? undefined
-    : async (input: GateRunInput): Promise<{ summary: GateResultSummary; tampered: boolean }> => {
+    : async (input: GateRunInput): Promise<GateResultSummary> => {
         if (!options.listChangedFiles) {
           throw new Error('gate: listChangedFiles is required for git_diff')
         }
@@ -203,6 +226,7 @@ export function createFlows(options: FlowsOptions): Flows {
     notify,
     director,
     maintenance,
+    retryRegistry,
     // 每棒结束、结单时回传工人声明的产物（`artifacts.json`）：发送统一走 Notifier，
     // 幂等键带轮次，崩溃续跑不会重复发；不同棒的同名文件（新截图覆盖旧图）照发。
     deliverArtifacts: async (input) => {
@@ -219,12 +243,8 @@ export function createFlows(options: FlowsOptions): Flows {
       }
     },
     loadSnapshot: options.loadSnapshot,
-    readChecklist: options.readChecklist,
     ...(options.progress ? { progress: options.progress } : {}),
     ...(options.chatCompletion ? { chatCompletion: options.chatCompletion } : {}),
-    writeChecklist: options.writeChecklist,
-    removeChecklist: options.removeChecklist,
-    checkpointPath: options.checkpointPath,
     worktreePathFor: options.worktreePathFor,
     commitOps: async (_projectId, _taskId, ops) => {
       const result = await options.memory.commitBatch({
@@ -353,6 +373,10 @@ export function createFlows(options: FlowsOptions): Flows {
   return {
     director,
     settleTask,
+    retryRegistry,
+    reportRetryableFailure: (input) => reportRetryableFailure({ notify, retryRegistry }, input),
+    handleRetryCardAction: (input) =>
+      handleRetryCardAction({ ...deps, notify, retryRegistry, retryGate }, input),
     handleInbound: (msg) => handleInbound(deps, msg),
     retryPermissionCreate: (input) => retryPermissionCreate(deps, input),
     compactBucket: (p) => options.memory.compactBucket(p),

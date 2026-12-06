@@ -13,7 +13,7 @@ import type { TaskDecision } from '../agents/decision.js'
 import type { MergeCardInput, ReplyTarget } from '../domain/ports.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
-import { FAILURE_KIND_LABELS, type HarnessFailure } from '../harness/failures.js'
+import { FAILURE_KIND_LABELS, type FailureKind, type HarnessFailure } from '../harness/failures.js'
 import type { FileChangeStat } from '../git/index.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 import type { TranscriptPort } from './ports.js'
@@ -68,6 +68,8 @@ export interface MergeCardParams {
   workerText?: string
   /** 任务 worktree 绝对路径：冲突块里直接摆出来，用户要进目录处理 */
   worktreePath?: string
+  /** 合并前必须让用户知道的风险（例：回退失败会留半成品）。逐条加 ⚠️ 渲染 */
+  warnings?: readonly string[]
 }
 
 /** 只依赖通信层里实际用到的几个方法，便于测试换 fake */
@@ -89,6 +91,22 @@ export interface NotifyLarkPort {
     format?: 'text' | 'markdown'
   }): Promise<void>
   sendMergeCard(input: MergeCardInput): Promise<void>
+  /**
+   * 失败卡片（带「重试 / 放弃」按钮）。
+   *
+   * 卡片构造留在 `lark/` 层（`buildFailureCard`），`flows/` 只给原料 ——
+   * 与合并卡同一条口径：通信层不认识业务概念。
+   */
+  sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: FailureKind
+    reason: string
+    attemptNo: number
+    at: number
+    role?: string
+  }): Promise<void>
 }
 
 /** 工人摘要（`compact` 档一行）的字数上限 */
@@ -386,6 +404,29 @@ export class Notifier {
   }
 
   /**
+   * 长轮进度播报（每 N 分钟一条，见 docs/orchestration.md §9.2）。
+   *
+   * 刻意**不查账不记账**：进度播报丢一条无所谓，重复发才是坏事；而崩溃重启时
+   * 本轮早已不在，账本对这里没有价值。也刻意不支持 `mention` —— @ 会把每 5 分钟
+   * 一条的进度推到手机通知上，比现在还吵。
+   *
+   * 发送失败一律吞掉：播报是旁路信息，绝不能因为它把这一棒判成失败。
+   */
+  async sendProgress(input: { projectId: string; taskId: string; text: string }): Promise<void> {
+    try {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'markdown',
+        content: input.text,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[progress] 播报发送失败（忽略） task=${input.taskId}: ${message}`)
+    }
+  }
+
+  /**
    * 产物回传：审计放行后由编排层调用，把工人声明的文件发到任务话题。
    *
    * `kind = 'image'` 走飞书图片通道（内联预览），其余走文件通道。
@@ -491,6 +532,47 @@ export class Notifier {
     }
   }
 
+  /**
+   * 发失败卡片（带「重试 / 放弃」）。
+   *
+   * 与 `sendFailure` 的分工：那条是**不可重试**失败的纯文字播报；这条用于
+   * 「已登记可重放」的失败，用户点「重试」就重放同一次入站处理。
+   *
+   * 去重沿用失败指纹（任务 + 类别 + 尝试序号）：同一次失败只发一张卡。
+   * 投递失败同样只吞掉 —— 失败通知不能再二次失败。
+   */
+  async sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: FailureKind
+    reason: string
+    attemptNo: number
+    role?: string
+  }): Promise<void> {
+    const key = `card\u0000${input.projectId}\u0000${input.taskId}\u0000${input.kind}\u0000${input.attemptNo}`
+    const now = Date.now()
+    const last = this.failureReports.get(key)
+    if (last !== undefined && now - last < FAILURE_REPORT_TTL_MS) return
+    if (this.failureReports.size >= FAILURE_REPORT_MAX) this.failureReports.clear()
+    this.failureReports.set(key, now)
+
+    try {
+      await this.deps.lark.sendFailureCard({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        title: input.title,
+        kind: input.kind,
+        reason: input.reason,
+        attemptNo: input.attemptNo,
+        at: now,
+        ...(input.role ? { role: input.role } : {}),
+      })
+    } catch {
+      // 见方法注释：通知是最后一道兜底，不能再抛
+    }
+  }
+
   /** 发送成功后记账。`recordEffect` 抛错不应让已发出的消息被当成失败。 */
   private markEffect(
     projectId: string,
@@ -543,6 +625,7 @@ export class Notifier {
       ...(input.conflictFiles ? { conflictFiles: input.conflictFiles } : {}),
       ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
       ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+      ...(input.warnings ? { warnings: input.warnings } : {}),
     })
 
     await this.deps.lark.sendMergeCard({

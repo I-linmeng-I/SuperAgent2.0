@@ -21,6 +21,8 @@ import {
 } from './config/global.js'
 import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from './config/scaffold.js'
 import { loadModuleConfigs } from './config/modules.js'
+import { HarnessError } from './domain/errors.js'
+import { HarnessFailure } from './harness/failures.js'
 import type { ProjectConfig } from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
 import { buildInference } from './config/resolve.js'
@@ -44,7 +46,6 @@ import { createHarnessClient } from './harness/copilot/index.js'
 import { assertManagerMcpGuarded, disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
 import type { McpServerInfo } from './harness/types.js'
-import { parseChecklist } from './flows/gate.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
@@ -461,27 +462,6 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       resolveProject(p.projectId ?? primary.project.id).memory.compactBucket(p),
   }
 
-  const readChecklist = async (projectId: string, taskId: string): Promise<string | undefined> => {
-    const path = join(dataDir, 'projects', projectId, taskId, 'checklist.md')
-    if (!existsSync(path)) return undefined
-    return readFile(path, 'utf8')
-  }
-
-  const writeChecklist = async (
-    projectId: string,
-    taskId: string,
-    content: string,
-  ): Promise<void> => {
-    const path = join(dataDir, 'projects', projectId, taskId, 'checklist.md')
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, content, 'utf8')
-  }
-
-  /** 门禁被清空时删清单：留着会一直跑上一轮的命令 */
-  const removeChecklist = async (projectId: string, taskId: string): Promise<void> => {
-    const path = join(dataDir, 'projects', projectId, taskId, 'checklist.md')
-    await rm(path, { force: true })
-  }
 
   /**
    * 任务级进度（`progress.json`，落在任务目录里、worktree 之外）。
@@ -510,11 +490,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     // 注入项目 workflow（否则它会按 writer/checker 交接，被校验判非法）。
     const overridden = charter.workflow_override === WORKFLOW_OVERRIDE_DEFAULT
     const workflow = applyWorkflowOverride(resolved.workflow, charter.workflow_override)
-    const checklistMarkdown = await readChecklist(projectId, taskId)
     const memoryText = await rt.memory.renderFor('planner', {
       projectId,
       taskId,
-      ...(checklistMarkdown ? { checklistMarkdown } : {}),
       ...(overridden ? { omitBuckets: ['workflow' as const] } : {}),
     })
     const workerMemoryText = await rt.memory.renderFor('worker', {
@@ -530,9 +508,6 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         : {}),
       memoryText,
       workerMemoryText,
-      ...(checklistMarkdown
-        ? { checklistMarkdown, checklist: parseChecklist(checklistMarkdown) }
-        : {}),
     }
   }
 
@@ -617,15 +592,11 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       sendToTask: (input) => lark.sendToTask(input),
       askUser: (input) => lark.askUser(input),
       sendMergeCard: (input) => lark.sendMergeCard(input),
+      sendFailureCard: (input) => lark.sendFailureCard(input),
     },
     loadSnapshot,
-    readChecklist,
-    writeChecklist,
-    removeChecklist,
     progress,
     chatCompletion,
-    checkpointPath: (projectId, taskId) =>
-      join(dataDir, 'projects', projectId, taskId, 'checklist.md'),
     worktreePathFor: (projectId, taskId) =>
       join(dataDir, '..', '.worktrees', projectId, taskId),
     removeTaskDir: async (projectId, taskId) => {
@@ -673,7 +644,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     pendingCreate: createPendingCreateStore((projectId) =>
       join(dataDir, 'projects', projectId, 'pending-create.json'),
     ),
-    // 门禁由工人在 worktree 里写 gates.json，代码机械校验后编译成 checklist.md
+    // 门禁由工人在 worktree 里写 gates.json，代码机械校验后直接执行
     // 任务级 /verbose 覆盖 > 项目配置 orchestration.detail > full
     detailFor: async (projectId, taskId) => {
       const override = await readTaskVerbose(dataDir, projectId, taskId)
@@ -749,6 +720,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       },
       watchdog: modules.orchestration.worker.watchdog,
       nudgeLimit: modules.orchestration.worker.nudgeLimit,
+      progressEveryMs: modules.orchestration.worker.progressEveryMinutes * 60_000,
+      progressReasoningChars: modules.orchestration.worker.progressReasoningChars,
       ...(modules.harness.turnTimeoutMs !== undefined
         ? { turnTimeoutMs: modules.harness.turnTimeoutMs }
         : {}),
@@ -802,8 +775,31 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
          * 权限卡的「重试」：重新校验权限 → 通过就接着**被挡下的那次建单**开工。
          * 仍不通过时 `retryPermissionCreate` 自己会发一张新卡（旧 token 作废）。
          */
-        if (action === 'retry-permission' && typeof value?.token === 'string') {
+        /*
+         * 失败卡片的「重试 / 放弃」：重试 = 重放**这一次入站处理**（不是只重发工人
+         * 一棒，那样会跳过审计与播报）；放弃只放弃重试机会，不结单。
+         */
+        if (action === 'retry' || action === 'abandon') {
           try {
+            const outcome = await flows.handleRetryCardAction({
+              projectId: message.projectId,
+              value,
+              messageId: message.messageId,
+            })
+            console.log(`[retry] project=${message.projectId} action=${action} outcome=${outcome}`)
+          } catch (error) {
+            console.error('[retry] 失败卡片处理失败', error)
+            log.write({
+              level: 'error',
+              source: 'retry',
+              message: 'handleRetryCardAction 失败',
+              detail: { projectId: message.projectId, action, ...serializeError(error) },
+            })
+            throw error
+          }
+          return
+        }
+        if (action === 'retry-permission' && typeof value?.token === 'string') {          try {
             const outcome = await flows.retryPermissionCreate({
               projectId: message.projectId,
               token: value.token,
@@ -884,6 +880,55 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         const outcome = await flows.handleInbound(message)
         console.log(`[inbound] 处理结果 ${outcome.kind}${outcome.taskId ? ` task=${outcome.taskId}` : ''}`)
       } catch (error) {
+        /*
+         * 被中止是**预期结果**，不是故障：`/stop`、`/force-settle` 与看门狗都会让
+         * 正在跑的轮次抛 `aborted`。
+         *
+         * 不重抛是关键 —— 重抛会让 `markProcessed` 不记账，飞书重投同一条消息时
+         * 会再驱动一遍工人；同时也不该把它挂进面板 `lastError` 或发「处理失败」
+         * 给用户（两条指令自己都有回执）。
+         */
+        if (error instanceof HarnessError && error.code === 'aborted') {
+          log.write({
+            level: 'warn',
+            source: 'inbound',
+            message: '本轮被中止（预期）',
+            detail: {
+              projectId: message.projectId,
+              ...(message.taskId ? { taskId: message.taskId } : {}),
+              messageId: message.messageId,
+            },
+          })
+          return
+        }
+        /*
+         * 可重试失败：发带「重试 / 放弃」按钮的失败卡片，用户点「重试」就重放这次
+         * 入站处理。发完不再重抛 —— 收到即占位，重投本来也会被丢掉；而 lark 层的
+         * 通用兜底文案（「系统临时出了点故障」）比卡片更没有可操作性。
+         */
+        if (message.taskId && flows.retryRegistry.peek(message.projectId, message.taskId)) {
+          await flows
+            .reportRetryableFailure({
+              projectId: message.projectId,
+              taskId: message.taskId,
+              kind: error instanceof HarnessFailure ? error.kind : 'runtime',
+              reason: error instanceof Error ? error.message : String(error),
+            })
+            .catch(() => undefined)
+          log.write({
+            level: 'error',
+            source: 'inbound',
+            message: 'handleInbound 失败（已发失败卡片）',
+            detail: {
+              projectId: message.projectId,
+              taskId: message.taskId,
+              messageId: message.messageId,
+              text: message.text.slice(0, 200),
+              ...serializeError(error),
+            },
+          })
+          return
+        }
         console.error('[inbound] 处理失败', error)
         log.write({
           level: 'error',

@@ -147,9 +147,9 @@ export interface InboundHarness {
     askUser: ReturnType<typeof vi.fn>
     sendMergeCard: ReturnType<typeof vi.fn>
     sendPermissionCard: ReturnType<typeof vi.fn>
+    sendFailureCard: ReturnType<typeof vi.fn>
   }
   commitOps: ReturnType<typeof vi.fn>
-  writeChecklist: ReturnType<typeof vi.fn>
   /** 结单（初始化任务直接关任务时用） */
   closeTask: ReturnType<typeof vi.fn>
   /** 记忆维护调度（非 PASS 出口也要调它） */
@@ -317,6 +317,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     askUser: vi.fn(async () => undefined),
     sendMergeCard: vi.fn(async () => undefined),
     sendPermissionCard: vi.fn(async () => undefined),
+    sendFailureCard: vi.fn(async () => undefined),
     // ⑨ 失败可见性：吞掉的失败改为通知用户（`src/flows/inbound.ts` reportFailure）
     sendFailure: vi.fn(async () => undefined),
   }
@@ -327,7 +328,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
 
   // 真实临时目录：`createTask` 会往里写空 `gates.json`
   const worktree = mkdtempSync(join(tmpdir(), 'sa-harness-'))
-  const writeChecklist = vi.fn(async () => undefined)
 
   const git = {
     createWorktree: vi.fn(async () => worktree),
@@ -383,10 +383,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
       ...(options.fallback ? { workflowFallback: ['empty'] as const } : {}),
       memoryText: '',
     }),
-    readChecklist: async () => undefined,
-    writeChecklist,
-    removeChecklist: async () => undefined,
-    checkpointPath: () => join(worktree, 'checklist.md'),
     worktreePathFor: () => worktree,
     commitOps,
     taskTopic: {
@@ -423,7 +419,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     routerPrompts,
     notify,
     commitOps,
-    writeChecklist,
     closeTask,
     maintenance,
     openedTopics,

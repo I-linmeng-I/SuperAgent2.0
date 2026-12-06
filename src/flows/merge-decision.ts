@@ -39,7 +39,7 @@ export interface MergeDecisionDeps {
   /**
    * 驳回（reject）时删整个任务目录 `data/projects/<pid>/<tid>/`。
    *
-   * 含 `raw_turn.db` / `checklist.md` / `attachments/` / `flow_effects` —— 任务已作废，
+   * 含 `raw_turn.db` / `progress.json` / `attachments/` / `flow_effects` —— 任务已作废，
    * 不留残骸。可选：缺省时只删 worktree（与旧行为一致）。
    *
    * **由 `handleMergeDecision` 在所有写入之后调用**：记账与播报都会 `openDb` 重建
@@ -53,7 +53,7 @@ export interface MergeDecisionDeps {
   /**
    * 批准合并结单时只删 `<taskId>/attachments/`（下载来的入站附件与索引）。
    *
-   * 保留 `raw_turn.db` / `checklist.md`：记忆条目的 `source_ref` 校验依赖前者。
+   * 保留 `raw_turn.db`：记忆条目的 `source_ref` 校验依赖它。
    */
   removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
   /**
@@ -320,7 +320,7 @@ export async function handleMergeDecision(
 /**
  * 结单终态收尾。
  *
- * - 批准合并（`merged`）：只删 `<taskId>/attachments/`，**保留** `raw_turn.db` / `checklist.md`。
+ * - 批准合并（`merged`）：只删 `<taskId>/attachments/`，**保留** `raw_turn.db`。
  *   任务目录一删，记忆条目的 `source_ref` 就成了死引用，`pruneDeadRefs` 会把
  *   项目定位等项目记忆一起清掉（真实事故 2026-12-05）。
  * - 驳回（`rejected`）：删整个任务目录，任务已作废。
