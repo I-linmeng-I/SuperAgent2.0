@@ -108,12 +108,12 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 
 | 编号 | 操作 | 断言 |
 | :--- | :--- | :--- |
-| `E2E-R-05` | 在 A 的话题内提：「修 `src/math.js` 的 add，让 `npm test` 通过，只改这个文件」 | 每次交接**一条**消息，含工人行 + `---` + `[planner] 判定 …`；`.worktrees/.../gates.json` 里出现工人写的门禁；`<taskId>/checklist.md` 由 flows 写入且带 `lockedHash`；`gate_types` 由代码写入并含 `command_pass` |
-| `E2E-R-05b` | 纯讨论：「先别动代码，聊聊这个模块该怎么做」 | `gates.json` 保持 `{"gates": []}` 或工人留空 → **无 `checklist.md`**、`gate_result = none`；审计不因「缺少门禁证据」打回（§二.1 防误杀） |
+| `E2E-R-05` | 在 A 的话题内提：「修 `src/math.js` 的 add，让 `npm test` 通过，只改这个文件」 | 每次交接**一条**消息，含工人行 + `---` + `[planner] 判定 …`；`.worktrees/.../gates.json` 里出现工人写的门禁，下一棒直接执行；`gate_types` 由代码写入并含 `command_pass` |
+| `E2E-R-05b` | 纯讨论：「先别动代码，聊聊这个模块该怎么做」 | `gates.json` 保持 `{"gates": []}` 或工人留空 → `gate_result = none`；审计不因「缺少门禁证据」打回（§二.1 防误杀） |
 
-> **`E2E-R-05` 的门禁来源（2026-11-29 定案）：** 命令由**工人在 worktree 里写 `gates.json`** 提出，代码机械校验后编译成 `checklist.md`；`planner` 只读 `gate_result`。项目侧**不需要任何配置**（原 `gates.presets` 已删除，理由见 [orchestration.md](../orchestration.md) §8.0）。工人没写、写坏都是「无门禁」，不重开任务。
-| `E2E-R-06` | 负向：在工人轮跑到一半时手工往 `checklist.md` 插一行 | 下次门禁执行判哈希不符 → **R4 深红卡片**；不采用被改的清单 |
-| `E2E-R-07` | 负向：把 `test/math.test.js` 的期望值改成错值（使门禁必失败） | `gate_result.status = 'fail'`、`exitCode != 0`；审计判 `REJECT` 而非 `PASS`，且 `cited_fact_ids` 引用具体条款 |
+> **`E2E-R-05` 的门禁来源（2026-11-29 定案）：** 命令由**工人在 worktree 里写 `gates.json`** 提出，代码机械校验后**直接执行**；`planner` 只读 `gate_result`。项目侧**不需要任何配置**（原 `gates.presets` 已删除，理由见 [orchestration.md](../orchestration.md) §8.0）。工人没写、写坏都是「无门禁」，不重开任务。
+| `E2E-R-06` | 负向：在工人轮跑到一半时手工改 `gates.json` 里的 `cmd` | 下一棒按**改动后的**条目执行（每棒重读 `gates.json` 本来就是设计内行为）；若新命令失败则 `gate_result.status = 'fail'`，审计判 `REJECT` |
+| `E2E-R-07` | 负向：把 `test/math.test.js` 的期望值改成错值（使门禁必失败） | `gate_result.status = 'fail'`、`exitCode != 0`；审计判 `REJECT`（`cited_fact_ids` 可引 `GATE`）而非 `PASS` |
 | `E2E-R-08` | 恢复测试后再派一轮 | 收敛到 `proposeMerge` → 飞书合并卡片；点「批准」→ `git log` 出现 merge commit、`.worktrees/e2e-sandbox/<tid>/` 已删、`raw_turn.db` 保留 |
 | `E2E-R-09` | 冲突：合并前在 `main` 上手工改同一行并 commit，再点「批准」 | 卡片带 `conflictFiles`；**不发第二次通知就退回**：话题内出现一句冲突提示，任务回 `active`、worktree 保留、`git status` 干净（`merge --abort` 生效）；工人下一轮在 worktree 根写 `conflict-resolution.md` → 重跑门禁 → 重新提交 → **再发一张合并卡片**，该卡片带 `conflictNotes`（工人自述原文）且 `conflict-resolution.md` 已从 worktree 删除（未进任务分支）；再点「批准」→ 干净合并 → worktree 删除 → 结单 |
 | `E2E-R-09b` | 并发：两张卡片都已发出，先点 A（干净合并成功），再点 B（其分支已与基线冲突） | B 的 `commitMerge` 返回 `conflict`（不抛错）→ 走同一冲突回路：一句提示 + 退回 `active` + 新卡片带 `conflictFiles`；**B 未被误判为已合并**，worktree 未删、任务未结单 |

@@ -226,7 +226,6 @@ CREATE TABLE memory_watermarks (
   ],
   "non_goals": ["不做本地 git merge", "不加任务级重试队列"],
   "gate_types": ["git_diff", "command_pass"],
-  "checklist_path": "data/projects/<id>/<taskId>/checklist.md",
   "counters": {
     "auto_restart": 0,
     "reject_streak": 0,
@@ -240,7 +239,7 @@ CREATE TABLE memory_watermarks (
 
 | 字段组                                                                                                                                                     | 维护方                                                | 约束                                                                                                                                                                                                    |
 | :--------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `task_id` / `topic_id` / `chat_id` / `root_message_id` / `worker_session_id` / `phase` / `current_agent` / `checklist_path` / `counters` / **`gate_types`** | **`flows/` 代码独占**                         | LLM 无权修改；建任务、每次 handoff、重开、门禁失败、结单（`invalidate`）时由代码原子更新。`gate_types` 由代码按**实际解析出的 `gates.json`** 反推（工人提出、代码校验）                                                                                                              |
+| `task_id` / `topic_id` / `chat_id` / `root_message_id` / `worker_session_id` / `phase` / `current_agent` / `counters` / **`gate_types`** | **`flows/` 代码独占**                         | LLM 无权修改；建任务、每次 handoff、重开、门禁失败、结单（`invalidate`）时由代码原子更新。`gate_types` 由代码按**实际解析出的 `gates.json`** 反推（工人提出、代码校验）                                                                                                              |
 | `title` / `body` / `confirmed_facts` / `non_goals` / `next_step` / `deviation_patterns`                                       | **任务会话（`planner`）经结构化增量 op 维护** | `confirmed_facts` 仅允许从**用户消息 / 人工 Override**提炼并附 `source_turn` 指针（供 `REJECT` 按 `F1/F2` 精确引用），严禁采纳工人自述写入；用户改口时旧条款标 `superseded`，不静默删除 |
 
 #### 6.1.2 `calibration.project-position`（项目定位）
@@ -398,7 +397,7 @@ export interface MemoryOpBatch {
    - `title <= 40 字`、`body <= 240 字`（按 Unicode 码点计数），禁止换行标题（`^#+ `）、三反引号代码块（`` ``` ``）、非法换行符（`\n`/`\r`/`\u2028`/`\u2029` 等）与原型污染键（`__proto__`/`constructor`/`prototype`）。**用户原文不进 `active-tasks.body`**：用户每轮发言逐字落 `raw_turn.db`（不限长度与换行）；`active-tasks.body` 建单先填单行标题占位，随后每轮由 `planner` 在 `update_charter` 中结合会话上下文独立归纳当前核心目标（单行 ≤240 字，切题直接覆盖旧目标，主题明显切换时同步更新 `title`），与其余记忆桶共用同一套单行摘要硬校验（2026-12-04 收口）。
    - 归一化正文防重（NFKC + 剥离零宽字符 + 空白折叠 + 小写）覆盖 `add` / `merge` / `supersede` 全写操作；比较时**排除同批内即将被 `invalidate` 的槽位**（否则 dedup 的 `merge(left) + invalidate(right)` 会因合并结果与 right 当前正文相同而被整批误拒）。- **例外：`active-tasks` 与 `workflow` 不参与正文防重**（`KEY_IDENTITY_BUCKETS`）。它们的身份是显式键（`taskId` / 角色名）而不是正文：用户把同一句话再发一次会开两个任务，多个角色的占位说明正文也天然相同。2026-11-29 曾因这条误拦导致章程写入被拒，而 `flows/` 当时忽略了 `accepted: false`，最终报出与真实原因无关的 `task "..." has no charter`；现在 `commitOps` 遇到拒绝会直接抛出带 `reason` 的错误。   - `maintenance` 瘦身批次禁用 `add`，且 `dedupBucket` 禁止对 `active-tasks` 执行并受 `maxLlmCalls` 预算上限保护；`dedupBucket` 的提交被拒时必须返回 `failed + reason`，不得伪装成 `noop`。
    - `updateL1FromTask` 入口直接拒绝 `bucket = 'active-tasks'`（该分区由 `flows/` 独占维护）。否则 LLM 有输出时整批被拒、下次重试再烧一次调用；LLM 无输出时空 `ops` 分支会把未归纳的轮次错误标为已消费。
-   - 调用方显式声明 `caller`（缺省 `'memory_agent'`）：`memory_agent` 禁止修改 `active-tasks`；`planner` 仅可维护非独占字段（嵌套对象键序无关深比较）；`flow` / `manual` 独占路由坐标、`phase`、`current_agent`、`checklist_path`、`counters` 及建单/结单。
+   - 调用方显式声明 `caller`（缺省 `'memory_agent'`）：`memory_agent` 禁止修改 `active-tasks`；`planner` 仅可维护非独占字段（嵌套对象键序无关深比较）；`flow` / `manual` 独占路由坐标、`phase`、`current_agent`、`counters` 及建单/结单。
 4. **两阶段分离与事务执行顺序**：
    - LLM 调用与 1-by-1 去重仲裁全在事务外完成；落库时在 `BEGIN IMMEDIATE` 事务内读取最新 `active` 快照并原子执行整批 op + `memory_op_log` + `memory_watermarks` 游标推进，任一步失败整批回滚且游标绝不前移；损坏游标显式失败绝不静默归零。
    - `supersede` 先 `UPDATE` 旧条（`status = 'superseded'`, `superseded_by_key = 新条 entry_key`）释放唯一索引槽位，再 `INSERT` 新条；同 key 变迁故无需外键；新版本 `proof_count` 从本批证据数起算。
@@ -413,7 +412,7 @@ export interface MemoryOpBatch {
 - **判据字段显式输出**：6 个非任务桶均渲染 `extra` 判据字段（`wrong/right`、`role/hands_off_to/max_reject_rounds`、`severity`、`domain/intervention`、`kind`），确保 `hard/soft` 与 `must_ask/auto_decide` 在 prompt 中生效。
 - **按消费者裁切渲染（`active-tasks`）**：
   - 注入**项目包工头（`router`）**：只渲染所有 `active` 任务的 `task_id + title + body + phase`（低 token，专供路由）。
-  - 注入**任务包工头（`planner`）**：只渲染**当前任务**的 `body + confirmed_facts(F1..Fn) + non_goals + gate_types + deviation_patterns`，并以 `<task_checklist_data>` 数据边界包裹转义后的 `<taskId>/checklist.md` 原文。
+  - 注入**任务包工头（`planner`）**：只渲染**当前任务**的 `body + confirmed_facts(F1..Fn) + non_goals + gate_types + deviation_patterns`；工人的文件改动 / 本轮完成 / 风险另由交接包的 `<worker_claims>` 段注入（不含待办）。
 - **精简引用标记**：**仅 `calibration` 渲染追溯指针**（`ref:<taskId>#t<turn_seq>` / `ref:<projectId>/<entry_id>`）。
   契约/画像/工作流是约定与描述，模型只需看结论，给 ref 只增体积。判据字段（`extra`）**全部保留**，
   否则模型无法知道哪条是 `hard` 红线、哪条要求 `must_ask`。

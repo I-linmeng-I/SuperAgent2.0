@@ -100,15 +100,10 @@ export interface InboundDeps {
   /** 强制结算由装配层注入，避免 inbound 反向持有 merge-decision。 */
   settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
-  readChecklist: (projectId: string, taskId: string) => Promise<string | undefined>
   /** 任务级进度存取（`progress.json`）；装配层不给则卡片只显本轮待办 */
   progress?: ProgressStore
   /** 裸 HTTP 补全（合并已完成条目用）；不给则超限时直接截断 */
   chatCompletion?: ChatCompletion
-  writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
-  /** 门禁被清空时删掉 `checklist.md`（否则会一直跑上一轮的命令） */
-  removeChecklist: (projectId: string, taskId: string) => Promise<void>
-  checkpointPath: (projectId: string, taskId: string) => string
   worktreePathFor: (projectId: string, taskId: string) => string
   commitOps: (projectId: string, taskId: string, ops: MemoryOp[]) => Promise<void>
   /**
@@ -119,7 +114,7 @@ export interface InboundDeps {
    * 两条路（2026-11-30 初始化任务因此无法结单）。
    */
   extractCharter?: (request: CharterExtractRequest) => Promise<CharterExtractResult | undefined>
-  runGate?: (input: GateRunInput) => Promise<{ summary: GateResultSummary; tampered: boolean }>
+  runGate?: (input: GateRunInput) => Promise<GateResultSummary>
   /**
    * 工作目录相对基线的逐文件改动量（`git diff --numstat`）。
    *
@@ -1112,28 +1107,19 @@ export async function rewindWorkerToEvent(
  * 工人一轮之后同步门禁（§8.0）。
  *
  * 工人可能在任意一轮写 `gates.json`（也可能永远不写），所以**每棒都读一次**：
- * 有门禁就写 `checklist.md` 并锁哈希，没有就删掉旧清单 —— 本棒的审计立刻能拿到
+ * 代码机械校验后直接执行（不再落 `checklist.md`）—— 本棒的审计立刻能拿到
  * `gate_result`。校验问题只记流水（`action = '门禁条目被忽略'`），不中断任务、
  * 不打回工人、不重开：那只会烧钱，而且真强制不了。
  */
 export async function syncGatesForRound(
-  deps: Pick<
-    InboundDeps,
-    | 'worktreePathFor'
-    | 'writeChecklist'
-    | 'removeChecklist'
-    | 'transcript'
-  >,
+  deps: Pick<InboundDeps, 'worktreePathFor' | 'transcript'>,
   msg: Pick<InboundMessage, 'projectId'>,
   taskId: string,
   snapshot: TaskSnapshot,
   turn: { turnSeq: number; createdAt: string },
 ): Promise<{ gateTypes: string[] }> {
   const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
-  const result = await syncGatesFromWorktree(
-    { writeChecklist: deps.writeChecklist, removeChecklist: deps.removeChecklist },
-    { projectId: msg.projectId, taskId, worktreePath },
-  )
+  const result = await syncGatesFromWorktree({ worktreePath })
 
   if (result.problems.length > 0) {
     deps.transcript.appendHandoff(msg.projectId, taskId, {
@@ -1979,7 +1965,6 @@ export async function continueTask(
           restateRound: restateRounds,
         }),
         ...(deps.runGate ? { runGate: deps.runGate } : {}),
-        readChecklist: deps.readChecklist,
         ...(deps.progress ? { progress: deps.progress } : {}),
         ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
       },

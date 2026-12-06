@@ -19,7 +19,7 @@
 | OpenAI | *Deliberative Alignment: Reasoning Enables Safer Language Models* (Melody Y. Guan, Manas R. Joglekar, Eric Wallace et al.) | 2024-12-20 | <https://arxiv.org/abs/2412.16339>（已验证） | 判决前强制逐条对照显式规范（Spec）进行结构化推理，避免直觉式误判或漏判 | 审计员判 `REJECT` 时必须在 `cited_fact_ids` 中精确引用具体条款（`F*` / `NG*` / `C*`）；无条款可引改判 `UNCERTAIN`（见 [architecture.md](architecture.md) §6.1） |
 | OpenAI | *The Instruction Hierarchy: Training LLMs to Prioritize Privileged Instructions* (Eric Wallace, Kai Xiao, R. Leike et al.) | 2024-04-19 | <https://arxiv.org/abs/2404.13208>（已验证） | 建立指令信任层级（System > User > Tool/Untrusted Output），低权限文本不得覆盖高权限指令 | 确立「已确认事实 > 代码门禁 > 用户画像/硬习惯 > 工人自述」四层优先级 |
 | Google DeepMind | *ShieldGemma: Generative AI Content Moderation Based on Gemma* (Wenjun Zeng, Yu-Chi Liu, Ryan Mullins et al.) | 2024-07-31 | <https://arxiv.org/abs/2407.21772>（已验证） | 输出概率/置信度而非裸二元标签，支持切分「明确通过 / 明确拦截 / 不确定灰区」 | 审计三态判决 `PASS / REJECT / UNCERTAIN`；灰区直接路由至话题内 `@用户` |
-| Google DeepMind | *Defeating Prompt Injections by Design* (CaMeL, Edoardo Debenedetti, Ilia Shumailov, Tianqi Fan et al.) | 2025-03-24 | <https://arxiv.org/abs/2503.18813>（已验证） | **控制流（Control Flow）**与**数据流（Data Flow）**硬隔离，关键状态转移不由不可信自然语言驱动 | 完成判定拆为代码层动态机械门禁（`<taskId>/checklist.md` 只读锁定）+ LLM 语义审计；熔断计数器由 `flows/` 独占维护 |
+| Google DeepMind | *Defeating Prompt Injections by Design* (CaMeL, Edoardo Debenedetti, Ilia Shumailov, Tianqi Fan et al.) | 2025-03-24 | <https://arxiv.org/abs/2503.18813>（已验证） | **控制流（Control Flow）**与**数据流（Data Flow）**硬隔离，关键状态转移不由不可信自然语言驱动 | 完成判定拆为代码层动态机械门禁（worktree 内 `gates.json` 由代码机械校验后直接执行）+ LLM 语义审计；熔断计数器由 `flows/` 独占维护 |
 
 ---
 
@@ -31,7 +31,7 @@
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | **生产级级联防误杀** | *Constitutional Classifiers++: Efficient Production-Grade Defenses against Universal Jailbreaks* (Hoagy Cunningham, Jerry W. Wei, Zihan Wang et al., Anthropic) | 2026-01-08 | <https://arxiv.org/abs/2601.04603>（已验证） | ① **Exchange Classifiers**：结合完整对话上下文联合审校，而非孤立审输出；② **两级级联（Two-stage Cascade）**：轻量分类器全量初筛，仅可疑灰区升级至昂贵强审核器；③ 线性探针 + 外部审核器集成，大幅降低算力开销与误拒率 | 借鉴其 **Exchange Classifiers**（联合上下文审校）；级联机制因单人单机无需为高并发压算力，**本项目已定直接选用最强模型承担审计（不做两级级联）**，并保留代码层机械门禁与熔断兜底 |
 | **自适应攻击反证** | *The Attacker Moves Second: Stronger Adaptive Attacks Bypass Defenses Against LLM Jailbreaks and Prompt Injections* (Milad Nasr, Nicholas Carlini, Chawin Sitawarin et al.) | 2025-10-10 | <https://arxiv.org/abs/2510.09023>（已验证） | 静态测试集评估会高估防御效果；面对自适应攻击者，纯语义/静态防御可被系统性绕过 | **论文 Motivation 强支撑**：论证单靠 LLM 读文本审计必然存在绕过风险，必须结合确定性代码门禁 + 人工兜底 |
-| **指令层级失效反证** | *Control Illusion: The Failure of Instruction Hierarchies in Large Language Models* (Yi-Lin Geng, Hao-Nan Li, Hong-Lin Mu et al., AAAI 2026) | 2025-02-21 / AAAI 2026 | <https://arxiv.org/abs/2502.15851>（已验证） | 6 个主流大模型实测表明，仅靠 System/User 分离的提示词指令层级无法稳定生效（存在“控制幻觉”） | **论证本项目硬约束的必要性**：`confirmed_facts` 与 `<taskId>/checklist.md` 的写权限、熔断计数器必须放在 `flows/` 代码层物理隔离，绝不能只靠 prompt 口头约束 |
+| **指令层级失效反证** | *Control Illusion: The Failure of Instruction Hierarchies in Large Language Models* (Yi-Lin Geng, Hao-Nan Li, Hong-Lin Mu et al., AAAI 2026) | 2025-02-21 / AAAI 2026 | <https://arxiv.org/abs/2502.15851>（已验证） | 6 个主流大模型实测表明，仅靠 System/User 分离的提示词指令层级无法稳定生效（存在“控制幻觉”） | **论证本项目硬约束的必要性**：`confirmed_facts` 的写权限与 `gates.json` 的执行权、熔断计数器必须放在 `flows/` 代码层物理隔离，绝不能只靠 prompt 口头约束 |
 | **步骤级事前护栏** | *ToolSafe: Enhancing Tool Invocation Safety of LLM-based Agents via Proactive Step-level Guardrail and Feedback* (Yutao Mou, Zhangchi Xue, Lijun Li et al., ACL 2026 Findings) | 2026-01-15 | <https://arxiv.org/abs/2601.10156>（已验证） | 提出 `TS-Guard`，在工具实际执行前基于交互历史做**步骤级事前主动拦截与反馈**，而非等全部跑完事后追责 | 印证本项目的**重开第 1 轮独立前置复述短轮（Restate-before-Act）**：在工人动手烧 token 前先拦截偏离方向 |
 | **诊断式三维护栏** | *AgentDoG: A Diagnostic Guardrail Framework for AI Agent Safety and Security* (Dong-Rui Liu, Qi-Han Ren, Chen Qian et al.) | 2026-01-26 | <https://arxiv.org/abs/2601.18491>（已验证） | 提出风险来源（Where）/ 失效模式（How）/ 后果（What）三维正交分类与轨迹级诊断护栏，提升审计透明度 | 对应本项目的结构化 `handoff_logs`（`verdict` + `cited_fact_ids` + `deviation_pattern`），触达熔断时可向用户清晰归因 |
 | **防记忆投毒** | *From Untrusted Input to Trusted Memory: A Systematic Study of Memory Poisoning Attacks in LLM Agents* (Pritam Dash, Tongyu Ge, Aditi Jain et al.) | 2026-06-03 | <https://arxiv.org/abs/2606.04329>（已验证） | 系统揭示 Agent 长期记忆的 4 条写入通道与 9 类结构脆弱点：一次不可信写入即可造成跨会话持久化行为劫持 | **直接印证本项目记忆写边界**：`confirmed_facts` 严禁采纳工人自述写入（只认用户原文 + `source_turn` 指针）；L1/L2 记忆只走结构化 `op` + 时间戳防倒灌 |
@@ -138,7 +138,7 @@
 
 | 维度 | 事实型（环境约束 / 踩坑事实） | 方法论型（流程 / 策略） |
 | :--- | :--- | :--- |
-| 例子 | 该 API 不提供此字段；此依赖版本已过时；本仓库只读 `checklist.md`；本字段必须是 ISO 时间 | 「这次失败了，下次换个顺序」「先写测试再写实现」 |
+| 例子 | 该 API 不提供此字段；此依赖版本已过时；本仓库只读 `gates.json`；本字段必须是 ISO 时间 | 「这次失败了，下次换个顺序」「先写测试再写实现」 |
 | 可验证性 | **强**：可执行验证器能直接判定真假 | **弱**：无即时判据，只能事后看整体表现 |
 | 失效半径 | 局部，写错也只影响同类场景 | 大，写错会污染全任务族 |
 | 文献支持 | ACE 的 domain insights、NeoResearch 的条件性教训、MAPE 的原始证据保留 | 仅 SPAR（真实 A/B + 因果归因）与 SimplEvo（单一任务族 + 冻结记忆）成立 |

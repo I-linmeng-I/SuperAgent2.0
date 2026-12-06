@@ -149,7 +149,6 @@ export interface InboundHarness {
     sendPermissionCard: ReturnType<typeof vi.fn>
   }
   commitOps: ReturnType<typeof vi.fn>
-  writeChecklist: ReturnType<typeof vi.fn>
   /** 结单（初始化任务直接关任务时用） */
   closeTask: ReturnType<typeof vi.fn>
   /** 记忆维护调度（非 PASS 出口也要调它） */
@@ -327,7 +326,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
 
   // 真实临时目录：`createTask` 会往里写空 `gates.json`
   const worktree = mkdtempSync(join(tmpdir(), 'sa-harness-'))
-  const writeChecklist = vi.fn(async () => undefined)
 
   const git = {
     createWorktree: vi.fn(async () => worktree),
@@ -383,10 +381,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
       ...(options.fallback ? { workflowFallback: ['empty'] as const } : {}),
       memoryText: '',
     }),
-    readChecklist: async () => undefined,
-    writeChecklist,
-    removeChecklist: async () => undefined,
-    checkpointPath: () => join(worktree, 'checklist.md'),
     worktreePathFor: () => worktree,
     commitOps,
     taskTopic: {
@@ -423,7 +417,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     routerPrompts,
     notify,
     commitOps,
-    writeChecklist,
     closeTask,
     maintenance,
     openedTopics,

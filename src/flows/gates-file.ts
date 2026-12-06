@@ -1,5 +1,5 @@
 /**
- * `gates.json`：工人在 worktree 里写门禁，代码机械校验后编译成 `checklist.md`
+ * `gates.json`：工人在 worktree 里写门禁，代码机械校验后**直接执行**
  * （docs/orchestration.md §8.0）。
  *
  * 分工（**不要往回改成「planner 定门禁」**）：
@@ -20,8 +20,7 @@ import {
   GATES_FILE_NAME,
   type GateKind,
 } from '../domain/gates.js'
-import { serializeChecklist, type GateSpec } from './gate.js'
-
+import type { GateSpec } from './gate.js'
 export { GATES_FILE_NAME }
 
 export interface GatesReadResult {
@@ -35,7 +34,7 @@ const EMPTY_GATES_FILE = `${JSON.stringify({ gates: [] }, null, 2)}\n`
 
 /** 命令里出现这些字符就说明它被当成了 shell 片段，直接丢（不走 shell 但也没必要冒险） */
 const SHELL_METACHARS = /[\s&|;<>^"'`$(){}[\]*?!~]/
-/** id 允许的形态（进 `checklist.md` 的 YAML 子集，限制字符可避免转义问题） */
+/** id 允许的形态（限制字符可避免日志与卡片渲染时的转义问题） */
 const ID_SAFE = /^[A-Za-z0-9_-]{1,24}$/
 /** 绝对路径与盘符：`file_exists` 的 path 必须是 worktree 内的相对路径 */
 const ABSOLUTE_PATH = /^(?:[A-Za-z]:|[\\/])/
@@ -247,41 +246,15 @@ export interface GateSyncResult {
   problems: string[]
 }
 
-export interface GateSyncDeps {
-  writeChecklist: (projectId: string, taskId: string, content: string) => Promise<void>
-  /** 门禁被清空时必须删掉 `checklist.md`，否则会一直跑上一轮的命令 */
-  removeChecklist: (projectId: string, taskId: string) => Promise<void>
-}
-
 /**
- * 工人一轮结束后：读 `gates.json` → 有门禁就写 `checklist.md`（含 `lockedHash`），
- * 没有就删掉旧清单。**同一轮内完成**，所以本棒的审计就能拿到 `gate_result`。
+ * 工人一轮结束后：读 `gates.json` 并机械校验，**直接交出可执行的门禁条目**。
  *
- * 注意 `checklist.md` 落在 `data/`（worker cwd 之外），工人只能改 worktree 里的
- * `gates.json` —— 这样 `lockedHash` 仍能识别「有人直接改清单」。
+ * 不再编译成 `data/.../checklist.md`：`gates.json` 就是唯一真源，同一次读取
+ * 既给本棒的审计执行，也给章程的 `gate_types` 反推。
  */
 export async function syncGatesFromWorktree(
-  deps: GateSyncDeps,
-  input: { projectId: string; taskId: string; worktreePath: string },
+  input: { worktreePath: string },
 ): Promise<GateSyncResult> {
   const read = await readGatesFile(input.worktreePath)
-  const gateTypes = gateTypesOf(read.gates)
-
-  if (read.gates.length === 0) {
-    await deps.removeChecklist(input.projectId, input.taskId)
-    return { gates: [], gateTypes: [], problems: read.problems }
-  }
-
-  const markdown = serializeChecklist({
-    taskId: input.taskId,
-    gates: read.gates,
-    body: [
-      '| id | 类型 | 说明 |',
-      '| --- | --- | --- |',
-      ...read.gates.map((gate) => `| ${gate.id} | ${gate.type} | 由工人在 gates.json 提出 |`),
-    ].join('\n'),
-  })
-  await deps.writeChecklist(input.projectId, input.taskId, markdown)
-
-  return { gates: read.gates, gateTypes, problems: read.problems }
+  return { gates: read.gates, gateTypes: gateTypesOf(read.gates), problems: read.problems }
 }

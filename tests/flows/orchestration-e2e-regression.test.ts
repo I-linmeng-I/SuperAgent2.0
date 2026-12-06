@@ -211,21 +211,6 @@ async function createE2ESandbox(options: E2EOptions) {
     },
   }
 
-  const checklistPath = (pid: string, tid: string) => join(dataDir, 'projects', pid, tid, 'checklist.md')
-  const readChecklist = async (pid: string, tid: string) => {
-    const p = checklistPath(pid, tid)
-    return existsSync(p) ? readFileSync(p, 'utf8') : undefined
-  }
-  const writeChecklist = async (pid: string, tid: string, content: string) => {
-    const p = checklistPath(pid, tid)
-    mkdirSync(join(dataDir, 'projects', pid, tid), { recursive: true })
-    writeFileSync(p, content, 'utf8')
-  }
-  const removeChecklist = async (pid: string, tid: string) => {
-    const p = checklistPath(pid, tid)
-    if (existsSync(p)) rmSync(p, { force: true })
-  }
-
   const attachmentsService = new AttachmentService(dataDir)
   const flows = createFlows({
     runtime,
@@ -242,12 +227,7 @@ async function createE2ESandbox(options: E2EOptions) {
       const parsed = parseWorkflow(await memory.listActive('L1', pid, 'workflow'))
       const resolved = resolveWorkflow({ roles: parsed })
       const workflow = applyWorkflowOverride(resolved.workflow, charter.workflow_override)
-      const checklistMarkdown = await readChecklist(pid, tid)
-      const memoryText = await memory.renderFor('planner', {
-        projectId: pid,
-        taskId: tid,
-        ...(checklistMarkdown ? { checklistMarkdown } : {}),
-      })
+      const memoryText = await memory.renderFor('planner', { projectId: pid, taskId: tid })
       const workerMemoryText = await memory.renderFor('worker', { projectId: pid })
       return {
         charter,
@@ -257,14 +237,9 @@ async function createE2ESandbox(options: E2EOptions) {
         ...(resolved.reasons.length > 0 ? { workflowFallback: resolved.reasons } : {}),
         memoryText,
         workerMemoryText,
-        ...(checklistMarkdown ? { checklistMarkdown, checklist: parseChecklist(checklistMarkdown) } : {}),
       }
     },
-    readChecklist,
-    writeChecklist,
-    removeChecklist,
     progress: createProgressStore((pid, tid) => join(dataDir, 'projects', pid, tid)),
-    checkpointPath: checklistPath,
     worktreePathFor,
     toolsFor: () => undefined,
     roleBlockFor: (agent) => `[role:${agent}]`,
@@ -381,7 +356,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(workerRuns[1]?.prompt).toContain('违反 F1')
   })
 
-  it('REG-02 门禁失败时 planner 引用清单条目 C1 判 REJECT 合法放行，工人收到门禁失败明细并修复', async () => {
+  it('REG-02 门禁失败时 planner 引用 GATE 判 REJECT 合法放行，工人收到门禁失败明细并修复', async () => {
     let workerCall = 0
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
@@ -405,7 +380,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
             verdict: 'REJECT',
             action: '打回修改',
             to_agent: 'worker',
-            cited_fact_ids: ['C1'],
+            cited_fact_ids: ['GATE'],
             reason: 'C1 门禁失败：缺 target.txt',
           })
         }

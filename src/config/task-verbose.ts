@@ -5,7 +5,7 @@
  * 为什么不写 `active-tasks.extra`：那个 schema 是**硬校验**的（`memory/apply.ts`），
  * 加字段要动记忆层契约，代价远大于一个开关。
  *
- * 落点：`data/projects/<pid>/<taskId>/verbose.json`。与 `checklist.md` 同级，
+ * 落点：`data/projects/<pid>/<taskId>/verbose.json`。与 `progress.json` 同级，
  * 在 worker 的 cwd（worktree）之外，工人改不到。
  */
 

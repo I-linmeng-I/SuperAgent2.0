@@ -1,11 +1,11 @@
-import { parseChecklist, type GateResultSummary } from './gate.js'
+import type { GateResultSummary } from './gate.js'
 import { isOrchestrationFile } from '../domain/orchestration-files.js'
 import { readArtifactsFile, removeArtifactsFile } from './artifacts-file.js'
 import {
   readConflictResolutionFile,
   removeConflictResolutionFile,
 } from './conflict-resolution.js'
-import { removeGatesFile } from './gates-file.js'
+import { readGatesFile, removeGatesFile } from './gates-file.js'
 import { readChangesFile, removeChangesFile } from './changes-file.js'
 import { removeStatusFile } from './status-file.js'
 import {
@@ -60,9 +60,6 @@ export type SettleTaskDeps = Pick<
   | 'notify'
   | 'director'
   | 'loadSnapshot'
-  | 'readChecklist'
-  | 'writeChecklist'
-  | 'removeChecklist'
   | 'progress'
   | 'worktreePathFor'
   | 'commitOps'
@@ -96,7 +93,7 @@ function repairPrompt(files: readonly string[]): string {
     '请保留任务已有产出与基线新改动，逐个解决冲突并完成必要的代码调整。',
     '解决后必须执行 git add -A 标记冲突已解决；不要提交 commit，不要回退任务成果，不要扩大任务范围。',
     '请重新生成或更新 gates.json，并在 conflict-resolution.md 说明冲突取舍。',
-    '完成后给出解决摘要；编排层会重新同步清单、校验 lockedHash、执行门禁并提交。',
+    '完成后给出解决摘要；编排层会重新读取 gates.json、执行门禁并提交。',
   ].join('\n')
 }
 
@@ -156,35 +153,33 @@ async function runRepairRound(
  * 复核门禁。
  *
  * `summary` 必须带出去 —— 合并卡要靠它出「文件验证」「命令验证」与「本轮修改」
- * 的改动量，丢掉就只剩一句空话。没有门禁清单的任务返回空对象（不是失败）。
+ * 的改动量，丢掉就只剩一句空话。没有门禁的任务返回空对象（不是失败）。
  */
 async function runCurrentGates(
   deps: SettleTaskDeps,
   input: SettleTaskInput,
 ): Promise<{ blocked?: SettleTaskResult; summary?: GateResultSummary }> {
-  const raw = await deps.readChecklist(input.projectId, input.taskId)
-  if (!raw) return {}
+  const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
+  // 必须重读修复后的最新 `gates.json`，不能复用修复前的 snapshot。
+  const { gates } = await readGatesFile(worktreePath)
+  if (gates.length === 0) return {}
   if (!deps.runGate) {
-    return { blocked: failed('任务存在门禁清单，但门禁执行器未接入。') }
+    return { blocked: failed('任务存在门禁，但门禁执行器未接入。') }
   }
   const webPort = await deps
     .loadSnapshot(input.projectId, input.taskId)
     .then((snap) => snap.charter.web_port)
     .catch(() => undefined)
-  const gate = await deps.runGate({
-    // 必须解析修复后的最新原文，不能复用修复前的 snapshot。
-    checklist: parseChecklist(raw),
-    worktreePath: deps.worktreePathFor(input.projectId, input.taskId),
+  const summary = await deps.runGate({
+    gates,
+    worktreePath,
     ...(webPort !== undefined ? { port: webPort } : {}),
   })
-  if (gate.tampered) {
-    return { blocked: failed('门禁清单 lockedHash 校验失败，未提交、未发卡。') }
-  }
-  if (gate.summary.status === 'fail') {
-    const detail = gate.summary.detail ? `：${gate.summary.detail}` : ''
+  if (summary.status === 'fail') {
+    const detail = summary.detail ? `：${summary.detail}` : ''
     return { blocked: failed(`门禁未通过${detail}，未提交、未发卡。`) }
   }
-  return { summary: gate.summary }
+  return { summary }
 }
 
 async function finishDecision(

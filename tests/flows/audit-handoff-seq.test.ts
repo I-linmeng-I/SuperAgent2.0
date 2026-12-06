@@ -27,7 +27,6 @@ const charter: ActiveTaskExtra = {
   confirmed_facts: [],
   non_goals: [],
   gate_types: [],
-  checklist_path: 'data/projects/p1/t1/checklist.md',
   counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
   deviation_patterns: [],
 }

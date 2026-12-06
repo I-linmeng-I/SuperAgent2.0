@@ -62,7 +62,7 @@ describe('/force-settle', () => {
     const h = makeInboundHarness({ decisions: [] })
     h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
       status: 'failed',
-      message: 'lockedHash 校验失败',
+      message: '门禁未通过',
     }))
     await handleInbound(h.deps, msg())
     expect(h.notify.sendText).toHaveBeenCalledWith(
@@ -70,7 +70,7 @@ describe('/force-settle', () => {
         projectId: PROJECT,
         taskId: TASK,
         sourceId: 'force-settle:om_force_1',
-        text: expect.stringContaining('强制结算失败：lockedHash 校验失败'),
+        text: expect.stringContaining('强制结算失败：门禁未通过'),
         // 失败是要人处理的事，必须叫到发指令的人
         mention: expect.objectContaining({ userId: 'u_force' }),
       }),

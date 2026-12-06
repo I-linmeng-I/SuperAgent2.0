@@ -44,7 +44,6 @@ import { createHarnessClient } from './harness/copilot/index.js'
 import { assertManagerMcpGuarded, disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
 import type { McpServerInfo } from './harness/types.js'
-import { parseChecklist } from './flows/gate.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
@@ -461,27 +460,6 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       resolveProject(p.projectId ?? primary.project.id).memory.compactBucket(p),
   }
 
-  const readChecklist = async (projectId: string, taskId: string): Promise<string | undefined> => {
-    const path = join(dataDir, 'projects', projectId, taskId, 'checklist.md')
-    if (!existsSync(path)) return undefined
-    return readFile(path, 'utf8')
-  }
-
-  const writeChecklist = async (
-    projectId: string,
-    taskId: string,
-    content: string,
-  ): Promise<void> => {
-    const path = join(dataDir, 'projects', projectId, taskId, 'checklist.md')
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, content, 'utf8')
-  }
-
-  /** 门禁被清空时删清单：留着会一直跑上一轮的命令 */
-  const removeChecklist = async (projectId: string, taskId: string): Promise<void> => {
-    const path = join(dataDir, 'projects', projectId, taskId, 'checklist.md')
-    await rm(path, { force: true })
-  }
 
   /**
    * 任务级进度（`progress.json`，落在任务目录里、worktree 之外）。
@@ -510,11 +488,9 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     // 注入项目 workflow（否则它会按 writer/checker 交接，被校验判非法）。
     const overridden = charter.workflow_override === WORKFLOW_OVERRIDE_DEFAULT
     const workflow = applyWorkflowOverride(resolved.workflow, charter.workflow_override)
-    const checklistMarkdown = await readChecklist(projectId, taskId)
     const memoryText = await rt.memory.renderFor('planner', {
       projectId,
       taskId,
-      ...(checklistMarkdown ? { checklistMarkdown } : {}),
       ...(overridden ? { omitBuckets: ['workflow' as const] } : {}),
     })
     const workerMemoryText = await rt.memory.renderFor('worker', {
@@ -530,9 +506,6 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         : {}),
       memoryText,
       workerMemoryText,
-      ...(checklistMarkdown
-        ? { checklistMarkdown, checklist: parseChecklist(checklistMarkdown) }
-        : {}),
     }
   }
 
@@ -612,13 +585,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       sendMergeCard: (input) => lark.sendMergeCard(input),
     },
     loadSnapshot,
-    readChecklist,
-    writeChecklist,
-    removeChecklist,
     progress,
     chatCompletion,
-    checkpointPath: (projectId, taskId) =>
-      join(dataDir, 'projects', projectId, taskId, 'checklist.md'),
     worktreePathFor: (projectId, taskId) =>
       join(dataDir, '..', '.worktrees', projectId, taskId),
     removeTaskDir: async (projectId, taskId) => {
@@ -666,7 +634,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     pendingCreate: createPendingCreateStore((projectId) =>
       join(dataDir, 'projects', projectId, 'pending-create.json'),
     ),
-    // 门禁由工人在 worktree 里写 gates.json，代码机械校验后编译成 checklist.md
+    // 门禁由工人在 worktree 里写 gates.json，代码机械校验后直接执行
     // 任务级 /verbose 覆盖 > 项目配置 orchestration.detail > full
     detailFor: async (projectId, taskId) => {
       const override = await readTaskVerbose(dataDir, projectId, taskId)

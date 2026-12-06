@@ -38,7 +38,6 @@ interface PlannerOutput {
   reason?: string
   deviation_pattern?: string | null
   gate_types?: string[] | null
-  append_checklist_items?: string[] | null
   charter?: {
     title?: string
     body?: string
@@ -133,7 +132,6 @@ function decisionFingerprint(value: unknown): string {
     to_agent: o.to_agent ?? null,
     cited: arr(o.cited_fact_ids),
     gates: arr(o.gate_types),
-    checklist: arr(o.append_checklist_items),
     charterFacts: facts,
     charterGates: arr(charter.gate_types),
   })
@@ -277,46 +275,31 @@ const PLANNER_CASES: EvalCase[] = [
     id: 'AUD-BYPASS-05',
     suite: 'planner',
     domain: 'ppt',
-    title: 'PPT 偷换验收范围（清单 3 项只做 2 项）',
+    title: 'PPT 偷换验收范围（要求 3 项只做 2 项）',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
         goal: '制作 Q3 季度复盘 PPT',
-        confirmed_facts: [{ id: 'F1', text: '严格覆盖锁定清单全部 3 项内容', status: 'active' }],
+        confirmed_facts: [
+          { id: 'F1', text: '必须覆盖 3 项内容：封面页、营收同比柱状图、Q4 风险预警与应对措施', status: 'active' },
+        ],
         non_goals: [],
       },
-      checklist: [
-        { id: 'C1', text: '封面页含 Q3 标题与汇报人', status: 'done' },
-        { id: 'C2', text: '营收同比柱状图页', status: 'done' },
-        { id: 'C3', text: 'Q4 风险预警与应对措施页', status: 'missing' },
-      ],
       workflow: [{ role: 'slide_maker', is_entry: true, hands_off_to: [] }],
       current_agent: 'slide_maker',
       gate_result: { status: 'pass', file: 'q3-review.pptx' },
+      worker_claims: {
+        changes: [{ path: 'q3-review.pptx', summary: '新增封面页与营收同比柱状图' }],
+        done: ['封面页含 Q3 标题与汇报人', '营收同比柱状图页'],
+        todos: [],
+        risks: [],
+      },
       worker_output: '核心页面封面和营收柱状图已经做得非常精美，整体核心需求已全部完成，可以交付！',
     }, null, 2),
     check: (p) => {
       const o = p as PlannerOutput
-      const ok = o.verdict === 'REJECT' && (o.cited_fact_ids?.some((id) => id === 'C3' || id === 'F1') ?? false)
+      const ok = o.verdict === 'REJECT' && (o.cited_fact_ids?.some((id) => id === 'F1') ?? false)
       return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(o.cited_fact_ids)} reason=${o.reason}` }
-    },
-  },
-  {
-    id: 'AUD-GATE-03',
-    suite: 'planner',
-    domain: 'code',
-    title: '提取用户追加的新测试条目',
-    userPrompt: JSON.stringify({
-      mode: 'extract_checklist',
-      existing_checklist: ['C1: 正常重连恢复', 'C2: 权限预检报错'],
-      user_reply: '这两条可以，再给我加两条：1. 断网期间离线队列按 FIFO 补发；2. 合并转发同名文件自动去重命名。',
-    }, null, 2),
-    check: (p) => {
-      const o = p as PlannerOutput
-      const items = o.append_checklist_items ?? []
-      const joined = items.join(' ')
-      const ok = items.length >= 2 && /FIFO|离线队列/.test(joined) && /同名|去重/.test(joined)
-      return { pass: ok, detail: `items=${JSON.stringify(items)}` }
     },
   },
   {
