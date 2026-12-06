@@ -775,6 +775,35 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       return
     }
 
+    // 清除通道报错：只动内存里的 lastError，不重连、不补发、不建任务
+    const clearErrorMatch = /^\/api\/channels\/([^/]+)\/clear-error$/.exec(url)
+    if (clearErrorMatch) {
+      const raw = clearErrorMatch[1] ?? ''
+      let projectId: string
+      try {
+        projectId = decodeURIComponent(raw)
+      } catch {
+        sendJson(res, 400, { error: 'bad_project_id' })
+        return
+      }
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const clear = source.clearChannelError
+      if (typeof clear !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'clear_error_not_supported' })
+        return
+      }
+      if (!source.getChannelStates().some((channel) => channel.projectId === projectId)) {
+        sendJson(res, 404, { ok: false, error: 'unknown_project', projectId })
+        return
+      }
+      clear.call(source, projectId)
+      sendJson(res, 200, { ok: true, projectId })
+      return
+    }
+
     // 一键重启：进程内 shutdown → start，重新读磁盘上的配置与角色提示词。
     // 先回 202 再动手：关停会立即掉这条连接，响应必须已经出网。
     if (url === '/api/restart') {

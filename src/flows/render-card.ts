@@ -469,12 +469,11 @@ export function renderHandoffCard(input: {
  * ------------------------------------------------------------------ */
 
 /**
- * 一次性列出**全部**必检 + 可选权限及开通状态。
+ * 权限报告：**只列确实缺的条目**（必检 scope / 事件订阅 / 卡片回调）。
  *
- * 用户补权限时往往一次缺好几项：逐项「改一个、刷新一次」既慢又容易漏。这里把清单
- * 摊平成一屏，`- [x]` / `- [ ]` 直接可对照飞书开放平台的权限页。
- *
- * `error` 存在时没有条目状态（查询都失败了），只讲失败原因与下一步。
+ * 以前把 10 几条开通项全铺出来，用户一眼看不出该补哪条、还特别占地方；
+ * 现在齐全时只回一句通过，缺时才按类别列缺失项。`error` 存在时没有条目状态，
+ * 只讲失败原因与下一步。
  */
 export function renderPermissionReport(result: PermissionCheckResult): string {
   if (result.error !== undefined) {
@@ -485,41 +484,69 @@ export function renderPermissionReport(result: PermissionCheckResult): string {
     ].join('\n')
   }
 
-  const scopes = result.scopes ?? []
-  if (scopes.length === 0) {
-    return result.ok
-      ? `权限齐全：已开通 ${result.grantedScopes.length} 项。`
-      : `缺必检权限：${result.missingRequired.map((item) => item.scope).join(', ')}`
+  const missingRequired = result.missingRequired ?? []
+  const missingEvents = result.missingEvents ?? []
+  const missingCallbacks = result.missingCallbacks ?? []
+  const missingTotal = missingRequired.length + missingEvents.length + missingCallbacks.length
+
+  const unknown: string[] = []
+  if (result.eventsChecked === false) unknown.push('事件订阅')
+  if (result.callbacksChecked === false) unknown.push('卡片回调')
+
+  const unknownLines = unknown.length
+    ? [
+        '',
+        `⚠ 无法自动确认${unknown.join(' / ')}状态${
+          result.subscriptionsError ? `（${result.subscriptionsError}）` : ''
+        }。这不影响本次建任务，请自行到 飞书开放平台 → 事件与回调 核对。`,
+      ]
+    : []
+
+  if (missingTotal === 0) {
+    const optional = result.missingOptional ?? []
+    return [
+      unknown.length === 0
+        ? `权限齐全：已开通 ${result.grantedScopes.length} 项必检权限，事件与卡片回调订阅也已确认。`
+        : `权限齐全：已开通 ${result.grantedScopes.length} 项必检权限。`,
+      ...(optional.length
+        ? ['', `可选权限未开通（不影响使用）：${optional.map((item) => item.scope).join('、')}`]
+        : []),
+      ...unknownLines,
+    ].join('\n')
   }
 
-  const render = (required: boolean): string[] => {
-    const items = scopes.filter((spec) => spec.required === required)
-    const granted = items.filter((spec) => spec.granted).length
-    const lines = [`${required ? '必检' : '可选'}权限（${granted}/${items.length} 已开通）：`]
-    for (const spec of items) {
-      lines.push(
-        `- [${spec.granted ? 'x' : ' '}] \`${spec.scope}\` ${spec.description}${
-          spec.granted ? '' : '  ← 缺失'
-        }`,
-      )
+  const lines: string[] = []
+  const parts: string[] = []
+  if (missingRequired.length) parts.push(`**${missingRequired.length}** 项必检权限`)
+  if (missingEvents.length) parts.push(`**${missingEvents.length}** 项事件订阅`)
+  if (missingCallbacks.length) parts.push(`**${missingCallbacks.length}** 项卡片回调`)
+  lines.push(
+    `[权限不足] 飞书应用缺少 ${parts.join('、')}，这条消息**未处理、未建任务**。`,
+    '',
+  )
+
+  const section = (
+    title: string,
+    items: Array<{ key: string; description: string }>,
+  ): void => {
+    if (items.length === 0) return
+    lines.push(`${title}（缺 ${items.length} 项）：`)
+    for (const item of items) {
+      lines.push(`- [ ] \`${item.key}\` ${item.description}  ← 缺失`)
     }
-    return lines
+    lines.push('')
   }
 
-  const missingRequired = result.missingRequired.length
-  return [
-    missingRequired > 0
-      ? `[权限不足] 飞书应用缺少 **${missingRequired}** 项必检权限，这条消息**未处理、未建任务**。`
-      : result.ok
-        ? '[权限正常] 飞书应用必检权限已全部开通。'
-        : '[权限不足] 飞书应用权限未通过预检，这条消息**未处理、未建任务**。',
-    '',
-    ...render(true),
-    '',
-    ...render(false),
-    '',
-    missingRequired > 0
-      ? '请到 飞书开放平台 → 应用 → 权限管理 把上面的缺失项**一次全部开通**（改完再回来，不必逐项刷新），然后点卡片上的「重试」。'
-      : '如需云空间附件能力，可另行开通可选权限。',
-  ].join('\n')
+  section('必检权限', missingRequired.map((item) => ({ key: item.scope, description: item.description })))
+  section('事件订阅', missingEvents.map((item) => ({ key: item.event, description: item.description })))
+  section(
+    '卡片回调订阅',
+    missingCallbacks.map((item) => ({ key: item.event, description: item.description })),
+  )
+
+  lines.push(
+    '请到 飞书开放平台 → 应用：权限在「权限管理」开通，事件与回调在「事件与回调」添加；把上面的缺失项**一次全部补好**（改完再回来，不必逐项刷新），然后点卡片上的「重试」。',
+    ...unknownLines,
+  )
+  return lines.join('\n')
 }

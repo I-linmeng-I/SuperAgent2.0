@@ -8,13 +8,28 @@
 import { startPanelServer } from './server.js'
 import type { PanelDataSource } from './types.js'
 import type { ProjectEditPatch, ProjectEditView } from './projects.js'
-import type { ChannelStateSnapshot } from '../domain/channel-status.js'
-import { OPTIONAL_SCOPES, REQUIRED_SCOPES } from '../lark/permissions.js'
+import type { ChannelStateSnapshot, ChannelStatusEvent } from '../domain/channel-status.js'
+import {
+  OPTIONAL_SCOPES,
+  REQUIRED_CALLBACKS,
+  REQUIRED_EVENTS,
+  REQUIRED_SCOPES,
+} from '../lark/permissions.js'
 
 /** 预览用：把「已开通」列表摊成逐项状态（真实实现见 `lark/permissions.ts`） */
 function previewScopes(granted: readonly string[]) {
   const set = new Set(granted)
   return [...REQUIRED_SCOPES, ...OPTIONAL_SCOPES].map((spec) => ({ ...spec, granted: set.has(spec.scope) }))
+}
+
+function previewEvents(granted: readonly string[]) {
+  const set = new Set(granted)
+  return REQUIRED_EVENTS.map((spec) => ({ ...spec, granted: set.has(spec.event) }))
+}
+
+function previewCallbacks(granted: readonly string[]) {
+  const set = new Set(granted)
+  return REQUIRED_CALLBACKS.map((spec) => ({ ...spec, granted: set.has(spec.event) }))
 }
 
 const now = Date.now()
@@ -40,6 +55,12 @@ const states: ChannelStateSnapshot[] = [
       missingRequired: [],
       missingOptional: [],
       scopes: previewScopes(['im:message', 'im:message.send_as_bot', 'im:chat']),
+      events: previewEvents(REQUIRED_EVENTS.map((spec) => spec.event)),
+      callbacks: previewCallbacks(REQUIRED_CALLBACKS.map((spec) => spec.event)),
+      missingEvents: [],
+      missingCallbacks: [],
+      eventsChecked: true,
+      callbacksChecked: true,
     },
     updatedAt: now,
   },
@@ -64,6 +85,12 @@ const states: ChannelStateSnapshot[] = [
       missingRequired: [{ scope: 'im:message.send_as_bot', description: '以应用身份发消息', required: true }],
       missingOptional: [],
       scopes: previewScopes(['im:message']),
+      events: previewEvents(['im.message.receive_v1']),
+      callbacks: previewCallbacks([]),
+      missingEvents: REQUIRED_EVENTS.filter((spec) => spec.event !== 'im.message.receive_v1'),
+      missingCallbacks: [...REQUIRED_CALLBACKS],
+      eventsChecked: true,
+      callbacksChecked: true,
     },
     updatedAt: now,
   },
@@ -89,12 +116,34 @@ const previewProjects = [
   { id: 'not-started', name: '未启动项目', repoPath: 'd:/SourceCode/other', baseBranch: 'main' },
 ]
 
+const previewListeners = new Set<(event: ChannelStatusEvent) => void>()
+
 const source: PanelDataSource = {
   listProjects: () => previewProjects,
   getChannelStates: () => states,
-  onChannelStateChange: () => () => {},
+  onChannelStateChange: (listener) => {
+    previewListeners.add(listener)
+    return () => {
+      previewListeners.delete(listener)
+    }
+  },
   reconnect: async (projectId) => {
     console.log(`[dev-preview] 触发重连：${projectId}`)
+  },
+  clearChannelError: (projectId) => {
+    const state = states.find((row) => row.projectId === projectId)
+    if (!state) return
+    const previousStatus = state.status
+    delete state.lastError
+    for (const listener of previewListeners) {
+      listener({
+        type: 'status_changed',
+        projectId,
+        previousStatus,
+        snapshot: state,
+        timestamp: Date.now(),
+      })
+    }
   },
   // 假数据编辑：只证明 UI 通路，不落盘
   readProject: async (projectId) => previewView(projectId),

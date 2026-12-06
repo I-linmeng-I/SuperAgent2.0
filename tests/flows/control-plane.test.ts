@@ -78,7 +78,7 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
     expect(describeOutbox({}, 'p1')).toContain('未接入')
   })
 
-  it('权限齐全 / 缺必检权限两种口径（一次列全）', async () => {
+  it('权限齐全 / 缺必检权限两种口径（只列缺失项）', async () => {
     const ok = await describePermissions(
       {
         channel: {
@@ -101,7 +101,7 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
       },
       'p1',
     )
-    expect(ok).toContain('必检权限（2/2 已开通）')
+    expect(ok).toContain('权限齐全：已开通 2 项必检权限')
     expect(ok).toContain('contact:user')
 
     const missing = await describePermissions(
@@ -127,7 +127,8 @@ describe('ORC-CMD-07 /perms 与 /outbox 不再静默', () => {
     )
     expect(missing).toContain('未处理、未建任务')
     expect(missing).toContain('- [ ] `im:chat`')
-    expect(missing).toContain('- [x] `im:message`')
+    // 已开通项不再铺进正文
+    expect(missing).not.toContain('im:message')
   })
 
   it('权限查询抛错也按「未通过」如实返回', async () => {

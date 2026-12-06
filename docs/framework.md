@@ -74,7 +74,7 @@ SuperAgent2.0/
 │  │  ├─ attachments.ts       附件下载屏障 / 校验 / ZIP 安全 / 暂存迁入 / 突发聚合
 │  │  ├─ outbox.ts            持久化 FIFO 离线出站队列
 │  │  ├─ dedup.ts             事件去重（消息 + 卡片回调）
-│  │  ├─ permissions.ts       应用权限预检（10 必检 + 2 可选）
+│  │  ├─ permissions.ts       应用权限预检（10 必检 + 2 可选 scope，另检事件 / 卡片回调订阅）
 │  │  ├─ status-hub.ts        通道状态中心（快照 + 变更事件）
 │  │  ├─ failure-card.ts      执行层失败卡片渲染（消费 harness/failures.ts 的类型与常量）
 │  │  └─ topic-binding-file.ts 话题绑定 ↔ L1 active-tasks.md 双向索引
@@ -259,7 +259,7 @@ SuperAgent2.0/
 | `attachments.ts` | 5 类来源统一下载到 `.tmp` 屏障目录，尺寸 + SHA-256 校验，`.zip` 安全解压（越界 `../` / 绝对路径 / 加密 / 损坏 → 回退原文件），解压子文件分别入账 `attachments-index.jsonl`，下载前按 `(sourceMessageId, fileKey)` 跳过已下载文件、下载后按 `sha256` 同任务去重，写 `manifest.json` 并原子 rename 到 `attachments/<message-id>/`；`_staging` → 任务目录原子迁入 + 启动清理超 24h 孤儿；`BurstAttachmentBuffer` 5 分钟窗口按 `chat::thread::sender` 聚合且拦截己方出站 `messageId` | 不判断内容对错 |
 | `outbox.ts` | 每项目 `data/projects/<id>/outbox.jsonl` 持久化 FIFO；断开暂停、连接成功自动排空；失败暂停并落盘；**连续失败 `maxAttempts`（默认 5）次的毒消息移入 `<outbox>.dead.jsonl` 死信**（5 分钟衰减窗口内计数，不阻塞后续条目） | 不做业务顺序决策 |
 | `dedup.ts` | 消息与卡片回调 token 去重，TTL 可配；**判重与记账分离**：`isSeen` 只读、`markSeen` 在处理成功后才写（`isDuplicate` 保留为判+记的兼容写法） | 不记忆业务状态 |
-| `permissions.ts` | 权限预检：10 项必检 + 2 项可选 scope；结果里带 `scopes` **全部条目及开通状态**（面板 / 权限卡同源，一次列全）；查询异常容错并落为 `error` | 不自动申请权限 |
+| `permissions.ts` | 权限预检：10 项必检 + 2 项可选 scope，另检必检事件（`im.message.receive_v1` / `im.chat.member.bot.added_v1`）与卡片回调（`card.action.trigger`）；结果里仍带 `scopes` 全部条目，但面板与权限卡**只展示缺失项**；订阅查询分两条路（安装列表拿事件+回调 / 应用版本只拿事件），拿不到标 `checked=false` 当未知、不误判缺失；scope 查询异常落为 `error` | 不自动申请权限 |
 | `status-hub.ts` | 通道状态快照读写；`status_changed` / `outbox_changed` / `permission_alert` 事件广播；重连与 WS 细节变化也广播，无重复广播 | 不渲染 UI |
 | `failure-card.ts` | 执行层失败卡片渲染（`buildFailureCard`）与 `redactUrl` 凭据抹除；消费 `harness/failures.ts` 的 `FailureKind` 与 `FAILURE_KIND_LABELS` | 不发请求、不落盘；只读 harness 的纯类型与常量，不 import harness 实现 |
 | `topic-binding-file.ts` | 绑定写入 L1 `memory/active-tasks.md`，启动时全量扫描重建 `topicId ↔ (projectId, taskId)` 双向索引 | 不改写记忆正文语义 |

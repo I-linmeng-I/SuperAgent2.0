@@ -53,6 +53,8 @@ export interface PanelCapabilities {
   restart: boolean
   /** 是否能在系统文件管理器里打开任务 worktree（本机回环才可用） */
   openPath: boolean
+  /** 是否能把通道上的报错一键清掉（否则用户只能等下次连接恢复） */
+  clearError: boolean
 }
 
 /** 打开系统文件管理器的结果；失败必须带原因（面板直接展示给用户） */
@@ -95,6 +97,8 @@ export interface PanelDataSource {
    * 未提供时前端隐藏按钮，接口返回 501。
    */
   reconnect?(projectId: string): Promise<void>
+  /** 清除通道上最近一次报错（只动内存状态，不重连、不影响队列） */
+  clearChannelError?(projectId: string): void
   /** 读项目编辑视图（`appSecret` 已打码） */
   readProject?(projectId: string): Promise<ProjectEditView>
   /** 保存项目编辑（只写 `project.json`，需重启生效） */
@@ -139,4 +143,5 @@ export interface PanelChannelSource {
   getChannelStates(): ChannelStateSnapshot[]
   onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void
   reconnectProject?(projectId: string): Promise<void>
+  clearChannelError?(projectId: string): void
 }

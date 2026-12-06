@@ -555,6 +555,13 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           appId: result.appId,
           ...(result.error ? { error: result.error } : {}),
           missingRequired: result.missingRequired.map((spec) => spec.scope),
+          ...(result.missingEvents?.length
+            ? { missingEvents: result.missingEvents.map((spec) => spec.event) }
+            : {}),
+          ...(result.missingCallbacks?.length
+            ? { missingCallbacks: result.missingCallbacks.map((spec) => spec.event) }
+            : {}),
+          ...(result.subscriptionsError ? { subscriptionsError: result.subscriptionsError } : {}),
         },
       })
     },

@@ -431,7 +431,7 @@ interface TranscriptPort {
 | `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
 | `/status` | `task` | 否 | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默） |
 | `/help` | 任意 | 否 | 指令清单（面板 `/help` 页同一份注册表） |
-| `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。一次列出**全部**必检 + 可选条目及开通状态，不再只报「缺的那几项」 |
+| `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。**只列缺失项**（scope / 事件订阅 / 卡片回调），齐全时只回一行通过 |
 | `/outbox` | `project` | 否 | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`） |
 | `/verbose on\|off` | `task` | 否 | 临时覆盖播报控制项，不写配置（见 §5.1）。**已实现**：`src/flows/commands.ts` + `src/config/task-verbose.ts` |
 | `/default [文字]` | 任意 | 否 | 本任务回归默认单角色工作流，见 §4.3 |
@@ -542,7 +542,7 @@ interface TranscriptPort {
 | 结果 | 处置 |
 | --- | --- |
 | `ok = true` | 放行 |
-| 缺必检 scope | 不建单，发一张**只有「重试」按钮**的卡片；正文一次列出**全部**必检 + 可选条目及开通状态 |
+| 缺必检 scope / 事件订阅 / 卡片回调 | 不建单，发一张**只有「重试」按钮**的卡片；正文**只列确实缺的条目**（已开通的不再铺出来占地方） |
 | 查询抛错（`error`） | 同上：**飞书都查不清就不继续**，与缺权限同处置 |
 | `channel` 未接入（离线 / 未接线） | 放行，不误伤 |
 | 有 `pendingCreate` 暂存 | 卡片带 `token`；点「重试」→ **实时重查** → 通过就接着**原来那条消息**建单 |
@@ -552,7 +552,9 @@ interface TranscriptPort {
 
 - 只在**建单**时查（不是每条消息）；`ensurePermissions` 只缓存**通过**的结果（60 s），失败每次重查。
 - 重试幂等：先 `remove(token)` 认领再建单；仍失败就换新 token 发新卡 —— 旧卡点击只会得到「已失效」，不会建出第二个任务。
-- 启动预检失败写进程日志（`onPermissionAlert`）；面板直接读 `statusHub.permissions.scopes` 一次列全，不再「改一个刷新一次」。
+- 启动预检失败写进程日志（`onPermissionAlert`）；面板直接读 `statusHub.permissions`，**只列缺失项**，权限齐全时只显示一行「预检通过」，不再把 10 几条全铺出来。
+- 事件 / 回调订阅与 scope 一起卡建单：飞书没有统一的订阅查询接口，优先查企业安装列表（事件+回调），不行退应用版本（只有事件）；查不到的维度标「未自动确认」，不误判成缺失、不阻塞建任务。
+- 面板报错（`lastError`）带一键「清除」，走 `POST /api/channels/:id/clear-error`，只清内存状态，不重连、不补发。
 - 边界：缺 `im:message:send_as_bot` 时卡片本身也发不出去，只剩日志与面板红字。
 - 测试：`tests/flows/permission-gate.test.ts`、`tests/lark/permissions.test.ts`、`tests/lark/hardening.test.ts`（L8）、`tests/lark/merge-card.test.ts`（MERGE-CARD-10/11）。
 
@@ -824,10 +826,12 @@ flowchart LR
 ```json
 { "gates": [
   { "id": "C1", "type": "file_exists", "path": "hello.txt" },
-  { "type": "command_pass", "cmd": "npx", "args": ["vitest", "run", "tests/math"], "timeoutMs": 600000 },
+  { "type": "command_pass", "cmd": "cmd", "args": ["/c", "npx", "vitest", "run", "tests/math"], "timeoutMs": 600000 },
   { "type": "git_diff", "allow": ["src/**"], "deny": ["docs/**"] }
 ] }
 ```
+
+> **Windows 上不能直接写 `cmd: "npx"`（2026-12-06 实测）**：`flows/exec.ts` 用 `spawn(cmd, args, { shell: false })`，而 `npx` / `npm` 在 Windows 是 `.cmd` 包装脚本，不经 shell 无法直接执行 —— 门禁会以 `exitCode=null`（`rejected: spawn-failed`）失败，审计侧表现为「C1（exit null: ）」。Windows 上把命令写成 `cmd` + `args: ["/c", "npx", ...]`；POSIX 上仍可直接写 `npx`。
 
 时间线（**同一棒内闭合**，没有「首棒豁免」）：
 
