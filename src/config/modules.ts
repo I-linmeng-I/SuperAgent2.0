@@ -188,6 +188,8 @@ export function normalizeOrchestrationConfig(
         maxIdenticalToolCalls: readInt(watchdog, 'maxIdenticalToolCalls', DEFAULT_ORCHESTRATION_CONFIG.worker.watchdog.maxIdenticalToolCalls, 1, 1_000, source, 'worker.watchdog.'),
       },
       nudgeLimit: readInt(worker, 'nudgeLimit', DEFAULT_ORCHESTRATION_CONFIG.worker.nudgeLimit, 0, 100, source, 'worker.'),
+      progressEveryMinutes: readInt(worker, 'progressEveryMinutes', DEFAULT_ORCHESTRATION_CONFIG.worker.progressEveryMinutes, 0, 1_440, source, 'worker.'),
+      progressReasoningChars: readInt(worker, 'progressReasoningChars', DEFAULT_ORCHESTRATION_CONFIG.worker.progressReasoningChars, 0, 4_000, source, 'worker.'),
     },
     inbound: {
       maxRounds: readInt(inbound, 'maxRounds', DEFAULT_ORCHESTRATION_CONFIG.inbound.maxRounds, 1, 1_000, source, 'inbound.'),

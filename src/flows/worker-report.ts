@@ -9,6 +9,7 @@ import { HarnessError } from '../domain/errors.js'
 import { callPlanner } from '../agents/planner.js'
 import {
   runWorker,
+  workerSessionKey,
   WORKER_NUDGE_LIMIT,
   WORKER_WATCHDOG_MAX_ELAPSED_MS,
   WORKER_WATCHDOG_MAX_IDENTICAL_TOOL_CALLS,
@@ -17,6 +18,7 @@ import {
   type WorkerWatchdogLimits,
 } from '../agents/worker.js'
 import type { WatchdogReason } from '../harness/types.js'
+import { renderProgressNote } from '../domain/progress-note.js'
 import {
   validateTaskDecision,
   type TaskDecision,
@@ -78,6 +80,37 @@ export interface WorkerRoundInput {
   nudgeLimit?: number
   /** 复述短轮：工具面收窄为只读（`spec.ts` 的 `RESTATE_READONLY_TOOLS`） */
   restate?: boolean
+  /** 长轮进度播报（§9.2）；缺省不发 */
+  progressReport?: ProgressReportOptions
+}
+
+/** 长轮进度播报的参数 */
+export interface ProgressReportOptions {
+  notify: Notifier
+  /** 间隔（毫秒）；`<= 0` = 关闭 */
+  everyMs: number
+  /** 思考链末尾字数覆盖（缺省 `orchestration.json`） */
+  reasoningChars?: number
+}
+
+/**
+ * 由运行参数组装播报选项；`progressEveryMs <= 0` 返回 `undefined`（关闭）。
+ *
+ * 三个工人入口（主工人轮 / 复述短轮 / 冲突修复轮）共用，避免各写一遍。
+ */
+export function progressReportFromLimits(
+  limits: { progressEveryMs?: number; progressReasoningChars?: number } | undefined,
+  notify: Notifier,
+): ProgressReportOptions | undefined {
+  const everyMs = limits?.progressEveryMs ?? 0
+  if (everyMs <= 0) return undefined
+  return {
+    notify,
+    everyMs,
+    ...(limits?.progressReasoningChars === undefined
+      ? {}
+      : { reasoningChars: limits.progressReasoningChars }),
+  }
 }
 
 export interface WorkerRoundResult {
@@ -110,6 +143,42 @@ function describeWatchdog(
   }
 }
 
+/**
+ * 长轮进度播报（§9.2「过程可见性」）。
+ *
+ * 起一个独立定时器读执行层的**运行中快照**；返回清理函数由调用方在 `finally` 里执行，
+ * 本棒结束后绝不残留。定时器 `.unref()`：播报不该替进程续命。
+ *
+ * 只读，不落库、不进任何会话历史：工人下一棒 `resume` 时不能看到自己的播报。
+ */
+function startProgressReport(
+  deps: { runtime: AgentRuntimePort },
+  input: WorkerRoundInput,
+): (() => void) | undefined {
+  const report = input.progressReport
+  if (report === undefined || report.everyMs <= 0) return undefined
+  const sessionKey = workerSessionKey(input.projectId, input.taskId)
+  const timer = setInterval(() => {
+    const snapshot = deps.runtime.progress(sessionKey)
+    if (snapshot === undefined) return
+    // 播报是旁路：任何失败（含 fake 实现直接抛）都不能冒成 unhandledRejection
+    void report.notify
+      .sendProgress({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        text: renderProgressNote({
+          ...snapshot,
+          ...(report.reasoningChars === undefined
+            ? {}
+            : { reasoningChars: report.reasoningChars }),
+        }),
+      })
+      .catch(() => undefined)
+  }, report.everyMs)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
 /** 工人的一棒：拼包 → 跑 → 落 `raw_turns` */
 export async function runWorkerRound(
   deps: { runtime: AgentRuntimePort; transcript: TranscriptPort },
@@ -136,6 +205,7 @@ export async function runWorkerRound(
   }
   const nudgeLimit = Math.max(0, input.nudgeLimit ?? WORKER_NUDGE_LIMIT)
 
+  const stopProgressReport = startProgressReport(deps, input)
   const result = await runWorker(deps.runtime, {
     projectId: input.projectId,
     taskId: input.taskId,
@@ -148,6 +218,8 @@ export async function runWorkerRound(
     onNudge: (event) => {
       nudgeEvents.push(event)
     },
+  }).finally(() => {
+    stopProgressReport?.()
   })
 
   // §9.2：自动续跑不发卡片，但必须在流水里留痕（`action = '自动续跑'`）。

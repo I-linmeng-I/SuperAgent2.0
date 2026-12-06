@@ -55,6 +55,23 @@ describe('GATE-07 matchPattern', () => {
 })
 
 describe('GATE 执行', () => {
+  it(
+    'EXEC-01 Windows 上 .cmd 脚本（npx/npm）回退通过 ComSpec 执行',
+    async () => {
+      if (process.platform !== 'win32') return
+      const result = await createCommandPort().run({
+        cmd: 'npx',
+        args: ['tsc', '--version'],
+        cwd: process.cwd(),
+        timeoutMs: 60_000,
+      })
+      expect(result.rejected).toBeUndefined()
+      expect(result.exitCode).toBe(0)
+      expect(result.stdoutTail).toContain('Version')
+    },
+    60_000,
+  )
+
   it('GATE-01 无门禁 → status none', async () => {
     const result = await runGates(
       { command: okCommand, listChangedFiles: async () => [] },
@@ -96,6 +113,29 @@ describe('GATE 执行', () => {
     )
     expect(result.status).toBe('fail')
     expect(result.detail).toBe('command timeout')
+  })
+
+  it('GATE-03b 命令无法启动（spawn-failed）→ 人话报错，不是 exit null', async () => {
+    const result = await runGates(
+      {
+        command: {
+          async run(): Promise<CommandResult> {
+            return {
+              exitCode: null,
+              stdoutTail: '',
+              stderrTail: '',
+              timedOut: false,
+              rejected: 'spawn-failed',
+            }
+          },
+        },
+        listChangedFiles: async () => [],
+      },
+      { gates: [{ id: 'C1', type: 'command_pass', cmd: 'npx', args: ['tsc'] }], worktreePath: tempRoot() },
+    )
+    expect(result.status).toBe('fail')
+    expect(result.detail).toContain('命令无法启动')
+    expect(result.detail).toContain('npx tsc')
   })
 
   it('GATE-06 file_exists 相对 worktree', async () => {

@@ -87,6 +87,40 @@ describe('normalizeEvent 归一化（缺陷 B）', () => {
       normalizeEvent({ type: 'tool.shell_output', data: { output: 'x' } } as unknown as SessionEvent),
     ).toBeUndefined()
   })
+
+  it('assistant.reasoning → reasoning（只转完整块）', () => {
+    expect(
+      normalizeEvent({
+        type: 'assistant.reasoning',
+        data: { content: '先确认顺序', reasoningId: 'r1' },
+      } as unknown as SessionEvent),
+    ).toEqual({ type: 'reasoning', text: '先确认顺序' })
+  })
+
+  it('assistant.reasoning_delta 仍被丢弃（单轮上千条）', () => {
+    expect(
+      normalizeEvent({
+        type: 'assistant.reasoning_delta',
+        data: { deltaContent: 'x', reasoningId: 'r1' },
+      } as unknown as SessionEvent),
+    ).toBeUndefined()
+  })
+
+  it('tool.execution_start → 带参数线索（路径优先，超长截断）', () => {
+    expect(
+      normalizeEvent({
+        type: 'tool.execution_start',
+        data: { toolName: 'edit', arguments: { file_path: 'src/a.ts' } },
+      } as unknown as SessionEvent),
+    ).toEqual({ type: 'tool-call', name: 'edit', detail: 'src/a.ts' })
+
+    const long = normalizeEvent({
+      type: 'tool.execution_start',
+      data: { toolName: 'bash', arguments: { command: `echo ${'x'.repeat(200)}` } },
+    } as unknown as SessionEvent)
+    expect(long).toMatchObject({ type: 'tool-call', name: 'bash' })
+    expect((long as { detail?: string }).detail?.length).toBe(81)
+  })
 })
 
 describe('SES 会话包装', () => {

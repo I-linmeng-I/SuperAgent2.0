@@ -51,8 +51,11 @@
 **约束：**
 
 1. 卡片内容**不出现** API key、baseUrl 中的凭据段、完整堆栈。
-2. 同一任务连续失败时**原地更新**同一张卡片（`updateCard`），不新发卡片，避免刷屏。
-3. `放弃` 按钮把任务标记为 `abandoned`，写入 L1 记忆（`data/projects/<id>/memory/active-tasks.md`）。
+2. 同一任务连续失败时**不发重复卡**：`Notifier.sendFailureCard` 按「任务 + 类别 + 尝试序号」做指纹抑制（60 s）。**当前实现不原地更新**（客户端未接 `updateCard`）：重试后仍失败会再发一张新卡，`attemptNo` 递增使旧卡自动失效。
+3. `放弃` 按钮只放弃**本次重试机会**（清登记），不结单、不删任务 —— 用户随时可以再发消息继续。
+
+接线：`src/flows/retry.ts`（`RetryRegistry` / `reportRetryableFailure` / `handleRetryCardAction`）；
+卡片投递 `src/lark/outbound.ts` → `sendFailureCard`；入口分流 `src/index.ts`（入站失败 → 发卡；卡片回调 → 重试 / 放弃）。离线测试：`tests/flows/retry.test.ts`、`tests/lark/failure-card-delivery.test.ts`。
 
 ---
 
@@ -82,8 +85,8 @@
 
 1. 同一 `retryKey` 重复点击只执行一次；第二次直接回一条 ephemeral 提示「该重试已处理」。
 2. `retryKey` 与当前任务的最新 `attemptNo` 不匹配时拒绝执行（防旧卡片复活已推进的任务）。
-3. 重试 = 在原 `sessionId` 上 `resumeSession` 重发该轮 prompt，**不新建任务**、**不新建话题**。
-4. 重试成功后原地更新卡片为 `green`，标题改为「已重试成功」，按钮置灰。
+3. 重试 = 重放**整条**入站处理（`continueTask`，`recordUserTurn: false`）：不新建任务、不新建话题，但会重新走「工人 → 审计 → 播报」。只重发工人那一棒会跳过审计，产出没人审。
+4. 重试结束后**再发一条文字播报**（成功）或**一张新失败卡**（仍失败，`attemptNo` 递增）。`buildRetrySuccessCard` 保留给将来接上 `updateCard` 时用。
 
 ---
 

@@ -200,9 +200,13 @@ describe('ORC-CIRCUIT 熔断计数器', () => {
     expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(true)
   })
 
-  it('CIRCUIT-04 nudge 达 2 → halt', () => {
+  it('CIRCUIT-04 nudge 达上限 → halt（与 worker.nudgeLimit 同步为 3）', () => {
+    const limit = CIRCUIT_LIMITS.nudge_count
     expect(
-      evaluateCircuit({ counters: emptyCounters(), nudgeCount: 2, restateRound: 0 }).halt,
+      evaluateCircuit({ counters: emptyCounters(), nudgeCount: limit - 1, restateRound: 0 }).halt,
+    ).toBe(false)
+    expect(
+      evaluateCircuit({ counters: emptyCounters(), nudgeCount: limit, restateRound: 0 }).halt,
     ).toBe(true)
   })
 

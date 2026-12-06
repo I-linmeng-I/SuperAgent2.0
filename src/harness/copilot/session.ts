@@ -6,7 +6,7 @@
  * 不拼装角色块、不选择工具集、不做重试与日志输出。
  * 回退只透传 SDK `session.rpc.history.*` 能力，不做「该不该回退」的判定 ——
  * 偏离判定属编排层（见 docs/architecture.md §6.3.1）。
- * 事件归一化把 SDK 的 100+ 事件类型收敛到 4 类语义事件 + 1 个透传兜底。
+ * 事件归一化把 SDK 的 100+ 事件类型收敛到 6 类语义事件 + 1 个透传兜底。
  */
 
 import type {
@@ -85,6 +85,36 @@ function toolCallFingerprint(name: string, args: unknown): string {
 }
 
 /**
+ * 工具参数里最能说明「在动什么」的字段，按优先级取第一个。
+ *
+ * 只为进度播报服务：`name` 已单独给出，这里补路径 / 命令这类人类一眼能懂的线索。
+ */
+const TOOL_DETAIL_KEYS = [
+  'path',
+  'file_path',
+  'filePath',
+  'notebook_path',
+  'command',
+  'pattern',
+  'query',
+  'url',
+] as const
+const TOOL_DETAIL_MAX = 80
+
+function toolCallDetail(args: unknown): string | undefined {
+  if (args === null || typeof args !== 'object') return undefined
+  const record = args as Record<string, unknown>
+  for (const key of TOOL_DETAIL_KEYS) {
+    const value = record[key]
+    if (typeof value !== 'string') continue
+    const flat = value.trim().replace(/\s+/g, ' ')
+    if (flat === '') continue
+    return flat.length <= TOOL_DETAIL_MAX ? flat : `${flat.slice(0, TOOL_DETAIL_MAX)}…`
+  }
+  return undefined
+}
+
+/**
  * 把 SDK 会话事件归一化成语义事件。
  *
  * 命中黑名单返回 `undefined`（调用方应跳过）。
@@ -96,8 +126,17 @@ export function normalizeEvent(event: SessionEvent): HarnessEvent | undefined {
   switch (event.type) {
     case 'assistant.message':
       return { type: 'message', text: event.data.content }
-    case 'tool.execution_start':
-      return { type: 'tool-call', name: event.data.toolName }
+    // 只转完整推理块；`assistant.reasoning_delta` 在黑名单里（单轮上千条）。
+    case 'assistant.reasoning':
+      return { type: 'reasoning', text: event.data.content }
+    case 'tool.execution_start': {
+      const detail = toolCallDetail(event.data.arguments)
+      return {
+        type: 'tool-call',
+        name: event.data.toolName,
+        ...(detail === undefined ? {} : { detail }),
+      }
+    }
     case 'assistant.idle':
       return { type: 'idle', aborted: event.data.aborted === true }
     case 'session.error':

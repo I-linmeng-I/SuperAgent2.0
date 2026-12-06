@@ -191,7 +191,19 @@ export interface TurnResult {
 /** 归一化事件。SDK 原始事件由适配层映射到本类型。 */
 export type HarnessEvent =
   | { type: 'message'; text: string }
-  | { type: 'tool-call'; name: string }
+  /**
+   * 一个完整的推理块（SDK `assistant.reasoning`，`data.content`）。
+   *
+   * 只转发**完整块**：`assistant.reasoning_delta` 单轮上千条，逐条转发会淹没调用方。
+   * 用于长轮进度播报（docs/orchestration.md §9.2），上游不输出推理时就不会出现。
+   */
+  | { type: 'reasoning'; text: string }
+  | {
+      type: 'tool-call'
+      name: string
+      /** 参数线索（路径 / 命令摘要），供进度播报说「最近在动什么」。可能缺失。 */
+      detail?: string
+    }
   | { type: 'idle'; aborted: boolean }
   | {
       type: 'error'

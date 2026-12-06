@@ -103,7 +103,9 @@ describe('ORC-NUDGE-03 续跑到上限仍不收敛 → stalled', () => {
     const result = await runWorker(runtime, { ...baseInput, onNudge: (e) => nudges.push(e) })
 
     expect(runtime.requests).toHaveLength(1 + WORKER_NUDGE_LIMIT)
-    expect(nudges.map((n) => n.attempt)).toEqual([1, 2])
+    expect(nudges.map((n) => n.attempt)).toEqual(
+      Array.from({ length: WORKER_NUDGE_LIMIT }, (_, i) => i + 1),
+    )
     expect(result.nudgeCount).toBe(WORKER_NUDGE_LIMIT)
     expect(result.stalled).toBe(true)
   })
@@ -164,6 +166,6 @@ describe('ORC-NUDGE-06 续跑在流水里留痕', () => {
     const nudgeLogs = logs.filter((log) => log.action === '自动续跑')
     expect(nudgeLogs).toHaveLength(1)
     expect(nudgeLogs[0]?.fromAgent).toBe('assistant')
-    expect(nudgeLogs[0]?.reason).toContain('10 分钟')
+    expect(nudgeLogs[0]?.reason).toContain('40 分钟')
   })
 })

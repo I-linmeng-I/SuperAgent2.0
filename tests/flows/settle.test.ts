@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { computeEffectKey } from '../../src/flows/effect-key.js'
-import type { SettleTaskResult } from '../../src/flows/settle.js'
-import { createSettleTask } from '../../src/flows/settle.js'
+import { createSettleTask, REWIND_FAILED_NOTICE, type SettleTaskResult } from '../../src/flows/settle.js'
 import type { RewindPoint } from '../../src/harness/types.js'
 import {
   makeInboundHarness,
@@ -158,7 +157,7 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
     expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
   })
 
-  it('回退失败：停止，不合并、不提交、不发卡', async () => {
+  it('回退失败：继续结算，并在合并卡上提醒可能留有半成品', async () => {
     const { harness, settle } = fixture()
     vi.mocked(harness.deps.runtime.rewind).mockResolvedValue({
       outcome: 'session-busy',
@@ -176,11 +175,36 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
       rewindLatestWorker: true,
     })
 
-    expect(result.status).toBe('failed')
-    expect(result.message).toContain('session-busy')
-    expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
-    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
-    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+    // 回退失败不再一票否决：abort 返回只代表请求发出，会话可能仍在收尾。
+    expect(result.status).toBe('card')
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledWith(
+      expect.objectContaining({ warnings: [REWIND_FAILED_NOTICE] }),
+    )
+  })
+
+  it('abort 挂起超过 15 秒：不再等，继续结算', async () => {
+    vi.useFakeTimers()
+    try {
+      const { harness, settle } = fixture()
+      vi.mocked(harness.deps.runtime.abort).mockImplementation(() => new Promise(() => {}))
+
+      const pending = settle({
+        projectId: PROJECT,
+        taskId: TASK,
+        mode: 'card',
+        sourceId: 'om_force',
+        abortWorker: true,
+        rewindLatestWorker: true,
+      })
+      await vi.advanceTimersByTimeAsync(15_000)
+      const result = await pending
+
+      expect(result.status).toBe('card')
+      expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

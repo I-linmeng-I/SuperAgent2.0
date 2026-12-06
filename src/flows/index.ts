@@ -33,6 +33,14 @@ import {
 } from './settle.js'
 import type { MergeDecisionDeps } from './merge-decision.js'
 import { killPortOwner } from './port-alloc.js'
+import {
+  handleRetryCardAction,
+  reportRetryableFailure,
+  RetryRegistry,
+  type RetryCardOutcome,
+} from './retry.js'
+import { RetryGate } from '../domain/retry.js'
+import type { FailureKind } from '../harness/failures.js'
 
 export interface FlowsOptions {
   runtime: AgentRuntimePort
@@ -150,6 +158,23 @@ export interface Flows {
     force?: boolean
   }): Promise<CompactBucketResult>
   director: TaskDirector
+  /** 可重试失败登记处（`src/index.ts` 用它判断「要不要发失败卡片」） */
+  retryRegistry: RetryRegistry
+  /** 发失败卡片（带「重试 / 放弃」）：只在已登记可重放的失败上生效 */
+  reportRetryableFailure(input: {
+    projectId: string
+    taskId: string
+    kind: FailureKind
+    reason: string
+    title?: string
+    role?: string
+  }): Promise<void>
+  /** 处理失败卡片上的「重试 / 放弃」 */
+  handleRetryCardAction(input: {
+    projectId: string
+    value: unknown
+    messageId: string
+  }): Promise<RetryCardOutcome>
 }
 
 let taskCounter = 0
@@ -163,6 +188,9 @@ function defaultTaskId(): string {
 export function createFlows(options: FlowsOptions): Flows {
   const notify = new Notifier({ lark: options.lark, transcript: options.transcript })
   const director = new TaskDirector()
+  // 可重试失败：登记「哪一次入站调用失败了」+ 卡片回调的幂等门（进程内）
+  const retryRegistry = new RetryRegistry()
+  const retryGate = new RetryGate()
   const maintenance: MaintenanceScheduler = createMaintenanceScheduler({
     memory: options.memory,
     onDegraded: (info) => {
@@ -198,6 +226,7 @@ export function createFlows(options: FlowsOptions): Flows {
     notify,
     director,
     maintenance,
+    retryRegistry,
     // 每棒结束、结单时回传工人声明的产物（`artifacts.json`）：发送统一走 Notifier，
     // 幂等键带轮次，崩溃续跑不会重复发；不同棒的同名文件（新截图覆盖旧图）照发。
     deliverArtifacts: async (input) => {
@@ -344,6 +373,10 @@ export function createFlows(options: FlowsOptions): Flows {
   return {
     director,
     settleTask,
+    retryRegistry,
+    reportRetryableFailure: (input) => reportRetryableFailure({ notify, retryRegistry }, input),
+    handleRetryCardAction: (input) =>
+      handleRetryCardAction({ ...deps, notify, retryRegistry, retryGate }, input),
     handleInbound: (msg) => handleInbound(deps, msg),
     retryPermissionCreate: (input) => retryPermissionCreate(deps, input),
     compactBucket: (p) => options.memory.compactBucket(p),

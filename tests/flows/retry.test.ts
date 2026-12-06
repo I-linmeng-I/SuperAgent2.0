@@ -1,0 +1,181 @@
+/**
+ * 可重试失败：登记 + 失败卡片 + 卡片回调（`src/flows/retry.ts`）。
+ *
+ * 覆盖：
+ * - 未登记的失败不发卡片（点了也没东西可重放）；
+ * - 登记后发卡片，同一任务连续失败 `attemptNo` 递增；
+ * - 「重试」重放**整条**入站处理（`continueTask`），成功后登记清空；
+ * - 同一 `retryKey` 重复点击 / 旧卡片（序号不匹配）被拒绝；
+ * - 「放弃」只放弃重试机会，不结单。
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+
+import type { InboundMessage } from '../../src/domain/message.js'
+import { RetryGate } from '../../src/domain/retry.js'
+import {
+  handleRetryCardAction,
+  reportRetryableFailure,
+  RetryRegistry,
+} from '../../src/flows/retry.js'
+import {
+  decisionFixture,
+  makeInboundHarness,
+  PROJECT,
+  TASK,
+} from './inbound-harness.js'
+
+function msg(text = '帮我改一下'): InboundMessage {
+  return {
+    kind: 'message',
+    projectId: PROJECT,
+    isDefaultRoute: false,
+    text,
+    attachments: [],
+    userId: 'u1',
+    at: 0,
+    chatId: 'oc_1',
+    messageId: 'om_1',
+    chatMode: 'group',
+    mentionedBot: true,
+    deliveryMode: 'normal',
+    taskId: TASK,
+  }
+}
+
+function cardValue(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    action: 'retry',
+    taskId: TASK,
+    projectId: PROJECT,
+    retryKey: `${TASK}:1:1732000000`,
+    ...over,
+  }
+}
+
+function setup() {
+  const harness = makeInboundHarness({ decisions: [decisionFixture(), decisionFixture()] })
+  const retryRegistry = new RetryRegistry()
+  const retryGate = new RetryGate()
+  const deps = {
+    ...harness.deps,
+    notify: harness.deps.notify,
+    retryRegistry,
+    retryGate,
+  }
+  return { harness, retryRegistry, retryGate, deps }
+}
+
+describe('可重试失败', () => {
+  it('RETRY-01 未登记时不发失败卡片', async () => {
+    const { harness, retryRegistry } = setup()
+    await reportRetryableFailure(
+      { notify: harness.deps.notify, retryRegistry },
+      { projectId: PROJECT, taskId: TASK, kind: 'runtime', reason: 'boom' },
+    )
+    expect(harness.notify.sendFailureCard).not.toHaveBeenCalled()
+  })
+
+  it('RETRY-02 登记后发卡片，连续失败序号递增', async () => {
+    const { harness, retryRegistry } = setup()
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+    await reportRetryableFailure(
+      { notify: harness.deps.notify, retryRegistry },
+      { projectId: PROJECT, taskId: TASK, kind: 'runtime', reason: '第一次' },
+    )
+    expect(harness.notify.sendFailureCard).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: TASK, attemptNo: 1, kind: 'runtime' }),
+    )
+
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+    await reportRetryableFailure(
+      { notify: harness.deps.notify, retryRegistry },
+      { projectId: PROJECT, taskId: TASK, kind: 'timeout', reason: '第二次' },
+    )
+    expect(harness.notify.sendFailureCard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ attemptNo: 2, kind: 'timeout' }),
+    )
+  })
+
+  it('RETRY-03 点「重试」重放整条入站处理，成功后清空登记', async () => {
+    const { harness, retryRegistry, deps } = setup()
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+
+    const outcome = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card',
+    })
+
+    expect(outcome).toBe('retried')
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(retryRegistry.peek(PROJECT, TASK)).toBeUndefined()
+  })
+
+  it('RETRY-04 同一 retryKey 重复点击只执行一次', async () => {
+    const { harness, retryRegistry, retryGate, deps } = setup()
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+
+    const first = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card',
+    })
+    expect(first).toBe('retried')
+    expect(harness.workerPrompts).toHaveLength(1)
+
+    // 模拟重投的同一张卡：登记已被清空 → 回「已处理过」，不再驱动工人
+    const second = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card',
+    })
+    expect(second).toBe('ignored')
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(retryGate.decide).toBeDefined()
+  })
+
+  it('RETRY-05 旧卡片（attemptNo 不匹配）被拒绝', async () => {
+    const { harness, retryRegistry, deps } = setup()
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+    // 当前是第 2 次失败，卡片上还是第 1 次的 retryKey
+    const outcome = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card',
+    })
+    expect(outcome).toBe('ignored')
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(retryRegistry.peek(PROJECT, TASK)?.attemptNo).toBe(2)
+  })
+
+  it('RETRY-06 「放弃」清空登记但不结单', async () => {
+    const { harness, retryRegistry, deps } = setup()
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下')
+
+    const outcome = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue({ action: 'abandon' }),
+      messageId: 'om_card',
+    })
+
+    expect(outcome).toBe('abandoned')
+    expect(retryRegistry.peek(PROJECT, TASK)).toBeUndefined()
+    expect(harness.workerPrompts).toHaveLength(0)
+    // 不结单：不做任何 git / 记忆维护动作
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+  })
+
+  it('RETRY-07 非法载荷直接忽略', async () => {
+    const { harness, deps } = setup()
+    const outcome = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: { action: 'retry' },
+      messageId: 'om_card',
+    })
+    expect(outcome).toBe('ignored')
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(vi.isMockFunction(harness.notify.sendFailureCard)).toBe(true)
+  })
+})

@@ -921,7 +921,7 @@ flowchart LR
 | `gate_fail_streak` | 2 | 同上 |
 | LLM 解析失败 | 重试 1 次 | 再失败 → `UNCERTAIN` |
 | `restate_round` | 1 | 复述失败直接 `@用户`，不进执行轮 |
-| `nudge_count`（每棒） | 2 | 停止 nudge，转 `UNCERTAIN` |
+| `nudge_count`（每棒） | 3 | 停止 nudge，转 `UNCERTAIN`（必须与 `worker.nudgeLimit` 同步） |
 
 ### 9.1.1 自交接空转护栏（2026-11-30 加，零 LLM）
 
@@ -936,7 +936,7 @@ flowchart LR
 
 ### 9.2 长轮次 / 疑似死循环 → 静默 nudge（用户 2026-11-27 定）
 
-**触发**（任一）：单轮 `elapsedMs > 10 min`｜`toolCalls > 80`｜同一工具名连续出现 ≥ 5 次。
+**触发**（任一）：单轮 `elapsedMs > 40 min`｜`toolCalls > 200`｜同一工具**同参数**连续出现 ≥ 5 次。
 
 **动作（不发卡片）**：
 
@@ -946,19 +946,54 @@ flowchart LR
 
 **理由**：用户看不到思考链。弹「任务耗时过长，是否继续？」的卡片，用户唯一能给的答案就是"继续"，多一次建模与点击毫无信息增益。直接代发 `"继续"` 等价，且新 user 消息会重置模型的对齐，能打破死循环。
 
-**上限与止损**：同一棒 `nudge_count` 达 2 次仍超限 → 停止 nudge，转 `UNCERTAIN` `@用户` 并附「已自动续跑 2 次仍未收敛」。
+**上限与止损**：同一棒 `nudge_count` 达 3 次仍超限 → 停止 nudge，转 `UNCERTAIN` `@用户` 并附「已自动续跑 3 次仍未收敛」。
 
 **不回退工作区**：nudge 只在会话层续跑，不动 worktree。若本轮改错了，由后续审计判 `REJECT`。**刻意选择**，避免丢已完成的工作。
 
 **与真超时的关系（用户 2026-12-02 定）**：**单轮默认不设时限**。身份与审计一轮实测 68–97s 起步，真实会话可达几十分钟，任何固定上限都会把正常轮次判成超时并落一条空产出。执行层因此把「未指定」统一换成 `NO_LIMIT_TIMEOUT_MS`（24h 硬顶，防 timer 溢出，非业务上限）；只有探针/短轮显式传 `timeoutMs`。`TurnResult.timedOut === true` 仍走 harness 的 timeout 分支（已自动 `abort`，见 `session.ts`）。
 
-**三条触发全部已接线（2026-11-28）**：`elapsedMs > 10 min`、`toolCalls > 80`、**同一工具 + 同一参数连续 ≥ 5 次**。
+**三条触发全部已接线（2026-11-28）**：`elapsedMs > 40 min`、`toolCalls > 200`、**同一工具 + 同一参数连续 ≥ 5 次**。
 
 第三条为什么不是「同一工具名连续 N 次」：工人连读 5 个文件、连改 5 个文件都是正常工作形态，按工具名判会大量误杀；真正的病态是**同名 + 同参数反复重试**。指纹在 `harness/copilot/session.ts` 的 `toolCallFingerprint`（参数按键名字典序序列化后取 sha1，避免键序抖动导致永远数不到阈值）。
 
-链路：`TurnWatchdog` → `session.ts` 每秒轮询达阈 `abort()` → `TurnResult.nudged = true` + `nudgeReason`（**不是** `timedOut`）→ `agents/worker.ts` 向同一会话发「继续」，最多 2 次（`WORKER_NUDGE_LIMIT`），超限 `stalled` → `flows/worker-report.ts` 每次续跑落 `handoff_logs`（`action = '自动续跑'`，reason 带真实触发维度）→ `flows/inbound.ts` 见 `stalled` 转 `waiting_user` 并 `@用户`。单测 `tests/flows/nudge.test.ts`。
+链路：`TurnWatchdog` → `session.ts` 每秒轮询达阈 `abort()` → `TurnResult.nudged = true` + `nudgeReason`（**不是** `timedOut`）→ `agents/worker.ts` 向同一会话发「继续」，最多 3 次（`WORKER_NUDGE_LIMIT`），超限 `stalled` → `flows/worker-report.ts` 每次续跑落 `handoff_logs`（`action = '自动续跑'`，reason 带真实触发维度）→ `flows/inbound.ts` 见 `stalled` 转 `waiting_user` 并 `@用户`。单测 `tests/flows/nudge.test.ts`。
 
 **与 autopilot 的关系**：这是 autopilot 的手工等价物。**v0 不开 autopilot**（§10.2）。
+
+### 9.2.1 长轮进度播报（2026-12-06 加，用户「太折磨」反馈）
+
+**问题**：真实任务一棒一小时起步，此前的**唯一**过程可见性是用户手发 `/status` 采样一次 —— 用户既不知道工人在干什么，又必须在 `stalled` 后手打「继续」，观感等同于坐牢。
+
+**动作**：`runWorkerRound` 期间起独立定时器，每 `worker.progressEveryMinutes`（默认 5 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
+
+```
+⏳ 工人还在跑（已 12m40s，工具 38 次）
+最近在做：edit src/flows/inbound.ts
+思考链（末尾）：确认了 settle 的顺序问题，先改 reject 分支……
+```
+
+**数据来源**（`AgentRuntimePort.progress()`，与 `/status` 同源；`tick` 时同步读取，不阻塞本轮）：
+
+| 字段 | 来源 |
+| --- | --- |
+| `elapsedMs` / `toolCalls` | `RuntimeRouter` 的 `ProgressTracker` |
+| `lastTool` | `tool.execution_start` 的参数摘要（路径 / 命令，`session.ts` 的 `toolCallDetail`） |
+| `reasoningTail` | `assistant.reasoning` 完整块末尾（**不是** `reasoning_delta`：单轮上千条） |
+| `textTail` | `assistant.message` 末尾（无推理块时兜底） |
+
+**三条硬约束**：
+
+1. **不 @ 用户** —— 走 `sendToTask`，不然每 5 分钟一条会推成手机骚扰；
+2. **思考链截断** —— 只取末尾 `worker.progressReasoningChars`（默认 300）字，折叠换行、去代码块围栏（`domain/progress-note.ts`）；
+3. **绝不落库** —— 不写 `raw_turns`、不写记忆。否则下一棒 `resume` 时工人会读到自己的「剧透」，审计上下文也被污染。
+
+**失败处理**：`Notifier.sendProgress` 与 `startProgressReport` 都吞掉异常 —— 播报是旁路，丢一条无所谓，**绝不能把它判成这一棒失败**；本棒结束由 `finally` 清理定时器，`unref()` 保证播报不替进程续命。
+
+**开关**：`worker.progressEveryMinutes = 0` 即关闭；面板设置页可调（`progressEveryMinutes` / `progressReasoningChars`）。
+
+**覆盖范围**：三个工人入口共用 `progressReportFromLimits()` —— 主工人轮、复述短轮（`RESTATE` 分支）、冲突修复轮（`settle.ts` 的 `runRepairRound`）。任一轮跑久都会播报。
+
+**已验证（2026-12-06）**：`npx tsx tests/live/thinking-probe.ts` → `[PASS] THK-01`（exit 0）。BYOK `deepseek-flash` 两次实测均收到 1 个完整推理块（9698 字 / 24.4 s；1435 字 / 38.7 s）。注意该模型的推理是**英文内部独白**（「The user asks in Chinese: …」），播报附的末尾 300 字可能仍是英文；不返回推理的 provider 会自动降级为「最近工具 + 文本尾部」，播报仍可用。单测 `tests/domain/progress-note.test.ts`、`tests/flows/progress-report.test.ts`。
 
 ### 9.3 报错卡片全覆盖（`flows/notify.ts` 唯一出口）
 
@@ -1413,7 +1448,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `LIVE-04` | `planner` 的 `glob` / `grep` 在 cwd 下搜不到源码（worktree 在 `.worktrees/`）；`worker` 在 `.worktrees/<pid>/<tid>` 内能正常读写 |
 | `LIVE-05` | 单轮超时自动 `abort`，`timedOut=true` 且不残留在跑 |
 | `LIVE-06` | 长轮次触发 nudge：`abort` → 发「继续」→ 会话继续产出，**不弹卡片** |
-| `LIVE-07` | nudge 2 次仍超限 → 转 `UNCERTAIN` `@用户` |
+| `LIVE-07` | nudge 3 次仍超限 → 转 `UNCERTAIN` `@用户` |
 | `LIVE-08` | `resumeSession` 指向已删磁盘会话 → 返回可判定失败，`router` 据此重建（§3.4） |
 
 验收：探针脚本 `tests/live/orchestration-probe.ts`，逐项打印 PASS/FAIL 与原始输出。

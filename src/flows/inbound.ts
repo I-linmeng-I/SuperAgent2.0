@@ -27,6 +27,7 @@ import { computeEffectKey } from './effect-key.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
 import {
   auditRound,
+  progressReportFromLimits,
   renderCharterText,
   runWorkerRound,
   type TaskSnapshot,
@@ -99,6 +100,13 @@ export interface InboundDeps {
   maintenance: MaintenanceScheduler
   /** 强制结算由装配层注入，避免 inbound 反向持有 merge-decision。 */
   settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
+  /**
+   * 可重试失败的登记处（进程内）。
+   *
+   * 工人轮次失败时登记「这一次入站调用」，失败卡片上的「重试」据此重放；
+   * 缺省 = 只发文字失败播报，不发重试卡片。
+   */
+  retryRegistry?: import('./retry.js').RetryRegistry
   loadSnapshot: (projectId: string, taskId: string) => Promise<TaskSnapshot>
   /** 任务级进度存取（`progress.json`）；装配层不给则卡片只显本轮待办 */
   progress?: ProgressStore
@@ -193,6 +201,10 @@ export interface InboundDeps {
     watchdog?: WorkerWatchdogLimits
     /** 工人续跑上限 */
     nudgeLimit?: number
+    /** 长轮进度播报间隔（毫秒）；缺省不发，`0` 关闭 */
+    progressEveryMs?: number
+    /** 播报里思考链末尾字数 */
+    progressReasoningChars?: number
     /** 单轮等待超时（毫秒）；缺省不设时限 */
     turnTimeoutMs?: number
   }
@@ -214,7 +226,7 @@ const DEFAULT_MAX_ROUNDS = DEFAULT_ORCHESTRATION_CONFIG.inbound.maxRounds
 const STOP_ABORT_TIMEOUT_MS = 15_000
 
 /** 至多等 `ms` 后返回 `false`；底层 promise 不会被取消，只是不再等它。 */
-async function settleWithin(ms: number, promise: Promise<void>): Promise<boolean> {
+export async function settleWithin(ms: number, promise: Promise<void>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
@@ -643,6 +655,17 @@ async function handleCommand(
       })
       return
     }
+    // 先回执再干活：abort、门禁、基线对齐都可能在跑，不能让用户只看到「发了指令没反应」
+    await deps.notify
+      .sendText({
+        projectId: msg.projectId,
+        taskId,
+        sourceId: `force-settle-ack:${msg.messageId}`,
+        text: '收到 /force-settle，正在中止当前轮、重跑门禁并对齐基线…',
+        ...mentionField(msg),
+      })
+      .catch(reportFailure(deps, msg, taskId, '/force-settle 回执'))
+
     const result = await deps.settleTask({
       projectId: msg.projectId,
       taskId,
@@ -667,6 +690,21 @@ async function handleCommand(
         ),
         ...mentionField(msg),
       })
+    }
+    // merged / rejected 由 merge-decision 自己播报结单，这里只补「卡已发出」这一种
+    if (result.status === 'card') {
+      await deps.notify
+        .sendText({
+          projectId: msg.projectId,
+          taskId,
+          sourceId: `force-settle-card:${msg.messageId}`,
+          text: withWorktreeNotice(
+            '✅ 门禁与基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回 / 驳回。',
+            deps.worktreePathFor(msg.projectId, taskId),
+          ),
+          ...mentionField(msg),
+        })
+        .catch(reportFailure(deps, msg, taskId, '/force-settle 发卡回执'))
     }
     return
   }
@@ -1872,26 +1910,39 @@ export async function continueTask(
           ? `审计打回要求修改：\n${payload}`
           : `上一棒产出：\n${payload}`
 
-    const run = await runWorkerRound(
-      { runtime: deps.runtime, transcript: deps.transcript },
-      {
-        projectId: msg.projectId,
-        taskId,
-        worktreePath: deps.worktreePathFor(msg.projectId, taskId),
-        toAgent: current,
-        userMessage: workerInputMessage,
-        memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
-        // 工人必须看到完整章程（定位 / 工作流 / 协作约定 / 门禁），否则每一棒都在
-        // 只拿到标题的情况下自作主张。审计侧与续跑侧一致走同一渲染函数。
-        charterText: renderCharterText(snapshot),
-        expectedOutput,
-        ...(deps.roleBlockFor(current) ? { roleBlock: deps.roleBlockFor(current) } : {}),
-        ...(deps.toolsFor(msg.projectId, 'worker') ? { tools: deps.toolsFor(msg.projectId, 'worker') } : {}),
-        ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
-        ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
-        ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
-      },
-    )
+    // 长轮进度播报（§9.2.1）：一轮动辄一小时，用户在此之前完全看不到过程。
+    // 只读执行层快照，不落库；`worker.progressEveryMinutes = 0` 即关闭。
+    const progressReport = progressReportFromLimits(deps.limits, deps.notify)
+
+    // 失败先登记「这一次入站调用」再抛：失败卡片上的「重试」靠它重放整条链路
+    // （只重发工人那一棒会跳过审计与播报，产出没人审）。
+    let run: Awaited<ReturnType<typeof runWorkerRound>>
+    try {
+      run = await runWorkerRound(
+        { runtime: deps.runtime, transcript: deps.transcript },
+        {
+          projectId: msg.projectId,
+          taskId,
+          worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+          toAgent: current,
+          userMessage: workerInputMessage,
+          memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
+          // 工人必须看到完整章程（定位 / 工作流 / 协作约定 / 门禁），否则每一棒都在
+          // 只拿到标题的情况下自作主张。审计侧与续跑侧一致走同一渲染函数。
+          charterText: renderCharterText(snapshot),
+          expectedOutput,
+          ...(deps.roleBlockFor(current) ? { roleBlock: deps.roleBlockFor(current) } : {}),
+          ...(deps.toolsFor(msg.projectId, 'worker') ? { tools: deps.toolsFor(msg.projectId, 'worker') } : {}),
+          ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
+          ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
+          ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
+          ...(progressReport ? { progressReport } : {}),
+        },
+      )
+    } catch (error) {
+      deps.retryRegistry?.remember(msg.projectId, taskId, msg, text)
+      throw error
+    }
 
     // ⑩ 首棒之后把真实会话 id 写回章程：后续轮次、`/stop` rewind、审计包都靠它
     await writeBackWorkerSession(deps, msg, taskId, snapshot, run)
@@ -2206,6 +2257,8 @@ export async function continueTask(
         // 再由 planner 判复述对不对。判对才进执行轮；判错直接转人工，不再空转重开。
         // 自增放在判定之后：`evaluateCircuit` 的 `restate_round` 用 `>=`，上限 N 恰好允许 N 次。
         restateRounds += 1
+        // 复述短轮只读但同样可能跑很久，进度播报一并接上（§9.2.1）
+        const restateProgressReport = progressReportFromLimits(deps.limits, deps.notify)
         const restateRun = await runWorkerRound(
           { runtime: deps.runtime, transcript: deps.transcript },
           {
@@ -2222,6 +2275,7 @@ export async function continueTask(
             ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
             ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
             restate: true,
+            ...(restateProgressReport ? { progressReport: restateProgressReport } : {}),
           },
         )
         await writeBackWorkerSession(deps, msg, taskId, snapshot, restateRun)

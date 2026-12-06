@@ -182,7 +182,9 @@ export async function runGates(
             failedId: gate.id,
             detail: result.timedOut
               ? 'command timeout'
-              : `exit ${String(result.exitCode)}: ${result.stderrTail.slice(-200)}`,
+              : result.rejected === 'spawn-failed'
+                ? `命令无法启动（找不到可执行文件）：${command ?? gate.cmd}`
+                : `exit ${String(result.exitCode)}: ${result.stderrTail.slice(-200)}`,
           })
         }
         passedKinds.add('command_pass')

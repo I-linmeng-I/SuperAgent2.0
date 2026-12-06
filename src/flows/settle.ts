@@ -13,6 +13,7 @@ import {
   deliverRoundArtifacts,
   interruptedWorkerRoundRewindPoint,
   rewindWorkerToEvent,
+  settleWithin,
   syncGatesForRound,
   writeBackWorkerSession,
   type InboundDeps,
@@ -23,6 +24,7 @@ import type {
   MergeDecisionResult,
 } from './merge-decision.js'
 import {
+  progressReportFromLimits,
   renderCharterText,
   runWorkerRound,
   type TaskSnapshot,
@@ -86,6 +88,31 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/**
+ * 中止最多等多久：与 `/stop` 同源。
+ *
+ * `abort` RPC 没有取消接口，会话僵死时可能永不返回；等不到就继续结算，
+ * 否则用户看到的是「发了 /force-settle 毫无反应」（2026-12-06 实机）。
+ */
+const SETTLE_ABORT_TIMEOUT_MS = 15_000
+
+/** 回退失败时的合并卡提醒：不回退会留下半成品，用户要自己确认或打回清理。 */
+export const REWIND_FAILED_NOTICE =
+  '未能回退被中止轮的改动，可能项目里会留存本次工人改到一半的半成品，请合并前确认，或打回后让工人清理。'
+
+/** 每个出口都留痕：成功路径原先零日志，出事后无从归因。 */
+function logSettle(
+  input: SettleTaskInput,
+  result: SettleTaskResult,
+  elapsedMs: number,
+): void {
+  const line =
+    `[settle] project=${input.projectId} task=${input.taskId} mode=${input.mode} ` +
+    `status=${result.status} elapsedMs=${elapsedMs}`
+  if (result.status === 'failed') console.warn(`${line} message=${result.message}`)
+  else console.log(line)
+}
+
 function repairPrompt(files: readonly string[]): string {
   return [
     '当前任务 worktree 正在合入最新基线，合并冲突必须在这一轮内解决。',
@@ -116,6 +143,8 @@ async function runRepairRound(
   const role = snapshot.workflow.find((item) => item.role === toAgent)
   const roleBlock = deps.roleBlockFor(toAgent)
   const tools = deps.toolsFor(input.projectId, 'worker')
+  // 冲突修复轮同样可能跑很久，进度播报一并接上（§9.2.1）
+  const progressReport = progressReportFromLimits(deps.limits, deps.notify)
   const run = await runWorkerRound(deps, {
     projectId: input.projectId,
     taskId: input.taskId,
@@ -134,6 +163,7 @@ async function runRepairRound(
     ...(deps.limits?.nudgeLimit !== undefined
       ? { nudgeLimit: deps.limits.nudgeLimit }
       : {}),
+    ...(progressReport ? { progressReport } : {}),
   })
   await writeBackWorkerSession(deps, input, input.taskId, snapshot, run)
   if (run.stalled) return failed('冲突修复轮停滞，未提交、未发卡。')
@@ -238,12 +268,24 @@ export function createSettleTask(
   deps: SettleTaskDeps,
 ): (input: SettleTaskInput) => Promise<SettleTaskResult> {
   return async (input) => {
+    const startedAt = Date.now()
+    /** 回退失败不阻断结算，但要带到合并卡上（用户自己决定合不合） */
+    const warnings: string[] = []
     try {
-      // abort 必须立即执行，不能排在 director 的长任务后面。
+      // abort 必须立即执行，不能排在 director 的长任务后面；但也不能无限等 —— 僵死时
+      // 与 `/stop` 一样超时后继续（回退结果会如实反映在卡上）。
       if (input.abortWorker) {
-        await deps.runtime.abort(`worker:${input.projectId}/${input.taskId}`)
+        const aborted = await settleWithin(
+          SETTLE_ABORT_TIMEOUT_MS,
+          deps.runtime.abort(`worker:${input.projectId}/${input.taskId}`),
+        )
+        if (!aborted) {
+          console.warn(
+            `[settle] abort 超过 ${SETTLE_ABORT_TIMEOUT_MS}ms 未返回，继续结算 task=${input.taskId}`,
+          )
+        }
       }
-      return await deps.director.run(input.taskId, async () => {
+      const result = await deps.director.run<SettleTaskResult>(input.taskId, async () => {
         // 驳回 = 作废任务，与基线无关：不读编排文件、不跑门禁、不提交、不合并。
         // 以前与提交共用下面这条流水线，worktree 一脏就报「git merge ... failed」，
         // 用户根本驳不掉任务。
@@ -265,7 +307,14 @@ export function createSettleTask(
               input.taskId,
               eventId,
             )
-            if (!rewind.rewound) return failed(rewind.note)
+            // 回退失败 ≠ 结算失败：abort 返回只代表请求发出，会话可能仍在收尾。
+            // 半成品风险交给合并卡提醒与用户自己确认，不把整次结算一票否决。
+            if (!rewind.rewound) {
+              warnings.push(REWIND_FAILED_NOTICE)
+              console.warn(
+                `[settle] 回退失败，继续结算 task=${input.taskId}: ${rewind.note}`,
+              )
+            }
           }
         }
 
@@ -391,12 +440,17 @@ export function createSettleTask(
           ...(changedFiles.length > 0 ? { changedFiles } : {}),
           ...(gateOutcomes.length > 0 ? { gates: gateOutcomes } : {}),
           ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
+          ...(warnings.length > 0 ? { warnings } : {}),
         })
         await deliverArtifacts(deps, input.projectId, input.taskId, artifacts)
         return { status: 'card', message: '已重新发送合并卡片，请再次决定。' }
       })
+      logSettle(input, result, Date.now() - startedAt)
+      return result
     } catch (error) {
-      return failed(errorMessage(error))
+      const result = failed(errorMessage(error))
+      logSettle(input, result, Date.now() - startedAt)
+      return result
     }
   }
 }
