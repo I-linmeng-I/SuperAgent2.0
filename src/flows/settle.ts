@@ -60,6 +60,7 @@ export type SettleTaskDeps = Pick<
   | 'memory'
   | 'transcript'
   | 'git'
+  | 'listChangedFiles'
   | 'notify'
   | 'director'
   | 'loadSnapshot'

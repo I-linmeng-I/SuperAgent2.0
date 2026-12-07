@@ -27,6 +27,7 @@ import { computeEffectKey } from './effect-key.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
 import {
   auditRound,
+  emptyOutputNote,
   progressReportFromLimits,
   renderCharterText,
   runWorkerRound,
@@ -96,6 +97,13 @@ export interface InboundDeps {
   memory: import('./ports.js').MemoryPort
   transcript: import('./ports.js').TranscriptPort
   git: import('./ports.js').GitPort
+  /**
+   * worktree 里相对 HEAD 有改动的文件（`git status --porcelain`）。
+   *
+   * 工人轮次用它判断「这一棒工作区有没有推进」：被看门狗掐掉的轮次常常零文本，
+   * 但文件一直在长，只看文本会把「做了事没汇报」误判成停滞。
+   */
+  listChangedFiles?: (worktreePath: string) => Promise<string[]>
   command: import('./ports.js').CommandPort
   notify: import('./notify.js').Notifier
   director: TaskDirector
@@ -1924,7 +1932,11 @@ export async function continueTask(
     let run: Awaited<ReturnType<typeof runWorkerRound>>
     try {
       run = await runWorkerRound(
-        { runtime: deps.runtime, transcript: deps.transcript },
+        {
+          runtime: deps.runtime,
+          transcript: deps.transcript,
+          ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
+        },
         {
           projectId: msg.projectId,
           taskId,
@@ -2025,7 +2037,10 @@ export async function continueTask(
       action: 'worker',
       fromAgent: current,
       toAgent: current,
-      workerOutput: run.text,
+      workerOutput:
+        run.text.trim() === '' && run.workspaceChanged === true
+          ? emptyOutputNote(run.nudgeCount)
+          : run.text,
       // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
       // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
       ...(input === 'user' ? { userMessage: payload } : {}),
@@ -2301,7 +2316,11 @@ export async function continueTask(
         // 复述短轮只读但同样可能跑很久，进度播报一并接上（§9.2.1）
         const restateProgressReport = progressReportFromLimits(deps.limits, deps.notify)
         const restateRun = await runWorkerRound(
-          { runtime: deps.runtime, transcript: deps.transcript },
+          {
+            runtime: deps.runtime,
+            transcript: deps.transcript,
+            ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
+          },
           {
             projectId: msg.projectId,
             taskId,

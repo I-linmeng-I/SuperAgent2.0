@@ -222,6 +222,7 @@ export function createFlows(options: FlowsOptions): Flows {
     memory: options.memory,
     transcript: options.transcript,
     git: options.git,
+    ...(options.listChangedFiles ? { listChangedFiles: options.listChangedFiles } : {}),
     command: options.command,
     notify,
     director,

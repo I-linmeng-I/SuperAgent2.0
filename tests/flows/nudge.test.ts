@@ -80,7 +80,9 @@ describe('ORC-NUDGE-02 被中止 → 向同一会话发「继续」', () => {
 
     expect(runtime.requests).toHaveLength(2)
     expect(runtime.requests[0]?.prompt).toBe('交接包全文')
-    expect(runtime.requests[1]?.prompt).toBe('继续')
+    expect(runtime.requests[1]?.prompt).toContain('继续')
+    // 必须要求「先汇报」：否则被掐轮文本为空 → 只能判 stalled 把用户叫回来
+    expect(runtime.requests[1]?.prompt).toContain('已经完成')
     expect(runtime.requests[1]?.sessionKey).toBe(runtime.requests[0]?.sessionKey)
     expect(runtime.requests[1]?.sessionKey).toBe('worker:p1/t-abc-def')
 
@@ -111,6 +113,23 @@ describe('ORC-NUDGE-03 续跑到上限仍不收敛 → stalled', () => {
   })
 })
 
+describe('ORC-NUDGE-07 续跑用尽但有文本 → 不算停滞（交给审计）', () => {
+  it('每轮都被掐但都产出了汇报 → stalled = false', async () => {
+    const runtime = makeFakeRuntime([
+      { text: '已完成 A', nudged: true, elapsedMs: 900_000 },
+      { text: '已完成 B', nudged: true, elapsedMs: 900_000 },
+      { text: '已完成 C', nudged: true, elapsedMs: 900_000 },
+      { text: '已完成 D', nudged: true, elapsedMs: 900_000 },
+    ])
+
+    const result = await runWorker(runtime, baseInput)
+
+    expect(result.nudgeCount).toBe(WORKER_NUDGE_LIMIT)
+    expect(result.stalled).toBe(false)
+    expect(result.textSegments.length).toBe(1 + WORKER_NUDGE_LIMIT)
+  })
+})
+
 describe('ORC-NUDGE-04 看门狗阈值确实传到 runtime', () => {
   it('每轮都带 §9.2 的三个阈值', async () => {
     const runtime = makeFakeRuntime([{ text: 'ok' }])
@@ -134,6 +153,77 @@ describe('ORC-NUDGE-05 真超时且无产出仍抛 timeout', () => {
 
     await expect(runWorker(runtime, baseInput)).rejects.toBeInstanceOf(HarnessError)
     await expect(runWorker(runtime, baseInput)).rejects.toMatchObject({ code: 'timeout' })
+  })
+})
+
+describe('ORC-NUDGE-08 零文本但工作区推进 → 不算停滞', () => {
+  it('probeWorkspace 前后不同 → stalled=false、workspaceChanged=true', async () => {
+    const runtime = makeFakeRuntime([{ text: '', nudged: true, elapsedMs: 900_000 }])
+    let calls = 0
+    const result = await runWorker(runtime, {
+      ...baseInput,
+      probeWorkspace: async () => (++calls === 1 ? '' : 'a.txt'),
+    })
+
+    expect(result.nudgeCount).toBe(WORKER_NUDGE_LIMIT)
+    expect(result.stalled).toBe(false)
+    expect(result.workspaceChanged).toBe(true)
+  })
+
+  it('前后相同 → 仍然 stalled', async () => {
+    const runtime = makeFakeRuntime([{ text: '', nudged: true, elapsedMs: 900_000 }])
+    const result = await runWorker(runtime, {
+      ...baseInput,
+      probeWorkspace: async () => '',
+    })
+
+    expect(result.stalled).toBe(true)
+    expect(result.workspaceChanged).toBe(false)
+  })
+
+  it('probeWorkspace 抛错 → 不把本轮判失败，退回文本判据', async () => {
+    const runtime = makeFakeRuntime([{ text: '', nudged: true, elapsedMs: 900_000 }])
+    const result = await runWorker(runtime, {
+      ...baseInput,
+      probeWorkspace: async () => {
+        throw new Error('git down')
+      },
+    })
+
+    expect(result.stalled).toBe(true)
+    expect(result.workspaceChanged).toBeUndefined()
+  })
+})
+
+describe('ORC-NUDGE-09 runWorkerRound 接入工作区指纹', () => {
+  it('零文本但 listChangedFiles 有变化 → stalled=false 且透传 workspaceChanged', async () => {
+    const root = makeTempRoot()
+    const transcript = new TaskTranscriptStore(root)
+    const runtime = makeFakeRuntime([{ text: '', nudged: true, elapsedMs: 900_000 }])
+    let call = 0
+
+    const result = await runWorkerRound(
+      {
+        runtime,
+        transcript,
+        listChangedFiles: async () => {
+          call += 1
+          return call === 1 ? [] : ['a.txt']
+        },
+      },
+      {
+        ...baseInput,
+        worktreePath: 'unused',
+        toAgent: 'assistant',
+        userMessage: 'new task',
+        charterText: 'task',
+        memoryText: '(none)',
+        expectedOutput: 'summary',
+      },
+    )
+
+    expect(result.stalled).toBe(false)
+    expect(result.workspaceChanged).toBe(true)
   })
 })
 
@@ -166,6 +256,6 @@ describe('ORC-NUDGE-06 续跑在流水里留痕', () => {
     const nudgeLogs = logs.filter((log) => log.action === '自动续跑')
     expect(nudgeLogs).toHaveLength(1)
     expect(nudgeLogs[0]?.fromAgent).toBe('assistant')
-    expect(nudgeLogs[0]?.reason).toContain('40 分钟')
+    expect(nudgeLogs[0]?.reason).toContain('60 分钟')
   })
 })

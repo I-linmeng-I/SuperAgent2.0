@@ -12,7 +12,7 @@ import type { AgentRuntimePort } from './runtime.js'
 /**
  * 慢轮看门狗阈值（docs/orchestration.md §9.2）。
  *
- * 触发任一：单轮 `elapsedMs > 40 min`、`toolCalls > 200`，
+ * 触发任一：单轮 `elapsedMs > 60 min`、`toolCalls > 200`，
  * 或**同一工具 + 同一参数连续 ≥ 5 次**（原地打转）。
  * 触发后**中止本轮**并向同一会话发「继续」，不弹卡片（用户看不到思考链，
  * 唯一能给的答案就是「继续」，直接代发等价且能重置模型对齐）。
@@ -35,8 +35,17 @@ export interface WorkerWatchdogLimits {
   maxIdenticalToolCalls?: number
 }
 
-/** 续跑用的 user 消息（§9.2 原文即「继续」） */
-const NUDGE_PROMPT = '继续'
+/**
+ * 续跑用的 user 消息。
+ *
+ * **不能只写「继续」**：模型在工具调用阶段不发 `assistant.message`，一旦在最后一次
+ * 工具调用结束前被掐，整轮产出就是空字符串（`raw_turns.content` 落成 `len=0`），
+ * 上游只能判 `stalled` 并把用户叫回来 —— 工作区明明在推进（实测见
+ * `docs/orchestration.md` §9.2）。要求「先汇报」能让被掐后的新一轮**开头**就产出一段
+ * 文本，`textSegments` 不再为空，审计也有东西可看。
+ */
+const NUDGE_PROMPT =
+  '继续。先用一两句话说明到目前为止已经完成/改动了什么，然后接着做剩下的部分（不要重复已完成的工作）。'
 
 export interface WorkerNudgeEvent {
   /** 第几次续跑（1 起） */
@@ -67,6 +76,14 @@ export interface WorkerRunInput {
   nudgeLimit?: number
   /** 每次自动续跑时回调（编排层据此落 `handoff_logs`） */
   onNudge?: (event: WorkerNudgeEvent) => void | Promise<void>
+  /**
+   * 工作区指纹（本棒开始 / 结束各取一次）。返回串不同 = 这一棒确实推进了。
+   *
+   * 实测：被掐轮常常**零文本**（模型在工具调用阶段不发 `assistant.message`），
+   * 但文件一直在长。只按文本判停滞会把「做完了但没汇报」当成「没进展」，
+   * 把用户叫回来重开一棒、nudge 额度白白重置。
+   */
+  probeWorkspace?: () => Promise<string>
 }
 
 export interface WorkerRunResult {
@@ -80,12 +97,31 @@ export interface WorkerRunResult {
   timedOut: boolean
   /** 本棒内已自动续跑次数 */
   nudgeCount: number
-  /** 续跑到上限仍未收敛（上层应转 `UNCERTAIN` 并 `@用户`） */
+  /**
+   * 续跑到上限仍未收敛，上层应转 `UNCERTAIN` 并 `@用户`。
+   *
+   * 判据是「续跑用尽 **且** 整棒零文本 **且** 工作区没有推进」：只要模型汇报过、
+   * 或者文件确实变了，就不该把用户叫回来（那会让 nudge 额度白白重置）。
+   */
   stalled: boolean
+  /** 本棒结束时工作区相对开始时是否变化（未提供 `probeWorkspace` 时为 undefined） */
+  workspaceChanged?: boolean
   /** 本棒各轮产出拼接（空文本轮被跳过） */
   textSegments: string[]
   /** 本棒起点事件 id（`/stop` 的 rewind 目标），拿不到时 undefined */
   entryEventId?: string
+}
+
+/** 探测工作区指纹；失败一律返回 `undefined`（探测不该把这一棒判成失败）。 */
+async function probeWorkspaceQuietly(
+  probe: (() => Promise<string>) | undefined,
+): Promise<string | undefined> {
+  if (probe === undefined) return undefined
+  try {
+    return await probe()
+  } catch {
+    return undefined
+  }
 }
 
 export function workerSessionKey(projectId: string, taskId: string): string {
@@ -126,6 +162,7 @@ export async function runWorker(
     })
 
   const textSegments: string[] = []
+  const beforeWorkspace = await probeWorkspaceQuietly(input.probeWorkspace)
   let result = await runOnce(input.prompt)
   let elapsedMsTotal = result.elapsedMs
   let nudgeCount = 0
@@ -153,12 +190,18 @@ export async function runWorker(
     )
   }
 
+  const afterWorkspace = await probeWorkspaceQuietly(input.probeWorkspace)
+  const workspaceChanged =
+    beforeWorkspace !== undefined && afterWorkspace !== undefined && beforeWorkspace !== afterWorkspace
+
   return {
     ...result,
     text: textSegments.join('\n\n'),
     elapsedMsTotal,
     nudgeCount,
-    stalled: result.nudged === true,
+    // 有文本 = 模型汇报过；工作区变了 = 确实做了事。两者只要占一条就不算停滞。
+    stalled: result.nudged === true && textSegments.length === 0 && !workspaceChanged,
+    ...(beforeWorkspace === undefined || afterWorkspace === undefined ? {} : { workspaceChanged }),
     textSegments,
   }
 }

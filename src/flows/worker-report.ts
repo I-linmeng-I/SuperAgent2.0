@@ -113,6 +113,14 @@ export function progressReportFromLimits(
   }
 }
 
+/** 被掐轮零文本、但工作区确实改了：给审计一句机器事实，别让它只看到空串。 */
+export function emptyOutputNote(nudgeCount: number): string {
+  return (
+    `（本轮被看门狗中止并自动续跑 ${nudgeCount} 次，工人未输出总结；` +
+    '工作区已有改动，请结合门禁结果与「本轮修改」判断，不要当成什么都没做）'
+  )
+}
+
 export interface WorkerRoundResult {
   text: string
   sessionId: string
@@ -122,8 +130,10 @@ export interface WorkerRoundResult {
   createdAt: string
   /** 本棒内自动续跑次数（§9.2） */
   nudgeCount: number
-  /** 续跑到上限仍未收敛，上层应转 `UNCERTAIN` 并 `@用户` */
+  /** 续跑用尽且零文本、零工作区变化，上层应转 `UNCERTAIN` 并 `@用户` */
   stalled: boolean
+  /** 本棒结束时工作区相对开始时是否有变化（未接入 git 端口时为 undefined） */
+  workspaceChanged?: boolean
 }
 
 /** 看门狗触发维度 → 人读原因（写进 `handoff_logs.reason`） */
@@ -181,7 +191,12 @@ function startProgressReport(
 
 /** 工人的一棒：拼包 → 跑 → 落 `raw_turns` */
 export async function runWorkerRound(
-  deps: { runtime: AgentRuntimePort; transcript: TranscriptPort },
+  deps: {
+    runtime: AgentRuntimePort
+    transcript: TranscriptPort
+    /** 工作区指纹来源（判断「工作区有没有推进」）；未接入时退回文本判据 */
+    listChangedFiles?: (worktreePath: string) => Promise<string[]>
+  },
   input: WorkerRoundInput,
 ): Promise<WorkerRoundResult> {
   const prompt = buildHandoffPrompt({
@@ -206,6 +221,7 @@ export async function runWorkerRound(
   const nudgeLimit = Math.max(0, input.nudgeLimit ?? WORKER_NUDGE_LIMIT)
 
   const stopProgressReport = startProgressReport(deps, input)
+  const listChangedFiles = deps.listChangedFiles
   const result = await runWorker(deps.runtime, {
     projectId: input.projectId,
     taskId: input.taskId,
@@ -215,6 +231,12 @@ export async function runWorkerRound(
     ...(input.restate ? { restate: true } : {}),
     watchdog,
     nudgeLimit,
+    ...(listChangedFiles
+      ? {
+          probeWorkspace: async () =>
+            (await listChangedFiles(input.worktreePath)).slice().sort().join('\n'),
+        }
+      : {}),
     onNudge: (event) => {
       nudgeEvents.push(event)
       // 续跑必须让用户看见「是接着干，不是从零重来」——否则只能看到耗时反复归零，
@@ -290,6 +312,9 @@ export async function runWorkerRound(
     createdAt: record.createdAt,
     nudgeCount: result.nudgeCount,
     stalled: result.stalled,
+    ...(result.workspaceChanged === undefined
+      ? {}
+      : { workspaceChanged: result.workspaceChanged }),
   }
 }
 
