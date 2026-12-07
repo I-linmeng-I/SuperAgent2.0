@@ -365,6 +365,8 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 
 **git 是硬前置，不是可选能力。** v0 的全部任务隔离都建立在 `git worktree` 上（一个任务 = 一条 `task/<taskId>` 分支 + 一个 worktree），仓库不可用就没有「任务」这个概念。因此**建项目 / 改项目时就要拒掉**，不能等到建单才炸。
 
+**提交信息用「标题系统 + done 系统」**（2026-12-07）：原先合并提交只写 `Merge task/<taskId>`、工人分支只写 `task(<taskId>): <动作>`，`git log` 里除了任务 ID 看不出干了什么。现在由 `flows/commit-message.ts` 统一拼装 —— 首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`），正文逐条列任务级 `progress.json` 的 `done`，末行 `任务：<taskId>` 便于反查；合并提交在标题前加 `合并：` 前缀，与任务分支上的普通提交区分。`progress.json` **只在结单终态删除**（结算「只发卡」不删），这样发卡后的合并提交仍能带 done；面板批准路径另由结算流水线把拼好的信息经 `MergeDecisionInput.commitMessage` 透传给 `commitMerge`（`tests/flows/commit-message.test.ts`、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）。
+
 校验器 `checkRepoReady`（`src/git/index.ts`）逐项判定，失败时给出 `RepoProblem` 与可复制执行的修复命令：
 
 | `RepoProblem` | 含义 | 下发修复命令 |

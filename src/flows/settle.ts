@@ -19,6 +19,7 @@ import {
   type InboundDeps,
 } from './inbound.js'
 import { DEFAULT_WORKER_ROLE, entryAgentOf } from './lifecycle.js'
+import { resolveTaskCommitMessage } from './commit-message.js'
 import type {
   MergeDecisionInput,
   MergeDecisionResult,
@@ -215,6 +216,7 @@ async function runCurrentGates(
 async function finishDecision(
   deps: SettleTaskDeps,
   input: SettleTaskInput,
+  commitMessage?: string,
 ): Promise<SettleTaskResult> {
   const decision = await deps.decide({
     projectId: input.projectId,
@@ -222,6 +224,7 @@ async function finishDecision(
     action: input.mode === 'approve' ? 'approve' : 'reject',
     sourceId: input.sourceId,
     ...(input.operatorId ? { operatorId: input.operatorId } : {}),
+    ...(commitMessage ? { commitMessage } : {}),
   })
   if (decision.outcome === 'merged') {
     return { status: 'merged', message: '已提交并结单。', decision }
@@ -243,18 +246,17 @@ async function finishDecision(
  * 删掉本轮编排中间文件。
  *
  * 必须在 `commitWorktree` **之前**删：`git add -A` 会把它们带进任务分支，最后
- * 混进基线仓库。`progress.json` 在任务目录（worktree 之外），与另五个同批清。
+ * 混进基线仓库。
+ *
+ * **不删 `progress.json`**：它在任务目录、worktree 之外，本来就不进任务分支；
+ * 留着它，之后的合并提交才能继续带「已完成事项」（`flows/commit-message.ts`）。
+ * 真正的删除放在结单终态（`merge-decision.ts` 的 `dropClosedTaskDir`）。
  */
-async function clearOrchestrationFiles(
-  deps: SettleTaskDeps,
-  input: SettleTaskInput,
-  worktreePath: string,
-): Promise<void> {
+async function clearOrchestrationFiles(worktreePath: string): Promise<void> {
   removeGatesFile(worktreePath)
   await removeArtifactsFile(worktreePath)
   await removeChangesFile(worktreePath)
   await removeStatusFile(worktreePath)
-  await deps.progress?.remove(input.projectId, input.taskId)
   await removeConflictResolutionFile(worktreePath)
 }
 
@@ -334,15 +336,24 @@ export function createSettleTask(
         let artifacts = await readArtifactsFile(worktreePath)
         let conflictNotes = await readConflictResolutionFile(worktreePath)
         let changes = await readChangesFile(worktreePath)
-        await clearOrchestrationFiles(deps, input, worktreePath)
+        // 提交信息必须在 `clearOrchestrationFiles` **之前**拼：已完成事项就在
+        // 即将删掉的 `progress.json` 里。快照失败只丢标题，不阻断结算。
+        const taskSnapshot = await deps
+          .loadSnapshot(input.projectId, input.taskId)
+          .catch(() => undefined)
+        const commitMessage = await resolveTaskCommitMessage({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          ...(taskSnapshot
+            ? { title: taskSnapshot.taskTitle, body: taskSnapshot.taskBody }
+            : {}),
+          ...(deps.progress ? { progress: deps.progress } : {}),
+        })
+        await clearOrchestrationFiles(worktreePath)
 
         // 先落盘再对齐基线：worktree 有未提交或未跟踪文件时 `git merge` 会拒绝
         // （"would be overwritten by merge"）。以前这里直接抛错，用户只看到「操作失败」。
-        await deps.git.commitWorktree(
-          input.projectId,
-          input.taskId,
-          `chore: settle ${input.taskId}`,
-        )
+        await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
 
         const baseBranch = deps.baseBranchFor(input.projectId)
         let aligned = await deps.git.mergeBaseIntoWorktree(
@@ -352,11 +363,7 @@ export function createSettleTask(
         )
         if (aligned.status === 'worktree-dirty') {
           // 提交与合并之间又冒出新文件（工人后台进程、编辑器写盘）→ 再落盘一次。
-          await deps.git.commitWorktree(
-            input.projectId,
-            input.taskId,
-            `chore: settle ${input.taskId}`,
-          )
+          await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
           aligned = await deps.git.mergeBaseIntoWorktree(
             input.projectId,
             input.taskId,
@@ -369,11 +376,12 @@ export function createSettleTask(
           )
         }
         if (aligned.status === 'conflict') {
-          const snapshot = await deps.loadSnapshot(input.projectId, input.taskId)
+          const repairSnapshot =
+            taskSnapshot ?? (await deps.loadSnapshot(input.projectId, input.taskId))
           const repair = await runRepairRound(
             deps,
             input,
-            snapshot,
+            repairSnapshot,
             aligned.files.length > 0
               ? aligned.files
               : (input.conflictFiles ?? []),
@@ -401,13 +409,9 @@ export function createSettleTask(
             (await readConflictResolutionFile(worktreePath)) ?? conflictNotes
           const freshChanges = await readChangesFile(worktreePath)
           if (freshChanges.summaries.size > 0) changes = freshChanges
-          await clearOrchestrationFiles(deps, input, worktreePath)
+          await clearOrchestrationFiles(worktreePath)
           // 修复与合并结果必须落盘，否则随 worktree 删除一起消失。
-          await deps.git.commitWorktree(
-            input.projectId,
-            input.taskId,
-            `chore: settle ${input.taskId}`,
-          )
+          await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
         }
 
         const probe = await deps.git.probeMerge(input.projectId, input.taskId)
@@ -424,7 +428,7 @@ export function createSettleTask(
         }
 
         if (input.mode !== 'card') {
-          const result = await finishDecision(deps, input)
+          const result = await finishDecision(deps, input, commitMessage)
           if (result.status === 'merged') {
             await deliverArtifacts(deps, input.projectId, input.taskId, artifacts)
           }

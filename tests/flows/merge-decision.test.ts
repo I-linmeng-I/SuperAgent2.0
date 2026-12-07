@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { handleMergeDecision } from '../../src/flows/merge-decision.js'
 import type { MergeDecisionDeps } from '../../src/flows/merge-decision.js'
+import type { TaskSnapshot } from '../../src/flows/worker-report.js'
 import type { MemoryEntry } from '../../src/memory/index.js'
 
 const PROJECT = 'proj-md'
@@ -163,7 +164,7 @@ describe('MD-01 批准：干净合并 → 删 worktree + 结单', () => {
     expect(result).toEqual({ outcome: 'merged', taskClosed: true })
 
     expect(f.git.probeMerge).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK, expect.any(String))
     expect(f.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
 
     // 顺序：先读 transcript 归纳，再关任务
@@ -918,7 +919,7 @@ describe('MD-11 基线工作区脏：发自助卡（提交 / 丢弃后合并）'
 
     expect(f.git.commitBaselineChanges).toHaveBeenCalledWith(PROJECT, expect.stringContaining(TASK))
     expect(result).toEqual({ outcome: 'merged', taskClosed: true })
-    expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK, expect.any(String))
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
     expect(text).toContain('已把基线工作区的改动提交到基线')
   })
@@ -1061,6 +1062,66 @@ describe('MD-12 结单与打回播报 @ 用户', () => {
     )
     expect(ack?.[0]).toMatchObject({ mention: { userId: 'ou_owner' } })
     expect((ack?.[0] as { text: string }).text).toContain('已打回返工')
+  })
+})
+
+describe('MD-12 合并提交信息用任务标题与已完成事项（2026-12-07）', () => {
+  function snapshot(): TaskSnapshot {
+    return {
+      charter: {} as TaskSnapshot['charter'],
+      taskTitle: '修复登录超时',
+      taskBody: '让登录在 30 秒内完成',
+      workflow: [],
+      memoryText: '',
+    }
+  }
+
+  it('标题作 subject、done 作正文、任务 ID 收尾', async () => {
+    const f = makeFakes()
+    f.deps.loadSnapshot = vi.fn(async () => snapshot())
+    const remove = vi.fn(async () => undefined)
+    f.deps.progress = {
+      read: async () => ({ done: ['补了超时重试', '更新了超时配置'], todos: ['还差文档'] }),
+      write: async () => undefined,
+      remove,
+    }
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    const message = f.git.commitMerge.mock.calls[0]?.[2] as string
+    expect(message.split('\n')[0]).toBe('合并：修复登录超时')
+    expect(message).toContain('- 补了超时重试')
+    expect(message).toContain('- 更新了超时配置')
+    expect(message).toContain(`任务：${TASK}`)
+    // 未完成事项不属于「这次合并带进去了什么」
+    expect(message).not.toContain('还差文档')
+    // 任务结单后才清 progress.json；写提交信息时它还在
+    expect(remove).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.git.commitMerge.mock.invocationCallOrder[0]).toBeLessThan(
+      remove.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+    )
+  })
+
+  it('调用方已拼好 commitMessage 时直接透传，不再读快照', async () => {
+    const f = makeFakes()
+    const loadSnapshot = vi.fn(async () => snapshot())
+    f.deps.loadSnapshot = loadSnapshot
+
+    await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+      sourceId: 'om_card_m17',
+      commitMessage: '合并：预先拼好的信息',
+    })
+
+    expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK, '合并：预先拼好的信息')
+    expect(loadSnapshot).not.toHaveBeenCalled()
   })
 })
 

@@ -60,6 +60,7 @@ import {
   writeEmptyChangesFile,
 } from './changes-file.js'
 import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
+import { resolveTaskCommitMessage } from './commit-message.js'
 import { renderPermissionReport } from './render-card.js'
 import { withWorktreeNotice } from './worktree-notice.js'
 import { messageFromIntent, type PendingCreateStore } from './pending-create.js'
@@ -2209,11 +2210,17 @@ export async function continueTask(
           await removeChangesFile(worktreePath)
           await removeStatusFile(worktreePath)
           await removeConflictResolutionFile(worktreePath)
-          await deps.git.commitWorktree(
-            msg.projectId,
+          // 提交信息用「任务标题 + 已完成事项」：只写任务 ID 的话，git 历史里
+          // 谁也不知道这棒干了什么。done 在 `status.json` 删除后仍可从任务级
+          // `progress.json` 读到（它在 worktree 之外）。
+          const commitMessage = await resolveTaskCommitMessage({
+            projectId: msg.projectId,
             taskId,
-            `task(${taskId}): ${audit.decision.action}`,
-          )
+            title: snapshot.taskTitle,
+            body: snapshot.taskBody,
+            ...(deps.progress ? { progress: deps.progress } : {}),
+          })
+          await deps.git.commitWorktree(msg.projectId, taskId, commitMessage)
           // 初始化任务与正式任务同一个出口：同样发合并卡，等用户点「批准合并」。
           // 卡片正文里没有验证节，是因为初始化剧本确实没有门禁（`runGates` 无
           // active gate 时不会产出 `summary.gates`），不是走了另一条渲染分支。
