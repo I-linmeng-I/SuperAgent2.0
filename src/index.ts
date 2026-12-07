@@ -21,7 +21,7 @@ import {
 } from './config/global.js'
 import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from './config/scaffold.js'
 import { loadModuleConfigs } from './config/modules.js'
-import { HarnessError } from './domain/errors.js'
+import { HarnessError, markUserNotified } from './domain/errors.js'
 import { HarnessFailure } from './harness/failures.js'
 import type { ProjectConfig } from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
@@ -870,9 +870,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
              * 必须上抛：卡片失败若不抛，`lark/index.ts` 会把它当处理成功记账，
              * 同一个按钮的后续点击（去重键不含 event_id）在 TTL 内全被丢弃 ——
              * 用户点一次失败后就再也点不动。失败卡片已由 `handleMergeDecision`
-             * 内部 `sendFailure` 发出，这里只是让去重表不记账。
+             * 内部 `sendFailure` 发出，标记后通信层只记日志、不再补发一条
+             * 无从定位的群消息。
              */
-            throw error
+            throw markUserNotified(error)
           }
         }
         return

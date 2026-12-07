@@ -47,3 +47,29 @@ export class HarnessError extends Error {
     this.code = code
   }
 }
+
+/**
+ * 「这次失败已经播报给用户」的约定标记。
+ *
+ * 业务层发过失败卡片 / 失败播报（都在任务话题里，带任务与场景）之后，底层兜底
+ * 若再发一条，就变成重复播报 —— 而那条恰恰无从定位是哪句话。底层见到标记只
+ * 记日志与状态，不再对用户说话。
+ */
+interface UserNotifiedError {
+  userNotified?: true
+}
+
+export function markUserNotified<T>(error: T): T {
+  if (error && typeof error === 'object') {
+    try {
+      ;(error as UserNotifiedError).userNotified = true
+    } catch {
+      // 冻结对象等极端情况：标记失败只退化为多播一条，不因此抛错
+    }
+  }
+  return error
+}
+
+export function isUserNotified(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as UserNotifiedError).userNotified)
+}

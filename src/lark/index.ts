@@ -9,6 +9,7 @@ import type {
   PermissionCheckResult,
   ProjectChannelStatus,
 } from '../domain/channel-status.js'
+import { isUserNotified } from '../domain/errors.js'
 import type {
   AttachmentBundleManifest,
   InboundMessage,
@@ -153,10 +154,11 @@ interface ProjectRuntime {
  * 上半段用大白话说清「怎么了 + 现在该干什么」（消除不知所措），
  * 下半段保留原始报错摘要（用户不用看懂，截图转给管理员时一眼能定位）。
  */
-export function formatInboundErrorForUser(err: Error): string {
+export function formatInboundErrorForUser(err: Error, triggerText?: string): string {
   const raw = (err.message || String(err)).trim()
   const detail = raw.length > 240 ? `${raw.slice(0, 240)}…` : raw
-  const techLine = detail ? `\n错误详情（反馈排查用）：${detail}` : ''
+  // 触发消息摘要放在详情之前：即使提示落在群顶层，也能对上「是哪句」
+  const techLine = summarizeTrigger(triggerText) + (detail ? `\n错误详情（反馈排查用）：${detail}` : '')
 
   if (/is not valid JSON|Unexpected token|JSON/i.test(raw)) {
     return (
@@ -184,6 +186,13 @@ export function formatInboundErrorForUser(err: Error): string {
     '👉 建议操作：可以先试着把刚才那句话原样再发一遍；如果还是不行，请把这条消息截图发给管理员。' +
     techLine
   )
+}
+
+/** 把触发消息压成一行短摘要（空白折叠、超长截断），没有就不加这一行。 */
+function summarizeTrigger(text: string | undefined): string {
+  const flat = (text ?? '').replace(/\s+/g, ' ').trim()
+  if (!flat) return ''
+  return `\n触发消息：${flat.length > 60 ? `${flat.slice(0, 60)}…` : flat}`
 }
 
 /**
@@ -817,26 +826,34 @@ export class LarkCommLayer implements LarkPort {
     if (rt.unsubscribers.length > 0) return
 
     const unsubMsg = rt.client.onMessage(async (msg: NormalizedMessage) => {
+      // 提在 try 外：失败提示要靠它回到「哪句话、哪个话题」
+      let inbound: InboundMessage | null | undefined
       try {
         this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
-        const inbound = await rt.inbound.handleMessage(msg, rt.client)
+        inbound = await rt.inbound.handleMessage(msg, rt.client)
         if (!inbound) return
         this.clearConsumedBurstAttachments(inbound)
         await this.dispatchInbound(inbound)
         // 处理成功才记账：dispatchInbound 抛错时不记账，飞书重投才能被重新处理
         rt.inbound.markProcessed(inbound)
       } catch (error) {
+        const topicId = inbound?.topicId ?? msg.threadId
+        const triggerText = inbound?.text || msg.content
         this.reportInboundError(rt, 'message', error, {
           messageId: msg.messageId,
           chatId: msg.chatId,
+          ...(inbound?.taskId ? { taskId: inbound.taskId } : {}),
+          ...(topicId ? { topicId } : {}),
+          ...(triggerText ? { triggerText } : {}),
         })
       }
     })
 
     const unsubCard = rt.client.onCardAction(async (evt: CardActionEvent) => {
+      let inbound: InboundMessage | null | undefined
       try {
         this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
-        const inbound = await rt.inbound.handleCardAction(evt, rt.client)
+        inbound = await rt.inbound.handleCardAction(evt, rt.client)
         if (!inbound) return
         await this.dispatchInbound(inbound)
         rt.inbound.markProcessed(inbound)
@@ -844,6 +861,8 @@ export class LarkCommLayer implements LarkPort {
         this.reportInboundError(rt, 'card_action', error, {
           messageId: evt.messageId,
           chatId: evt.chatId,
+          ...(inbound?.taskId ? { taskId: inbound.taskId } : {}),
+          ...(inbound?.topicId ? { topicId: inbound.topicId } : {}),
         })
       }
     })
@@ -980,12 +999,24 @@ export class LarkCommLayer implements LarkPort {
    *
    * 关键：绝不让异常逃回 SDK 回调层 —— 那会静默吞掉整条消息（附件下载失败时
    * 用户看到的只是「机器人不理我」）。同时写状态 + 诊断回调，并尽力回一条提示。
+   *
+   * 提示必须**回到出事的那条消息**：任务话题里的回复进原话题，话题外的引用
+   * 原消息。否则用户在群里只看到一条孤零零的「故障」，对不上是哪句、哪个任务。
    */
   private reportInboundError(
     rt: ProjectRuntime,
     inboundKind: 'message' | 'card_action' | 'bot_added',
     error: unknown,
-    ctx: { messageId?: string; chatId?: string },
+    ctx: {
+      messageId?: string
+      chatId?: string
+      /** 命中的任务：有绑定就按绑定回任务话题 */
+      taskId?: string
+      /** 消息所在话题：没有任务绑定时也靠它留在原话题 */
+      topicId?: string
+      /** 触发报错的那句话，回给用户用来对上「是哪条」 */
+      triggerText?: string
+    },
   ): void {
     const err = error instanceof Error ? error : new Error(String(error))
     this.statusHub.updateStatus(rt.project.id, {
@@ -999,18 +1030,35 @@ export class LarkCommLayer implements LarkPort {
       ...(ctx.chatId ? { chatId: ctx.chatId } : {}),
       error: err,
     })
-    if (ctx.chatId) {
-      // 尽力告知用户；队列暂停时也会落盘，恢复后补发。
-      // 飞书侧只发普通用户看得懂的人话提示；精确原始报错已进上方 statusHub（面板）与 onDiagnostic（日志）。
-      void rt.outbox
-        .enqueue({
-          projectId: rt.project.id,
-          chatId: ctx.chatId,
-          format: 'text',
-          content: formatInboundErrorForUser(err),
-        })
-        .catch(() => {})
-    }
+    // 业务层已经发过失败卡片 / 失败播报（都在话题里、带任务与场景），这里再补
+    // 一条只会重复，而且恰恰是那条不知道对哪句的。
+    if (isUserNotified(err)) return
+    if (!ctx.chatId) return
+
+    /*
+     * 话题内：引用触发消息 + `reply_in_thread`，回复落在同一话题；
+     * 只有任务 id：不传锚点，交给 `OutboundHandler.send` 按绑定补 rootMessageId；
+     * 都没有（建单前就失败）：群里引用那句原话，至少能看出是哪条。
+     */
+    const anchor =
+      ctx.topicId && ctx.messageId
+        ? { replyToMessageId: ctx.messageId, replyInThread: true }
+        : !ctx.taskId && ctx.messageId
+          ? { replyToMessageId: ctx.messageId }
+          : {}
+    // 尽力告知用户；队列暂停时也会落盘，恢复后补发。
+    // 飞书侧只发普通用户看得懂的人话提示；精确原始报错已进上方 statusHub（面板）与 onDiagnostic（日志）。
+    void this.outbound
+      .send({
+        projectId: rt.project.id,
+        chatId: ctx.chatId,
+        ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+        ...(ctx.topicId ? { topicId: ctx.topicId } : {}),
+        ...anchor,
+        format: 'text',
+        content: formatInboundErrorForUser(err, ctx.triggerText),
+      })
+      .catch(() => {})
   }
 
   private clearConsumedBurstAttachments(inbound: InboundMessage): void {
