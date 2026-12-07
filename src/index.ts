@@ -594,6 +594,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       askUser: (input) => lark.askUser(input),
       sendMergeCard: (input) => lark.sendMergeCard(input),
       sendFailureCard: (input) => lark.sendFailureCard(input),
+      sendServiceCard: (input) => lark.sendServiceCard(input),
     },
     loadSnapshot,
     progress,
@@ -800,8 +801,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           }
           return
         }
-        if (action === 'retry-permission' && typeof value?.token === 'string') {          try {
-            const outcome = await flows.retryPermissionCreate({
+        if (action === 'retry-permission' && typeof value?.token === 'string') {          try {            const outcome = await flows.retryPermissionCreate({
               projectId: message.projectId,
               token: value.token,
               // 卡片所在消息即投递目标：卡在哪条消息下，回执就回哪儿
@@ -824,6 +824,37 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
               },
             })
             // 同合并卡：失败必须上抛，否则去重表记账后用户再也点不动
+            throw error
+          }
+          return
+        }
+        /*
+         * 「启动服务」按钮：按卡片里声明的命令，在任务 worktree 里重开本地服务。
+         * 重复点击 = 重启（先杀旧监听者再起），本来就是幂等的，不需要额外索引。
+         */
+        if (action === 'start-service' && typeof value?.taskId === 'string') {
+          try {
+            const outcome = await flows.handleServiceCardAction({
+              projectId: message.projectId,
+              value,
+              ...(message.userId ? { operatorId: message.userId } : {}),
+            })
+            console.log(
+              `[service] project=${message.projectId} task=${value.taskId} outcome=${outcome}`,
+            )
+          } catch (error) {
+            console.error('[service] 启动服务处理失败', error)
+            log.write({
+              level: 'error',
+              source: 'lark',
+              message: 'handleServiceCardAction 失败',
+              detail: {
+                projectId: message.projectId,
+                taskId: value.taskId,
+                ...serializeError(error),
+              },
+            })
+            // 失败必须上抛：否则去重表记账后用户再也点不动
             throw error
           }
           return

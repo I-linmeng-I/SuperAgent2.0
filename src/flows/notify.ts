@@ -92,6 +92,23 @@ export interface NotifyLarkPort {
   }): Promise<void>
   sendMergeCard(input: MergeCardInput): Promise<void>
   /**
+   * 「一键启动本地服务」卡片（只有一个启动按钮）。
+   *
+   * 卡片构造留在 `lark/`（`buildServiceCard`），`flows/` 只给原料 ——
+   * 与合并卡同一条口径：通信层不认识业务概念。
+   */
+  sendServiceCard(input: {
+    projectId: string
+    taskId: string
+    label: string
+    command: string
+    args: readonly string[]
+    port?: number
+    url?: string
+    /** 工人写给用户的「打开后要做什么」；卡片正文展示 */
+    nextSteps?: string
+  }): Promise<void>
+  /**
    * 失败卡片（带「重试 / 放弃」按钮）。
    *
    * 卡片构造留在 `lark/` 层（`buildFailureCard`），`flows/` 只给原料 ——
@@ -424,6 +441,69 @@ export class Notifier {
       const message = error instanceof Error ? error.message : String(error)
       console.warn(`[progress] 播报发送失败（忽略） task=${input.taskId}: ${message}`)
     }
+  }
+
+  /**
+   * 旁路信息（按钮回执等）：同样**不查账不记账**，发送失败吞掉。
+   *
+   * 与 `sendProgress` 的区别只在日志前缀与语义 —— 点击回执不能因投递失败把
+   * 一次已经发生的操作报成失败。
+   */
+  async sendNotice(input: { projectId: string; taskId: string; text: string }): Promise<void> {
+    try {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'markdown',
+        content: input.text,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[notice] 播报发送失败（忽略） task=${input.taskId}: ${message}`)
+    }
+  }
+
+  /**
+   * 「一键启动本地服务」卡片：每棒最多一张，按 `handoffSeq` 幂等。
+   *
+   * 投递失败**上抛**给调用方：调用方（`auditRound`）会吞掉并记 warn，不影响
+   * 这一棒的播报与结单；这里不自己吞是为了让「发没发出去」可断言。
+   */
+  async sendServiceCard(input: {
+    projectId: string
+    taskId: string
+    handoffSeq: number
+    label: string
+    command: string
+    args: readonly string[]
+    port?: number
+    url?: string
+    nextSteps?: string
+  }): Promise<SendOutcome> {
+    const effectKey = computeEffectKey({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      step: 'send-service',
+      sourceId: String(input.handoffSeq),
+      ordinal: 0,
+    })
+    if (this.deps.transcript.getEffect(input.projectId, input.taskId, effectKey)) {
+      return 'duplicate'
+    }
+    await this.deps.lark.sendServiceCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      label: input.label,
+      command: input.command,
+      args: input.args,
+      ...(input.port === undefined ? {} : { port: input.port }),
+      ...(input.url === undefined ? {} : { url: input.url }),
+      ...(input.nextSteps === undefined ? {} : { nextSteps: input.nextSteps }),
+    })
+    this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
+      handoffSeq: input.handoffSeq,
+    })
+    return 'sent'
   }
 
   /**
