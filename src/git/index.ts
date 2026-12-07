@@ -61,12 +61,26 @@ export function createGitRunner(): GitRunner {
       })
       return { code: 0, stdout, stderr }
     } catch (error) {
-      const err = error as { code?: number; stdout?: string; stderr?: string }
-      return {
-        code: typeof err.code === 'number' ? err.code : 1,
-        stdout: err.stdout ?? '',
-        stderr: err.stderr ?? '',
+      const err = error as {
+        code?: number | string
+        stdout?: string
+        stderr?: string
+        message?: string
       }
+      /*
+       * 命令根本没起来（工作目录不存在 / git 不在 PATH）：`code` 是 `'ENOENT'`
+       * 这类字符串，输出全来自 Node 而非 git。这里给 `-1` 而不是 `1` ——
+       * 1 会被上层当成「git 正常退出但失败」，真实原因（比如 worktree 已被删）
+       * 就永远只表现为「退出 1、无输出」。
+       */
+      if (typeof err.code !== 'number') {
+        return {
+          code: -1,
+          stdout: err.stdout ?? '',
+          stderr: err.stderr?.trim() || err.message || 'git 命令无法启动',
+        }
+      }
+      return { code: err.code, stdout: err.stdout ?? '', stderr: err.stderr ?? '' }
     }
   }
 }
@@ -247,8 +261,16 @@ export async function commitWorktree(
   if (`${markerCheck.stdout}\n${markerCheck.stderr}`.includes('leftover conflict marker')) {
     throw new HarnessError('runtime', 'worktree still has unresolved merge conflicts')
   }
-  if (markerCheck.code !== 0 && markerCheck.code !== 1) {
-    throw new HarnessError('runtime', `git conflict check failed: ${markerCheck.stderr.trim()}`)
+  /*
+   * `--check` 用非 0 表示「发现问题」：实测 Git 2.55 报空白问题（行尾空格 /
+   * EOF 空行）退出 **2**，内容在 stdout、stderr 为空。那不是冲突，也不该卡住结单 ——
+   * 只有真带 stderr 的失败才算命令没跑通。
+   */
+  if (markerCheck.code !== 0 && markerCheck.stderr.trim()) {
+    throw new HarnessError(
+      'runtime',
+      `git diff --check failed in ${input.worktree}: ${markerCheck.stderr.trim()}`,
+    )
   }
   const unmerged = await runner(['ls-files', '-u'], { cwd: input.worktree })
   if (unmerged.code !== 0) {

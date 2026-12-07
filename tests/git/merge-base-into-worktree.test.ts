@@ -237,3 +237,23 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
     expect((await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree })).code).not.toBe(0)
   })
 })
+
+describe('commitWorktree / runner 的失败可见性（真实临时仓库）', () => {
+  it('暂存内容只有行尾空格与 EOF 空行时不阻塞提交（--check 退出 2 不是冲突）', async () => {
+    const { worktree } = await fixture()
+    // 实测 Git 2.55：`--check` 报空白问题时退出 2、内容在 stdout，stderr 为空。
+    await writeFile(join(worktree, 'spaces.txt'), 'trailing   \n\n\n')
+
+    await expect(
+      commitWorktree(runner, { worktree, message: 'commit blank issues' }),
+    ).resolves.toBe(true)
+    expect(await git(worktree, 'show', '--name-only', '--format=', 'HEAD')).toContain('spaces.txt')
+  })
+
+  it('工作目录不存在时 runner 报 -1 并带出真实原因，而不是「退出 1、无输出」', async () => {
+    const missing = join(tmpdir(), `sa2-missing-${process.pid}-${Date.now()}`)
+    const result = await runner(['status', '--porcelain'], { cwd: missing })
+    expect(result.code).toBe(-1)
+    expect(result.stderr.trim()).not.toBe('')
+  })
+})

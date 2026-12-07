@@ -25,4 +25,4 @@ docs/private/
 # Hindsight MCP 项目级配置（含本机绝对路径，不进仓库）
 .mcp.json
 
-tempdata/
+sandbox/
