@@ -33,7 +33,7 @@ export const PANEL_CSS = `
 ::-webkit-scrollbar-thumb:hover { background: #545d68; background-clip: content-box; }
 ::-webkit-scrollbar-thumb:active { background: #6e7681; background-clip: content-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
-/* [hidden] 的 UA 规则优先级最低，会被下面的 main{display:grid} / .chips{display:flex} 覆盖 */
+/* [hidden] 的 UA 规则优先级最低，会被下面的 main{column-count:2} / .search-bar{display:block} 覆盖 */
 [hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; }
 body {
@@ -52,18 +52,23 @@ h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
 .dot.poll { background: var(--degraded); }
 .dot.off { background: var(--down); }
 
-.chips { display: flex; gap: 10px; flex-wrap: wrap; margin: 16px 0 0; }
-.chip {
-  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 999px;
-  padding: 5px 14px; font-size: 12px; color: var(--text-dim);
-  display: flex; align-items: center; gap: 8px;
+.search-bar { margin: 16px 0 0; }
+.search-bar input {
+  width: 100%; max-width: 360px; background: var(--bg-elev);
+  border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); font-family: inherit; font-size: 13px; padding: 7px 12px;
 }
-.chip b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
+.search-bar input:focus { outline: none; border-color: var(--accent); }
+.search-bar input::placeholder { color: var(--text-dim); }
 
-main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+/* 两列瀑布流：卡片按自身高度排列，不做行对齐；窄屏退回归单列 */
+main { max-width: 1180px; margin: 0 auto; column-count: 2; column-gap: 14px; }
+main > .empty { column-span: all; }
+@media (max-width: 820px) { main { column-count: 1; } }
 .card {
   background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px;
   padding: 16px 18px; border-left: 3px solid var(--unknown);
+  margin-bottom: 14px; break-inside: avoid;
 }
 .card.ok { border-left-color: var(--ok); }
 .card.degraded { border-left-color: var(--degraded); }
@@ -82,10 +87,7 @@ main { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
 .badge.down { color: var(--down); }
 .badge.unknown { color: var(--unknown); }
 
-.grid {
-  display: grid; gap: 2px 22px; margin-top: 14px;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-}
+.grid { margin-top: 14px; }
 .field { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed rgba(48,54,61,.55); }
 .field:last-child { border-bottom: none; }
 .k { color: var(--text-dim); font-size: 12px; }
@@ -380,6 +382,7 @@ const REASONING_OPTIONS = [
 ];
 
 let lastSnapshot = null;
+let searchTerm = '';
 let capabilities = { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false };
 // 服务商 / 模型登记情况；null = 还没问到（按「可添加」处理，读不到不误挡）
 let modelRegistry = null;
@@ -404,41 +407,11 @@ const fmtTime = (ts) => {
   return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
 };
 
-const fmtAge = (ms) => {
-  if (ms === undefined || ms === null) return '—';
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return s + ' 秒前';
-  const m = Math.floor(s / 60);
-  if (m < 60) return m + ' 分钟前';
-  const h = Math.floor(m / 60);
-  if (h < 24) return h + ' 小时前';
-  return Math.floor(h / 24) + ' 天前';
-};
-
 const field = (k, v, cls) => {
   const row = el('div', 'field');
   row.append(el('span', 'k', k), el('span', 'v' + (cls ? ' ' + cls : ''), v));
   return row;
 };
-
-function renderSummary(summary, generatedAt) {
-  const box = document.getElementById('summary');
-  box.replaceChildren();
-  const items = [
-    ['项目', summary.projects],
-    ['正常', summary.ok],
-    ['降级', summary.degraded],
-    ['中断', summary.down],
-    ['待补发', summary.pendingOutbox],
-    ['权限告警', summary.permissionAlerts],
-  ];
-  for (const [label, value] of items) {
-    const chip = el('div', 'chip', label + ' ');
-    chip.append(el('b', null, String(value)));
-    box.append(chip);
-  }
-  document.getElementById('generated').textContent = '更新于 ' + fmtTime(generatedAt);
-}
 
 function reconnectControls(row) {
   const btn = el('button', 'btn', '重连');
@@ -1304,16 +1277,9 @@ function renderCard(row) {
   }
 
   const grid = el('div', 'grid');
-  grid.append(field('连接状态', channel.status));
-  grid.append(field('WS', channel.wsState || '—'));
-  grid.append(field('待补发', String(channel.pendingOutboxCount), channel.pendingOutboxCount > 0 ? 'warn' : ''));
-  grid.append(field('重连次数', String(channel.reconnectAttempts), channel.reconnectAttempts > 0 ? 'warn' : ''));
-  grid.append(field('上次连接', fmtAge(channel.connectedAgeMs)));
-  grid.append(field('上次入站', fmtAge(channel.inboundAgeMs)));
-  grid.append(field('下次重连', channel.nextReconnectAt ? fmtTime(channel.nextReconnectAt) : '—'));
-  grid.append(field('base 分支', row.baseBranch || '—'));
   grid.append(field('仓库', row.repoPath || '—'));
-  grid.append(field('appId', channel.appId || '—'));
+  grid.append(field('base 分支', row.baseBranch || '—'));
+  grid.append(field('机器人名称', channel.botName || '—'));
   card.append(grid);
 
   if (channel.lastError) {
@@ -1627,16 +1593,23 @@ async function openProjectCreator() {
 function render(snapshot) {
   lastSnapshot = snapshot;
   capabilities = snapshot.capabilities || { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false };
-  renderSummary(snapshot.summary, snapshot.generatedAt);
+  document.getElementById('generated').textContent = '更新于 ' + fmtTime(snapshot.generatedAt);
   restartControls();
   const main = document.getElementById('projects');
   main.replaceChildren();
-  if (!snapshot.projects.length) {
-    main.append(el('div', 'empty', '没有加载到任何项目。'));
+  const rows = searchTerm
+    ? snapshot.projects.filter((row) =>
+        [row.name, row.id, row.repoPath].some((value) =>
+          String(value || '').toLowerCase().includes(searchTerm),
+        ),
+      )
+    : snapshot.projects;
+  if (!rows.length) {
+    main.append(el('div', 'empty', searchTerm ? '没有匹配的项目。' : '没有加载到任何项目。'));
   } else {
-    for (const row of snapshot.projects) main.append(renderCard(row));
+    for (const row of rows) main.append(renderCard(row));
   }
-  if (capabilities.createProject) main.append(renderAddCard());
+  if (capabilities.createProject && !searchTerm) main.append(renderAddCard());
 }
 
 function setLink(state) {
@@ -1906,8 +1879,8 @@ function bootSettings() {
   if (h1) h1.textContent = 'SuperAgent 设置';
   const sub = document.querySelector('header .sub');
   if (sub) sub.textContent = '写入 data/*.json · 保存后需重启进程生效';
-  const summary = document.getElementById('summary');
-  if (summary) summary.hidden = true;
+  const searchBar = document.getElementById('search-bar');
+  if (searchBar) searchBar.hidden = true;
   const projects = document.getElementById('projects');
   if (projects) projects.hidden = true;
   const gear = document.getElementById('gear');
@@ -2344,9 +2317,11 @@ function bootHelp() {
   const h1 = document.querySelector('header h1');
   if (h1) h1.textContent = 'SuperAgent 指令';
   const sub = document.querySelector('header .sub');
-  if (sub) sub.textContent = '指令入口只有飞书 · 本页由 src/flows/commands.ts 现算';
-  const summary = document.getElementById('summary');
-  if (summary) summary.hidden = true;
+  if (sub) sub.hidden = true;
+  const searchBar = document.getElementById('search-bar');
+  if (searchBar) searchBar.hidden = true;
+  const projects = document.getElementById('projects');
+  if (projects) projects.style.columnCount = '1';
   const loader = document.querySelector('#projects > .empty');
   if (loader) loader.remove();
   const helpLink = document.getElementById('help');
@@ -2363,6 +2338,13 @@ if (normalizedPath === '/settings') {
   bootHelp();
 } else {
   connect();
+}
+const searchInput = document.getElementById('project-search');
+if (searchInput) {
+  searchInput.addEventListener('input', () => {
+    searchTerm = searchInput.value.trim().toLowerCase();
+    if (lastSnapshot) render(lastSnapshot);
+  });
 }
 watchAssetVersion();
 `;
@@ -2383,7 +2365,6 @@ export const PANEL_HTML = `<!doctype html>
       <div class="sub">
         <span><span id="link-dot" class="dot off"></span> <span id="link-text">连接中</span></span>
         <span id="generated">—</span>
-        <span>只读观察 · 写操作仅限重连 / 编辑配置 / 删除配置 / 重启服务 · 指令入口只有飞书</span>
       </div>
     </div>
     <div class="header-actions">
@@ -2392,7 +2373,9 @@ export const PANEL_HTML = `<!doctype html>
       <a class="gear" id="gear" href="/settings">⚙ 设置</a>
     </div>
   </div>
-  <div class="chips" id="summary"></div>
+  <div class="search-bar" id="search-bar">
+    <input id="project-search" type="search" placeholder="搜索项目 / 仓库路径" autocomplete="off" />
+  </div>
 </header>
 <main id="projects">
   <!--COMMANDS_HELP-->

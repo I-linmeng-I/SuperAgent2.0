@@ -42,6 +42,9 @@ import { readStatusFile } from './status-file.js'
 import { readServiceFile, writeEmptyServiceFile } from './service-file.js'
 import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
+import type { ContextUsage } from '../agents/runtime.js'
+import { isOrchestrationFile } from '../domain/orchestration-files.js'
+import type { FileChangeStat } from '../git/index.js'
 import type { AgentRuntimePort, GitPort, TranscriptPort } from './ports.js'
 import type { WorktreeSnapshot } from '../git/snapshot.js'
 import type { WorkflowFallbackReason } from './workflow-resolve.js'
@@ -136,6 +139,14 @@ export interface WorkerRoundResult {
   stalled: boolean
   /** 本棒结束时工作区相对开始时是否有变化（未接入 git 端口时为 undefined） */
   workspaceChanged?: boolean
+  /**
+   * 本棒增量改动（相对开工快照的树）。
+   *
+   * 播报卡「本轮修改」用它，只列这一棒动过的文件；拿不到时上游退回任务累计口径。
+   */
+  roundChanges?: FileChangeStat[]
+  /** 本棒结束时的上下文占用（执行层上报；没上报则不显示） */
+  contextUsage?: ContextUsage
 }
 
 /** 看门狗触发维度 → 人读原因（写进 `handoff_logs.reason`） */
@@ -207,6 +218,34 @@ async function captureRoundSnapshot(
   } catch (error) {
     console.warn(
       `[snapshot] 本棒快照失败 task=${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return undefined
+  }
+}
+
+/**
+ * 本棒增量改动：当前工作区相对**开工快照树**的 diff。
+ *
+ * 播报卡「本轮修改」只显示这一棒动过的文件；编排中间文件
+ * （`gates.json` / `status.json` 等）每棒都被改写，不算改动，先滤掉。
+ * 拿不到就返回 `undefined`，由渲染层退回任务累计口径。
+ */
+async function captureRoundChanges(
+  deps: { git?: GitPort },
+  input: WorkerRoundInput,
+  snapshot: WorktreeSnapshot | undefined,
+): Promise<FileChangeStat[] | undefined> {
+  if (deps.git === undefined || snapshot === undefined) return undefined
+  try {
+    const stats = await deps.git.diffSinceSnapshot(
+      input.projectId,
+      input.taskId,
+      snapshot.treeOid,
+    )
+    return stats.filter((file) => !isOrchestrationFile(file.path))
+  } catch (error) {
+    console.warn(
+      `[snapshot] 本棒改动统计失败 task=${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
     )
     return undefined
   }
@@ -356,6 +395,10 @@ export async function runWorkerRound(
     })
   }
 
+  // 本棒增量改动：播报卡「本轮修改」的数据源。放在轮次结束后算，
+  // 因为要等工人真正改完文件；基准是**开工前**拍的那份快照。
+  const roundChanges = await captureRoundChanges(deps, input, snapshot)
+
   return {
     text: result.text,
     sessionId: result.sessionId,
@@ -367,6 +410,8 @@ export async function runWorkerRound(
     ...(result.workspaceChanged === undefined
       ? {}
       : { workspaceChanged: result.workspaceChanged }),
+    ...(roundChanges === undefined ? {} : { roundChanges }),
+    ...(result.contextUsage === undefined ? {} : { contextUsage: result.contextUsage }),
   }
 }
 
@@ -414,6 +459,14 @@ export interface AuditRoundInput {
    * 跳过 `planner` 模型的通用降级决策（用于重试仍失败后直接输出工人内容并转人工）。
    */
   fallbackDecision?: TaskDecision
+  /**
+   * 本棒增量改动（`runWorkerRound` 的返回值）。
+   *
+   * 播报卡「本轮修改」用它；缺省（重审旧轮次等场景）退回门禁统计的任务累计口径。
+   */
+  roundChanges?: readonly FileChangeStat[]
+  /** 本棒结束时的上下文占用（执行端上报；缺省不显示） */
+  contextUsage?: ContextUsage
 }
 
 /** `planner` 经剥离、单次 API 修复与重试后仍失败时的通用降级决策（人工介入）。 */
@@ -696,6 +749,8 @@ export async function auditRound(
       ...(workerBlock === undefined ? {} : { workerBlock }),
       ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
       ...(done.length > 0 ? { done } : {}),
+      ...(input.roundChanges === undefined ? {} : { roundChanges: input.roundChanges }),
+      ...(input.contextUsage === undefined ? {} : { contextUsage: input.contextUsage }),
       todos: status.todos,
       risks: status.risks,
     }),

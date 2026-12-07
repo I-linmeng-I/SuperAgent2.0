@@ -24,6 +24,7 @@ import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
 import { evaluateCircuit, type CircuitLimits } from './circuit.js'
 import { computeEffectKey } from './effect-key.js'
+import type { WorktreeSnapshot } from '../git/snapshot.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
 import {
   auditRound,
@@ -1064,6 +1065,50 @@ export async function rewindWorkerToTurnStart(
   return rewindWorkerRound(deps, projectId, taskId, eventId)
 }
 
+/**
+ * 某一棒开始前的工作区快照（`runWorkerRound` 记进 `flow_effects` 的 `snapshot`）。
+ *
+ * 偏离重开要「还原**对应棒**」而不是「最近一次」：同一 inbound 跑过好几棒时，
+ * 落盘记录早被下一棒覆盖了。字段不全就返回 `undefined`（宁可不还原，也不猜）。
+ */
+function snapshotForTurn(
+  deps: Pick<InboundDeps, 'transcript'>,
+  projectId: string,
+  taskId: string,
+  turnSeq: number,
+): WorktreeSnapshot | undefined {
+  const effect = deps.transcript.getEffect(
+    projectId,
+    taskId,
+    computeEffectKey({
+      projectId,
+      taskId,
+      step: 'snapshot',
+      sourceId: String(turnSeq),
+      ordinal: 0,
+    }),
+  )
+  const payload = effect?.payload
+  if (payload === undefined) return undefined
+  const { commitOid, treeOid, baseOid, takenAt, untracked } = payload
+  if (
+    typeof commitOid !== 'string' ||
+    typeof treeOid !== 'string' ||
+    typeof baseOid !== 'string' ||
+    typeof takenAt !== 'string' ||
+    !Array.isArray(untracked)
+  ) {
+    return undefined
+  }
+  return {
+    commitOid,
+    treeOid,
+    baseOid,
+    takenAt,
+    untracked: untracked.filter((item): item is string => typeof item === 'string'),
+  }
+}
+
 /** 某一轮的回退点事件 id：只从 `flow_effects` 取回，不猜。 */
 function rewindPointForTurn(
   deps: Pick<InboundDeps, 'transcript'>,
@@ -2090,6 +2135,10 @@ export async function continueTask(
       // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
       // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
       ...(input === 'user' ? { userMessage: payload } : {}),
+      // 播报卡「本轮修改」只列这一棒动过的文件（相对开工快照）；
+      // 上下文余量同样来自这一棒的执行层上报。
+      ...(run.roundChanges === undefined ? {} : { roundChanges: run.roundChanges }),
+      ...(run.contextUsage === undefined ? {} : { contextUsage: run.contextUsage }),
       detail,
       // 转人エ时把 `@` 合并进交接消息（同一条），不再另发重复提示
       askUser: {
@@ -2349,11 +2398,48 @@ export async function continueTask(
       }
       case 'RESTART': {
         await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
+
+        // 文件那一半：fork 出新会话之后，把工作区退回**被判偏离那一棒**开始前的样子。
+        // 会话是白纸、文件却留着偏离产物的话，重开的工人会直接在错的结果上继续。
+        // 还原失败不拦重开（会话已经换了），但必须让用户知道文件没退。
+        const roundSnapshot = snapshotForTurn(deps, msg.projectId, taskId, run.turnSeq)
+        let workspaceReset = false
+        if (deps.git !== undefined && roundSnapshot !== undefined) {
+          try {
+            const restored = await deps.git.restoreSnapshotFrom(
+              msg.projectId,
+              taskId,
+              roundSnapshot,
+            )
+            workspaceReset = true
+            console.log(
+              `[deviation] 已还原被判偏离那棒的工作区 task=${taskId} removed=${restored.removedFiles.length}`,
+            )
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            console.warn(`[deviation] 工作区还原失败 task=${taskId}: ${reason}`)
+            await deps.notify
+              .sendText({
+                projectId: msg.projectId,
+                taskId,
+                sourceId: `deviation-restore:${msg.messageId}`,
+                text: withWorktreeNotice(
+                  `偏离重开：没能把工作区回退到本棒开始前（${reason}）。` +
+                    '重开的工人会直接在现有文件上继续，合并前请确认。',
+                  deps.worktreePathFor(msg.projectId, taskId),
+                ),
+                ...mentionField(msg),
+              })
+              .catch(reportFailure(deps, msg, taskId, '偏离重开的工作区回退还失败通知'))
+          }
+        }
+
         const entry =
           snapshot.workflow.find((role) => role.isEntry)?.role ?? current
         const restartText = buildRestartPrompt({
           deviationPattern: audit.decision.deviation_pattern ?? '未说明',
           entryAgent: entry,
+          ...(workspaceReset ? { workspaceReset: true } : {}),
         })
 
         // 复述短轮（Restate-before-Act，§7.2）：重开后先让工人**只读**复述「目标 + 避坑点」，
@@ -2422,6 +2508,12 @@ export async function continueTask(
             workerOutput: restateRun.text,
             mode: 'audit_restate',
             restateRound: restateRounds,
+            ...(restateRun.roundChanges === undefined
+              ? {}
+              : { roundChanges: restateRun.roundChanges }),
+            ...(restateRun.contextUsage === undefined
+              ? {}
+              : { contextUsage: restateRun.contextUsage }),
             detail,
           },
         )
