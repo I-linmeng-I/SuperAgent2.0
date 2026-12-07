@@ -193,6 +193,24 @@ copilot plugin disable computer-use
 
 对照：未禁用任何 server 时包工头是 61–63 s。即全禁把包工头的建会话从 1 分钟拉到亚秒级。
 
+#### BYOK-07 上下文用量上报（`session.usage_info`）
+
+| 项 | 内容 |
+| --- | --- |
+| 目标 | 播报卡「上下文余量」能否拿到真实数字（不按字数估算） |
+| 状态 | 已验证（2026-12-08） |
+| 探针 | `npx tsx .worktrees/<pid>/<tid>/tests/live/usage-probe.ts`（走生产路径 `buildInference` → `createHarnessClient` → `SessionHandle.send()`） |
+
+真实输出（`deepseek-flash`）：
+
+```
+usage={"tokens":1539,"limit":1000000,"messages":3}
+卡片行: - 🧠 1.5K/1M 个令牌（已用 <1%，剩 998K）· 还很宽裕
+[PASS] CTX-01 执行层上报了真实占用与窗口上限。
+```
+
+结论：BYOK 自定义 provider 会上报 `session.usage_info`；上报的 `tokenLimit` 是 provider 侧口径（本例 1M），卡片以它为准。未上报时卡片整节不出现，不编数字。
+
 ---
 
 ## 二、DeepSeek Harness（后续，不在 v0）

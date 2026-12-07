@@ -159,6 +159,21 @@ export interface TurnOptions {
   watchdog?: TurnWatchdog
 }
 
+/**
+ * 当前上下文窗口占用（SDK `session.usage_info` 事件）。
+ *
+ * `tokens` / `limit` 都由执行层上报，**不做任何估算**：上游没发就想办法显示
+ * 「用量未知」，而不是按字数猜一个数糊弄用户。
+ */
+export interface ContextUsage {
+  /** 当前已占用的 token 数（system + 对话 + 工具定义） */
+  tokens: number
+  /** 模型上下文窗口上限 */
+  limit: number
+  /** 当前历史消息条数（未上报时缺失） */
+  messages?: number
+}
+
 /** 单轮结果。 */
 export interface TurnResult {
   /** 助手文本；无助手消息时为 undefined。超时轮次为已生成的部分文本。 */
@@ -186,6 +201,8 @@ export interface TurnResult {
   elapsedMs: number
   /** 本轮内观测到的工具调用数。 */
   toolCallCount: number
+  /** 本轮结束时的上下文占用；上游没上报时缺失（不估算） */
+  contextUsage?: ContextUsage
 }
 
 /** 归一化事件。SDK 原始事件由适配层映射到本类型。 */

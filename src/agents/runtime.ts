@@ -8,6 +8,7 @@
  */
 
 import type {
+  ContextUsage,
   RewindMode,
   RewindPoints,
   RewindResult,
@@ -67,7 +68,11 @@ export interface AgentRunResult {
   nudgeReason?: WatchdogReason
   /** 本轮起点事件 id；拿不到时 undefined，调用方不得伪造 */
   entryEventId?: string
+  /** 本轮结束时的上下文占用；上游没上报时缺失（不估算） */
+  contextUsage?: ContextUsage
 }
+
+export type { ContextUsage }
 
 /**
  * 运行中快照（`/status` 与长轮进度播报共用）。

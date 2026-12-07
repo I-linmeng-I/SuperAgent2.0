@@ -56,12 +56,17 @@ export function resolveCaseOneRewind(input: {
 export function buildRestartPrompt(input: {
   deviationPattern: string
   entryAgent: string
+  /** 工作区已回退到被中止那棒开始前（由 git 快照还原） */
+  workspaceReset?: boolean
 }): string {
   const pattern = input.deviationPattern.trim()
   return [
     '[重开上下文]',
     `上次偏离：${pattern}`,
     `从入口角色 ${input.entryAgent} 重新开始。`,
+    ...(input.workspaceReset
+      ? ['被判偏离那一棒的文件改动已撤销，工作区已回退到它开始前的状态。']
+      : []),
     '本轮只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行。',
   ].join('\n')
 }

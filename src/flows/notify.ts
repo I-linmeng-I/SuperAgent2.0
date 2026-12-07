@@ -9,6 +9,7 @@
  * 宁可崩溃后重发一条，不可静默丢一条。
  */
 
+import type { ContextUsage } from '../agents/runtime.js'
 import type { TaskDecision } from '../agents/decision.js'
 import type { MergeCardInput, ReplyTarget } from '../domain/ports.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
@@ -21,6 +22,7 @@ import { computeEffectKey } from './effect-key.js'
 import {
   VERDICT_CN,
   renderBaselineCardBody,
+  renderContextUsageLine,
   renderHandoffCard,
   renderMergeCardBody,
 } from './render-card.js'
@@ -227,6 +229,13 @@ export function formatHandoffMessage(input: {
   workerText?: string
   /** 文件名 → 一句话简介，来自 `changes.json`；透传给播报卡的「本轮修改」 */
   fileSummaries?: ReadonlyMap<string, string>
+  /**
+   * 本棒增量改动（相对开工快照）。播报卡「本轮修改」优先用它；
+   * 缺省才退回 `gate.changedFiles`（任务累计口径）。
+   */
+  roundChanges?: readonly FileChangeStat[]
+  /** 本棒结束时的上下文占用；缺省不显示 */
+  contextUsage?: ContextUsage
   /** 已完成条目，来自任务级 `progress.json`；由代码渲染成 `## 任务进度` 的 `-[x]` */
   done?: readonly string[]
   /** 仍未完成条目，来自本轮 `status.json`；由代码渲染成 `## 任务进度` 的 `-[ ]` */
@@ -236,7 +245,12 @@ export function formatHandoffMessage(input: {
 }): string {
   const head = input.workerBlock ?? input.workerText ?? input.workerLine
   if (input.detail === 'compact') {
-    return `${head}\n---\n${formatAuditLine(input)}`
+    // 紧凑档也带上上下文余量：它决定用户要不要结单，不能因为选了短播报就看不到。
+    const usage =
+      input.contextUsage === undefined
+        ? undefined
+        : renderContextUsageLine(input.contextUsage)
+    return [`${head}\n---\n${formatAuditLine(input)}`, usage ?? ''].filter(Boolean).join('\n')
   }
   return renderHandoffCard({
     body: head,
@@ -247,6 +261,8 @@ export function formatHandoffMessage(input: {
     ...(input.done ? { done: input.done } : {}),
     ...(input.todos ? { todos: input.todos } : {}),
     ...(input.risks ? { risks: input.risks } : {}),
+    ...(input.roundChanges ? { roundChanges: input.roundChanges } : {}),
+    ...(input.contextUsage ? { contextUsage: input.contextUsage } : {}),
   })
 }
 

@@ -18,6 +18,7 @@ import {
   extractFileSummaries,
   insertBeforeSections,
   renderChangedFiles,
+  renderContextUsageLine,
   renderHandoffCard,
   renderMergeCardBody,
   renderRisks,
@@ -496,6 +497,85 @@ describe('CARD renderHandoffCard', () => {
     expect(out).not.toContain('<font')
     expect(out).toContain('- **README.md** +31 −8')
     expect(out).toContain('- ✔ 通过（exit 0）')
+  })
+
+  it('有本棒增量时只列本棒文件，不再列任务累计', () => {
+    const out = renderHandoffCard({
+      body,
+      decision: decision(),
+      gate: {
+        status: 'pass',
+        passedKinds: [],
+        changedFiles: [
+          fileStat({ path: 'old-round.md', insertions: 10, deletions: 1 }),
+          fileStat({ path: 'README.md', insertions: 3, deletions: 1 }),
+        ],
+      },
+      roundChanges: [fileStat({ path: 'README.md', insertions: 3, deletions: 1 })],
+    })
+
+    expect(out).toContain('- **README.md** +3 −1')
+    expect(out).not.toContain('old-round.md')
+  })
+
+  it('本棒没改文件（空数组）时整节不出现，也不回退到累计口径', () => {
+    const out = renderHandoffCard({
+      body,
+      decision: decision(),
+      gate: {
+        status: 'pass',
+        passedKinds: [],
+        changedFiles: [fileStat({ path: 'old-round.md', insertions: 10, deletions: 1 })],
+      },
+      roundChanges: [],
+    })
+
+    expect(out).not.toContain('## 本轮修改')
+    expect(out).not.toContain('old-round.md')
+  })
+})
+
+describe('CARD 上下文余量', () => {
+  it('按截图样式给出已用/上限/百分比/剩余', () => {
+    const line = renderContextUsageLine({ tokens: 61234, limit: 262144 })
+    expect(line).toContain('61.2K/262K 个令牌')
+    expect(line).toContain('已用 23%')
+    expect(line).toContain('剩 201K')
+    expect(line).toContain('还很宽裕')
+  })
+
+  it('余量不足 25% 时建议结单开新任务', () => {
+    expect(renderContextUsageLine({ tokens: 210000, limit: 262144 })).toContain(
+      '建议结单开新任务',
+    )
+  })
+
+  it('百万级窗口用 M、刚开张不显示「已用 0%」', () => {
+    const line = renderContextUsageLine({ tokens: 1539, limit: 1_000_000 })
+    expect(line).toContain('1.5K/1M 个令牌')
+    expect(line).toContain('已用 <1%')
+    expect(line).toContain('剩 998K')
+  })
+
+  it('上限非法时不编数字', () => {
+    expect(renderContextUsageLine({ tokens: 100, limit: 0 })).toBeUndefined()
+    expect(renderContextUsageLine({ tokens: Number.NaN, limit: 128000 })).toBeUndefined()
+  })
+
+  it('播报卡末尾出现该节；未上报时整节不出现', () => {
+    const body = '## [worker]\n\n做完了'
+    const withUsage = renderHandoffCard({
+      body,
+      decision: decision(),
+      contextUsage: { tokens: 1000, limit: 128000 },
+    })
+    expect(withUsage).toContain('## 上下文余量')
+    expect(withUsage.indexOf('## 上下文余量')).toBeGreaterThan(
+      withUsage.indexOf('planner 判定'),
+    )
+
+    const without = renderHandoffCard({ body, decision: decision() })
+    expect(without).not.toContain('## 上下文余量')
   })
 })
 

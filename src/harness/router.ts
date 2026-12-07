@@ -23,6 +23,7 @@ import {
   type JsonRepairCompletion,
 } from './json-repair.js'
 import type {
+  ContextUsage,
   HarnessClient,
   InferenceSpec,
   RewindMode,
@@ -79,6 +80,8 @@ export interface RuntimeRunResult {
   /** 看门狗触发维度（`nudged = true` 时出现） */
   nudgeReason?: WatchdogReason
   entryEventId?: string
+  /** 本轮结束时的上下文占用；上游没上报时缺失（不估算） */
+  contextUsage?: ContextUsage
 }
 
 export interface RuntimeRouterOptions {
@@ -197,6 +200,7 @@ export class RuntimeRouter {
             timedOut: result.timedOut,
             ...(result.nudged === true ? { nudged: true as const } : {}),
             ...(result.nudgeReason === undefined ? {} : { nudgeReason: result.nudgeReason }),
+            ...(result.contextUsage === undefined ? {} : { contextUsage: result.contextUsage }),
             entryEventId: await this.captureEntryEventId(handle),
           }
         } catch (error) {

@@ -11,7 +11,13 @@ import { join } from 'node:path'
 
 import { vi } from 'vitest'
 
-import type { AgentRunRequest, AgentRunResult, AgentRuntimePort } from '../../src/agents/runtime.js'
+import type {
+  AgentRunRequest,
+  AgentRunResult,
+  AgentRuntimePort,
+  ContextUsage,
+} from '../../src/agents/runtime.js'
+import type { FileChangeStat } from '../../src/git/index.js'
 import type { TaskDecision } from '../../src/agents/decision.js'
 import type {
   ActiveTaskExtra,
@@ -143,6 +149,10 @@ export interface HarnessOptions {
    * 缺省什么都不写 —— 与「工人没产出可回传的文件」等价。
    */
   onWorkerRound?: (round: number, worktree: string) => void
+  /** 本棒增量改动（`git.diffSinceSnapshot` 的返回值）；缺省空数组 = 本棒没改文件 */
+  roundChanges?: FileChangeStat[]
+  /** 工人轮返回的上下文占用；缺省不上报（卡片不出现「上下文余量」） */
+  workerContextUsage?: ContextUsage
 }
 
 export interface InboundHarness {
@@ -181,7 +191,9 @@ export interface InboundHarness {
     abortMerge: ReturnType<typeof vi.fn>
     removeWorktree: ReturnType<typeof vi.fn>
     snapshotWorktree: ReturnType<typeof vi.fn>
+    diffSinceSnapshot: ReturnType<typeof vi.fn>
     restoreRoundSnapshot: ReturnType<typeof vi.fn>
+    restoreSnapshotFrom: ReturnType<typeof vi.fn>
     clearRoundSnapshot: ReturnType<typeof vi.fn>
   }
   runtimeRestart: ReturnType<typeof vi.fn>
@@ -238,6 +250,9 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         toolCalls: 0,
         elapsedMs: 1,
         timedOut: false,
+        ...(options.workerContextUsage === undefined
+          ? {}
+          : { contextUsage: options.workerContextUsage }),
       }
     },
     restart: runtimeRestart,
@@ -352,11 +367,13 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     abortMerge: vi.fn(async () => undefined),
     removeWorktree: vi.fn(async () => undefined),
     snapshotWorktree: vi.fn(async () => fakeSnapshot()),
+    diffSinceSnapshot: vi.fn(async () => options.roundChanges ?? []),
     restoreRoundSnapshot: vi.fn(async () => ({
       status: 'restored' as const,
       snapshot: fakeSnapshot(),
       removedFiles: [] as string[],
     })),
+    restoreSnapshotFrom: vi.fn(async () => ({ removedFiles: [] as string[] })),
     clearRoundSnapshot: vi.fn(async () => undefined),
   }
 

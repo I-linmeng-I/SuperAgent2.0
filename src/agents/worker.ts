@@ -7,7 +7,7 @@
 import { HarnessError } from '../domain/errors.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import type { WatchdogReason } from '../harness/types.js'
-import type { AgentRuntimePort } from './runtime.js'
+import type { AgentRunResult, AgentRuntimePort } from './runtime.js'
 
 /**
  * 慢轮看门狗阈值（docs/orchestration.md §9.2）。
@@ -110,6 +110,8 @@ export interface WorkerRunResult {
   textSegments: string[]
   /** 本棒起点事件 id（`/stop` 的 rewind 目标），拿不到时 undefined */
   entryEventId?: string
+  /** 本棒最后一轮的上下文占用（执行层上报；没上报时缺失，不估算） */
+  contextUsage?: AgentRunResult['contextUsage']
 }
 
 /** 探测工作区指纹；失败一律返回 `undefined`（探测不该把这一棒判成失败）。 */

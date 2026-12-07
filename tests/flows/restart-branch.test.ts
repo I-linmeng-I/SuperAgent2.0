@@ -135,4 +135,50 @@ describe('RESTART 分支的复述短轮', () => {
     expect(h.notify.askUser).not.toHaveBeenCalled()
     expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
   })
+
+  it('RESTART-05 fork 之后把工作区还原到被判偏离那一棒的快照', async () => {
+    const h = makeInboundHarness({
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X', '执行完成'],
+    })
+
+    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+
+    // 快照身份取自 `flow_effects`（本棒开工前拍的那份），不是「最近一次」的猜法
+    expect(h.git.restoreSnapshotFrom).toHaveBeenCalledTimes(1)
+    const [, , snapshot] = h.git.restoreSnapshotFrom.mock.calls[0] as [
+      string,
+      string,
+      { commitOid: string; treeOid: string },
+    ]
+    expect(snapshot.commitOid).toBe('snap-commit')
+    expect(snapshot.treeOid).toBe('snap-tree')
+
+    // 重开的工人要知道文件已经退回去了，否则会以为偏离产物还在
+    expect(h.workerPrompts[1]).toContain('[重开上下文]')
+    expect(h.workerPrompts[1]).toContain('已回退到它开始前')
+  })
+
+  it('RESTART-06 工作区还原失败不拦重开，但要通知到人', async () => {
+    const h = makeInboundHarness({
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X', '执行完成'],
+    })
+    h.git.restoreSnapshotFrom.mockRejectedValueOnce(new Error('git restore failed'))
+
+    await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
+
+    // 会话已经换了：重开照常进行
+    expect(h.workerPrompts.length).toBe(3)
+    const warned = h.notify.sendText.mock.calls
+      .map((call) => (call[0] as { text: string }).text)
+      .some((text) => text.includes('没能把工作区回退到本棒开始前'))
+    expect(warned).toBe(true)
+  })
 })

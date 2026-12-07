@@ -6,6 +6,8 @@
  */
 
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { existsSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -17,6 +19,8 @@ import {
   clearRoundSnapshot,
   createWorktreeSnapshot,
   restoreLatestSnapshot,
+  restoreWorktreeSnapshot,
+  saveRoundSnapshot,
   type SnapshotRestoreResult,
   type WorktreeSnapshot,
 } from './snapshot.js'
@@ -683,6 +687,51 @@ export async function diffNumstat(
   return [...stats.values()].sort((a, b) => a.path.localeCompare(b.path))
 }
 
+/**
+ * worktree 相对**某棵快照树**的逐文件改动统计（播报卡「本轮修改」的数据源）。
+ *
+ * 与 `diffNumstat` 的区别是基准：那个相对 HEAD、是任务累计；这里相对开工前快照的树，
+ * 只含「这一棒新产生的改动」，前几棒的结果不会再被重复列出来。
+ *
+ * 做法：临时 `GIT_INDEX_FILE` 从快照树起、`add -A` 把当前工作区写成树，再两棵树比。
+ * 工作区里新出现的未跟踪文件也在树里，不需要另算行数；真实 index 与工作区不受影响。
+ */
+export async function diffNumstatSince(
+  runner: GitRunner,
+  input: { worktree: string; baseTreeOid: string },
+): Promise<FileChangeStat[]> {
+  const indexFile = join(tmpdir(), `superagent-diff-${randomUUID()}.index`)
+  const env = { GIT_INDEX_FILE: indexFile }
+  try {
+    const readTree = await runner(['read-tree', input.baseTreeOid], { cwd: input.worktree, env })
+    if (readTree.code !== 0) {
+      throw new HarnessError('runtime', `git read-tree failed: ${readTree.stderr.trim()}`)
+    }
+    const staged = await runner(['add', '-A'], { cwd: input.worktree, env })
+    if (staged.code !== 0) {
+      throw new HarnessError('runtime', `git add -A (round diff) failed: ${staged.stderr.trim()}`)
+    }
+    const writeTree = await runner(['write-tree'], { cwd: input.worktree, env })
+    if (writeTree.code !== 0 || !writeTree.stdout.trim()) {
+      throw new HarnessError('runtime', `git write-tree failed: ${writeTree.stderr.trim()}`)
+    }
+    const diff = await runner(
+      ['diff', '--numstat', '--no-renames', input.baseTreeOid, writeTree.stdout.trim()],
+      { cwd: input.worktree },
+    )
+    if (diff.code !== 0) {
+      throw new HarnessError('runtime', `git diff --numstat failed: ${diff.stderr.trim()}`)
+    }
+    return diff.stdout
+      .split('\n')
+      .map(parseNumstatLine)
+      .filter((stat): stat is FileChangeStat => stat !== undefined)
+      .sort((a, b) => a.path.localeCompare(b.path))
+  } finally {
+    await rm(indexFile, { force: true }).catch(() => undefined)
+  }
+}
+
 export interface GitPortLike {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
@@ -711,8 +760,29 @@ export interface GitPortLike {
    * 回退点**时仍能确定地回退文件。失败抛错，由调用方决定是否降级。
    */
   snapshotWorktree(projectId: string, taskId: string): Promise<WorktreeSnapshot>
+  /**
+   * 相对本棒开工快照树的逐文件改动（播报卡「本轮修改」）。
+   *
+   * 与 `diffNumstat`（相对 HEAD、任务累计）不同，这里只含本棒的增量。
+   */
+  diffSinceSnapshot(
+    projectId: string,
+    taskId: string,
+    baseTreeOid: string,
+  ): Promise<FileChangeStat[]>
   /** 还原最近一次快照（成功即消费）；没有快照返回 `no-snapshot` */
   restoreRoundSnapshot(projectId: string, taskId: string): Promise<SnapshotRestoreResult>
+  /**
+   * 还原**指定**快照（`flow_effects` 里记下的那一棒）。
+   *
+   * 偏离重开（`RESTART`）用：fork 出新会话之后，把工作区退回**被判偏离那一棒**
+   * 开始前的样子，而不是「最近一次」——同一 inbound 内多棒时两者可能不是同一份。
+   */
+  restoreSnapshotFrom(
+    projectId: string,
+    taskId: string,
+    snapshot: WorktreeSnapshot,
+  ): Promise<{ removedFiles: string[] }>
   /** 丢弃本棒快照，不做任何还原 */
   clearRoundSnapshot(projectId: string, taskId: string): Promise<void>
 }
@@ -779,11 +849,26 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
         reap: options.reap ?? reapProcessesUnder,
       })
     },
-    snapshotWorktree(projectId, taskId) {
-      return createWorktreeSnapshot(runner, { worktree: wt(projectId, taskId) })
+    async snapshotWorktree(projectId, taskId) {
+      const worktree = wt(projectId, taskId)
+      const snapshot = await createWorktreeSnapshot(runner, { worktree })
+      // **必须落盘**：`restoreRoundSnapshot` 读的是 gitdir 下的文件，只把快照对象
+      // 交给调用方而不写文件，回退永远是 `no-snapshot`（2026-12-08 实测断线）。
+      await saveRoundSnapshot(runner, { worktree, snapshot })
+      return snapshot
+    },
+    diffSinceSnapshot(projectId, taskId, baseTreeOid) {
+      return diffNumstatSince(runner, { worktree: wt(projectId, taskId), baseTreeOid })
     },
     restoreRoundSnapshot(projectId, taskId) {
       return restoreLatestSnapshot(runner, { worktree: wt(projectId, taskId) })
+    },
+    async restoreSnapshotFrom(projectId, taskId, snapshot) {
+      const worktree = wt(projectId, taskId)
+      const result = await restoreWorktreeSnapshot(runner, { worktree, snapshot })
+      // 落盘记录可能比这份新：不清掉的话，下一次 `/stop` 会拿它再还原一次
+      await clearRoundSnapshot(runner, { worktree })
+      return result
     },
     clearRoundSnapshot(projectId, taskId) {
       return clearRoundSnapshot(runner, { worktree: wt(projectId, taskId) })
