@@ -1,15 +1,15 @@
 # 全链路真实测试（编排层端到端）
 
-状态：**设计已定稿，未执行**。本文件是 E2E 唯一执行手册。
+状态：执行手册已定稿，已跑通信层真机与多项专项模型探针；完整矩阵按下表逐条执行，不允许用专项探针冒充全链路通过。
 
-> **2026-11-28 更新：** §1 的 7 项阻塞**已全部补齐代码**（`src/index.ts`、`config/resolve.ts`、四个业务壳与四份提示词、`flows/` 全套文件、`src/git/`），`npx tsc --noEmit` → `EXIT=0`、离线 91 文件 / 830 用例全绿；但**尚未跑过任何一条真实用例**，下列用例结果一律为「未开始」。
+> 当前状态：主体代码已补齐，通信层和专项执行层探针已有真机证据；下列矩阵未完整跑完，未标为已验证的条目均不得按通过处理。
 用例编号 `E2E-R-*`，与 [orchestration.md](../orchestration.md) §13.S5 的 `E2E-01..10` 是同一件事的两个视角：§13 管「什么时候做」，本文件管「怎么做、查什么」。
 
 ---
 
-## 1. 前置：现在还跑不了，缺什么
+## 1. 前置：验证范围与就绪项
 
-编排层代码已齐（S0–S3 离线验证通过），但**没有任何一条真实用例跑过** —— 所以「代码在」不等于「能用」。下列为真实开跑前的就绪清单：
+编排层和通信层主体已落地；通信层真机、提示词评测、部分执行层探针已有证据。完整矩阵仍逐条跑、逐条填，不把专项证据计作全链路通过。
 
 | # | 阻塞项 | 现状 |
 | :- | :--- | :--- |
@@ -18,7 +18,7 @@
 | 3 | `src/agents/{router,planner,worker,memory-agent}.ts` 四个业务壳 | 已补齐（离线单测部分覆盖） |
 | 4 | `src/agents/prompts/.github/agents/{router,worker}.md` | 已补齐（未跑真实评测） |
 | 5 | `src/flows/{index,commands,director,inbound,worker-report,merge-decision,handoff,gate,exec,circuit,lifecycle,notify,maintenance,memory-port}.ts` | 已补齐（离线单测覆盖） |
-| 6 | `src/git/index.ts`（branch / worktree / merge / listChangedFiles） | 已补齐（**无真实临时仓库用例**） |
+| 6 | `src/git/index.ts`（branch / worktree / merge / listChangedFiles） | 已补齐；有专项真机/临时工作区证据，下列完整矩阵仍逐条未封版 |
 | 7 | `src/panel` 之外无改动需求 | 已实现（只读），无需阻塞 |
 
 **当前真正能跑的只有三样**：
@@ -26,7 +26,7 @@
 | 能跑 | 命令 | 覆盖 |
 | :--- | :--- | :--- |
 | 通信层真机 | `npx vitest run tests/live/lark-real.test.ts`（**需独占**，同一 App 只能一条长连接） | 8 用例：开话题、绑定、重连、附件、离线队列 |
-| 离线单测 | `npx vitest run --exclude 'tests/live/**'` | 91 文件 / 830 用例 |
+| 离线单测 | `npx vitest run --exclude 'tests/live/**'` | 最新结果以终端实测为准，不在本手册缓存旧计数 |
 | 服务级探针 | `npx tsx tests/live/orchestration-probe.ts` | `LIVE-08`，**未验证** |
 
 ---

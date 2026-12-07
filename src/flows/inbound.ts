@@ -2106,7 +2106,7 @@ export async function continueTask(
         userId: msg.userId,
         text: [
           `[planner] 工人连续自动续跑了 ${run.nudgeCount} 次还没把这一步收尾，先停下来等你看看（已有进度都在，没丢）。`,
-          '👉 建议操作：直接告诉我你希望先重点做哪一小块，或者发 `/reset` 重开一次，或者直接发"继续"让他继续干活。',
+          '👉 建议操作：请你参考前面的思维链，直接告诉我你希望先重点做哪一小块，或者发 `/reset` 重开一次，或者直接发"继续"让他继续干活。',
         ].join('\n'),
       })
       return
@@ -2239,7 +2239,7 @@ export async function continueTask(
         userId: msg.userId,
         text: [
           `⚠️ 自动化已暂停：${halted.reason}（防止一直原地打转，原有进度不受影响）。`,
-          '👉 建议操作：如果觉得方向没错，回复「继续」就行；想换个思路或重来，直接说你的想法或发 `/reset`。',
+          '👉 建议操作：请你参考前面的思维链，如果觉得方向没错，回复「继续」就行；想换个思路或重来，直接说你的想法或发 `/reset`。',
         ].join('\n'),
       })
       return

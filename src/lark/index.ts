@@ -37,7 +37,6 @@ import { Outbox } from './outbox.js'
 import { OutboundHandler } from './outbound.js'
 import { PermissionInspector } from './permissions.js'
 import { Router } from './routing.js'
-import type { ServiceCardInput } from './service-card.js'
 import { StatusHub } from './status-hub.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
 
@@ -164,27 +163,27 @@ export function formatInboundErrorForUser(err: Error, triggerText?: string): str
   if (/is not valid JSON|Unexpected token|JSON/i.test(raw)) {
     return (
       '⚠️ 刚才 AI 回复格式出了点小岔子，你这条消息处理失败、没有被执行（原有内容不受影响）。\n' +
-      '👉 建议操作：把刚才那句话原样再发一遍就行；如果连发两次还这样，请截图发给管理员。' +
+      '👉 建议操作：把刚才那句话原样再发一遍就行；如果连发两次还这样，请把这条消息完整拿去问问怎么解决。' +
       techLine
     )
   }
   if (/timeout|timed out|ETIMEDOUT|ECONNRESET|fetch failed|network|socket/i.test(raw)) {
     return (
       '⚠️ 刚才网络或 AI 响应超时，你这条消息处理失败、没有被执行。\n' +
-      '👉 建议操作：稍等几秒，把刚才那句话原样再发一遍就行；反复超时请截图发给管理员。' +
+      '👉 建议操作：稍等几秒，把刚才那句话原样再发一遍就行；反复超时请把这条消息完整拿去问问怎么解决。' +
       techLine
     )
   }
   if (/auth|401|403|apiKey|model-not-found|permission/i.test(raw)) {
     return (
       '⚠️ 后台的模型或权限配置出了问题，你这条消息处理失败、没有被执行。\n' +
-      '👉 建议操作：重发一般解决不了，请直接把这条消息截图发给管理员处理。' +
+      '👉 建议操作：重发一般解决不了，请直接把这条消息完整拿去问问怎么解决。' +
       techLine
     )
   }
   return (
     '⚠️ 系统刚才临时出了点故障，你这条消息处理失败、没有被执行（原有内容不受影响）。\n' +
-    '👉 建议操作：可以先试着把刚才那句话原样再发一遍；如果还是不行，请把这条消息截图发给管理员。' +
+    '👉 建议操作：可以先试着把刚才那句话原样再发一遍；如果还是不行，请把这条消息完整拿去问问怎么解决。' +
     techLine
   )
 }
@@ -690,10 +689,6 @@ export class LarkCommLayer implements LarkPort {
 
   async sendMergeCard(input: MergeCardInput): Promise<void> {
     await this.outbound.sendMergeCard(input)
-  }
-
-  async sendServiceCard(input: ServiceCardInput): Promise<void> {
-    await this.outbound.sendServiceCard(input)
   }
 
   async sendFailureCard(input: {

@@ -2,9 +2,9 @@
 
 # 架构：三层包工头体系 + 飞书通信层
 
-状态：**飞书通信层已实现并真实联调验证**；三层包工头的智能体与编排层已实现并通过离线测试（`npx tsc --noEmit` → `EXIT=0`，`npx vitest run --exclude "tests/live/**"` → 91 文件 / 830 用例），真实飞书 + 真实模型端到端仍为「未验证」。
+状态：通信层已实现并真实联调；三层包工头、编排层、记忆接线已落地。离线单测与专项真机探针已验证；完整飞书 + 真实模型端到端矩阵仍以 [test/e2e-real.md](test/e2e-real.md) 的逐条执行记录为准。
 
-> 实现进度：飞书通信层（`src/lark/`）已实现并真实联调验证，详见 [framework.md](framework.md) §0 与 [test/feishu-IO.md](test/feishu-IO.md)。三层包工头的智能体与编排层（`src/agents/` 业务壳 + `src/flows/` + `src/git/`）已实现并通过离线测试，详见 [framework.md](framework.md) §0；真实飞书 + 真实模型端到端仍为「未验证」。
+> 实现进度和真机证据分别见 [framework.md](framework.md) §0、[test/feishu-IO.md](test/feishu-IO.md) 与 [test/e2e-real.md](test/e2e-real.md)。
 
 ## 1. 坐标系统
 
