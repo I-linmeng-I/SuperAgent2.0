@@ -16,6 +16,12 @@
 import { randomUUID } from 'node:crypto'
 
 import { HarnessError } from '../domain/errors.js'
+import { isReasoningContentError, isTransientRetryableError } from './copilot/errors.js'
+import {
+  readRawStructuredText,
+  repairJsonWithApi,
+  type JsonRepairCompletion,
+} from './json-repair.js'
 import type {
   HarnessClient,
   InferenceSpec,
@@ -86,6 +92,12 @@ export interface RuntimeRouterOptions {
   compileSpec: (req: RuntimeRunRequest, sessionId: string | undefined) => SessionSpec
   /** 会话磁盘数据已不存在、被迫重建时的回调（编排层据此写 `handoff_logs`） */
   onSessionLost?: (req: RuntimeRunRequest, previousSessionId: string) => void
+  /** 结构化输出确定性剥离仍失败时的裸 OpenAI 一次性格式修复口（无 tools/mcp/skill/system） */
+  jsonRepair?: JsonRepairCompletion
+  /** 瞬态错误（reasoning_content 400 / 网络抖动 / 5xx）自动重试上限；缺省 2 */
+  transientRetryLimit?: number
+  /** 瞬态重试基础退避毫秒；缺省 1000（测试可传 0） */
+  transientRetryDelayMs?: number
   createSessionId?: (sessionKey: string) => string
   now?: () => number
 }
@@ -158,30 +170,88 @@ export class RuntimeRouter {
       }
     })
 
+    const sendOptions =
+      req.timeoutMs === undefined &&
+      req.responseSchema === undefined &&
+      req.watchdog === undefined
+        ? undefined
+        : {
+            ...(req.timeoutMs === undefined ? {} : { timeoutMs: req.timeoutMs }),
+            ...(req.responseSchema === undefined
+              ? {}
+              : { responseSchema: req.responseSchema }),
+            ...(req.watchdog === undefined ? {} : { watchdog: req.watchdog }),
+          }
+    const maxRetries = Math.max(0, this.options.transientRetryLimit ?? 2)
+    const baseDelayMs = Math.max(0, this.options.transientRetryDelayMs ?? 1_000)
+
     try {
-      const result = await handle.send(
-        req.prompt,
-        req.timeoutMs === undefined &&
-          req.responseSchema === undefined &&
-          req.watchdog === undefined
-          ? undefined
-          : {
-              ...(req.timeoutMs === undefined ? {} : { timeoutMs: req.timeoutMs }),
-              ...(req.responseSchema === undefined
-                ? {}
-                : { responseSchema: req.responseSchema }),
-              ...(req.watchdog === undefined ? {} : { watchdog: req.watchdog }),
-            },
-      )
-      return {
-        text: result.text ?? '',
-        sessionId,
-        toolCalls: result.toolCallCount,
-        elapsedMs: result.elapsedMs,
-        timedOut: result.timedOut,
-        ...(result.nudged === true ? { nudged: true as const } : {}),
-        ...(result.nudgeReason === undefined ? {} : { nudgeReason: result.nudgeReason }),
-        entryEventId: await this.captureEntryEventId(handle),
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const result = await handle.send(req.prompt, sendOptions)
+          return {
+            text: result.text ?? '',
+            sessionId,
+            toolCalls: result.toolCallCount,
+            elapsedMs: result.elapsedMs,
+            timedOut: result.timedOut,
+            ...(result.nudged === true ? { nudged: true as const } : {}),
+            ...(result.nudgeReason === undefined ? {} : { nudgeReason: result.nudgeReason }),
+            entryEventId: await this.captureEntryEventId(handle),
+          }
+        } catch (error) {
+          // 1. 结构化输出格式异常：确定性剥离已失败 → 调一次裸 OpenAI API 修复
+          const rawStructured = readRawStructuredText(error)
+          if (
+            req.responseSchema !== undefined &&
+            rawStructured !== undefined &&
+            this.options.jsonRepair !== undefined
+          ) {
+            const errorReason = error instanceof Error ? error.message : String(error)
+            console.warn(
+              `[router] 结构化输出格式异常，触发一次性 OpenAI API 格式修复 role=${req.role} key=${req.sessionKey}: ${errorReason}`,
+            )
+            try {
+              const repaired = await repairJsonWithApi({
+                projectId: req.projectId,
+                rawText: rawStructured,
+                errorReason,
+                completion: this.options.jsonRepair,
+                schema: req.responseSchema,
+              })
+              return {
+                text: repaired,
+                sessionId,
+                toolCalls: tracker.toolCalls,
+                elapsedMs: this.now() - tracker.startedAt,
+                timedOut: false,
+                entryEventId: await this.captureEntryEventId(handle),
+              }
+            } catch (repairError) {
+              const reason =
+                repairError instanceof Error ? repairError.message : String(repairError)
+              throw new HarnessError('invalid-options', reason, repairError)
+            }
+          }
+
+          // 2. 瞬态波动 / reasoning_content 400：自动重试最多 2 次，仍失败再抛给上层发卡片
+          if (attempt < maxRetries && isTransientRetryableError(error)) {
+            const reason = error instanceof Error ? error.message : String(error)
+            console.warn(
+              `[router] 捕获瞬态报错，自动第 ${attempt + 1}/${maxRetries} 次重试 role=${req.role} key=${req.sessionKey}: ${reason}`,
+            )
+            if (isReasoningContentError(error)) {
+              await handle.abort().catch(() => undefined)
+            }
+            const delay = baseDelayMs * (attempt + 1)
+            if (delay > 0) {
+              await new Promise((resolve) => setTimeout(resolve, delay))
+            }
+            continue
+          }
+
+          throw error
+        }
       }
     } finally {
       off()

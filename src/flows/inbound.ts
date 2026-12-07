@@ -17,7 +17,7 @@ import type { RawTurnAttachment } from '../session/transcript.js'
 import type { ReplyTarget } from '../domain/ports.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
-import { callPlanner } from '../agents/planner.js'
+import { callPlanner, plannerSessionKey } from '../agents/planner.js'
 import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
 import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, entryAgentOf, parseWorkflow, toTaskTitle } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
@@ -30,6 +30,7 @@ import {
   progressReportFromLimits,
   renderCharterText,
   runWorkerRound,
+  type AuditRoundInput,
   type TaskSnapshot,
 } from './worker-report.js'
 import { mergeCharterPatch } from './charter-sync.js'
@@ -2007,42 +2008,72 @@ export async function continueTask(
       return
     }
 
-    const audit = await auditRound(
-      {
-        runtime: deps.runtime,
-        transcript: deps.transcript,
-        notify: deps.notify,
-        loadSnapshot: deps.loadSnapshot,
-        circuit: () => ({
-          counters: snapshot.charter.counters,
-          nudgeCount: 0,
-          restateRound: restateRounds,
-        }),
-        ...(deps.runGate ? { runGate: deps.runGate } : {}),
-        ...(deps.progress ? { progress: deps.progress } : {}),
-        ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
+    const plannerKey = plannerSessionKey(msg.projectId, taskId)
+    let plannerPrevEventId: string | undefined
+    try {
+      const prevPoints = await deps.runtime.listRewindPoints(msg.projectId, plannerKey)
+      plannerPrevEventId = prevPoints.points[prevPoints.points.length - 1]?.eventId
+    } catch {
+      plannerPrevEventId = undefined
+    }
+
+    const auditInput: AuditRoundInput = {
+      projectId: msg.projectId,
+      taskId,
+      worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+      action: 'worker',
+      fromAgent: current,
+      toAgent: current,
+      workerOutput: run.text,
+      // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
+      // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
+      ...(input === 'user' ? { userMessage: payload } : {}),
+      detail,
+      // 转人エ时把 `@` 合并进交接消息（同一条），不再另发重复提示
+      askUser: {
+        userId: msg.userId,
+        ...(msg.senderName ? { userName: msg.senderName } : {}),
       },
-      {
-        projectId: msg.projectId,
-        taskId,
-        worktreePath: deps.worktreePathFor(msg.projectId, taskId),
-        action: 'worker',
-        fromAgent: current,
-        toAgent: current,
-        workerOutput: run.text,
-        // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
-        // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
-        ...(input === 'user' ? { userMessage: payload } : {}),
-        detail,
-        // 转人エ时把 `@` 合并进交接消息（同一条），不再另发重复提示
-        askUser: {
-          userId: msg.userId,
-          ...(msg.senderName ? { userName: msg.senderName } : {}),
+      ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+      ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
+    }
+
+    let audit: Awaited<ReturnType<typeof auditRound>>
+    try {
+      audit = await auditRound(
+        {
+          runtime: deps.runtime,
+          transcript: deps.transcript,
+          notify: deps.notify,
+          loadSnapshot: deps.loadSnapshot,
+          circuit: () => ({
+            counters: snapshot.charter.counters,
+            nudgeCount: 0,
+            restateRound: restateRounds,
+          }),
+          ...(deps.runGate ? { runGate: deps.runGate } : {}),
+          ...(deps.progress ? { progress: deps.progress } : {}),
+          ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
         },
-        ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
-        ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
-      },
-    )
+        auditInput,
+      )
+    } catch (error) {
+      // planner 修复后仍失败：登记为可重试的 planner 审计失败，由外层发失败卡片；
+      // 用户点重试时先 abort + rewind 掉出错的 planner 轮次，再重跑（不再重跑工人），
+      // 再次失败则直接跳过 planner 输出工人内容并转人工。
+      deps.retryRegistry?.remember(msg.projectId, taskId, msg, text, {
+        role: 'planner',
+        planner: {
+          auditInput,
+          ...(plannerPrevEventId ? { plannerPrevEventId } : {}),
+          workerTurnSeq: run.turnSeq,
+          workerCreatedAt: run.createdAt,
+          currentAgent: current,
+          restateRounds,
+        },
+      })
+      throw error
+    }
 
     const nextDeviationPatterns =
       audit.decision.verdict === 'RESTART' && audit.decision.deviation_pattern?.trim()

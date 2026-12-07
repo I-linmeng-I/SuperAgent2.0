@@ -39,6 +39,7 @@ import {
 import type { CopilotClientHandle } from './client.js'
 import { toHarnessError } from './errors.js'
 import { buildSessionOptions } from './options.js'
+import { attachRawStructuredText, tryParseStructuredText } from '../json-repair.js'
 
 /**
  * 高频流式事件黑名单。
@@ -313,6 +314,29 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
             elapsedMs: elapsed(),
             toolCallCount,
           }
+        }
+        // SDK 的 sendAndWait(prompt, responseSchema) 直接 JSON.parse 原始文本，
+        // 模型输出 ```json 围栏或 <think> 时必然抛 SyntaxError。这里先做确定性剥离，
+        // 剥离仍失败则把原始文本附在错误上，交给上层调一次裸 OpenAI API 修复。
+        if (
+          options?.responseSchema !== undefined &&
+          harness.code !== 'aborted' &&
+          partialText !== undefined &&
+          partialText.trim() !== ''
+        ) {
+          const recovered = tryParseStructuredText(partialText, options.responseSchema)
+          if (recovered.ok) {
+            return {
+              text: recovered.text,
+              timedOut: false,
+              elapsedMs: elapsed(),
+              toolCallCount,
+            }
+          }
+          throw attachRawStructuredText(
+            new HarnessError('invalid-options', recovered.reason, error),
+            partialText,
+          )
         }
         throw harness
       } finally {
