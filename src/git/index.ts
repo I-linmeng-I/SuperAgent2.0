@@ -13,6 +13,23 @@ import { join, resolve, isAbsolute } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
 import { reapProcessesUnder } from './reap.js'
+import {
+  clearRoundSnapshot,
+  createWorktreeSnapshot,
+  restoreLatestSnapshot,
+  type SnapshotRestoreResult,
+  type WorktreeSnapshot,
+} from './snapshot.js'
+
+export type { SnapshotRestoreResult, WorktreeSnapshot }
+export {
+  clearRoundSnapshot,
+  createWorktreeSnapshot,
+  readRoundSnapshot,
+  restoreLatestSnapshot,
+  restoreWorktreeSnapshot,
+  saveRoundSnapshot,
+} from './snapshot.js'
 
 const run = promisify(execFile)
 
@@ -22,8 +39,16 @@ export interface GitResult {
   stderr: string
 }
 
-/** 注入点：测试可替换成记录调用的 fake */
-export type GitRunner = (args: string[], opts: { cwd: string }) => Promise<GitResult>
+/**
+ * 注入点：测试可替换成记录调用的 fake。
+ *
+ * `env` 只用于给单条命令注入环境（快照用临时 `GIT_INDEX_FILE` 与固定提交身份）；
+ * 缺省 = 完全继承父进程环境。
+ */
+export type GitRunner = (
+  args: string[],
+  opts: { cwd: string; env?: Record<string, string> },
+) => Promise<GitResult>
 
 export function createGitRunner(): GitRunner {
   return async (args, opts) => {
@@ -32,6 +57,7 @@ export function createGitRunner(): GitRunner {
         cwd: opts.cwd,
         windowsHide: true,
         maxBuffer: 8 * 1024 * 1024,
+        ...(opts.env === undefined ? {} : { env: { ...process.env, ...opts.env } }),
       })
       return { code: 0, stdout, stderr }
     } catch (error) {
@@ -673,6 +699,17 @@ export interface GitPortLike {
   discardBaselineChanges(projectId: string): Promise<boolean>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
+  /**
+   * 本棒开始前的工作区快照（临时 index，不动工作区与当前 index）。
+   *
+   * 落盘在 worktree 的 gitdir 下，供 `/stop`、`/force-settle` 在**会话侧拿不到
+   * 回退点**时仍能确定地回退文件。失败抛错，由调用方决定是否降级。
+   */
+  snapshotWorktree(projectId: string, taskId: string): Promise<WorktreeSnapshot>
+  /** 还原最近一次快照（成功即消费）；没有快照返回 `no-snapshot` */
+  restoreRoundSnapshot(projectId: string, taskId: string): Promise<SnapshotRestoreResult>
+  /** 丢弃本棒快照，不做任何还原 */
+  clearRoundSnapshot(projectId: string, taskId: string): Promise<void>
 }
 
 export interface GitPortOptions {
@@ -736,6 +773,15 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
         worktree: wt(projectId, taskId),
         reap: options.reap ?? reapProcessesUnder,
       })
+    },
+    snapshotWorktree(projectId, taskId) {
+      return createWorktreeSnapshot(runner, { worktree: wt(projectId, taskId) })
+    },
+    restoreRoundSnapshot(projectId, taskId) {
+      return restoreLatestSnapshot(runner, { worktree: wt(projectId, taskId) })
+    },
+    clearRoundSnapshot(projectId, taskId) {
+      return clearRoundSnapshot(runner, { worktree: wt(projectId, taskId) })
     },
   }
 }

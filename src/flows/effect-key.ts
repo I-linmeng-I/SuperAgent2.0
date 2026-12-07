@@ -18,6 +18,7 @@ export const EFFECT_STEPS = [
   'nudge',
   'restate',
   'rewind-point',
+  'snapshot',
   'merge-commit',
   'merge-abort',
   'baseline-commit',

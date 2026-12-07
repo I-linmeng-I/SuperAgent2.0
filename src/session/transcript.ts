@@ -83,6 +83,7 @@ export type EffectKind =
   | 'worktree-remove'
   | 'charter-write'
   | 'rewind-point'
+  | 'snapshot'
   | 'nudge'
   | 'restate'
   | 'memory-update'
@@ -111,6 +112,7 @@ const EFFECT_KIND_SET: ReadonlySet<string> = new Set<EffectKind>([
   'worktree-remove',
   'charter-write',
   'rewind-point',
+  'snapshot',
   'nudge',
   'restate',
   'memory-update',

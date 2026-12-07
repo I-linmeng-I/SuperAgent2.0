@@ -26,6 +26,7 @@ import type {
   RawTurnRecord,
   UnfinishedTask,
 } from '../session/transcript.js'
+import type { SnapshotRestoreResult, WorktreeSnapshot } from '../git/snapshot.js'
 
 /** 四个角色（§3.1） */
 export type {
@@ -111,6 +112,16 @@ export interface GitPort {
   discardBaselineChanges(projectId: string): Promise<boolean>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
+  /**
+   * 本棒开始前的工作区快照（临时 index，不动工作区与当前 index）。
+   *
+   * 失败抛错：调用方（工人轮次）应降级为「本轮没有文件回退能力」，不能因此不开工。
+   */
+  snapshotWorktree(projectId: string, taskId: string): Promise<WorktreeSnapshot>
+  /** 还原最近一次快照（成功即消费）；没有快照返回 `no-snapshot`，还原失败抛错 */
+  restoreRoundSnapshot(projectId: string, taskId: string): Promise<SnapshotRestoreResult>
+  /** 丢弃本棒快照（不还原） */
+  clearRoundSnapshot(projectId: string, taskId: string): Promise<void>
 }
 
 export interface MemoryPort {
