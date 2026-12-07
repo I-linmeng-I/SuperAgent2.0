@@ -104,7 +104,17 @@ export interface GitPort {
     baseBranch: string,
   ): Promise<MergeBaseResult>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
-  commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
+  /**
+   * 原子合并任务分支。
+   *
+   * `message` 由编排层按「任务标题 + 已完成事项」拼好（`flows/commit-message.ts`）；
+   * 缺省时 git 层退化为 `Merge task/<taskId>`，只用于测试 / 旧调用方。
+   */
+  commitMerge(
+    projectId: string,
+    taskId: string,
+    message?: string,
+  ): Promise<MergeCommitResult>
   /** 提交基线工作区的未提交改动（「提交基线改动并合并」）；已经干净返回 false */
   commitBaselineChanges(projectId: string, message: string): Promise<boolean>
   /** 丢弃基线工作区的未提交改动（「丢弃基线改动并合并」）；已经干净返回 false */

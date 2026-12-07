@@ -1401,6 +1401,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CLOSE-07` | 终态收尾的**清理失败不得改写结论**：驳回后删任务目录只是清理（结单与播报已在此之前完成），删不掉只 `console.warn` 留垃圾，不能把「已驳回」报成「处理失败」。记账已先落盘，重放路径会再试一次删除（`dropRejectedTaskDir`，`src/flows/merge-decision.ts`） |
 | `ORC-CLOSE-08` | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10） |
 | `ORC-CLOSE-09` | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01） |
+| `ORC-COMMIT-01` | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在结单终态删（结算「只发卡」不删），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12） |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 
@@ -1410,6 +1411,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 >
 > **2026-12-01 再修：初始化结单完全同构**（`CLOSE-06/06b/07`）—— 原先初始化任务有旁路 `closeBootstrapTask`（自动并基线、只传 `conflictFiles`、卡片只有首行 + 冲突块），已删除；现与正式任务走同一段 `sendMergeCard`。
 > **2026-12-02 再修：`ORC-CLOSE-08` 已落地**（驳回初始化任务 = 本次初始化作废；单一实现 `src/flows/project-position.ts`，`/reinit` 复用同一函数；`tests/flows/merge-decision.test.ts` MD-10 6 例）。
+> **2026-12-07 补：`ORC-COMMIT-01` 已落地**（提交信息改由 `src/flows/commit-message.ts` 拼「标题 + done + 任务 ID」，工人分支提交、结算落盘提交、合并提交三条路径共用；`tests/flows/commit-message.test.ts` 8 例 + `settle.test.ts` SETTLE-08 + `merge-decision.test.ts` MD-12）。
 
 ### S3 git 与门禁（真实 git 临时仓库）
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { computeEffectKey } from '../../src/flows/effect-key.js'
 import { createSettleTask, REWIND_FAILED_NOTICE, type SettleTaskResult } from '../../src/flows/settle.js'
+import type { TaskSnapshot } from '../../src/flows/worker-report.js'
 import type { RewindPoint } from '../../src/harness/types.js'
 import {
   makeInboundHarness,
@@ -236,7 +237,7 @@ describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
     expect(harness.git.commitWorktree).toHaveBeenCalledWith(
       PROJECT,
       TASK,
-      `chore: settle ${TASK}`,
+      '任务\n\n任务：' + TASK,
     )
     expect(harness.notify.sendMergeCard).toHaveBeenCalledTimes(1)
   })
@@ -408,13 +409,22 @@ describe('SETTLE-04 最终探针与三种出口', () => {
     })
 
     expect(result.status).toBe(status)
-    expect(decide).toHaveBeenCalledWith({
+    const expected = {
       projectId: PROJECT,
       taskId: TASK,
       action: mode,
       sourceId: `panel:${PROJECT}/${TASK}:${mode}`,
       operatorId: 'u1',
-    })
+    }
+    // 批准要带着拼好的合并提交信息下去；驳回不做提交，不该多带字段。
+    if (mode === 'approve') {
+      expect(decide).toHaveBeenCalledWith({
+        ...expected,
+        commitMessage: expect.any(String),
+      })
+    } else {
+      expect(decide).toHaveBeenCalledWith(expected)
+    }
     expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
   })
 
@@ -499,5 +509,75 @@ describe('SETTLE-06 任务目录自己脏挡住合并：落盘后重试一次', 
     expect(result.message).toContain('未提交改动')
     expect(result.message).toContain('asset.txt')
     expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+  })
+})
+
+describe('SETTLE-08 提交信息用任务标题与已完成事项（2026-12-07）', () => {
+  function seedCommitMessageSource(harness: InboundHarness) {
+    harness.deps.loadSnapshot = async () =>
+      ({
+        charter: {} as TaskSnapshot['charter'],
+        taskTitle: '修复合并提交可读性',
+        taskBody: '让 git 历史看得出干了什么',
+        workflow: [],
+        memoryText: '',
+      }) as TaskSnapshot
+    const progress = {
+      read: vi.fn(async () => ({ done: ['接了标题系统', '接了 done 系统'], todos: [] })),
+      write: vi.fn(async () => undefined),
+      remove: vi.fn(async () => undefined),
+    }
+    harness.deps.progress = progress
+    return progress
+  }
+
+  it('落盘提交用标题 + done；done 在 progress.json 被删之前读出来', async () => {
+    const { harness, settle } = fixture((current) => {
+      seedCommitMessageSource(current)
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    const message = harness.git.commitWorktree.mock.calls[0]?.[2] as string
+    expect(message.split('\n')[0]).toBe('修复合并提交可读性')
+    expect(message).toContain('- 接了标题系统')
+    expect(message).toContain('- 接了 done 系统')
+    expect(message).toContain(`任务：${TASK}`)
+
+    const progress = harness.deps.progress as unknown as {
+      read: ReturnType<typeof vi.fn>
+      remove: ReturnType<typeof vi.fn>
+    }
+    expect(progress.read).toHaveBeenCalled()
+    // 只发卡不结单：progress.json 必须留着，之后的合并提交还要用它拼 done。
+    expect(progress.remove).not.toHaveBeenCalled()
+  })
+
+  it('面板批准：拼好的信息随 decide 传下去，合并提交同样可读', async () => {
+    const harness = makeInboundHarness({ decisions: [] })
+    seedCommitMessageSource(harness)
+    const decide = vi.fn(async () => ({ outcome: 'merged' as const, taskClosed: true }))
+    const settle = createSettleTask({ ...harness.deps, decide })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'approve',
+      sourceId: 'panel:approve',
+    })
+
+    expect(result.status).toBe('merged')
+    expect(decide).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'approve',
+        commitMessage: expect.stringContaining('- 接了标题系统'),
+      }),
+    )
   })
 })
