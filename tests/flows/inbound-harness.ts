@@ -26,6 +26,17 @@ import type { TaskSnapshot } from '../../src/flows/worker-report.js'
 export const PROJECT = 'p1'
 export const TASK = 't1'
 
+/** 快照 fake：形状与 `git/snapshot.ts` 的 `WorktreeSnapshot` 一致 */
+export function fakeSnapshot() {
+  return {
+    commitOid: 'snap-commit',
+    treeOid: 'snap-tree',
+    baseOid: 'snap-base',
+    untracked: [] as string[],
+    takenAt: '2026-01-01T00:00:00.000Z',
+  }
+}
+
 const REF: SourceRef = {
   kind: 'task_turn',
   project_id: PROJECT,
@@ -169,6 +180,9 @@ export interface InboundHarness {
     commitMerge: ReturnType<typeof vi.fn>
     abortMerge: ReturnType<typeof vi.fn>
     removeWorktree: ReturnType<typeof vi.fn>
+    snapshotWorktree: ReturnType<typeof vi.fn>
+    restoreRoundSnapshot: ReturnType<typeof vi.fn>
+    clearRoundSnapshot: ReturnType<typeof vi.fn>
   }
   runtimeRestart: ReturnType<typeof vi.fn>
   /** 所有提交过的 op（按批次展开） */
@@ -337,6 +351,13 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     commitMerge: vi.fn(async () => ({ status: 'merged' as const })),
     abortMerge: vi.fn(async () => undefined),
     removeWorktree: vi.fn(async () => undefined),
+    snapshotWorktree: vi.fn(async () => fakeSnapshot()),
+    restoreRoundSnapshot: vi.fn(async () => ({
+      status: 'restored' as const,
+      snapshot: fakeSnapshot(),
+      removedFiles: [] as string[],
+    })),
+    clearRoundSnapshot: vi.fn(async () => undefined),
   }
 
   const entries = options.entries ?? {}

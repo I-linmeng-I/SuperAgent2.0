@@ -105,7 +105,7 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
       PROJECT,
       `worker:${PROJECT}/${TASK}`,
       'evt_aborted_round',
-      'conversation-and-files',
+      'conversation',
     )
   })
 

@@ -1040,16 +1040,18 @@ export async function describeStatus(
 }
 
 /**
- * `/stop` 的会话回退（§4.1 步骤 2）。
+ * `/stop` 的回退（§4.1 步骤 2）。
  *
- * 只回退**工人会话**：文件改动都在它身上。任务（`review:`）会话的回退点目前没有落库，
- * 所以这一半**未接线** —— 如实降级提示，绝不静默当作回退成功。
+ * 两半各自独立、各自降级：
+ * - **会话**：只回退工人会话（任务会话的回退点没有落库）。事件 id 只从
+ *   `flow_effects`（`runWorkerRound` 登记）取回，用 `turn_seq` 重算 `effectKey`，不猜 id。
+ * - **文件**：用本棒开始前拍的 git 快照还原（`git/snapshot.ts`），不再依赖 harness 的
+ *   文件还原能力 —— 这是换 zcode 后仍要成立的那一半。
  *
- * 事件 id 只从 `flow_effects`（`recordEffect` 在 `runWorkerRound` 里登记）取回，
- * 用 `turn_seq` 重算同一个 `effectKey`，不猜 id。
+ * 会话回退点不可用时仍然还原文件（快照独立存在），只有两样都做不到才如实说「未回退」。
  */
 export async function rewindWorkerToTurnStart(
-  deps: Pick<InboundDeps, 'runtime' | 'transcript'>,
+  deps: Pick<InboundDeps, 'runtime' | 'transcript' | 'git'>,
   projectId: string,
   taskId: string,
   turnSeq: number | undefined,
@@ -1058,13 +1060,7 @@ export async function rewindWorkerToTurnStart(
     return { rewound: false, note: '已中止（该任务还没有可回退的轮次）。请说明下一步。' }
   }
   const eventId = rewindPointForTurn(deps, projectId, taskId, turnSeq)
-  if (eventId === undefined) {
-    return {
-      rewound: false,
-      note: '已中止，但本轮起点不可用，未回退文件。请检查后 /reset，或直接说明下一步。',
-    }
-  }
-  return rewindWorkerToEvent(deps, projectId, taskId, eventId)
+  return rewindWorkerRound(deps, projectId, taskId, eventId)
 }
 
 /** 某一轮的回退点事件 id：只从 `flow_effects` 取回，不猜。 */
@@ -1122,32 +1118,78 @@ export async function interruptedWorkerRoundRewindPoint(
   return recorded === undefined || recorded === latest ? undefined : latest
 }
 
-/** 回退工人会话到某个事件之前（文件一并还原）。不抛错，失败如实返回。 */
+/**
+ * 回退工人会话与工作区文件。不抛错，失败如实返回。
+ *
+ * `eventId` 可以缺省（无法确认在飞轮次时）：会话不动，**文件仍还原到本棒快照**。
+ * 会话回退用 `conversation` 模式 —— 文件由 git 快照负责，两套文件还原不能叠加执行。
+ */
 export async function rewindWorkerToEvent(
-  deps: Pick<InboundDeps, 'runtime'>,
+  deps: Pick<InboundDeps, 'runtime' | 'git'>,
   projectId: string,
   taskId: string,
-  eventId: string,
+  eventId: string | undefined,
 ): Promise<{ rewound: boolean; note: string }> {
-  try {
-    const result = await deps.runtime.rewind(
-      projectId,
-      `worker:${projectId}/${taskId}`,
-      eventId,
-      'conversation-and-files',
-    )
-    if (result.outcome === 'success') {
-      return { rewound: true, note: '已中止并回退到本轮开始前。请说明下一步。' }
+  return rewindWorkerRound(deps, projectId, taskId, eventId)
+}
+
+/** `rewindWorkerToEvent` / `rewindWorkerToTurnStart` 的共同实现。 */
+async function rewindWorkerRound(
+  deps: Pick<InboundDeps, 'runtime' | 'git'>,
+  projectId: string,
+  taskId: string,
+  eventId: string | undefined,
+): Promise<{ rewound: boolean; note: string }> {
+  const problems: string[] = []
+  let conversation: 'ok' | 'unavailable' | 'skipped' = 'skipped'
+
+  if (eventId !== undefined) {
+    try {
+      const result = await deps.runtime.rewind(
+        projectId,
+        `worker:${projectId}/${taskId}`,
+        eventId,
+        'conversation',
+      )
+      if (result.outcome === 'success') conversation = 'ok'
+      else {
+        conversation = 'unavailable'
+        problems.push(`回退失败（${result.outcome}）`)
+      }
+    } catch (error) {
+      conversation = 'unavailable'
+      problems.push(`回退失败（${error instanceof Error ? error.message : String(error)}）`)
     }
+  }
+
+  let files: 'restored' | 'absent' | 'failed' = 'absent'
+  const git = deps.git
+  if (git !== undefined) {
+    try {
+      const restored = await git.restoreRoundSnapshot(projectId, taskId)
+      files = restored.status === 'restored' ? 'restored' : 'absent'
+    } catch (error) {
+      files = 'failed'
+      problems.push(`文件回退失败（${error instanceof Error ? error.message : String(error)}）`)
+    }
+  }
+
+  if (problems.length === 0 && (conversation === 'ok' || files === 'restored')) {
+    const parts = [
+      conversation === 'ok' ? '会话已回退' : '会话未动（在飞轮次不可确认）',
+      files === 'restored' ? '文件已还原到本棒开始前' : '没有可用的工作区快照',
+    ]
+    return { rewound: true, note: `已中止，${parts.join('，')}。请说明下一步。` }
+  }
+  if (problems.length > 0) {
     return {
       rewound: false,
-      note: `回退失败（${result.outcome}），已停在当前状态，请检查后 /reset。`,
+      note: `${problems.join('；')}，已停在当前状态，请检查后 /reset。`,
     }
-  } catch (error) {
-    return {
-      rewound: false,
-      note: `回退失败（${error instanceof Error ? error.message : String(error)}），已停在当前状态。`,
-    }
+  }
+  return {
+    rewound: false,
+    note: '已中止，但本轮起点与工作区快照都不可用，未回退文件。请检查后 /reset，或直接说明下一步。',
   }
 }
 
@@ -1935,6 +1977,7 @@ export async function continueTask(
         {
           runtime: deps.runtime,
           transcript: deps.transcript,
+          git: deps.git,
           ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
         },
         {
@@ -2319,6 +2362,7 @@ export async function continueTask(
           {
             runtime: deps.runtime,
             transcript: deps.transcript,
+            git: deps.git,
             ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
           },
           {

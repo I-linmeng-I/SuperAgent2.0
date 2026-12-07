@@ -41,7 +41,8 @@ import { readChangesFile } from './changes-file.js'
 import { readStatusFile } from './status-file.js'
 import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
-import type { AgentRuntimePort, TranscriptPort } from './ports.js'
+import type { AgentRuntimePort, GitPort, TranscriptPort } from './ports.js'
+import type { WorktreeSnapshot } from '../git/snapshot.js'
 import type { WorkflowFallbackReason } from './workflow-resolve.js'
 import { computeEffectKey } from './effect-key.js'
 
@@ -189,16 +190,43 @@ function startProgressReport(
   return () => clearInterval(timer)
 }
 
-/** 工人的一棒：拼包 → 跑 → 落 `raw_turns` */
+/**
+ * 拍本棒工作区快照。
+ *
+ * 缺 `git`（离线单测 / 精简入口）或快照失败都返回 `undefined`，**绝不阻断开工**：
+ * 快照只是中止时的回退保障，拿不到就退化成「本轮没有文件回退能力」。
+ */
+async function captureRoundSnapshot(
+  deps: { git?: GitPort },
+  input: WorkerRoundInput,
+): Promise<WorktreeSnapshot | undefined> {
+  if (deps.git === undefined || !input.worktreePath) return undefined
+  try {
+    return await deps.git.snapshotWorktree(input.projectId, input.taskId)
+  } catch (error) {
+    console.warn(
+      `[snapshot] 本棒快照失败 task=${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return undefined
+  }
+}
+
+/** 工人的一棒：拼包 → 拍工作区快照 → 跑 → 落 `raw_turns` */
 export async function runWorkerRound(
   deps: {
     runtime: AgentRuntimePort
     transcript: TranscriptPort
+    /** 本棒工作区快照（`/stop` / `/force-settle` 的文件回退）；未接入时降级为不回退文件 */
+    git?: GitPort
     /** 工作区指纹来源（判断「工作区有没有推进」）；未接入时退回文本判据 */
     listChangedFiles?: (worktreePath: string) => Promise<string[]>
   },
   input: WorkerRoundInput,
 ): Promise<WorkerRoundResult> {
+  // 本棒开始前的文件快照：`/stop`、`/force-settle` 靠它确定地回退文件，
+  // 不再依赖 harness 自己的文件还原（Copilot 的 trackFileChanges、ZCode 的 checkpoint）。
+  // 快照失败不拦开工：退化成「本轮没有文件回退能力」，由回退方如实提示。
+  const snapshot = await captureRoundSnapshot(deps, input)
   const prompt = buildHandoffPrompt({
     action: 'user',
     toAgent: input.toAgent,
@@ -299,6 +327,29 @@ export async function runWorkerRound(
         eventId: result.entryEventId,
         sessionId: result.sessionId,
         sessionKey: `worker:${input.projectId}/${input.taskId}`,
+        turnSeq: record.turnSeq,
+      },
+    })
+  }
+
+  // 快照 ID 同样按 `turn_seq` 记账（审计可查）；真正的回退读取走 git 侧落盘记录，
+  // 因为在飞轮次没有 `turn_seq`，那时只能按「最近一次快照」取。
+  if (snapshot !== undefined) {
+    deps.transcript.recordEffect(input.projectId, input.taskId, {
+      effectKey: computeEffectKey({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        step: 'snapshot',
+        sourceId: String(record.turnSeq),
+        ordinal: 0,
+      }),
+      kind: 'snapshot',
+      payload: {
+        commitOid: snapshot.commitOid,
+        treeOid: snapshot.treeOid,
+        baseOid: snapshot.baseOid,
+        untracked: [...snapshot.untracked],
+        takenAt: snapshot.takenAt,
         turnSeq: record.turnSeq,
       },
     })
