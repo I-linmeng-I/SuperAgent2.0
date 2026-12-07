@@ -21,6 +21,8 @@ import type {
   MergeCardInput,
   OpenTaskTopicInput,
   OpenTaskTopicResult,
+  RecallTaskMessagesInput,
+  RecallTaskMessagesResult,
   RelayUserMessageToTaskInput,
   SendToTaskInput,
   SessionDispatchPort,
@@ -37,6 +39,8 @@ import { Outbox } from './outbox.js'
 import { OutboundHandler } from './outbound.js'
 import { PermissionInspector } from './permissions.js'
 import { Router } from './routing.js'
+import { SentMessageLog } from './sent-log.js'
+import type { ServiceCardInput } from './service-card.js'
 import { StatusHub } from './status-hub.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
 
@@ -210,6 +214,7 @@ export class LarkCommLayer implements LarkPort {
   private readonly dedup: Dedup
   private readonly router: Router
   private readonly outbound: OutboundHandler
+  private readonly sentLog: SentMessageLog
   private readonly runtimes = new Map<string, ProjectRuntime>()
   private readonly failFastOnConnect: boolean
   private readonly onPermissionAlert?: (result: PermissionCheckResult) => void
@@ -230,6 +235,7 @@ export class LarkCommLayer implements LarkPort {
       throw new Error(`defaultProjectId "${opts.defaultProjectId}" is not in projects list`)
     }
     this.dataDir = opts.dataDir ?? 'data'
+    this.sentLog = new SentMessageLog(this.dataDir)
     this.projects = opts.projects
     this.defaultProjectId = opts.defaultProjectId
     this.statusHub = opts.statusHub ?? new StatusHub()
@@ -290,6 +296,26 @@ export class LarkCommLayer implements LarkPort {
           const sent = await rt.client.sendMessage(msg)
           if (sent?.messageId) {
             rt.inbound.recordSentMessageId(sent.messageId)
+            // 卡片原地更新沿用同一个 messageId，重复记会让撤回把同一条数两次
+            if (msg.taskId && !msg.updateMessageId) {
+              await this.sentLog
+                .record(project.id, {
+                  messageId: sent.messageId,
+                  at: Date.now(),
+                  taskId: msg.taskId,
+                  ...(msg.topicId ? { topicId: msg.topicId } : {}),
+                  ...(msg.sourceId ? { sourceId: msg.sourceId } : {}),
+                  format: msg.format,
+                })
+                .catch((error) => {
+                  // 记账失败不能把一条已经发出去的消息判成发送失败（会重发）
+                  console.warn(
+                    `[lark] 发送台账写入失败（不影响已发送消息） project=${project.id} task=${msg.taskId}: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                  )
+                })
+            }
           }
         },
         this.dataDir,
@@ -675,6 +701,43 @@ export class LarkCommLayer implements LarkPort {
     await this.outbound.sendToTask(input)
   }
 
+  async recallTaskMessages(input: RecallTaskMessagesInput): Promise<RecallTaskMessagesResult> {
+    const rt = this.runtimes.get(input.projectId)
+    if (!rt) throw new Error(`Unknown projectId "${input.projectId}"`)
+    const since = Date.parse(input.since)
+    if (!Number.isFinite(since)) {
+      throw new Error(`撤回窗口起点不是合法时间：${input.since}`)
+    }
+    const exclude = new Set(input.excludeSourceIds ?? [])
+    // 按 messageId 去重：同一张卡被原地更新过也只撤一次
+    const records = [
+      ...new Map(
+        (await this.sentLog.list(input.projectId, input.taskId))
+          .filter((record) => record.at >= since)
+          .filter(
+            (record) =>
+              record.sourceId === undefined || !exclude.has(record.sourceId),
+          )
+          .map((record) => [record.messageId, record]),
+      ).values(),
+    ]
+
+    const recalled = new Set<string>()
+    const failures: RecallTaskMessagesResult['failures'] = []
+    for (const record of records) {
+      const result = await rt.client.recallMessage(record.messageId)
+      if (result.ok) recalled.add(record.messageId)
+      else failures.push({ messageId: record.messageId, reason: result.message })
+    }
+    await this.sentLog.remove(input.projectId, input.taskId, recalled).catch(() => undefined)
+    return {
+      recalled: recalled.size,
+      failed: failures.length,
+      failures,
+      serviceCards: records.filter((record) => record.sourceId?.startsWith('service-card:')).length,
+    }
+  }
+
   async send(message: OutboundMessage): Promise<void> {
     await this.outbound.send(message)
   }
@@ -689,6 +752,10 @@ export class LarkCommLayer implements LarkPort {
 
   async sendMergeCard(input: MergeCardInput): Promise<void> {
     await this.outbound.sendMergeCard(input)
+  }
+
+  async sendServiceCard(input: ServiceCardInput): Promise<void> {
+    await this.outbound.sendServiceCard(input)
   }
 
   async sendFailureCard(input: {

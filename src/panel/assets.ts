@@ -186,6 +186,7 @@ button.gear:disabled { cursor: default; opacity: .7; }
 .help-table tr:last-child td { border-bottom: none; }
 .help-table td:first-child { white-space: nowrap; }
 .help-scope { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
+.help-alias { display: block; margin-top: 4px; color: var(--text-dim); font-size: 11px; }
 .help-note { display: block; margin-top: 4px; color: var(--degraded); font-size: 11px; }
 
 /* ---------- 设置页 ---------- */

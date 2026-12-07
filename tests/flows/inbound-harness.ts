@@ -142,6 +142,8 @@ export interface HarnessOptions {
   deliverArtifacts?: InboundDeps['deliverArtifacts']
   /** 通信层只读端口（`/perms` 与建单前的权限闸门）；缺省 = 未接入，闸门直接放行 */
   channel?: InboundDeps['channel']
+  /** `/stop` 撤回服务卡时停进程的注入点；缺省 = 停止服务未接入 */
+  killServicePort?: InboundDeps['killServicePort']
   /** 被权限闸门挡下的建单意图（权限卡「重试」）；缺省 = 只回文字 */
   pendingCreate?: InboundDeps['pendingCreate']
   /**
@@ -415,6 +417,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     ...(options.allocatePort ? { allocatePort: options.allocatePort } : {}),
     ...(options.deliverArtifacts ? { deliverArtifacts: options.deliverArtifacts } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
+    ...(options.killServicePort ? { killServicePort: options.killServicePort } : {}),
     ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
     loadSnapshot: async (): Promise<TaskSnapshot> => ({
       charter: charterValue,

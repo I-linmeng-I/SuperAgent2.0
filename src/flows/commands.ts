@@ -16,6 +16,8 @@ export const COMMAND_SCOPE_LABELS: Readonly<Record<CommandScope, string>> = {
 
 export interface CommandSpec {
   name: string
+  /** 等价叫法（如 `/undo`、`/回退` 都落到 `/stop`）；解析时归一为 `name` */
+  aliases?: readonly string[]
   scope: CommandScope
   description: string
   /** 参数部分（不含指令名），如 `[plain|hard|all] [purge]`；缺省表示不带参数 */
@@ -25,7 +27,12 @@ export interface CommandSpec {
 }
 
 export const COMMANDS: readonly CommandSpec[] = [
-  { name: 'stop', scope: 'task', description: '中止并回退到本轮开始前' },
+  {
+    name: 'stop',
+    aliases: ['undo', '回退'],
+    scope: 'task',
+    description: '中止并回退本轮：还原文件、撤回本轮飞书消息，然后提示你重新发送',
+  },
   {
     name: 'force-settle',
     scope: 'task',
@@ -119,12 +126,15 @@ export function resolveCommand(
 ): CommandResolution | undefined {
   const cmd = parseCommand(text)
   if (!cmd) return undefined
-  const spec = COMMANDS.find((item) => item.name === cmd.name)
+  const spec = COMMANDS.find(
+    (item) => item.name === cmd.name || item.aliases?.includes(cmd.name),
+  )
   if (!spec) return { kind: 'unknown', cmd }
   if (spec.scope === 'task' && !ctx.hasTask) {
     return { kind: 'scope-violation', cmd, spec }
   }
-  return { kind: 'ok', cmd, spec }
+  // 别名归一为正式指令名：下游（`handleCommand`）只认 `switch` 里的那一套
+  return { kind: 'ok', cmd: { ...cmd, name: spec.name }, spec }
 }
 
 export type ResetTier = 'plain' | 'hard' | 'all'
@@ -157,8 +167,11 @@ export function helpText(): string {
     '可用指令：',
     ...COMMANDS.map((c) => {
       const signature = c.usage ? `/${c.name} ${c.usage}` : `/${c.name}`
+      const alias = c.aliases?.length
+        ? `（别名 ${c.aliases.map((item) => `/${item}`).join('、')}）`
+        : ''
       const note = c.note ? `\n   ⚠ ${c.note}` : ''
-      return `${signature} — ${c.description}（${c.scope}）${note}`
+      return `${signature}${alias} — ${c.description}（${c.scope}）${note}`
     }),
     '',
     scopeLegend,

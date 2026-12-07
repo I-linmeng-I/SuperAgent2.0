@@ -79,6 +79,8 @@ export interface AskUserInput {
    * `text` 会把 Markdown 原样显示成符号。
    */
   format?: 'text' | 'markdown'
+  /** 出站来源键（见 `OutboundMessage.sourceId`） */
+  sourceId?: string
 }
 
 export interface MergeCardInput {
@@ -151,6 +153,37 @@ export interface SendToTaskInput {
   format: OutboundFormat
   content: string | object | OutboundFileContent | OutboundImageContent
   updateMessageId?: string
+  /** 出站来源键（见 `OutboundMessage.sourceId`） */
+  sourceId?: string
+}
+
+/**
+ * 撤回某任务在时间窗内发出的飞书消息（`/stop` 的回退）。
+ *
+ * `since` = 本轮开始前的工作区快照时间（ISO）；只撤这条之后发出的消息，
+ * 因此不会碰到上一轮的播报卡。`excludeSourceIds` 用来跳过本次指令自己的回执
+ * —— 回执也是本轮发出的，但不该被自己撤掉。
+ */
+export interface RecallTaskMessagesInput {
+  projectId: string
+  taskId: string
+  since: string
+  excludeSourceIds?: readonly string[]
+}
+
+export interface RecallTaskMessagesResult {
+  /** 撤回成功（含「已被撤回」）的条数 */
+  recalled: number
+  /** 撤回失败的条数；不影响回退结论 */
+  failed: number
+  failures: Array<{ messageId: string; reason: string }>
+  /**
+   * 本轮选中的「启动服务」卡片数（不论撤回成功与否）。
+   *
+   * 大于 0 说明本轮发过服务卡，调用方据此停掉任务端口上的进程 ——
+   * 卡片撤了、服务还在跑，用户会觉得「回退没回干净」。
+   */
+  serviceCards: number
 }
 
 /** L1 记忆 active-tasks.md 中的话题与任务绑定记录 */
@@ -222,6 +255,12 @@ export interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort 
   relayUserMessageToTask(input: RelayUserMessageToTaskInput): Promise<void>
   /** 按 (projectId, taskId) 自动定位对应话题并经 outbox 保序发送 */
   sendToTask(input: SendToTaskInput): Promise<void>
+  /**
+   * 撤回该任务在 `since` 之后发出的飞书消息（`/stop` 回退本轮产出）。
+   *
+   * 只撤机器人自己发的消息；超过管理员设置的撤回时限会失败并如实计入 `failed`。
+   */
+  recallTaskMessages(input: RecallTaskMessagesInput): Promise<RecallTaskMessagesResult>
   /** 统一出站发送接口（经 outbox 持久化保序投递；若带 taskId 自动填充对应话题坐标） */
   send(message: OutboundMessage): Promise<void>
   sendWorkerReport(input: WorkerReportInput): Promise<void>

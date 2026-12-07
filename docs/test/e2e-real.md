@@ -124,7 +124,8 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 | :--- | :--- | :--- |
 | `E2E-R-10` | 情况 1：工人刚改完、审计**未**判时，用户说「方向错了，撤回去」 | 对**同一** `sessionId` 执行 `rewind`（`/status` 前后 sessionId 不变）；worktree 里文件回到本棒前 |
 | `E2E-R-11` | 情况 2：构造严重偏离（让它顺手重写整个 README） | 新 `sessionId`；`handoff_logs` 有 `RESTART` + `deviation_pattern`；首轮只有 3–5 行复述，且**未改文件**（对比 `git status`） |
-| `E2E-R-12` | 工人轮进行中发 `/stop` | `phase = waiting_user`；worker 与 planner 两侧都看到 rewind；**不自动派活**；不新建 sessionId |
+| `E2E-R-12` | 工人轮进行中发 `/stop` | `phase = waiting_user`；worker 与 planner 两侧都看到 rewind；**不自动派活**；不新建 sessionId；本轮已发的飞书播报/卡片被撤回，本轮发过服务卡时任务端口上的进程被停掉，结果提示重新发送需求 |
+| `E2E-R-12b` | **空闲时**对已完成的轮次发 `/undo`（回答已输出后） | 工人会话按该棒起点 rewind（后续追问不再带这一轮上下文）；worktree 按本棒快照还原；本轮飞书消息被撤回；用户自己那条提问仍在，结果提示重新发送。真实模型证据：`tests/live/undo-completed-round-probe.ts` |
 | `E2E-R-13` | `/reset hard` | 两个 `sessionId` 都换新；worktree 未提交改动被丢弃；`counters` 归零；`confirmed_facts` 保留；`sessions.db` 里旧 id 仍在 |
 | `E2E-R-14` | 先制造 1 条 `deviation_patterns` 再 `/reset all` | 章程 `confirmed_facts` 清空；`deviation_patterns` **保留**并在话题内逐条播报；`/reset all purge` 才清 |
 | `E2E-R-14b` | `/verbose off` → 再派一棒 → `/verbose on` → 再派一棒 | off 后那条交接**仍是完整一条消息**（工人行 + 判定词），只是不含依据/门禁摘要；`data/projects/<pid>/<tid>/verbose.json` 出现且为 `{"full":false}`；on 后恢复完整 |

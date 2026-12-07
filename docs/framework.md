@@ -10,7 +10,7 @@
 
 | 层 | 状态 | 证据 |
 | --- | --- | --- |
-| `src/lark/` 通信层 | 已完成、已验证 | 单测 17 文件 / 92 用例（含 `bot-added` 单群绑定、`dedup` 查/记分离、`outbox` 死信）；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
+| `src/lark/` 通信层 | 已完成、已验证 | 单测 19 文件 / 102 用例（含 `bot-added` 单群绑定、`dedup` 查/记分离、`outbox` 死信、`sent-log` 撤回台账）；真实飞书 LIVE-AUTO-01..08 + 撤回 3/3 全绿，见 [test/feishu-IO.md](test/feishu-IO.md)、[test/feishu-recall.md](test/feishu-recall.md) |
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 4 用例 + `tests/config/scaffold.test.ts` 12 用例（首次启动 bootstrap 判定、脚手架不覆盖） |
 | `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`message.ts`、`channel-status.ts`、`retry.ts`、`gates.ts`（`gates.json` 类型与机械上限 / 播报详细度）、`status.ts`（`status.json` 类型与机械上限：`done` / `todos` / `risks`）、`progress.ts`（任务级 `progress.json` 快照与合并上限）、`artifacts.ts`（`artifacts.json` 类型与上限、图片扩展名）、`service.ts`（`service.json` 类型 / 机械上限 / 启动卡片回调载荷校验）、通信层端口（`ports.ts`）；未建：`task-state.ts`（已在 `flows/` 实现，见 §4.2） |
 | `src/agents/` 四个智能体 | 部分完成、已验证（基础 + 提示词 + 业务壳） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；四份提示词（`router` / `planner` / `worker` / `memory`）已落盘；业务壳 `router` / `planner` / `worker` / `memory-agent` + `runtime.ts` / `schema.ts` / `decision.ts` 已实现，决策校验单测在 `tests/agents/decision.test.ts` |
@@ -73,6 +73,7 @@ SuperAgent2.0/
 │  │  ├─ routing.ts           (bot, topicId) → 坐标解析
 │  │  ├─ attachments.ts       附件下载屏障 / 校验 / ZIP 安全 / 暂存迁入 / 突发聚合
 │  │  ├─ outbox.ts            持久化 FIFO 离线出站队列
+│  │  ├─ sent-log.ts          已发送消息台账（供 /stop 撤回本轮产出）
 │  │  ├─ dedup.ts             事件去重（消息 + 卡片回调）
 │  │  ├─ permissions.ts       应用权限预检（10 必检 + 2 可选 scope，另检事件 / 卡片回调订阅）
 │  │  ├─ status-hub.ts        通道状态中心（快照 + 变更事件）
@@ -251,8 +252,9 @@ SuperAgent2.0/
 
 | 文件 | 实现内容 | 边界 |
 | --- | --- | --- |
-| `index.ts` | `LarkCommLayer` 总装配：多项目 Bot 并发连接（两阶段：先全部 connect，再绑事件/权限/排空队列）、连接监督器（指数退避重连 + `reconnecting` 超时看门狗）、`getChannelStates` / `onChannelStateChange` / `reconnectProject`、`openTaskTopic`、`relayUserMessageToTask`、`sendToTask`、`botAdded` 单群绑定（首次写 `project.json.larkChatId`，第二个群拒绝，业务回调 `onBotAdded`） | 不含业务判定，不认识任务语义 |
-| `client.ts` | 包飞书 SDK：`connect` / `disconnect` / `sendMessage`（文本·Markdown·卡片+原地更新·文件·图片）/ `replyInThread` / `downloadResource` / `downloadDriveFile` / `fetchRawMessage` / `lookupMessageThreadId` / `fetchGrantedScopes` / `onBotAdded`（`im.chat.member.bot.added_v1`）；`keepalive` 探活；每 Bot 独立缓存 | 不做消息格式编排、不做路由 |
+| `index.ts` | `LarkCommLayer` 总装配：多项目 Bot 并发连接（两阶段：先全部 connect，再绑事件/权限/排空队列）、连接监督器（指数退避重连 + `reconnecting` 超时看门狗）、`getChannelStates` / `onChannelStateChange` / `reconnectProject`、`openTaskTopic`、`relayUserMessageToTask`、`sendToTask`、`recallTaskMessages`（按台账撤回本任务时间窗内的消息）、`botAdded` 单群绑定（首次写 `project.json.larkChatId`，第二个群拒绝，业务回调 `onBotAdded`） | 不含业务判定，不认识任务语义 |
+| `client.ts` | 包飞书 SDK：`connect` / `disconnect` / `sendMessage`（文本·Markdown·卡片+原地更新·文件·图片）/ `recallMessage`（`im.v1.message.delete`）/ `replyInThread` / `downloadResource` / `downloadDriveFile` / `fetchRawMessage` / `lookupMessageThreadId` / `fetchGrantedScopes` / `onBotAdded`（`im.chat.member.bot.added_v1`）；`keepalive` 探活；每 Bot 独立缓存 | 不做消息格式编排、不做路由 |
+| `sent-log.ts` | 出站消息台账 `data/projects/<pid>/<tid>/sent-messages.jsonl`：只记发送成功、带 `taskId` 的消息（messageId + 时间 + `sourceId`），供 `/stop` 按本棒时间窗撤回；坏行跳过、写失败不影响已发送消息 | 不判断该不该撤回，不做重试 |
 | `inbound.ts` | 原始事件 → `InboundMessage`；过滤 bot / 应用 / `cli_` 发送者；去重；突发附件聚合；路由；卡片展开；剥离 `@_user_N` | 不判定新任务 / 旧任务 |
 | `outbound.ts` | `send`、`sendToTask`（按 `(projectId,taskId)` 定位话题）、`sendWorkerReport`（`[agentX] 我完成了，交给 agentY。`）、`askUser`、`sendMergeCard`（默认批准 / 驳回 / 打回，按钮组可由 `flows/` 覆盖） | 不做聚合、不做限流；重试由 outbox 承担 |
 | `routing.ts` | 三条确定性规则：① 已绑定话题 → 只归该绑定项目（带 taskId）；② 被本 Bot 自身 @（`mentionedBot` 或 mentions 命中自身 openId）→ 本项目，@ 他人一律返回 null；③ 无 @ 且未绑定 → 仅 `defaultProjectId` 接管 | 不读记忆、不建任务、无跨 Bot 猜测 |
@@ -403,7 +405,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 | 文件                               | 实现内容                                                                           | 边界                             |
 | ---------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------- |
 | `session/transcript.ts`          | `append(projectId, taskId, entry)`；`locate(ref)` 供 `read.ts` 用；`recordEffect` / `listUnfinishedTasks`（`flow_effects`）            | 只追加，不改写                   |
-| `flows/commands.ts` | 斜杠指令统一解析（`/cmd [args]`）与 `CommandRegistry` 注册表；`/stop` 双会话回退、`/reset` 三档重开 | 控制面短路，不进 LLM；不耦合飞书 |
+| `flows/commands.ts` | 斜杠指令统一解析（`/cmd [args]`）与 `CommandRegistry` 注册表；`/stop`（别名 `/undo`、`/回退`）回退 + 撤回本轮飞书消息、`/reset` 三档重开 | 控制面短路，不进 LLM；不耦合飞书 |
 | `flows/inbound.ts` | 归一化 → 指令拦截（命中则短路）→ **建单前飞书权限闸门**（不通过发「重试」卡，不建任务）→ `router` → attach / create → `planner` → 派给 `worker` 或 @用户 | 不含判定规则本身 |
 | `flows/worker-report.ts` | 工人产出 → 门禁 → `planner` 审计 → 派下一棒 / 打回 / 重开 / 转人工 | 不修改 L1（归 `memory-agent`） |
 | `flows/merge-decision.ts` | 卡片回调 → 批准 / 驳回 / 打回（另有基线自助卡的两个出口：提交 / 丢弃基线改动后合并）→ 调 `git` → 删或留 worktree → 记会话 | 不自行改判用户选择 |

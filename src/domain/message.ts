@@ -191,6 +191,13 @@ export interface OutboundMessage {
   content: string | object | OutboundFileContent | OutboundImageContent
   /** 若填写则对已有卡片消息原地更新，而非新发消息 */
   updateMessageId?: string
+  /**
+   * 出站来源键（如指令回执的 `stop-ack:<msgId>`）。
+   *
+   * 只用于事后按来源筛选消息（`/stop` 撤回本轮产出时排除自己的回执），
+   * 不参与路由、去重或发送顺序。
+   */
+  sourceId?: string
 }
 
 /**

@@ -35,6 +35,11 @@ export interface ReplyInThreadResult {
   rootId?: string
 }
 
+/** 单条消息撤回结果。`ok` 含「已被撤回」—— 对本次操作而言目标已达成。 */
+export type RecallMessageResult =
+  | { ok: true }
+  | { ok: false; code?: number; message: string }
+
 /**
  * 单项目 Bot 的通道客户端抽象（真实环境为 RealLarkBotClient，单测时换 Fake）。
  */
@@ -46,6 +51,8 @@ export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientE
   getConnectionStatus?(): WSConnectionStatus | undefined
   getBotIdentity(): BotIdentity | undefined
   sendMessage(message: OutboundMessage): Promise<{ messageId: string }>
+  /** 撤回机器人自己发出的一条消息（飞书 `im.v1.message.delete`） */
+  recallMessage(messageId: string): Promise<RecallMessageResult>
   /** 对指定消息以话题模式回复（reply_in_thread: true），用于开新任务建话题并获取真实 thread_id */
   replyInThread(params: { replyToMessageId: string; text: string }): Promise<ReplyInThreadResult>
   fetchGrantedScopes(): Promise<string[]>
@@ -335,6 +342,27 @@ export class RealLarkBotClient implements LarkBotClient {
 
     const res = await this.channel.send(message.chatId, { text: bodyText }, sendOpts)
     return { messageId: res.messageId }
+  }
+
+  async recallMessage(messageId: string): Promise<RecallMessageResult> {
+    try {
+      const resp = await this.channel.rawClient.im.v1.message.delete({
+        path: { message_id: messageId },
+      })
+      const code = resp?.code
+      // 230110 = 消息已被删除：对「撤回本轮」而言等价于成功
+      if (code === undefined || code === 0 || code === 230110) return { ok: true }
+      return {
+        ok: false,
+        ...(code === undefined ? {} : { code }),
+        message: resp?.msg ?? '未知错误',
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
   }
 
   async replyInThread(params: {

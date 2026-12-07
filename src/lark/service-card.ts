@@ -25,6 +25,8 @@ export interface ServiceCardInput {
   url?: string
   /** 工人写给用户的「打开页面后要做什么」；卡片正文展示（不展示启动命令） */
   nextSteps?: string
+  /** 出站来源键（`service-card:<handoffSeq>`）；撤回时据此识别服务卡并停进程 */
+  sourceId?: string
 }
 
 function truncate(text: string, max: number): string {

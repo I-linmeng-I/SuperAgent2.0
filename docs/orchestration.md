@@ -414,7 +414,7 @@ interface TranscriptPort {
 
 | 指令 | 作用域 | 是否进 LLM | 说明 |
 | --- | --- | --- | --- |
-| `/stop` | `task` | 否 | 见 §4.1 |
+| `/stop`（别名 `/undo`、`/回退`） | `task` | 否 | 中止在跑的轮次、回退文件与工人会话，并撤回本轮飞书消息，见 §4.1 |
 | `/reset [hard\|all]` | `task` | 否 | 见 §4.2 |
 | `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
 | `/status` | `task` | 否 | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默） |
@@ -428,22 +428,31 @@ interface TranscriptPort {
 
 指令的**唯一来源**是 `flows/commands.ts` 的 `COMMANDS`：`/help`（飞书）与面板 `/help` 页都由它现算，不维护第二份清单。
 
-### 4.1 `/stop`：双会话回退 + 等用户
+### 4.1 `/stop`：双会话回退 + 撤回本轮飞书消息 + 等用户
 
-定义：**中止在跑的轮次，把任务会话与工人会话一起退回「本棒开始前」，然后停下等用户下一句话。**
+定义：**中止在跑的轮次（空闲时就撤销刚完成的那一棒），把工人会话退回「本棒开始前」，还原工作区，撤回本轮已发的飞书消息并停掉本轮启动的服务，然后停下等用户重发。**
 
-执行序列（全部代码，≤ 5 秒）：
+`/undo`、`/回退` 是 `/stop` 的别名（同一 Handler，回执里保留用户实际输入）；不新增第二套语义。已完成的轮次同样适用：空闲时取 `lastWorkerTurn` 落库的起点事件 id 回退，效果等同「这次提问没发生过」。真实模型证据：`tests/live/undo-completed-round-probe.ts`（UNDO-LIVE-01..04）。
+
+执行序列（全部代码，≤ 5 s + 撤回条数次 API 调用）：
 
 1. `AgentRuntimePort.abort('worker:<pid>/<tid>')`（若在跑）。
 2. 取本棒 `entryEventId`（handoff 时落 `flow_effects`，见 §11.2）：
-   - `rewind('worker:…', entryEventId, 'conversation-and-files')` → 工人在本棒的改动一并撤销；
-   - `rewind('review:…', 本棒起始事件, 'conversation')` → 任务会话忘记本轮它做过的判决。
+   - `rewind('worker:…', entryEventId, 'conversation')` → 工人上下文回到本棒开始前；
+   - `restoreRoundSnapshot()` → 工作区按本棒的 git 快照还原（`src/git/snapshot.ts`）。
 
-   > **实现状态（2026-11-28）：** 工人侧**已接线** —— `runWorkerRound` 按 `turn_seq` 把 `entryEventId` 写成 `flow_effects(kind='rewind-point')`，`/stop` 用同一个 `effectKey` 取回后回退。**任务（`review:`）会话这一半未接线**（其回退点尚未落库），故只回退文件与工人上下文，`outcome !== 'success'` 时如实提示而不是假装成功。测试：`tests/flows/stop-rewind.test.ts`。
-3. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
-4. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户中止'`。
-5. 话题内回一行：`已中止并回退到本轮开始前。请说明下一步。`
-6. 释放任务锁，**不自动派活**。
+   > **实现状态（2026-12-08）：** 会话与文件两半都已接线；任务（`review:`）会话的回退点仍未落库，只回退工人会话 + 文件。`outcome !== 'success'` 时如实提示而不是假装成功。测试：`tests/flows/stop-rewind.test.ts`、`tests/git/snapshot.test.ts`。
+3. **撤回本轮飞书消息**：出站消息发送成功后落台账（`data/projects/<pid>/<tid>/sent-messages.jsonl`，`src/lark/sent-log.ts`），按「本棒快照 `takenAt` → 当前」取本轮记录，逐条调用飞书 `DELETE /im/v1/messages/:message_id`。
+   - 只撤机器人自己发的消息（飞书限制）；播报卡、服务启动卡、合并卡、产物图/文件一视同仁。
+   - `sourceId` 为 `stop-ack:<msgId>` / `stop:<msgId>` 的回执排除，不把自己撤掉。
+   - 超过管理员设置的撤回时限（常见 24 h）会失败；撤回失败**不推翻**回退结论，只如实报「N 条未撤回」。
+   - 拿不到本棒快照时间（快照已被上一次中止消费 / 本轮没有快照）时不猜窗口，明确说「无法确定本轮起点，未撤回」。
+   - 断网时本来就发不出飞书消息，**不做积压撤销**（用户明确划为非目标）。
+4. **停掉本轮启动的服务**：撤回结果里 `serviceCards > 0`（服务卡带 `sourceId = service-card:<handoffSeq>`）时，按章程 `web_port` 调 `killPortOwner` 停掉监听进程。没有发过服务卡就**不动**任务端口，避免误杀上一轮仍在跑的服务。
+5. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
+6. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户中止'`。
+7. 话题内回一行：回退结论 + 撤回条数 + 停服务结果 + `👉 请把要重做的需求重新发送一遍。`
+8. 释放任务锁，**不自动派活**。
 
 设计要点：
 
@@ -1358,6 +1367,9 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CMD-04` | 话题外 `/stop`（无 taskId）报作用域违规 |
 | `ORC-CMD-05` | `/stop@bot` 带 @ 占位符也能识别 |
 | `ORC-CMD-06` | 非 `/` 开头一律不进控制面 |
+| `ORC-CMD-10` | `/undo`、`/回退` 归一为 `/stop`；话题外仍报作用域违规；`/help` 带出别名 |
+| `ORC-UNDO-01` | `/stop` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执 |
+| `ORC-UNDO-02` | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数 |
 | `ORC-CIRCUIT-01` | `auto_restart` 达 1 → `halt` |
 | `ORC-CIRCUIT-02` | `reject_streak` 达 2 → `halt` |
 | `ORC-CIRCUIT-03` | `gate_fail_streak` 达 2 → `halt` |

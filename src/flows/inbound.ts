@@ -14,7 +14,11 @@ import type {
   InboundMessage,
 } from '../domain/message.js'
 import type { RawTurnAttachment } from '../session/transcript.js'
-import type { ReplyTarget } from '../domain/ports.js'
+import type {
+  RecallTaskMessagesInput,
+  RecallTaskMessagesResult,
+  ReplyTarget,
+} from '../domain/ports.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
 import { callPlanner, plannerSessionKey } from '../agents/planner.js'
@@ -166,16 +170,23 @@ export interface InboundDeps {
   /** `/verbose on|off` 的写入口；缺省时指令如实回复「未接入」 */
   setTaskVerbose?: (projectId: string, taskId: string, on: boolean) => Promise<void>
   /**
-   * 通信层只读能力（`/perms` `/outbox` 用）。
+   * 通信层只读能力（`/perms` `/outbox` 用）+ 撤回本任务时间窗内的飞书消息。
    *
-   * 缺省时这两条指令**如实回复「未接入」**，不静默吞掉（原先就是静默无回应的缺陷）。
+   * 缺省时这些指令**如实回复「未接入」**，不静默吞掉（原先就是静默无回应的缺陷）。
    */
   channel?: {
     permissions(projectId: string): Promise<PermissionCheckResult>
     /** 带 TTL 的查询（建单闸门用）；缺省时退回 `permissions`（每次实时查） */
     ensurePermissions?(projectId: string): Promise<PermissionCheckResult>
     status(projectId: string): ProjectChannelStatus | undefined
+    recallTaskMessages?(input: RecallTaskMessagesInput): Promise<RecallTaskMessagesResult>
   }
+  /**
+   * 停掉任务端口上的监听进程（`/stop` 撤回服务启动卡时用）。
+   *
+   * 返回被杀掉的 PID；空数组 = 端口上本来就没有进程。缺省 = 停止服务未接入。
+   */
+  killServicePort?: (port: number) => Promise<number[]>
   /**
    * 被权限闸门挡下的建单意图（重试卡片用它接着原来的请求开工）。
    *
@@ -769,6 +780,8 @@ async function handleCommand(
   }
 
   if (command.cmd.name === 'stop') {
+    // 用户实际输入的叫法（`/stop`、`/undo`、`/回退`），回执里原样带出
+    const typed = (command.cmd.raw.split(/\s+/)[0] ?? '/stop').split('@')[0] ?? '/stop'
     // **先回执再干活**：abort 卡住、director 排队、回退慢，任何一步都不该让用户
     // 只看到「发了指令毫无反应」。这条不排队、不等任何 RPC，失败也要继续往下走。
     await deps.notify
@@ -776,7 +789,7 @@ async function handleCommand(
         projectId: msg.projectId,
         taskId,
         sourceId: `stop-ack:${msg.messageId}`,
-        text: '收到 /stop，正在中止本轮并回退…（回退结果随后发）',
+        text: `收到 ${typed}，正在中止本轮、撤回本轮消息并回退…（结果随后发）`,
         ...mentionField(msg),
       })
       .catch(reportFailure(deps, msg, taskId, '/stop 回执'))
@@ -809,13 +822,26 @@ async function handleCommand(
           ? await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
           : await rewindWorkerToEvent(deps, msg.projectId, taskId, inFlight)
 
+      // 撤回本轮飞书消息（播报卡 / 服务启动卡 / 合并卡 / 产物图文件）。
+      // 时间窗起点 = 本棒快照时间，因此不会碰到上一轮的播报；自己的回执按
+      // `sourceId` 排除（它也在窗口内，但不该被自己撤掉）。
+      const recall = await recallRoundMessages(deps, msg, taskId, rewind.roundStartedAt)
+      // 撤了服务启动卡，却让服务继续跑 = 回退没回干净；本轮发过服务卡就停任务端口。
+      const serviceNote = await stopRoundService(deps, msg.projectId, taskId, recall.serviceCards)
+      const resend = rewind.rewound
+        ? '👉 请把要重做的需求重新发送一遍。'
+        : '👉 处理完上面的问题后，请把要重做的需求重新发送一遍。'
+
       await deps.notify
         .sendText({
           projectId: msg.projectId,
           taskId,
           sourceId: `stop:${msg.messageId}`,
           // 回退会改文件：把 worktree 摆出来，用户能立刻核对还剩什么
-          text: withWorktreeNotice(rewind.note, deps.worktreePathFor(msg.projectId, taskId)),
+          text: withWorktreeNotice(
+            [rewind.note, recall.note, ...(serviceNote ? [serviceNote] : []), resend].join('\n'),
+            deps.worktreePathFor(msg.projectId, taskId),
+          ),
           ...mentionField(msg),
         })
         .catch(reportFailure(deps, msg, taskId, '/stop 回退结果播报'))
@@ -1057,12 +1083,26 @@ export async function rewindWorkerToTurnStart(
   projectId: string,
   taskId: string,
   turnSeq: number | undefined,
-): Promise<{ rewound: boolean; note: string }> {
+): Promise<RewindResult> {
   if (turnSeq === undefined) {
-    return { rewound: false, note: '已中止（该任务还没有可回退的轮次）。请说明下一步。' }
+    return { rewound: false, note: '已中止（该任务还没有可回退的轮次）。' }
   }
   const eventId = rewindPointForTurn(deps, projectId, taskId, turnSeq)
   return rewindWorkerRound(deps, projectId, taskId, eventId)
+}
+
+/** `/stop` 回退结果。`roundStartedAt` = 本轮开始前的快照时间（撤回本轮消息的时间窗起点）。 */
+export interface RewindResult {
+  rewound: boolean
+  note: string
+  /**
+   * ISO；只在**真的还原了**本棒快照时出现。
+   *
+   * 不从 `flow_effects` 的历史快照兜底：快照被上一次中止消费后，同一条指令
+   * 再发一次不该把上次的回执与结果当成本轮产出撤掉。拿不到就留空，
+   * 调用方如实说「无法确定本轮起点」。
+   */
+  roundStartedAt?: string
 }
 
 /**
@@ -1175,7 +1215,7 @@ export async function rewindWorkerToEvent(
   projectId: string,
   taskId: string,
   eventId: string | undefined,
-): Promise<{ rewound: boolean; note: string }> {
+): Promise<RewindResult> {
   return rewindWorkerRound(deps, projectId, taskId, eventId)
 }
 
@@ -1185,7 +1225,7 @@ async function rewindWorkerRound(
   projectId: string,
   taskId: string,
   eventId: string | undefined,
-): Promise<{ rewound: boolean; note: string }> {
+): Promise<RewindResult> {
   const problems: string[] = []
   let conversation: 'ok' | 'unavailable' | 'skipped' = 'skipped'
 
@@ -1209,11 +1249,15 @@ async function rewindWorkerRound(
   }
 
   let files: 'restored' | 'absent' | 'failed' = 'absent'
+  let roundStartedAt: string | undefined
   const git = deps.git
   if (git !== undefined) {
     try {
       const restored = await git.restoreRoundSnapshot(projectId, taskId)
-      files = restored.status === 'restored' ? 'restored' : 'absent'
+      if (restored.status === 'restored') {
+        files = 'restored'
+        roundStartedAt = restored.snapshot.takenAt
+      }
     } catch (error) {
       files = 'failed'
       problems.push(`文件回退失败（${error instanceof Error ? error.message : String(error)}）`)
@@ -1225,17 +1269,96 @@ async function rewindWorkerRound(
       conversation === 'ok' ? '会话已回退' : '会话未动（在飞轮次不可确认）',
       files === 'restored' ? '文件已还原到本棒开始前' : '没有可用的工作区快照',
     ]
-    return { rewound: true, note: `已中止，${parts.join('，')}。请说明下一步。` }
+    return {
+      rewound: true,
+      note: `已中止并回退本轮，${parts.join('，')}。`,
+      ...(roundStartedAt !== undefined ? { roundStartedAt } : {}),
+    }
   }
   if (problems.length > 0) {
     return {
       rewound: false,
       note: `${problems.join('；')}，已停在当前状态，请检查后 /reset。`,
+      ...(roundStartedAt !== undefined ? { roundStartedAt } : {}),
     }
   }
   return {
     rewound: false,
-    note: '已中止，但本轮起点与工作区快照都不可用，未回退文件。请检查后 /reset，或直接说明下一步。',
+    note: '已中止，但本轮起点与工作区快照都不可用，未回退文件。请检查后 /reset。',
+    ...(roundStartedAt !== undefined ? { roundStartedAt } : {}),
+  }
+}
+
+/**
+ * 撤回本轮在飞书发出的消息（播报卡 / 服务启动卡 / 合并卡 / 产物图文件）。
+ *
+ * 只撤「本棒快照时间之后」的消息，所以上一轮的播报不会被连带撤掉；本次指令的
+ * 回执按 `sourceId` 排除。撤回失败**不推翻**回退结论：回退与撤回是两件事，
+ * 一件失败不能把另一件的真实结果改写成成功或失败。
+ */
+async function recallRoundMessages(
+  deps: Pick<InboundDeps, 'channel'>,
+  msg: Pick<InboundMessage, 'projectId' | 'messageId'>,
+  taskId: string,
+  since: string | undefined,
+): Promise<{ note: string; serviceCards: number }> {
+  const recall = deps.channel?.recallTaskMessages
+  if (recall === undefined) return { note: '本轮消息撤回未接入。', serviceCards: 0 }
+  if (since === undefined) return { note: '无法确定本轮起点，未撤回本轮消息。', serviceCards: 0 }
+  try {
+    const result = await recall({
+      projectId: msg.projectId,
+      taskId,
+      since,
+      excludeSourceIds: [`stop-ack:${msg.messageId}`, `stop:${msg.messageId}`],
+    })
+    if (result.recalled === 0 && result.failed === 0) {
+      return { note: '本轮没有可撤回的飞书消息。', serviceCards: result.serviceCards }
+    }
+    const parts = [`已撤回 ${result.recalled} 条本轮消息`]
+    if (result.failed > 0) {
+      parts.push(`${result.failed} 条未撤回（可能超过飞书撤回时限）`)
+    }
+    return { note: parts.join('，') + '。', serviceCards: result.serviceCards }
+  } catch (error) {
+    return {
+      note: `本轮消息撤回失败：${error instanceof Error ? error.message : String(error)}。`,
+      serviceCards: 0,
+    }
+  }
+}
+
+/**
+ * 撤回服务启动卡时停掉本轮启动的进程。
+ *
+ * `serviceCards === 0` = 本轮没发过服务卡，不动任务端口（避免误杀上一轮仍在跑的服务）。
+ * 端口只认章程里的 `web_port`（与建卡、结单回收同一真源），不从消息里猜。
+ */
+async function stopRoundService(
+  deps: Pick<InboundDeps, 'memory' | 'killServicePort'>,
+  projectId: string,
+  taskId: string,
+  serviceCards: number,
+): Promise<string | undefined> {
+  if (serviceCards === 0) return undefined
+  const charter = await deps.memory.readCharter(projectId, taskId).catch(() => undefined)
+  const port = charter?.web_port
+  if (port === undefined) {
+    return '服务启动卡已撤回，但章程里没有端口记录，进程可能仍在运行。'
+  }
+  const kill = deps.killServicePort
+  if (kill === undefined) {
+    return `服务启动卡已撤回，但停止服务未接入（端口 ${port} 可能仍在运行）。`
+  }
+  try {
+    const pids = await kill(port)
+    return pids.length > 0
+      ? `已停掉本轮启动的服务（端口 ${port}，进程 ${pids.join('、')}）。`
+      : `服务启动卡已撤回；端口 ${port} 上本来就没有正在运行的进程。`
+  } catch (error) {
+    return `服务启动卡已撤回，但停止服务失败：${
+      error instanceof Error ? error.message : String(error)
+    }。`
   }
 }
 

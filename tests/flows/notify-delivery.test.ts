@@ -49,6 +49,7 @@ function fakeLark(options: { sendThrows?: Error | number } = {}) {
     sendToTask,
     askUser: vi.fn(async () => {}),
     sendMergeCard: vi.fn(async () => {}),
+    sendServiceCard: vi.fn(async () => {}),
   }
 }
 
@@ -217,5 +218,72 @@ describe('⑨ 失败播报可见', () => {
       userId: 'u1',
       text: '提示文案',
     })
+  })
+
+  /**
+   * `/stop` 撤回本轮消息时按 `sourceId` 排除自己的回执：来源键必须在
+   * Notifier → Lark 这一段就带上，否则台账里看不出来源，回执会被自己撤掉。
+   */
+  it('NOTIFY-SRC-01 sendText 无 mention 时把 sourceId 透传给 sendToTask', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendText({
+      projectId: 'p1',
+      taskId: 't1',
+      sourceId: 'stop-ack:om_9',
+      text: '收到 /stop',
+    })
+
+    expect(lark.sendToTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        taskId: 't1',
+        sourceId: 'stop-ack:om_9',
+      }),
+    )
+  })
+
+  it('NOTIFY-SRC-02 sendText 带 mention 时把 sourceId 透传给 askUser', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendText({
+      projectId: 'p1',
+      taskId: 't1',
+      sourceId: 'stop:om_9',
+      text: '已回退本轮',
+      mention: { userId: 'u1' },
+    })
+
+    expect(lark.askUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        taskId: 't1',
+        sourceId: 'stop:om_9',
+        format: 'markdown',
+      }),
+    )
+  })
+
+  it('NOTIFY-SRC-03 服务启动卡带 service-card 来源键（撤回时据此停进程）', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendServiceCard({
+      projectId: 'p1',
+      taskId: 't1',
+      handoffSeq: 7,
+      label: '网页预览',
+      command: 'node',
+      args: ['server.js'],
+      port: 4400,
+    })
+
+    expect(lark.sendServiceCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        taskId: 't1',
+        port: 4400,
+        sourceId: 'service-card:7',
+      }),
+    )
   })
 })
