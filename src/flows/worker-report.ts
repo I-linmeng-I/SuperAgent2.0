@@ -39,6 +39,7 @@ import type { GateResultSummary, GateRunInput } from './gate.js'
 import { readGatesFile } from './gates-file.js'
 import { readChangesFile } from './changes-file.js'
 import { readStatusFile } from './status-file.js'
+import { readServiceFile, writeEmptyServiceFile } from './service-file.js'
 import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
 import type { ContextUsage } from '../agents/runtime.js'
@@ -570,6 +571,13 @@ export async function auditRound(
   // `status.json.done`。
   const changes = await readChangesFile(input.worktreePath)
   const status = await readStatusFile(input.worktreePath)
+  // `service.json`：本棒声明的可运行端口服务。只在非复述轮读 / 消费 ——
+  // 复述短轮是只读轮，worktree 里的是上一棒残留。
+  const modeForService = input.mode ?? 'audit_worker'
+  const service =
+    modeForService === 'audit_restate'
+      ? { present: false, problems: [] as string[] }
+      : await readServiceFile(input.worktreePath)
 
   let gate: GateResultSummary = { status: 'none', passedKinds: [] }
   // 门禁直接读 worktree 的 `gates.json`（代码已机械校验），不再有 checklist.md
@@ -748,6 +756,41 @@ export async function auditRound(
     }),
     ...(decision.verdict === 'UNCERTAIN' && input.askUser ? { mention: input.askUser } : {}),
   })
+
+  /*
+   * 「启动服务」卡片：**紧跟播报卡之后**发。只有本棒真的声明了可运行的端口服务
+   * （且任务有分配端口）才发；纯讨论 / Unity 之类没有端口产出的回合不发。
+   * 发完立刻把 `service.json` 清空 —— 下一棒不重写就不会再发一遍。
+   */
+  if (modeForService !== 'audit_restate' && service.present) {
+    const spec = service.service
+    const port = snapshot.charter.web_port
+    if (spec && port !== undefined) {
+      try {
+        await deps.notify.sendServiceCard({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          handoffSeq: handoff.handoffSeq,
+          label: spec.label,
+          command: spec.command,
+          args: spec.args,
+          port,
+          ...(spec.url === undefined ? {} : { url: spec.url }),
+          ...(spec.nextSteps === undefined ? {} : { nextSteps: spec.nextSteps }),
+        })
+      } catch (error) {
+        // 附卡是旁路能力：发不出去不能影响这一棒的播报与结单
+        console.warn(
+          `[service] 启动卡片发送失败（忽略） task=${input.taskId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+      }
+    } else if (spec) {
+      console.warn(`[service] 工人声明了服务但没有分配端口，跳过启动卡片 task=${input.taskId}`)
+    }
+    await writeEmptyServiceFile(input.worktreePath).catch(() => undefined)
+  }
 
   return { decision, summary: gate, halted: circuit.halt, handoffSeq: handoff.handoffSeq, counters }
 }

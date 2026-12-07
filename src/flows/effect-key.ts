@@ -14,6 +14,7 @@ export const EFFECT_STEPS = [
   'open-topic',
   'send-handoff',
   'send-artifact',
+  'send-service',
   'charter-write',
   'nudge',
   'restate',

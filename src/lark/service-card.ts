@@ -1,0 +1,122 @@
+/**
+ * 「一键启动本地服务」卡片构造器。
+ *
+ * 动机（2026-12-08 用户提出）：工人起的端口服务在验收时会被杀掉，用户想看效果
+ * 只能自己进 worktree、开终端、猜启动命令。播报卡之后附这张卡，点一下就能重开。
+ *
+ * 边界：`lark/` 不认识「这次回复产出」这类业务概念，只把 `flows/` 给的原料
+ * （服务名、命令、端口、地址）套成 CardKit 2.0 卡片；按钮载荷里的字段由
+ * `flows/service-action.ts` 再机械校验一遍。
+ */
+
+const TITLE_MAX_LENGTH = 20
+
+export interface ServiceCardInput {
+  projectId: string
+  taskId: string
+  /** 服务名（cards 标题与正文共用） */
+  label: string
+  /** 可执行程序（不含参数、不含 shell 元字符） */
+  command: string
+  args: readonly string[]
+  /** 本任务端口（来自章程 `web_port`）；没有端口时不起卡片，这里仍允许缺省 */
+  port?: number
+  /** 展示 / 回执地址；缺省由端口拼 `http://127.0.0.1:<port>` */
+  url?: string
+  /** 工人写给用户的「打开页面后要做什么」；卡片正文展示（不展示启动命令） */
+  nextSteps?: string
+}
+
+function truncate(text: string, max: number): string {
+  const trimmed = text.trim()
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
+}
+
+export function serviceUrlOf(input: Pick<ServiceCardInput, 'port' | 'url'>): string | undefined {
+  if (input.url) return input.url
+  return input.port === undefined ? undefined : `http://127.0.0.1:${input.port}`
+}
+
+/** 按钮回调载荷：`flows/service-action.ts` 的 `parseServicePayload` 按这个形态校验 */
+export function buildServiceCardPayload(input: ServiceCardInput): Record<string, unknown> {
+  return {
+    action: 'start-service',
+    projectId: input.projectId,
+    taskId: input.taskId,
+    command: input.command,
+    args: [...input.args],
+    ...(input.port === undefined ? {} : { port: input.port }),
+    ...(input.url === undefined ? {} : { url: input.url }),
+    label: input.label,
+  }
+}
+
+/**
+ * 构造启动卡片：
+ * - header：绿色，`任务结果准备就绪 · <服务名>`
+ * - 正文块：服务名 / 地址 / **打开后要做什么**（工人写的说明）
+ * - 提示：点按钮启动；已经在跑会先关旧进程再重开
+ * - 本机限制：服务只监听 `127.0.0.1`，手机上 / 别的电脑打不开
+ * - 按钮：**只有一个**「启动服务」（primary）
+ *
+ * **不展示启动命令**：懂的人不用看，不懂的人看了也没用；用户真正需要的是
+ * 「点开之后先点哪、看哪里才能判断这次做得对不对」。
+ */
+export function buildServiceCard(input: ServiceCardInput): Record<string, unknown> {
+  const title = `任务结果准备就绪 · ${truncate(input.label, TITLE_MAX_LENGTH)}`
+  const url = serviceUrlOf(input)
+
+  const lines: string[] = [`**服务**：${input.label}`]
+  if (url) lines.push(`**地址**：${url}`)
+  const nextSteps = input.nextSteps?.trim()
+  if (nextSteps) lines.push('', '**打开后这样做：**', nextSteps)
+
+  const elements: Record<string, unknown>[] = [
+    { tag: 'markdown', content: lines.join('\n') },
+    {
+      tag: 'markdown',
+      content: '点下面的按钮就能启动这次做好的服务；如果已经在跑，会先关掉旧进程再重开，方便随时确认效果。',
+    },
+    {
+      tag: 'markdown',
+      content: '⚠️ **只能在这台电脑上打开**：服务只监听本机地址（127.0.0.1），手机或别的电脑访问不到。',
+    },
+    { tag: 'hr' },
+    {
+      tag: 'column_set',
+      flex_mode: 'none',
+      horizontal_spacing: 'small',
+      columns: [
+        {
+          tag: 'column',
+          width: 'auto',
+          elements: [
+            {
+              tag: 'button',
+              text: { tag: 'plain_text', content: '启动服务' },
+              type: 'primary',
+              behaviors: [
+                {
+                  type: 'callback',
+                  value: buildServiceCardPayload(input),
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]
+
+  return {
+    schema: '2.0',
+    config: {
+      summary: { content: title },
+    },
+    header: {
+      title: { tag: 'plain_text', content: title },
+      template: 'green',
+    },
+    body: { elements },
+  }
+}

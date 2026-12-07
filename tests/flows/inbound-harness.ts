@@ -169,6 +169,7 @@ export interface InboundHarness {
     sendMergeCard: ReturnType<typeof vi.fn>
     sendPermissionCard: ReturnType<typeof vi.fn>
     sendFailureCard: ReturnType<typeof vi.fn>
+    sendServiceCard: ReturnType<typeof vi.fn>
   }
   commitOps: ReturnType<typeof vi.fn>
   /** 结单（初始化任务直接关任务时用） */
@@ -347,8 +348,10 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     sendMergeCard: vi.fn(async () => undefined),
     sendPermissionCard: vi.fn(async () => undefined),
     sendFailureCard: vi.fn(async () => undefined),
+    sendServiceCard: vi.fn(async () => undefined),
     // ⑨ 失败可见性：吞掉的失败改为通知用户（`src/flows/inbound.ts` reportFailure）
     sendFailure: vi.fn(async () => undefined),
+    sendNotice: vi.fn(async () => undefined),
   }
 
   const commitOps = vi.fn(async (_p: string, _t: string, batch: MemoryOp[]) => {

@@ -14,6 +14,7 @@ import type {
   QuotedMessageRef,
 } from '../domain/message.js'
 import type { SessionDispatchPort } from '../domain/ports.js'
+import { isRepeatableCardAction } from '../domain/service.js'
 import {
   AttachmentService,
   BurstAttachmentBuffer,
@@ -552,8 +553,10 @@ export class InboundHandler {
       evt.operator.openId,
       evt.action.value,
     )
+    // 「启动服务」= 重开，允许同一个人反复点同一张卡；其余卡片仍按「同一次点击」去重
+    const repeatable = isRepeatableCardAction(evt.action.value)
     // 查与记分离，同 handleMessage：记账在业务处理成功之后（`markProcessed`）
-    if (this.opts.dedup.isSeen(dedupKey)) return null
+    if (!repeatable && this.opts.dedup.isSeen(dedupKey)) return null
 
     // 反查卡片所在消息的 threadId（topicId）
     const topicId = client.lookupMessageThreadId
@@ -612,8 +615,14 @@ export class InboundHandler {
    * 入站**消息**已在 `handleMessage` 里「收到即占位」，这里对它只是幂等刷新；
    * **卡片回调**仍走「成功才记账」—— 卡片失败需要用户能再点一次，提前占位会把
    * 重试按钮自己锁死。
+   *
+   * **可重复点击的动作**（`start-service`）不记账：记账就等于让那张卡片的按钮
+   * 只能生效一次，而它本来就设计成「随时重开」。
    */
   markProcessed(message: InboundMessage): void {
+    if (message.kind === 'card_action' && isRepeatableCardAction(message.cardAction?.value)) {
+      return
+    }
     const key = this.dedupKeyOf(message)
     if (key) this.opts.dedup.markSeen(key)
   }

@@ -1,9 +1,9 @@
 /**
  * 编排中间文件的判定 —— 离线单元测试。
  *
- * 这几个文件（`gates.json` / `artifacts.json` / `changes.json` / `status.json`）
- * 是工人写给编排层的通信文件，不是「本轮修改」。判错一边就会漏掉真实改动，
- * 判错另一边就会让卡片上全是 `+N −0` 的噪声，所以这里把边界钉死。
+ * 这几个文件（`gates.json` / `artifacts.json` / `changes.json` / `status.json` /
+ * `service.json`）是工人写给编排层的通信文件，不是「本轮修改」。判错一边就会漏掉
+ * 真实改动，判错另一边就会让卡片上全是 `+N −0` 的噪声，所以这里把边界钉死。
  */
 
 import { describe, expect, it } from 'vitest'
@@ -15,18 +15,31 @@ import {
   ORCHESTRATION_FILE_NAMES,
   isOrchestrationFile,
 } from '../../src/domain/orchestration-files.js'
+import { SERVICE_FILE_NAME } from '../../src/domain/service.js'
 import { STATUS_FILE_NAME } from '../../src/domain/status.js'
 
 describe('ORCH-FILE ORCHESTRATION_FILE_NAMES', () => {
-  it('恰好收录四个中间文件，不多不少', () => {
+  it('恰好收录五个中间文件，不多不少', () => {
     expect([...ORCHESTRATION_FILE_NAMES].sort()).toEqual(
-      [ARTIFACTS_FILE_NAME, CHANGES_FILE_NAME, GATES_FILE_NAME, STATUS_FILE_NAME].sort(),
+      [
+        ARTIFACTS_FILE_NAME,
+        CHANGES_FILE_NAME,
+        GATES_FILE_NAME,
+        STATUS_FILE_NAME,
+        SERVICE_FILE_NAME,
+      ].sort(),
     )
   })
 })
 
 describe('ORCH-FILE isOrchestrationFile', () => {
-  it.each([GATES_FILE_NAME, ARTIFACTS_FILE_NAME, CHANGES_FILE_NAME, STATUS_FILE_NAME])(
+  it.each([
+    GATES_FILE_NAME,
+    ARTIFACTS_FILE_NAME,
+    CHANGES_FILE_NAME,
+    STATUS_FILE_NAME,
+    SERVICE_FILE_NAME,
+  ])(
     '根目录下的 %s 判为编排中间文件',
     (name) => {
       expect(isOrchestrationFile(name)).toBe(true)

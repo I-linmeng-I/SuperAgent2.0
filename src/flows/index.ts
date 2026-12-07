@@ -41,6 +41,7 @@ import {
 } from './retry.js'
 import { RetryGate } from '../domain/retry.js'
 import type { FailureKind } from '../harness/failures.js'
+import { handleServiceCardAction, type ServiceCardOutcome } from './service-action.js'
 
 export interface FlowsOptions {
   runtime: AgentRuntimePort
@@ -175,6 +176,12 @@ export interface Flows {
     value: unknown
     messageId: string
   }): Promise<RetryCardOutcome>
+  /** 处理播报卡后的「启动服务」按钮 */
+  handleServiceCardAction(input: {
+    projectId: string
+    value: unknown
+    operatorId?: string
+  }): Promise<ServiceCardOutcome>
 }
 
 let taskCounter = 0
@@ -381,6 +388,11 @@ export function createFlows(options: FlowsOptions): Flows {
     reportRetryableFailure: (input) => reportRetryableFailure({ notify, retryRegistry }, input),
     handleRetryCardAction: (input) =>
       handleRetryCardAction({ ...deps, notify, retryRegistry, retryGate }, input),
+    handleServiceCardAction: (input) =>
+      handleServiceCardAction(
+        { memory: options.memory, worktreePathFor: options.worktreePathFor, notify },
+        input,
+      ),
     handleInbound: (msg) => handleInbound(deps, msg),
     retryPermissionCreate: (input) => retryPermissionCreate(deps, input),
     compactBucket: (p) => options.memory.compactBucket(p),

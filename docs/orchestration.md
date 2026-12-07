@@ -107,6 +107,9 @@ src/flows/
 ├─ gate.ts             门禁执行 / 结果结构
 ├─ gates-file.ts       `gates.json` 读写 + 机械校验（命令由工人提出，不来自配置）
 ├─ status-file.ts      `status.json` 读写 + 机械校验（本轮完成 / 待办 / 风险由工人填）
+├─ service-file.ts     `service.json` 读写 + 机械校验（本棒可运行的端口服务由工人声明）
+├─ service-run.ts      「启动服务」按钮的进程侧实现（detached 起进程 / 探端口 / 杀旧监听者）
+├─ service-action.ts   「启动服务」按钮回调（限发起人、重开先杀旧进程、端口没起来如实回执）
 ├─ progress-file.ts    任务级 `progress.json` 跨轮累积 `done` + 超限合并（裸 HTTP 一次补全，失败降级截断）
 ├─ task-state.ts       任务阶段词表与转移断言（`PHASES` / `canTransition`）
 ├─ exec.ts             CommandPort 实现（spawn、超时、输出截断、拒绝通道）
@@ -925,6 +928,21 @@ flowchart LR
   - 只按**本任务** worktree 路径匹配，不扫整个端口池：池 4400–4499 是全局的，而 `takenPorts` 只排除本项目章程，扫池会误杀其他项目的 dev server。
   - **覆盖不到的形态**：`Start-Process -WorkingDirectory <wt>` —— 命令行无路径、cwd 就是 worktree、且监听非 `web_port` 端口。抓它得读 PEB 取 cwd，成本高且脆弱；Restart Manager 已实测否决（注册目录 `RmGetList=5`，但 `pids=[none]`）。这类残留只降级为 `sendFailure` 告警 + 播报「请手动删除」，**不改写结单结论**。
   - **从源头压掉偏离**：`worker.md` §二已把「必须监听分配到的端口、不得自选端口」定为硬约束（Vite `--port N` / Next `-p N` / Express 读 `PORT`），并写明后果（端口对不上 → 杀不掉 → worktree 删不掉 → 只能人工清理）。工人守约时 `killPortOwner` 必中，`reapProcessesUnder` 的盲区就用不上。
+
+### 8.4 「启动服务」卡片（2026-12-08）
+
+工人这一棒产出**可访问的端口服务**（网页 / API / 游戏服）时，在 worktree 根的 `service.json` 里声明启动方式；代码机械校验后，在**播报卡之后**附一张只有一个「启动服务」按钮的卡片。用户点一下就重开，不必自己找目录、开终端、猜命令。
+
+- 声明形态（`src/domain/service.ts` + `src/flows/service-file.ts`）：
+  `{ "service": { "label": "网页预览", "command": "npm", "args": ["run","dev"], "url": "http://127.0.0.1:4402", "nextSteps": "打开后先点「开始」，结果区出现绿色勾就说明改对了" } }`。
+  `command` 与 `gates.json` 的 `cmd` 同一口径（不带参数、不含 shell 元字符）；端口不写，恒用章程 `web_port`。
+- **卡片内容**（2026-12-08 用户定稿）：标题 `任务结果准备就绪 · <服务名>`；正文只有服务名、地址、**打开后要做什么**（`nextSteps`，工人写、≤300 字、可多行），以及一条固定标注「⚠️ 只能在这台电脑上打开」（服务只监听 `127.0.0.1`，手机 / 别的电脑访问不到）。
+  **不展示启动命令** —— 懂的人不必看，不懂的人看了也没用；用户真正需要的是「点开之后先点哪、看哪里才能判断这次做得对不对」。
+- **只服务端口类产出**：没有 `web_port`、或 `service.json` 没声明服务的回合不发卡（Unity / 纯文档不硬凑）。
+- **每棒读完清空**：`auditRound` 读完就写回 `{"service": null}`，下一棒不重写不会重复发卡；`audit_restate` 只读轮不读也不发。
+- **点击 = 重开**（`src/flows/service-action.ts` + `src/flows/service-run.ts`）：先按端口杀掉旧监听者（`killPortOwner`），再用 detached 子进程按声明命令起服务，注入 `PORT` / `SUPERAGENT_PORT`，轮询端口确认可连；回执走旁路播报（不查账不记账），重复点击天然幂等。只允许任务发起人点（与合并卡同口径）。
+- 卡片构造在 `src/lark/service-card.ts`，`flows/` 只给原料；载荷字段点击时再机械校验一遍。发送失败只记 warn，不影响播报与结单（`tests/flows/service-card-audit.test.ts`）。
+- `service.json` 与 `gates.json` / `artifacts.json` / `status.json` 一样属于编排中间文件：不进「本轮修改」、不参与 `git_diff`，提交前删除。
 
 ---
 

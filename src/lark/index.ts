@@ -37,6 +37,7 @@ import { Outbox } from './outbox.js'
 import { OutboundHandler } from './outbound.js'
 import { PermissionInspector } from './permissions.js'
 import { Router } from './routing.js'
+import type { ServiceCardInput } from './service-card.js'
 import { StatusHub } from './status-hub.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
 
@@ -689,6 +690,10 @@ export class LarkCommLayer implements LarkPort {
 
   async sendMergeCard(input: MergeCardInput): Promise<void> {
     await this.outbound.sendMergeCard(input)
+  }
+
+  async sendServiceCard(input: ServiceCardInput): Promise<void> {
+    await this.outbound.sendServiceCard(input)
   }
 
   async sendFailureCard(input: {

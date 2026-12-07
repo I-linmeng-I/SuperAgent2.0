@@ -62,6 +62,7 @@ import {
   writeEmptyChangesFile,
 } from './changes-file.js'
 import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
+import { removeServiceFile, writeEmptyServiceFile } from './service-file.js'
 import { resolveTaskCommitMessage } from './commit-message.js'
 import { renderPermissionReport } from './render-card.js'
 import { withWorktreeNotice } from './worktree-notice.js'
@@ -695,7 +696,7 @@ async function handleCommand(
         text: withWorktreeNotice(
           [
             `⚠️ 强制结算失败：${result.message}`,
-            '👉 建议操作：先按下面的提示处理后再发 `/force-settle` 重试；如果看不懂或反复失败，请把这条消息截图发给管理员。',
+            '👉 建议操作：任务工作区和原目录有文件发生冲突了，请把原目录修改的新文件覆盖掉任务工作区的旧文件后。用 `/force-settle` 重试；如果看不懂或反复失败，请把这条消息截图发给管理员。',
           ].join('\n'),
           deps.worktreePathFor(msg.projectId, taskId),
         ),
@@ -1554,6 +1555,8 @@ async function createTask(
   await writeEmptyChangesFile(deps.worktreePathFor(msg.projectId, taskId))
   // 空 status.json 同理：工人有东西可覆盖，「空」= 无待办、无风险
   await writeEmptyStatusFile(deps.worktreePathFor(msg.projectId, taskId))
+  // 空 service.json 同理：工人有东西可覆盖，「空」= 本棒没有可运行的端口服务
+  await writeEmptyServiceFile(deps.worktreePathFor(msg.projectId, taskId))
 
   // 网页端口在建单时分配（零 LLM）：排除其他活跃任务已登记的端口与真在监听的端口，
   // 工人按它监听，用户在飞书里点 127.0.0.1:<port>。池子满了就不注入，任务照常跑。
@@ -2103,7 +2106,7 @@ export async function continueTask(
         userId: msg.userId,
         text: [
           `[planner] 工人连续自动续跑了 ${run.nudgeCount} 次还没把这一步收尾，先停下来等你看看（已有进度都在，没丢）。`,
-          '👉 建议操作：直接告诉我你希望先重点做哪一小块，或者发 `/reset` 重开一次。',
+          '👉 建议操作：直接告诉我你希望先重点做哪一小块，或者发 `/reset` 重开一次，或者直接发"继续"让他继续干活。',
         ].join('\n'),
       })
       return
@@ -2316,6 +2319,7 @@ export async function continueTask(
           await removeArtifactsFile(worktreePath)
           await removeChangesFile(worktreePath)
           await removeStatusFile(worktreePath)
+          await removeServiceFile(worktreePath)
           await removeConflictResolutionFile(worktreePath)
           // 提交信息用「任务标题 + 已完成事项」：只写任务 ID 的话，git 历史里
           // 谁也不知道这棒干了什么。done 在 `status.json` 删除后仍可从任务级

@@ -8,6 +8,7 @@ import {
 import { readGatesFile, removeGatesFile } from './gates-file.js'
 import { readChangesFile, removeChangesFile } from './changes-file.js'
 import { removeStatusFile } from './status-file.js'
+import { removeServiceFile } from './service-file.js'
 import {
   deliverArtifacts,
   deliverRoundArtifacts,
@@ -258,6 +259,7 @@ async function clearOrchestrationFiles(worktreePath: string): Promise<void> {
   await removeArtifactsFile(worktreePath)
   await removeChangesFile(worktreePath)
   await removeStatusFile(worktreePath)
+  await removeServiceFile(worktreePath)
   await removeConflictResolutionFile(worktreePath)
 }
 
