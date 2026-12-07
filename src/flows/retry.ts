@@ -13,6 +13,7 @@
  * - `abandon` 只放弃本次重试机会，**不结单**：任务还在，用户随时可以再发消息。
  */
 
+import { plannerSessionKey } from '../agents/planner.js'
 import type { InboundMessage } from '../domain/message.js'
 import {
   RetryGate,
@@ -22,11 +23,32 @@ import {
 import { HarnessFailure, type FailureKind } from '../harness/failures.js'
 import { continueTask, type InboundDeps } from './inbound.js'
 import type { Notifier } from './notify.js'
+import {
+  auditRound,
+  fallbackUncertainDecision,
+  type AuditRoundInput,
+  type AuditRoundResult,
+} from './worker-report.js'
+
+/** `planner` 审计失败后重试所需的上下文（不再重跑工人，只重跑本轮审计） */
+export interface PlannerRetryContext {
+  auditInput: AuditRoundInput
+  /** `planner` 本轮出错前的最后一条有效 rewind 点（用于回退掉出错的 planner 输出） */
+  plannerPrevEventId?: string
+  /** 工人本棒对应的元信息，用于降级或审计通过后把状态写回章程 */
+  workerTurnSeq: number
+  workerCreatedAt: string
+  currentAgent: string
+  restateRounds: number
+}
 
 /** 一次可重试失败：重放它需要的全部输入。 */
 export interface RetryEntry {
   msg: InboundMessage
   text: string
+  /** 触发失败的角色（默认 worker；planner 走「abort + rewind + 重跑 planner → 再失败则降级人工介入」） */
+  role?: 'worker' | 'planner'
+  planner?: PlannerRetryContext
   /** 第几次失败，从 1 开始（同一任务连续失败递增） */
   attemptNo: number
 }
@@ -50,9 +72,16 @@ export class RetryRegistry {
     taskId: string,
     msg: InboundMessage,
     text: string,
+    extra?: { role?: 'worker' | 'planner'; planner?: PlannerRetryContext },
   ): RetryEntry {
     const previous = this.entries.get(this.key(projectId, taskId))
-    const entry: RetryEntry = { msg, text, attemptNo: (previous?.attemptNo ?? 0) + 1 }
+    const entry: RetryEntry = {
+      msg,
+      text,
+      attemptNo: (previous?.attemptNo ?? 0) + 1,
+      ...(extra?.role ? { role: extra.role } : {}),
+      ...(extra?.planner ? { planner: extra.planner } : {}),
+    }
     this.entries.set(this.key(projectId, taskId), entry)
     return entry
   }
@@ -157,6 +186,11 @@ export async function handleRetryCardAction(
   // 先清登记：重放期间再次失败会由 `continueTask` 重新登记（序号 +1）
   deps.retryRegistry.clear(input.projectId, taskId)
 
+  if (entry.role === 'planner' && entry.planner) {
+    await retryPlannerAudit(deps, input.projectId, taskId, entry, entry.planner)
+    return 'retried'
+  }
+
   try {
     await continueTask(deps, entry.msg, taskId, entry.text, { recordUserTurn: false })
     return 'retried'
@@ -167,19 +201,116 @@ export async function handleRetryCardAction(
      * - 其它环节失败（读章程 / 审计异常）不会自动登记 —— 那种失败重放也大概率
      *   同样失败，只回一句文字，不让用户点了个寂寞。
      */
-    if (error instanceof HarnessFailure) {
-      if (deps.retryRegistry.peek(input.projectId, taskId)) {
-        await reportRetryableFailure(deps, {
-          projectId: input.projectId,
-          taskId,
-          kind: error.kind,
-          reason: error.message,
-          ...(error.meta.role ? { role: error.meta.role } : {}),
-        })
-      } else {
-        await tell(`重试仍然失败：${error.message}`)
-      }
+    const hasRegistered = Boolean(deps.retryRegistry.peek(input.projectId, taskId))
+    if (hasRegistered) {
+      const nextEntry = deps.retryRegistry.peek(input.projectId, taskId)
+      await reportRetryableFailure(deps, {
+        projectId: input.projectId,
+        taskId,
+        kind: error instanceof HarnessFailure ? error.kind : 'runtime',
+        reason: error instanceof Error ? error.message : String(error),
+        ...(nextEntry?.role ? { role: nextEntry.role } : {}),
+        ...(error instanceof HarnessFailure && error.meta.role ? { role: error.meta.role } : {}),
+      })
+    } else if (error instanceof HarnessFailure) {
+      await tell(`重试仍然失败：${error.message}`)
     }
     return 'retried'
+  }
+}
+
+/**
+ * 重试出错的 `planner` 审计轮：
+ * 1. 先 `abort` 并把 `planner` 会话回退掉出错那一轮；
+ * 2. 用同一份交接材料再跑一次 `auditRound`（内部自动走确定性剥离 + 裸 API 兜底）；
+ * 3. 若依然失败，直接跳过 `planner`：按通用人工介入（`UNCERTAIN`）把工人原文完整发到话题并 `@用户`，
+ *    并把任务阶段置为 `waiting_user`，保证用户永远不被格式报错卡死。
+ */
+async function retryPlannerAudit(
+  deps: InboundDeps & RetryDeps,
+  projectId: string,
+  taskId: string,
+  entry: RetryEntry,
+  ctx: PlannerRetryContext,
+): Promise<void> {
+  const sessionKey = plannerSessionKey(projectId, taskId)
+  // 先 abort 再回退掉出错的 planner 输出，避免错误 JSON 留在上下文里继续污染下一轮
+  await deps.runtime.abort(sessionKey).catch(() => undefined)
+  try {
+    const points = await deps.runtime.listRewindPoints(projectId, sessionKey)
+    const last = points.points[points.points.length - 1]
+    if (last && last.eventId !== ctx.plannerPrevEventId) {
+      await deps.runtime
+        .rewind(projectId, sessionKey, last.eventId, 'conversation')
+        .catch(() => undefined)
+    }
+  } catch {
+    // 拿不到回退点也不阻塞重试
+  }
+
+  const snapshot = await deps.loadSnapshot(projectId, taskId)
+  const auditDeps = {
+    runtime: deps.runtime,
+    transcript: deps.transcript,
+    notify: deps.notify,
+    loadSnapshot: deps.loadSnapshot,
+    circuit: () => ({
+      counters: snapshot.charter.counters,
+      nudgeCount: 0,
+      restateRound: ctx.restateRounds,
+    }),
+    ...(deps.runGate ? { runGate: deps.runGate } : {}),
+    ...(deps.progress ? { progress: deps.progress } : {}),
+    ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
+  }
+
+  let audit: AuditRoundResult
+  try {
+    audit = await auditRound(auditDeps, ctx.auditInput)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    console.warn(
+      `[retry] planner 重试后仍失败，跳过 planner 直接输出工人内容并转人工 project=${projectId} task=${taskId}: ${reason}`,
+    )
+    audit = await auditRound(auditDeps, {
+      ...ctx.auditInput,
+      fallbackDecision: fallbackUncertainDecision(reason),
+    })
+  }
+
+  const nextPhase = audit.decision.verdict === 'UNCERTAIN' ? 'waiting_user' : snapshot.charter.phase
+  await deps.commitOps(projectId, taskId, [
+    {
+      op: 'merge',
+      bucket: 'active-tasks',
+      entry_key: taskId,
+      body: snapshot.taskBody,
+      extra: {
+        ...snapshot.charter,
+        counters: audit.counters,
+        current_agent: audit.decision.to_agent ?? ctx.currentAgent,
+        next_step: audit.decision.action,
+        phase: nextPhase,
+      },
+      source_ref: {
+        kind: 'task_turn',
+        project_id: projectId,
+        task_id: taskId,
+        turn_seq: ctx.workerTurnSeq,
+        ts: ctx.workerCreatedAt,
+      },
+    },
+  ])
+
+  // 若重试后 planner 成功给出了 PASS / REJECT 且还要往下流转，交回 continueTask 补跑后续轮次；
+  // 人工介入（UNCERTAIN）或已播报完成则停在这里等用户回复。
+  if (audit.decision.verdict === 'PASS' && !audit.decision.to_agent) {
+    await deps.notify.askUser({
+      projectId,
+      taskId,
+      userId: entry.msg.userId,
+      ...(entry.msg.senderName ? { userName: entry.msg.senderName } : {}),
+      text: '审计重试已通过。如需结单合并，请回复「合并」或发 `/force-settle`。',
+    })
   }
 }

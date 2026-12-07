@@ -6,6 +6,7 @@
  */
 
 import { ACTIVE_TASK_BODY_MAX_CHARS, TITLE_MAX_CHARS } from '../memory/types.js'
+import { extractJsonCandidate } from '../harness/json-repair.js'
 import type { StructuredOutputSchema } from '../harness/types.js'
 import {
   GATE_TYPES,
@@ -152,7 +153,7 @@ export async function callPlanner(
 
   let decision: TaskDecision
   try {
-    decision = TASK_DECISION_SCHEMA.parse(JSON.parse(result.text) as unknown)
+    decision = TASK_DECISION_SCHEMA.parse(JSON.parse(extractJsonCandidate(result.text)) as unknown)
   } catch (error) {
     // 模型产出非 JSON 时必须是 HarnessError，否则上游的重试门禁
     // （`if (!(error instanceof HarnessError)) throw error`）会直接跳过重试与 R2 兜底。

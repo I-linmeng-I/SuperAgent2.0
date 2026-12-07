@@ -146,7 +146,7 @@ export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
   worker: {
     watchdog: {
       // 真实任务一小时起步，10 分钟会把正常轮次反复掐断 → 只留硬止损。
-      maxElapsedMs: 40 * 60 * 1000,
+      maxElapsedMs: 60 * 60 * 1000,
       maxToolCalls: 200,
       maxIdenticalToolCalls: 5,
     },

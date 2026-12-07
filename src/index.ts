@@ -316,6 +316,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       workers: worker,
       registry,
       inferenceFor: (role) => buildInference(config.global, project, [role as Role]),
+      jsonRepair: chatCompletion,
       compileSpec: (req, sessionId) => {
         const { taskId } = splitSessionKey(req.sessionKey)
         const worktreeRoot = taskId
@@ -906,13 +907,17 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
          * 入站处理。发完不再重抛 —— 收到即占位，重投本来也会被丢掉；而 lark 层的
          * 通用兜底文案（「系统临时出了点故障」）比卡片更没有可操作性。
          */
-        if (message.taskId && flows.retryRegistry.peek(message.projectId, message.taskId)) {
+        const registeredRetry = message.taskId
+          ? flows.retryRegistry.peek(message.projectId, message.taskId)
+          : undefined
+        if (message.taskId && registeredRetry) {
           await flows
             .reportRetryableFailure({
               projectId: message.projectId,
               taskId: message.taskId,
               kind: error instanceof HarnessFailure ? error.kind : 'runtime',
               reason: error instanceof Error ? error.message : String(error),
+              ...(registeredRetry.role ? { role: registeredRetry.role } : {}),
             })
             .catch(() => undefined)
           log.write({

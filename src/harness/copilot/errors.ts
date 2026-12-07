@@ -45,6 +45,43 @@ const ABORT_MESSAGES = ['aborted before completion', 'was aborted', 'operation a
  */
 const MODEL_UNAVAILABLE_MESSAGES = ['暂不可用', 'model_not_available', 'model not available']
 
+/**
+ * 思考模式多轮工具调用时，偶发缺少 `reasoning_content` 回传导致的 400 报错。
+ */
+const REASONING_CONTENT_RE = /reasoning_content[\s\S]*must be passed back/i
+
+/** 瞬态网络 / 网关 / 限流报错文案。 */
+const TRANSIENT_NETWORK_RE =
+  /fetch failed|econnreset|econnrefused|etimedout|socket hang up|network error|bad gateway|service unavailable|gateway timeout|\b(?:429|502|503|504)\b/i
+
+/** 是否属于 `reasoning_content` 缺失 400 报错。 */
+export function isReasoningContentError(error: unknown): boolean {
+  return REASONING_CONTENT_RE.test(messageOf(error))
+}
+
+/**
+ * 是否属于适合自动短重试的瞬态报错（`reasoning_content` 400、网络抖动、限流、5xx）。
+ * 绝不重试中止、鉴权、模型不存在、参数错误或权限拒绝。
+ */
+export function isTransientRetryableError(error: unknown): boolean {
+  if (error instanceof HarnessError) {
+    if (
+      error.code === 'aborted' ||
+      error.code === 'auth' ||
+      error.code === 'model-not-found' ||
+      error.code === 'invalid-options' ||
+      error.code === 'permission-denied' ||
+      error.code === 'construction'
+    ) {
+      return false
+    }
+    if (error.code === 'connection') return true
+  }
+  const msg = messageOf(error)
+  if (REASONING_CONTENT_RE.test(msg)) return true
+  return TRANSIENT_NETWORK_RE.test(msg)
+}
+
 /** 上游不可用的状态码：限流与服务端错误。 */
 function isUpstreamUnavailable(statusCode: number | undefined): boolean {
   if (statusCode === undefined) return false

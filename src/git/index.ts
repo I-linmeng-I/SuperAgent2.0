@@ -692,7 +692,12 @@ export interface GitPortLike {
     baseBranch: string,
   ): Promise<MergeBaseResult>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
-  commitMerge(projectId: string, taskId: string): Promise<MergeCommitResult>
+  /** `message` 缺省退化为 `Merge task/<taskId>`（测试 / 旧调用方） */
+  commitMerge(
+    projectId: string,
+    taskId: string,
+    message?: string,
+  ): Promise<MergeCommitResult>
   /** 提交基线工作区的未提交改动；已经干净返回 false */
   commitBaselineChanges(projectId: string, message: string): Promise<boolean>
   /** 丢弃基线工作区的未提交改动（仅已跟踪文件）；已经干净返回 false */
@@ -751,11 +756,11 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
         branch: taskBranch(taskId),
       })
     },
-    commitMerge(projectId, taskId) {
+    commitMerge(projectId, taskId, message) {
       return commitMerge(runner, {
         repoPath: options.repoPathFor(projectId),
         branch: taskBranch(taskId),
-        message: `Merge ${taskBranch(taskId)}`,
+        message: message ?? `Merge ${taskBranch(taskId)}`,
       })
     },
     commitBaselineChanges(projectId, message) {

@@ -18,6 +18,9 @@ import type { GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import type { Notifier } from './notify.js'
 import { buildResetProjectPositionOp, pickProjectPosition } from './project-position.js'
 import { withWorktreeNotice } from './worktree-notice.js'
+import type { ProgressStore } from './progress-file.js'
+import { resolveTaskCommitMessage } from './commit-message.js'
+import type { TaskSnapshot } from './worker-report.js'
 import type { SettleTaskInput, SettleTaskResult } from './settle.js'
 
 export interface MergeDecisionDeps {
@@ -74,6 +77,13 @@ export interface MergeDecisionDeps {
   releaseSessions: (projectId: string, taskId: string) => Promise<void>
   loadCharter: (projectId: string, taskId: string) => Promise<ActiveTaskExtra | undefined>
   /**
+   * 任务快照：合并提交信息要取任务标题（章程 title / body）。
+   * 缺省时提交信息退化为 `合并：任务 <taskId>`，不阻断合并。
+   */
+  loadSnapshot?: (projectId: string, taskId: string) => Promise<TaskSnapshot>
+  /** 已完成事项来源（任务级 `progress.json`），拼进合并提交信息 */
+  progress?: ProgressStore
+  /**
    * 任务 worktree 的绝对路径。
    *
    * 冲突播报要告诉用户「去哪看、去哪改」；缺省时不写路径（不伪造位置）。
@@ -112,6 +122,13 @@ export interface MergeDecisionInput {
    * 缺省 / 卡片里没记发起人（旧任务）= 不校验，保持旧行为。
    */
   operatorId?: string
+  /**
+   * 合并提交信息。
+   *
+   * 结算流水线会在删掉 `progress.json` **之前**按「标题 + 已完成事项」拼好并
+   * 带进来；缺省时这里自己取快照与进度拼（卡片批准路径）。
+   */
+  commitMessage?: string
 }
 
 export interface MergeDecisionResult {
@@ -334,6 +351,9 @@ async function dropClosedTaskDir(
   result: MergeDecisionResult,
 ): Promise<void> {
   if (!result.taskClosed) return
+  // 任务级 `progress.json` 只在真正结单时删；结算「只发卡」时不能删，
+  // 否则之后的合并提交就少了「已完成事项」，又退回只剩标题 / 任务 ID。
+  await deps.progress?.remove(input.projectId, input.taskId).catch(() => undefined)
   const remove =
     result.outcome === 'rejected' ? deps.removeTaskDir : deps.removeTaskAttachments
   if (!remove) return
@@ -532,6 +552,29 @@ async function resetBootstrapPosition(
   }
 }
 
+/**
+ * 合并提交的 message：任务标题 + 已完成事项（`progress.json` 的 done）。
+ *
+ * 调用方已经拼好（结算流水线在删 `progress.json` 之前读的 done）就先用它；
+ * 否则这里现场取快照与进度。任何一步取不到都只丢内容，标题 / 任务 ID 兜底。
+ */
+async function resolveMergeCommitMessage(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+): Promise<string> {
+  if (input.commitMessage) return input.commitMessage
+  const snapshot = deps.loadSnapshot
+    ? await deps.loadSnapshot(input.projectId, input.taskId).catch(() => undefined)
+    : undefined
+  return resolveTaskCommitMessage({
+    projectId: input.projectId,
+    taskId: input.taskId,
+    ...(snapshot ? { title: snapshot.taskTitle, body: snapshot.taskBody } : {}),
+    ...(deps.progress ? { progress: deps.progress } : {}),
+    merge: true,
+  })
+}
+
 async function runMergeDecision(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
@@ -556,7 +599,8 @@ async function runMergeDecision(
         return closeAsMerged(deps, input, false)
       }
       // 探时干净 → 原子合并。并发下仍可能冲突（别人先合了），兜底同样打回。
-      const merged = await deps.git.commitMerge(input.projectId, input.taskId)
+      const message = await resolveMergeCommitMessage(deps, input)
+      const merged = await deps.git.commitMerge(input.projectId, input.taskId, message)
       if (merged.status === 'conflict') {
         return reworkForConflict(deps, input, merged.files)
       }

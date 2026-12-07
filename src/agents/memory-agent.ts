@@ -7,11 +7,15 @@
 
 import {
   formatCapacityHint,
+  parseCompactBucket,
+  parseDrillVerifyDecision,
+  parseFactVerdict,
   type BareChatCompletion,
   type CandidateFact,
   type MemoryAgentPort,
   type MemoryEntry,
 } from '../memory/index.js'
+import { repairJsonWithApi } from '../harness/json-repair.js'
 import type { AgentRuntimePort } from './runtime.js'
 
 export interface MemoryAgentOptions {
@@ -236,32 +240,89 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
     return result.text
   }
 
+  async function repairIfInvalid(
+    raw: string,
+    validate: (text: string) => { ok: boolean; reason?: string },
+    schemaHint: string,
+  ): Promise<string> {
+    const first = validate(raw)
+    if (first.ok || !options.chatCompletion) return raw
+    console.warn(
+      `[memory] 输出格式异常，触发一次性 OpenAI API 格式修复 project=${options.projectId}: ${first.reason ?? 'invalid JSON'}`,
+    )
+    try {
+      return await repairJsonWithApi({
+        projectId: options.projectId,
+        rawText: raw,
+        errorReason: first.reason ?? 'invalid JSON',
+        completion: options.chatCompletion,
+        schemaHint,
+      })
+    } catch {
+      // 记忆修复失败不抛错：交回原文本给 maintenance 按既有降级逻辑跳过本轮归纳
+      return raw
+    }
+  }
+
   return {
-    consolidateL1(input) {
-      return call(buildConsolidateL1Prompt(input))
+    async consolidateL1(input) {
+      const raw = await call(buildConsolidateL1Prompt(input))
+      return repairIfInvalid(
+        raw,
+        (t) => parseFactVerdict(t),
+        '{"facts": [{"fact_id": "...", "action": "add|repeats|changes|ends|ignore", ...}]}',
+      )
     },
-    consolidateWorkflow(input) {
-      return call(buildConsolidateWorkflowPrompt(input))
+    async consolidateWorkflow(input) {
+      const raw = await call(buildConsolidateWorkflowPrompt(input))
+      return repairIfInvalid(
+        raw,
+        (t) => parseFactVerdict(t),
+        '{"facts": [{"fact_id": "...", "bucket": "workflow", "action": "add|repeats|changes|ends|ignore", ...}]}',
+      )
     },
-    rollupL2(input) {
-      return call(buildRollupL2Prompt(input))
+    async rollupL2(input) {
+      const raw = await call(buildRollupL2Prompt(input))
+      return repairIfInvalid(
+        raw,
+        (t) => parseFactVerdict(t),
+        '{"facts": [{"fact_id": "...", "bucket": "user-preferences", "action": "add|repeats|changes|ends|ignore", ...}]}',
+      )
     },
-    compactBucket(input) {
-      return call(buildCompactBucketPrompt(input))
+    async compactBucket(input) {
+      const raw = await call(buildCompactBucketPrompt(input))
+      return repairIfInvalid(
+        raw,
+        (t) => parseCompactBucket(t),
+        '{"merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...]}',
+      )
     },
-    verifyEntryWithContext(input) {
+    async verifyEntryWithContext(input) {
       const userPrompt = buildDrillVerifyUserPrompt(input)
-      if (options.chatCompletion) {
-        return options.chatCompletion({
-          projectId: options.projectId,
-          messages: [
-            { role: 'system', content: DRILL_VERIFY_SYSTEM_PROMPT },
-            { role: 'user', content: userPrompt },
-          ],
-          timeoutMs: options.timeoutMs ?? 60_000,
-        })
-      }
-      return call(`${DRILL_VERIFY_SYSTEM_PROMPT}\n\n${userPrompt}`)
+      const raw = options.chatCompletion
+        ? await options.chatCompletion({
+            projectId: options.projectId,
+            messages: [
+              { role: 'system', content: DRILL_VERIFY_SYSTEM_PROMPT },
+              { role: 'user', content: userPrompt },
+            ],
+            timeoutMs: options.timeoutMs ?? 60_000,
+          })
+        : await call(`${DRILL_VERIFY_SYSTEM_PROMPT}\n\n${userPrompt}`)
+      return repairIfInvalid(
+        raw,
+        (t) => {
+          const decision = parseDrillVerifyDecision(t, {
+            allowNeedMore: input.drillRound < input.maxDrillRounds,
+          })
+          // parseDrillVerifyDecision 解析失败时会静默回退为 keep 并带特定英文 reason
+          if (/unparseable|invalid JSON|non-object/i.test(decision.reason)) {
+            return { ok: false, reason: decision.reason }
+          }
+          return { ok: true }
+        },
+        '{"verdict": "keep|drop|need_more", "reason": "<=40字简短理由"}',
+      )
     },
   }
 }

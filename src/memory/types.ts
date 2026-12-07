@@ -25,6 +25,12 @@ export const DEFAULT_MAX_ADDS_PER_CALL = DEFAULT_MEMORY_CONFIG.maxAddsPerCall
  */
 export const PROJECT_POSITION_ENTRY_KEY = 'project-position'
 
+/**
+ * `memory_op_log` 每个库（L1 项目库 / L2 全局库）保留的最新流水条数。
+ * 流水只用于排错与驳回回退，更旧的对现实没有意义，超过即物理删除。
+ */
+export const MAX_OP_LOG_ROWS = 150
+
 /** 单条标题/正文硬上限（`active-tasks.body` 由 planner 每轮归纳，与其余桶同为单行短摘要） */
 export const TITLE_MAX_CHARS = 40
 export const BODY_MAX_CHARS = 240

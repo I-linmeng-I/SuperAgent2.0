@@ -17,7 +17,7 @@ import type { RawTurnAttachment } from '../session/transcript.js'
 import type { ReplyTarget } from '../domain/ports.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
-import { callPlanner } from '../agents/planner.js'
+import { callPlanner, plannerSessionKey } from '../agents/planner.js'
 import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
 import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, entryAgentOf, parseWorkflow, toTaskTitle } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
@@ -27,9 +27,11 @@ import { computeEffectKey } from './effect-key.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
 import {
   auditRound,
+  emptyOutputNote,
   progressReportFromLimits,
   renderCharterText,
   runWorkerRound,
+  type AuditRoundInput,
   type TaskSnapshot,
 } from './worker-report.js'
 import { mergeCharterPatch } from './charter-sync.js'
@@ -59,6 +61,7 @@ import {
   writeEmptyChangesFile,
 } from './changes-file.js'
 import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
+import { resolveTaskCommitMessage } from './commit-message.js'
 import { renderPermissionReport } from './render-card.js'
 import { withWorktreeNotice } from './worktree-notice.js'
 import { messageFromIntent, type PendingCreateStore } from './pending-create.js'
@@ -94,6 +97,13 @@ export interface InboundDeps {
   memory: import('./ports.js').MemoryPort
   transcript: import('./ports.js').TranscriptPort
   git: import('./ports.js').GitPort
+  /**
+   * worktree 里相对 HEAD 有改动的文件（`git status --porcelain`）。
+   *
+   * 工人轮次用它判断「这一棒工作区有没有推进」：被看门狗掐掉的轮次常常零文本，
+   * 但文件一直在长，只看文本会把「做了事没汇报」误判成停滞。
+   */
+  listChangedFiles?: (worktreePath: string) => Promise<string[]>
   command: import('./ports.js').CommandPort
   notify: import('./notify.js').Notifier
   director: TaskDirector
@@ -1964,7 +1974,12 @@ export async function continueTask(
     let run: Awaited<ReturnType<typeof runWorkerRound>>
     try {
       run = await runWorkerRound(
-        { runtime: deps.runtime, transcript: deps.transcript, git: deps.git },
+        {
+          runtime: deps.runtime,
+          transcript: deps.transcript,
+          git: deps.git,
+          ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
+        },
         {
           projectId: msg.projectId,
           taskId,
@@ -2049,42 +2064,75 @@ export async function continueTask(
       return
     }
 
-    const audit = await auditRound(
-      {
-        runtime: deps.runtime,
-        transcript: deps.transcript,
-        notify: deps.notify,
-        loadSnapshot: deps.loadSnapshot,
-        circuit: () => ({
-          counters: snapshot.charter.counters,
-          nudgeCount: 0,
-          restateRound: restateRounds,
-        }),
-        ...(deps.runGate ? { runGate: deps.runGate } : {}),
-        ...(deps.progress ? { progress: deps.progress } : {}),
-        ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
+    const plannerKey = plannerSessionKey(msg.projectId, taskId)
+    let plannerPrevEventId: string | undefined
+    try {
+      const prevPoints = await deps.runtime.listRewindPoints(msg.projectId, plannerKey)
+      plannerPrevEventId = prevPoints.points[prevPoints.points.length - 1]?.eventId
+    } catch {
+      plannerPrevEventId = undefined
+    }
+
+    const auditInput: AuditRoundInput = {
+      projectId: msg.projectId,
+      taskId,
+      worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+      action: 'worker',
+      fromAgent: current,
+      toAgent: current,
+      workerOutput:
+        run.text.trim() === '' && run.workspaceChanged === true
+          ? emptyOutputNote(run.nudgeCount)
+          : run.text,
+      // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
+      // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
+      ...(input === 'user' ? { userMessage: payload } : {}),
+      detail,
+      // 转人エ时把 `@` 合并进交接消息（同一条），不再另发重复提示
+      askUser: {
+        userId: msg.userId,
+        ...(msg.senderName ? { userName: msg.senderName } : {}),
       },
-      {
-        projectId: msg.projectId,
-        taskId,
-        worktreePath: deps.worktreePathFor(msg.projectId, taskId),
-        action: 'worker',
-        fromAgent: current,
-        toAgent: current,
-        workerOutput: run.text,
-        // 本棒输入来自用户时，把**用户原话**一并交给审计（`<user_message>` 段）。
-        // 不带它，用户说「这就算完成了」planner 看不见，只能把工人的复述判成「空转」。
-        ...(input === 'user' ? { userMessage: payload } : {}),
-        detail,
-        // 转人エ时把 `@` 合并进交接消息（同一条），不再另发重复提示
-        askUser: {
-          userId: msg.userId,
-          ...(msg.senderName ? { userName: msg.senderName } : {}),
+      ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+      ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
+    }
+
+    let audit: Awaited<ReturnType<typeof auditRound>>
+    try {
+      audit = await auditRound(
+        {
+          runtime: deps.runtime,
+          transcript: deps.transcript,
+          notify: deps.notify,
+          loadSnapshot: deps.loadSnapshot,
+          circuit: () => ({
+            counters: snapshot.charter.counters,
+            nudgeCount: 0,
+            restateRound: restateRounds,
+          }),
+          ...(deps.runGate ? { runGate: deps.runGate } : {}),
+          ...(deps.progress ? { progress: deps.progress } : {}),
+          ...(deps.chatCompletion ? { chatCompletion: deps.chatCompletion } : {}),
         },
-        ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
-        ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
-      },
-    )
+        auditInput,
+      )
+    } catch (error) {
+      // planner 修复后仍失败：登记为可重试的 planner 审计失败，由外层发失败卡片；
+      // 用户点重试时先 abort + rewind 掉出错的 planner 轮次，再重跑（不再重跑工人），
+      // 再次失败则直接跳过 planner 输出工人内容并转人工。
+      deps.retryRegistry?.remember(msg.projectId, taskId, msg, text, {
+        role: 'planner',
+        planner: {
+          auditInput,
+          ...(plannerPrevEventId ? { plannerPrevEventId } : {}),
+          workerTurnSeq: run.turnSeq,
+          workerCreatedAt: run.createdAt,
+          currentAgent: current,
+          restateRounds,
+        },
+      })
+      throw error
+    }
 
     const nextDeviationPatterns =
       audit.decision.verdict === 'RESTART' && audit.decision.deviation_pattern?.trim()
@@ -2220,11 +2268,17 @@ export async function continueTask(
           await removeChangesFile(worktreePath)
           await removeStatusFile(worktreePath)
           await removeConflictResolutionFile(worktreePath)
-          await deps.git.commitWorktree(
-            msg.projectId,
+          // 提交信息用「任务标题 + 已完成事项」：只写任务 ID 的话，git 历史里
+          // 谁也不知道这棒干了什么。done 在 `status.json` 删除后仍可从任务级
+          // `progress.json` 读到（它在 worktree 之外）。
+          const commitMessage = await resolveTaskCommitMessage({
+            projectId: msg.projectId,
             taskId,
-            `task(${taskId}): ${audit.decision.action}`,
-          )
+            title: snapshot.taskTitle,
+            body: snapshot.taskBody,
+            ...(deps.progress ? { progress: deps.progress } : {}),
+          })
+          await deps.git.commitWorktree(msg.projectId, taskId, commitMessage)
           // 初始化任务与正式任务同一个出口：同样发合并卡，等用户点「批准合并」。
           // 卡片正文里没有验证节，是因为初始化剧本确实没有门禁（`runGates` 无
           // active gate 时不会产出 `summary.gates`），不是走了另一条渲染分支。
@@ -2305,7 +2359,12 @@ export async function continueTask(
         // 复述短轮只读但同样可能跑很久，进度播报一并接上（§9.2.1）
         const restateProgressReport = progressReportFromLimits(deps.limits, deps.notify)
         const restateRun = await runWorkerRound(
-          { runtime: deps.runtime, transcript: deps.transcript, git: deps.git },
+          {
+            runtime: deps.runtime,
+            transcript: deps.transcript,
+            git: deps.git,
+            ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
+          },
           {
             projectId: msg.projectId,
             taskId,

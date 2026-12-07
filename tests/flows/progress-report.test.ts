@@ -186,7 +186,7 @@ describe('PROGRESS-04 自动续跑时明确告知「不是重试」', () => {
             text: '',
             sessionId: 's-1',
             toolCalls: 14,
-            elapsedMs: 40 * 60 * 1000,
+            elapsedMs: 60 * 60 * 1000,
             timedOut: false,
             nudged: true,
             nudgeReason: 'elapsed',
@@ -208,7 +208,7 @@ describe('PROGRESS-04 自动续跑时明确告知「不是重试」', () => {
     expect(result.nudgeCount).toBe(1)
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain('第 1/')
-    expect(sent[0]).toContain('40 分钟')
+    expect(sent[0]).toContain('60 分钟')
     expect(sent[0]).toContain('同一会话')
     expect(sent[0]).toContain('不是从零重试')
   })

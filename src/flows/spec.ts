@@ -83,7 +83,8 @@ export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec 
       workingDirectory,
       // 工人读目标仓库自己的指令文件：施工条件一致（§1.3）
       skipCustomInstructions: false,
-      // `/stop` 的 conversation-and-files 依赖它，且必须从首轮开启
+      // 文件回退走 git 快照（`git/snapshot.ts`），不再依赖 harness 的文件还原；
+      // 保留捕获仅为兼容旧会话的 rewind 预览。
       trackFileChanges: true,
       enableConfigDiscovery: true,
       // 工人必须能落盘：`assisted` 的「自动批准可接受请求」需要**客户端**裁决，

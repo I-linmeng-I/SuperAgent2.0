@@ -222,6 +222,7 @@ export function createFlows(options: FlowsOptions): Flows {
     memory: options.memory,
     transcript: options.transcript,
     git: options.git,
+    ...(options.listChangedFiles ? { listChangedFiles: options.listChangedFiles } : {}),
     command: options.command,
     notify,
     director,
@@ -312,6 +313,9 @@ export function createFlows(options: FlowsOptions): Flows {
             : {}),
           ...(options.removeTaskBinding ? { removeTaskBinding: options.removeTaskBinding } : {}),
           loadCharter: (projectId, taskId) => options.memory.readCharter(projectId, taskId),
+          // 合并提交信息要任务标题（loadSnapshot）与已完成事项（progress）。
+          loadSnapshot: options.loadSnapshot,
+          ...(options.progress ? { progress: options.progress } : {}),
           patchCharter: async (projectId, taskId, patch) => {
             const charter = await options.memory.readCharter(projectId, taskId)
             const lastTurn = options.transcript.lastTurn(projectId, taskId)

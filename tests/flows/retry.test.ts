@@ -178,4 +178,72 @@ describe('可重试失败', () => {
     expect(harness.workerPrompts).toHaveLength(0)
     expect(vi.isMockFunction(harness.notify.sendFailureCard)).toBe(true)
   })
+
+  it('RETRY-08 planner 失败点击重试：先 abort+rewind 再重跑，仍失败则跳过 planner 输出工人内容并转人工', async () => {
+    const { harness, retryRegistry, deps } = setup()
+    const abortSpy = vi.spyOn(deps.runtime, 'abort').mockResolvedValue(undefined)
+    const listPointsSpy = vi.spyOn(deps.runtime, 'listRewindPoints').mockResolvedValue({
+      fileChangeTrackingEnabled: false,
+      points: [{ eventId: 'evt-bad', messagePreview: 'bad', timestamp: '2026-12-07T00:00:00Z' }],
+    })
+    const rewindSpy = vi
+      .spyOn(deps.runtime, 'rewind')
+      .mockResolvedValue({ eventsDiscarded: 1, filesReverted: 0, filesDeleted: 0 })
+
+    // 让 planner 重跑也持续失败
+    vi.spyOn(deps.runtime, 'run').mockRejectedValue(
+      new (await import('../../src/domain/errors.js')).HarnessError(
+        'invalid-options',
+        'Unexpected token `',
+      ),
+    )
+
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下', {
+      role: 'planner',
+      planner: {
+        auditInput: {
+          projectId: PROJECT,
+          taskId: TASK,
+          worktreePath: 'D:/wt',
+          action: 'worker',
+          fromAgent: 'worker',
+          toAgent: 'worker',
+          workerOutput: '工人已经把核心改动完成了',
+          askUser: { userId: 'u1' },
+        },
+        plannerPrevEventId: 'evt-prev',
+        workerTurnSeq: 2,
+        workerCreatedAt: '2026-12-07T00:00:00Z',
+        currentAgent: 'worker',
+        restateRounds: 0,
+      },
+    })
+
+    const outcome = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_planner',
+    })
+
+    expect(outcome).toBe('retried')
+    // 不重跑工人
+    expect(harness.workerPrompts).toHaveLength(0)
+    // 先 abort 再回退掉出错的 planner 输出
+    expect(abortSpy).toHaveBeenCalledWith(`review:${PROJECT}/${TASK}`)
+    expect(listPointsSpy).toHaveBeenCalledWith(PROJECT, `review:${PROJECT}/${TASK}`)
+    expect(rewindSpy).toHaveBeenCalledWith(
+      PROJECT,
+      `review:${PROJECT}/${TASK}`,
+      'evt-bad',
+      'conversation',
+    )
+    // 重试仍失败：跳过 planner 直接发播报（含工人原文 + 人工介入）
+    expect(harness.notify.sendHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: TASK,
+        mention: { userId: 'u1' },
+        text: expect.stringContaining('工人已经把核心改动完成了'),
+      }),
+    )
+  })
 })

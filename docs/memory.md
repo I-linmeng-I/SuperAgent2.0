@@ -140,7 +140,7 @@ CREATE UNIQUE INDEX idx_memory_active_slot
 CREATE INDEX idx_memory_render
   ON memory_entries(bucket, status, entry_key);
 
--- 2. op 审计流水表（只追加，用于排错与回放）
+-- 2. op 审计流水表（只追加、按库只保留最新 150 条，用于排错与回放）
 CREATE TABLE memory_op_log (
   op_id             TEXT PRIMARY KEY,               -- ULID
   batch_id          TEXT NOT NULL,                  -- 同一次提炼/变更批次 ID
@@ -158,6 +158,10 @@ CREATE TABLE memory_op_log (
 
 CREATE INDEX idx_memory_op_log_lookup
   ON memory_op_log(bucket, created_at);
+
+-- 上限：每个库（L1 项目库 / L2 全局库）只保留最新 150 条（`MAX_OP_LOG_ROWS`），
+-- 每次写入（`commitBatch` / `restoreSnapshotAsActive`）与打开库时裁剪更旧的流水；
+-- 历史遗留的超限库在打开时收口一次。删除的页进 freelist 复用，但不做 VACUUM 回缩。
 
 -- 3. 增量归纳水位游标表（与条目、流水同事务推进，替代 sidecar meta.json）
 -- L1 库：source_key = task_id，cursor_value = 最后成功归纳的 turn_seq（十进制字符串）
@@ -472,6 +476,7 @@ export interface MemoryOpBatch {
 - `purgeInactive(scope, { projectId?, bucket?, vacuum? })`：物理 `DELETE` 所有非 `active` 条目，无时间窗。`VACUUM` 只在显式传 `vacuum: true` 且确实删到行时执行；db 不存在时返回 `{deleted: 0}` 不报错。
 - **调用点**（`flows/memory-port.ts`）：`closeTask`（`invalidate` 之后立刻 purge 该桶）、`maintainOnClose`（reconcile 之后按 `L1_PURGE_BUCKETS` 逐桶 purge）、`maintainOnStartup`（同上）。三处都先 `reconcileL2Orphans` 再 purge，次序不可颠倒。
 - 正文可还原：`memory_op_log.before_json` 存变更前条目完整快照（`add` 为 `null`）。
+- **还原窗口只有最近 150 条流水**（2026-12-07 定：流水再多只占空间）：`before_json` 随旧流水一起被裁掉，跨越 150 条流水的驳回回退拿不到快照，该条目保持原状态不自动恢复。
 - 代价（已接受）：`getEntryHistoryChain` 的演进链会断裂，追溯改走 `memory_op_log`；L2 的 `l1_entry` 证据指针可能指向已删条目 —— 这与「删项目目录」的既有后果同质。
 - 因此 `superseded_by` 由 id 外键改为 `superseded_by_key` 软引用；schema v1 → v2 自动迁移（`initializeMemoryDb` 内重建表）。
 
@@ -489,8 +494,9 @@ export interface MemoryOpBatch {
 | 库还在、`entry_id` 查不到，`op_log` 里没有任何失效记录（手工改库 / 旧数据） | **保守跳过** | 无从判断，宁可漏杀不可错杀 |
 
 判定只用 `hasProjectDb` 看文件是否存在（**不创建目录、不建空库**），并用 `findLastInvalidationReason`
-从 `memory_op_log` 还原失效原因 —— 这张表只追加、**不随 `purgeInactive` 消失**，是区分
+从 `memory_op_log` 还原失效原因 —— 这张表只追加（每库保留最新 150 条）、**不随 `purgeInactive` 消失**，是区分
 「提升后清理」与「真废弃」的唯一依据（2026-12-01 补齐：此前一律保守跳过，导致 L2 在正常路径下永远清不掉）。
+失效记录若已被 150 条上限裁掉，该档判定退化为「保守跳过」，属可接受代价。
 
 ### 7.4 提交隔离与预算
 

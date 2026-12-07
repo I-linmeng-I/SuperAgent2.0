@@ -114,6 +114,14 @@ export function progressReportFromLimits(
   }
 }
 
+/** 被掐轮零文本、但工作区确实改了：给审计一句机器事实，别让它只看到空串。 */
+export function emptyOutputNote(nudgeCount: number): string {
+  return (
+    `（本轮被看门狗中止并自动续跑 ${nudgeCount} 次，工人未输出总结；` +
+    '工作区已有改动，请结合门禁结果与「本轮修改」判断，不要当成什么都没做）'
+  )
+}
+
 export interface WorkerRoundResult {
   text: string
   sessionId: string
@@ -123,8 +131,10 @@ export interface WorkerRoundResult {
   createdAt: string
   /** 本棒内自动续跑次数（§9.2） */
   nudgeCount: number
-  /** 续跑到上限仍未收敛，上层应转 `UNCERTAIN` 并 `@用户` */
+  /** 续跑用尽且零文本、零工作区变化，上层应转 `UNCERTAIN` 并 `@用户` */
   stalled: boolean
+  /** 本棒结束时工作区相对开始时是否有变化（未接入 git 端口时为 undefined） */
+  workspaceChanged?: boolean
 }
 
 /** 看门狗触发维度 → 人读原因（写进 `handoff_logs.reason`） */
@@ -203,7 +213,14 @@ async function captureRoundSnapshot(
 
 /** 工人的一棒：拼包 → 拍工作区快照 → 跑 → 落 `raw_turns` */
 export async function runWorkerRound(
-  deps: { runtime: AgentRuntimePort; transcript: TranscriptPort; git?: GitPort },
+  deps: {
+    runtime: AgentRuntimePort
+    transcript: TranscriptPort
+    /** 本棒工作区快照（`/stop` / `/force-settle` 的文件回退）；未接入时降级为不回退文件 */
+    git?: GitPort
+    /** 工作区指纹来源（判断「工作区有没有推进」）；未接入时退回文本判据 */
+    listChangedFiles?: (worktreePath: string) => Promise<string[]>
+  },
   input: WorkerRoundInput,
 ): Promise<WorkerRoundResult> {
   // 本棒开始前的文件快照：`/stop`、`/force-settle` 靠它确定地回退文件，
@@ -232,6 +249,7 @@ export async function runWorkerRound(
   const nudgeLimit = Math.max(0, input.nudgeLimit ?? WORKER_NUDGE_LIMIT)
 
   const stopProgressReport = startProgressReport(deps, input)
+  const listChangedFiles = deps.listChangedFiles
   const result = await runWorker(deps.runtime, {
     projectId: input.projectId,
     taskId: input.taskId,
@@ -241,6 +259,12 @@ export async function runWorkerRound(
     ...(input.restate ? { restate: true } : {}),
     watchdog,
     nudgeLimit,
+    ...(listChangedFiles
+      ? {
+          probeWorkspace: async () =>
+            (await listChangedFiles(input.worktreePath)).slice().sort().join('\n'),
+        }
+      : {}),
     onNudge: (event) => {
       nudgeEvents.push(event)
       // 续跑必须让用户看见「是接着干，不是从零重来」——否则只能看到耗时反复归零，
@@ -339,6 +363,9 @@ export async function runWorkerRound(
     createdAt: record.createdAt,
     nudgeCount: result.nudgeCount,
     stalled: result.stalled,
+    ...(result.workspaceChanged === undefined
+      ? {}
+      : { workspaceChanged: result.workspaceChanged }),
   }
 }
 
@@ -382,6 +409,25 @@ export interface AuditRoundInput {
    * 两条内容重复，且用户会被连续 @ 两次。
    */
   askUser?: { userId: string; userName?: string }
+  /**
+   * 跳过 `planner` 模型的通用降级决策（用于重试仍失败后直接输出工人内容并转人工）。
+   */
+  fallbackDecision?: TaskDecision
+}
+
+/** `planner` 经剥离、单次 API 修复与重试后仍失败时的通用降级决策（人工介入）。 */
+export function fallbackUncertainDecision(reason?: string): TaskDecision {
+  const detail = reason?.trim()
+  const summary = detail
+    ? `审计输出格式反复异常，已跳过审计直接展示工人产出并转人工确认（${detail.slice(0, 32)}）`
+    : '审计输出格式反复异常，已跳过审计直接展示工人产出并转人工确认'
+  return {
+    verdict: 'UNCERTAIN',
+    action: '人工介入',
+    to_agent: null,
+    cited_fact_ids: [],
+    reason: [...summary].slice(0, 80).join(''),
+  }
 }
 
 export interface AuditRoundDeps {
@@ -513,50 +559,54 @@ export async function auditRound(
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
 
-  const call = async (): Promise<TaskDecision> => {
-    const result = await callPlanner(deps.runtime, {
-      mode,
-      prompt,
-      projectId: input.projectId,
-      taskId: input.taskId,
-      ...(input.tools ? { tools: input.tools } : {}),
-      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-    })
-    return result.decision
-  }
-
   let decision: TaskDecision
-  try {
-    decision = await call()
-  } catch (error) {
-    if (!(error instanceof HarnessError)) throw error
-    // 非法 JSON：带错重试 1 次，仍失败由调用方转 R2
-    decision = await call()
+  if (input.fallbackDecision) {
+    decision = input.fallbackDecision
+  } else {
+    const call = async (): Promise<TaskDecision> => {
+      const result = await callPlanner(deps.runtime, {
+        mode,
+        prompt,
+        projectId: input.projectId,
+        taskId: input.taskId,
+        ...(input.tools ? { tools: input.tools } : {}),
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      })
+      return result.decision
+    }
+
+    try {
+      decision = await call()
+    } catch (error) {
+      if (!(error instanceof HarnessError)) throw error
+      // 非法 JSON：带错重试 1 次，仍失败由调用方转 R2
+      decision = await call()
+    }
+
+    const currentRole = input.fromAgent ?? input.toAgent
+    const allowedAgents = allowedAgentsForVerdict(snapshot.workflow, currentRole, decision.verdict, mode)
+
+    const hardMemoryIds = extractHardMemoryIds(snapshot.memoryText)
+
+    const validated = validateTaskDecision({
+      decision,
+      allowedAgents,
+      allowedFactIds: [
+        ...snapshot.charter.confirmed_facts
+          .filter((fact) => fact.status === 'active')
+          .map((fact) => fact.id),
+        ...snapshot.charter.non_goals.map((_, index) => `NG${index + 1}`),
+        // 门禁失败时没有 C* 清单条目可引；给一个代码内置的伪条款，
+        // 否则「REJECT 必须至少引一条真实条款」会让门禁失败无法打回。
+        ...(gate.status === 'fail' ? ['GATE'] : []),
+        ...hardMemoryIds,
+      ],
+    })
+    if (!validated.ok) {
+      throw new HarnessError('invalid-options', `decision rejected: ${validated.reason}`)
+    }
+    decision = validated.decision
   }
-
-  const currentRole = input.fromAgent ?? input.toAgent
-  const allowedAgents = allowedAgentsForVerdict(snapshot.workflow, currentRole, decision.verdict, mode)
-
-  const hardMemoryIds = extractHardMemoryIds(snapshot.memoryText)
-
-  const validated = validateTaskDecision({
-    decision,
-    allowedAgents,
-    allowedFactIds: [
-      ...snapshot.charter.confirmed_facts
-        .filter((fact) => fact.status === 'active')
-        .map((fact) => fact.id),
-      ...snapshot.charter.non_goals.map((_, index) => `NG${index + 1}`),
-      // 门禁失败时没有 C* 清单条目可引；给一个代码内置的伪条款，
-      // 否则「REJECT 必须至少引一条真实条款」会让门禁失败无法打回。
-      ...(gate.status === 'fail' ? ['GATE'] : []),
-      ...hardMemoryIds,
-    ],
-  })
-  if (!validated.ok) {
-    throw new HarnessError('invalid-options', `decision rejected: ${validated.reason}`)
-  }
-  decision = validated.decision
 
   // 熔断：先推进计数器，再判定是否触顶
   const event =
