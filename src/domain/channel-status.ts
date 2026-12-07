@@ -90,6 +90,8 @@ export interface PermissionCheckResult {
 export interface ProjectChannelStatus {
   projectId: string
   appId: string
+  /** 机器人在飞书里的显示名（连接后由 SDK 身份信息带出，拿不到时缺省） */
+  botName?: string
   status: BotConnectionStatus
   /** 底层 WS 生命周期状态（若 SDK 未提供则为空） */
   wsState?: BotWsState

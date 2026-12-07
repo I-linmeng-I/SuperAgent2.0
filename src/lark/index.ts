@@ -464,6 +464,7 @@ export class LarkCommLayer implements LarkPort {
       rt.reconnectAttempts = 0
       this.statusHub.updateStatus(rt.project.id, {
         appId: rt.project.appId,
+        botName: identity?.name,
         status: 'connected',
         lastConnectedAt: Date.now(),
         reconnectAttempts: 0,

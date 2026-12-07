@@ -47,6 +47,7 @@ export class StatusHub implements ChannelStatusHubPort {
     const next: ProjectChannelStatus = {
       projectId,
       appId: patch.appId ?? current?.appId ?? '',
+      botName: patch.botName !== undefined ? patch.botName : current?.botName,
       status: patch.status ?? current?.status ?? 'disconnected',
       wsState: patch.wsState !== undefined ? patch.wsState : current?.wsState,
       pendingOutboxCount: patch.pendingOutboxCount ?? current?.pendingOutboxCount ?? 0,
