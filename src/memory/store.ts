@@ -15,6 +15,7 @@ import { DEFAULT_MEMORY_CONFIG } from '../config/defaults.js'
 import type { TranscriptReadPort } from '../session/transcript.js'
 import { defaultGenerateMemoryId, planMemoryBatch, type ApplyOptions } from './apply.js'
 import { initializeMemoryDb } from './schema.js'
+import { MAX_OP_LOG_ROWS } from './types.js'
 import type {
   MemoryBucket,
   MemoryEntry,
@@ -249,6 +250,7 @@ export class SqliteMemoryStore {
       }
       throw err
     }
+    this.trimOpLogInDb(db)
     this.dbs.set(dbPath, db)
     return db
   }
@@ -259,6 +261,28 @@ export class SqliteMemoryStore {
     if (cached) return cached
     if (!existsSync(dbPath)) return undefined
     return this.openDb(scope, projectId)
+  }
+
+  /**
+   * 流水表封顶：只保留最新 `MAX_OP_LOG_ROWS` 条，更旧的物理删除。
+   * 删除的页进入 SQLite freelist 供后续复用，库文件不会随运行无限增长
+   * （历史遗留的超限库在打开时收一次，但不做 VACUUM 回缩）。
+   *
+   * 瘦身失败只告警、不打断记忆读写：流水是辅助数据，不能因为它拒绝落库。
+   */
+  private trimOpLogInDb(db: DatabaseSync): void {
+    try {
+      db.prepare(
+        `DELETE FROM memory_op_log
+         WHERE rowid <= (
+           SELECT rowid FROM memory_op_log ORDER BY rowid DESC LIMIT 1 OFFSET ?
+         )`,
+      ).run(MAX_OP_LOG_ROWS)
+    } catch (err) {
+      console.warn(
+        `[memory] op_log 瘦身失败：${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
   }
 
   hasProjectDb(projectId: string): boolean {
@@ -620,6 +644,8 @@ export class SqliteMemoryStore {
         now,
       )
 
+      this.trimOpLogInDb(db)
+
       db.exec('COMMIT')
       inTx = false
       return true
@@ -818,6 +844,8 @@ export class SqliteMemoryStore {
           now,
         )
       }
+
+      this.trimOpLogInDb(db)
 
       if (options.watermark) {
         upsertWatermarkStmt.run(
