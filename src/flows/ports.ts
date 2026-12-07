@@ -26,6 +26,7 @@ import type {
   RawTurnRecord,
   UnfinishedTask,
 } from '../session/transcript.js'
+import type { FileChangeStat } from '../git/index.js'
 import type { SnapshotRestoreResult, WorktreeSnapshot } from '../git/snapshot.js'
 
 /** 四个角色（§3.1） */
@@ -128,8 +129,24 @@ export interface GitPort {
    * 失败抛错：调用方（工人轮次）应降级为「本轮没有文件回退能力」，不能因此不开工。
    */
   snapshotWorktree(projectId: string, taskId: string): Promise<WorktreeSnapshot>
+  /**
+   * 相对本棒开工快照树的逐文件改动。
+   *
+   * 播报卡「本轮修改」只显示本棒增量就靠它；拿不到时上游退回任务累计口径。
+   */
+  diffSinceSnapshot(
+    projectId: string,
+    taskId: string,
+    baseTreeOid: string,
+  ): Promise<FileChangeStat[]>
   /** 还原最近一次快照（成功即消费）；没有快照返回 `no-snapshot`，还原失败抛错 */
   restoreRoundSnapshot(projectId: string, taskId: string): Promise<SnapshotRestoreResult>
+  /** 还原指定快照（`flow_effects` 里记下的那一棒）；偏离重开在 fork 之后调它 */
+  restoreSnapshotFrom(
+    projectId: string,
+    taskId: string,
+    snapshot: WorktreeSnapshot,
+  ): Promise<{ removedFiles: string[] }>
   /** 丢弃本棒快照（不还原） */
   clearRoundSnapshot(projectId: string, taskId: string): Promise<void>
 }

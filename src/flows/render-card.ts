@@ -17,6 +17,7 @@
  * - 行数统计只信 git，**不让模型自己数**。
  */
 
+import type { ContextUsage } from '../agents/runtime.js'
 import type { TaskDecision, Verdict } from '../agents/decision.js'
 import type { PermissionCheckResult } from '../domain/channel-status.js'
 import type { FileChangeStat } from '../git/index.js'
@@ -158,6 +159,41 @@ export function renderFileLine(
     lines.push('', `> ${summary}`)
   }
   return lines
+}
+
+/** `61234` → `61.2K`；小数字原样，避免 `0.4K` 这种读不出来的写法；百万级用 `M`。 */
+export function formatTokenCount(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '0'
+  if (value < 1000) return String(Math.round(value))
+  if (value >= 1_000_000) {
+    const millions = value / 1_000_000
+    return `${millions >= 100 ? Math.round(millions) : millions.toFixed(1).replace(/\.0$/, '')}M`
+  }
+  const thousands = value / 1000
+  return `${thousands >= 100 ? Math.round(thousands) : thousands.toFixed(1).replace(/\.0$/, '')}K`
+}
+
+/**
+ * 上下文余量一行（播报卡末尾）。
+ *
+ * 数字全部来自执行层上报的 `session.usage_info`，**不估算**：`limit` 非法或
+ * 用量缺失时返回 `undefined`，卡片不出现这一节，而不是编一个数糊弄用户。
+ * 余量低于 25% 时给出「建议结单开新任务」—— 这正是用户要它来判断的事。
+ */
+export function renderContextUsageLine(usage: ContextUsage): string | undefined {
+  if (!Number.isFinite(usage.tokens) || !Number.isFinite(usage.limit) || usage.limit <= 0) {
+    return undefined
+  }
+  const tokens = Math.max(0, usage.tokens)
+  const percent = Math.min(100, Math.max(0, Math.round((tokens / usage.limit) * 100)))
+  const remaining = Math.max(0, usage.limit - tokens)
+  // 刚开张时四舍五入会变成「已用 0%」，写成 `<1%` 才不会被误读成没用量
+  const percentText = tokens > 0 && percent === 0 ? '<1%' : `${percent}%`
+  const advice = percent >= 75 ? '建议结单开新任务' : percent >= 50 ? '留意余量' : '还很宽裕'
+  return (
+    `- 🧠 ${formatTokenCount(tokens)}/${formatTokenCount(usage.limit)} 个令牌` +
+    `（已用 ${percentText}，剩 ${formatTokenCount(remaining)}）· ${advice}`
+  )
 }
 
 /**
@@ -443,6 +479,13 @@ export function renderHandoffCard(input: {
   todos?: readonly string[]
   /** 风险条目，来自 `status.json`；缺省与空数组同义（渲染成「无」） */
   risks?: readonly string[]
+  /**
+   * 本棒增量改动。提供时**只列这一棒**动过的文件（空数组 = 本棒没改文件，
+   * 这一节不出现）；缺省才退回 `gate.changedFiles`（任务累计口径）。
+   */
+  roundChanges?: readonly FileChangeStat[]
+  /** 本棒结束时的上下文占用；缺省不出现「上下文余量」一节 */
+  contextUsage?: ContextUsage
 }): string {
   const raw = input.body.replace(/\r\n/g, '\n').trim()
   const summaries =
@@ -457,7 +500,12 @@ export function renderHandoffCard(input: {
 
   // 播报卡走 post + md 元素，`<font color>` 在那儿不生效 —— 一律不着色，免得裸标签露出来
   const block = [
-    renderChangedFiles(input.gate?.changedFiles ?? [], summaries, false),
+    // 本棒增量优先：用户要的是「这次回复改了什么」，前几棒的结果回看旧卡片即可
+    renderChangedFiles(
+      input.roundChanges ?? input.gate?.changedFiles ?? [],
+      summaries,
+      false,
+    ),
     renderVerify(input.gate?.gates ?? [], false),
     renderProgress(input.done ?? [], input.todos ?? []),
     renderRisks(input.risks ?? []),
@@ -465,9 +513,14 @@ export function renderHandoffCard(input: {
     .filter((part): part is string => Boolean(part))
     .join(SECTION_SEPARATOR)
 
+  const usageLine =
+    input.contextUsage === undefined ? undefined : renderContextUsageLine(input.contextUsage)
+  const usageSection =
+    usageLine === undefined ? undefined : ['## 上下文余量', '', usageLine].join('\n')
+
   const merged = insertBeforeSections(body, block, INSERT_BEFORE_HEADINGS)
-  return [merged, renderVerdict(input.decision, input.entryAgent)]
-    .filter((part) => part.trim() !== '')
+  return [merged, renderVerdict(input.decision, input.entryAgent), usageSection]
+    .filter((part): part is string => part !== undefined && part.trim() !== '')
     .join(SECTION_SEPARATOR)
 }
 

@@ -626,6 +626,18 @@ interface TranscriptPort {
 
 面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。
 
+**播报卡的「本轮修改」只算本棒增量**（2026-12-08）：基准是本棒**开工前**的工作区快照树（`src/git/snapshot.ts` 的 `treeOid`），由 `diffNumstatSince` 用临时 index 把当前工作区写成树后两棵树比（`git diff --numstat <快照树> <当前树>`），新文件、删除、开工前未跟踪文件的增量都能算准。前几棒的改动不再重复列出 —— 用户回看之前的卡片即可；本棒没改文件则整节不出现。编排中间文件（`gates.json` / `status.json` / `changes.json` / `artifacts.json`）不算改动。**合并卡与门禁证据仍是任务累计口径（相对 HEAD）**，审批时看到的是全量。
+
+**卡末尾「上下文余量」**（2026-12-08）：数据只认执行层 `session.usage_info`（`currentTokens / tokenLimit`），数字不估算：
+
+```markdown
+## 上下文余量
+
+- 🧠 61.2K/262K 个令牌（已用 23%，剩 201K）· 还很宽裕
+```
+
+已用 ≥ 50% 说「留意余量」、≥ 75% 说「建议结单开新任务」（这正是用户判断要不要开新任务的依据）。上游没上报就整节不出现；`limit` 非法同样不显示。`compact` 档只附这一行。实测 BYOK `deepseek-flash` 会上报（`tests/live/usage-probe.ts` → `[PASS] CTX-01`，`tokens=1539 / limit=1000000`）。
+
 ### 5.1 播报详细度（默认 `full`）
 
 ```jsonc
@@ -794,6 +806,8 @@ interface TranscriptPort {
 | 2 / 3 | 审计判偏离 | `restart()` 新 sessionId，仅注入 `deviation_pattern`，首轮强制复述短轮 |
 
 情况 1 的 id 校验不过 → 退到「上一棒 handoff 的 `entryEventId`」；仍不过 → `UNCERTAIN` `@用户`。**编排层不猜事件 id。**
+
+**文件那一半（2026-12-08 补齐）**：情况 2/3 的 `restart()` **之后**，代码按本棒 `turn_seq` 从 `flow_effects` 取回该棒开工前的快照（`step='snapshot'`，含 `commitOid / treeOid / untracked`），调 `GitPort.restoreSnapshotFrom` 把工作区退回那一棒开始前 —— 会话是白纸、文件却留着偏离产物的话，重开的工人会直接在错的结果上继续。取的是**对应棒**的快照，不是「最近一次」（同一 inbound 多棒时后者已被覆盖）。还原失败**不拦重开**（会话已经换了），但会发一条带 worktree 路径的提示，说明文件没退、合并前请确认。文件还原是纯 git（`git restore --source=<快照提交>` + 只删快照后新增的未跟踪文件），不依赖任何 harness 的文件还原能力。
 
 复述短轮（Restate-before-Act）：`worker` 首轮只输出 3–5 行「本轮目标 + 避坑点」即停（prompt 模式 `mode="restate"`，工具面同轮收窄为只读），`planner` 用 `mode="audit_restate"` 审。复述即偏离 → 直接 `@用户`，不进执行轮。
 

@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto'
 import {
   HarnessError,
   NO_LIMIT_TIMEOUT_MS,
+  type ContextUsage,
   type HarnessEvent,
   type HarnessEventHandler,
   type InferenceSpec,
@@ -196,6 +197,24 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
    */
   let busy = false
 
+  /**
+   * 上下文占用：SDK 的 `session.usage_info` 事件，由执行层上报真实 token 数。
+   *
+   * 订阅挂在句柄生命周期上而不是单轮内 —— 事件可能在轮次收尾时才发出，
+   * 单轮内订阅会漏掉最后一次读数。上游从不发该事件时保持 `undefined`，
+   * 上层据此显示「用量未知」，不得按字数估算。
+   */
+  let latestUsage: ContextUsage | undefined
+  raw.on('session.usage_info', (event) => {
+    latestUsage = {
+      tokens: event.data.currentTokens,
+      limit: event.data.tokenLimit,
+      messages: event.data.messagesLength,
+    }
+  })
+  const usageField = (): { contextUsage?: ContextUsage } =>
+    latestUsage === undefined ? {} : { contextUsage: { ...latestUsage } }
+
   return {
     sessionId: raw.sessionId,
     ...(spec.name === undefined ? {} : { name: spec.name }),
@@ -280,6 +299,7 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
             timedOut: false,
             elapsedMs: elapsed(),
             toolCallCount,
+            ...usageField(),
           }
         }
 
@@ -290,6 +310,7 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
           timedOut: false,
           elapsedMs: elapsed(),
           toolCallCount,
+          ...usageField(),
         }
       } catch (error) {
         if (nudged) {
@@ -301,6 +322,7 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
             ...(nudgeReason === undefined ? {} : { nudgeReason }),
             elapsedMs: elapsed(),
             toolCallCount,
+            ...usageField(),
           }
         }
         const harness = toHarnessError(error)
@@ -313,6 +335,7 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
             abortedOnTimeout,
             elapsedMs: elapsed(),
             toolCallCount,
+            ...usageField(),
           }
         }
         // SDK 的 sendAndWait(prompt, responseSchema) 直接 JSON.parse 原始文本，
@@ -331,6 +354,7 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
               timedOut: false,
               elapsedMs: elapsed(),
               toolCallCount,
+              ...usageField(),
             }
           }
           throw attachRawStructuredText(
