@@ -997,6 +997,15 @@ flowchart LR
 
 **覆盖范围**：三个工人入口共用 `progressReportFromLimits()` —— 主工人轮、复述短轮（`RESTATE` 分支）、冲突修复轮（`settle.ts` 的 `runRepairRound`）。任一轮跑久都会播报。
 
+**续跑必须被看见（2026-12-07 加）**：每次 nudge 立刻补一条说明
+
+```
+⏱ 第 1/3 次自动续跑：单轮超过 40 分钟（已跑 40m，工具 14 次）
+已中止这一轮并向同一会话发「继续」：已完成的改动全部保留，不是从零重试。
+```
+
+动机：没有这条时，用户只看到耗时反复归零（40m → 5m → …），会误判成「系统在无限重试、这活永远做不完」。与播报同一条旁路（不 @、不落库、失败吞掉），播报关掉时也不发。
+
 **已验证（2026-12-06）**：`npx tsx tests/live/thinking-probe.ts` → `[PASS] THK-01`（exit 0）。BYOK `deepseek-flash` 两次实测均收到 1 个完整推理块（9698 字 / 24.4 s；1435 字 / 38.7 s）。注意该模型的推理是**英文内部独白**（「The user asks in Chinese: …」），播报附的末尾 300 字可能仍是英文；不返回推理的 provider 会自动降级为「最近工具 + 文本尾部」，播报仍可用。单测 `tests/domain/progress-note.test.ts`、`tests/flows/progress-report.test.ts`。
 
 ### 9.3 报错卡片全覆盖（`flows/notify.ts` 唯一出口）

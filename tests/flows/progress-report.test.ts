@@ -172,6 +172,48 @@ describe('PROGRESS-02b 复述短轮同样播报', () => {
   })
 })
 
+describe('PROGRESS-04 自动续跑时明确告知「不是重试」', () => {
+  it('被看门狗中止 → 立刻发一条说明，含「同一会话」「不是从零重试」', async () => {
+    const sent: string[] = []
+    const base = makeFakeRuntime()
+    let calls = 0
+    const runtime: AgentRuntimePort = {
+      ...base,
+      async run() {
+        calls += 1
+        if (calls === 1) {
+          return {
+            text: '',
+            sessionId: 's-1',
+            toolCalls: 14,
+            elapsedMs: 40 * 60 * 1000,
+            timedOut: false,
+            nudged: true,
+            nudgeReason: 'elapsed',
+          }
+        }
+        return { text: '改好了', sessionId: 's-1', toolCalls: 2, elapsedMs: 60_000, timedOut: false }
+      },
+      progress: () => undefined,
+    }
+
+    const result = await runWorkerRound(
+      { runtime, transcript: new TaskTranscriptStore(makeTempRoot()) },
+      {
+        ...input,
+        progressReport: { notify: makeNotifier(sent), everyMs: 30 * 60 * 1000 },
+      },
+    )
+
+    expect(result.nudgeCount).toBe(1)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('第 1/')
+    expect(sent[0]).toContain('40 分钟')
+    expect(sent[0]).toContain('同一会话')
+    expect(sent[0]).toContain('不是从零重试')
+  })
+})
+
 describe('PROGRESS-03 播报失败不影响本轮', () => {
   it('sendProgress 抛错 → 本轮照常返回，不冒 unhandledRejection', async () => {
     vi.useFakeTimers()

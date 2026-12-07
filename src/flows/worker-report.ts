@@ -18,7 +18,7 @@ import {
   type WorkerWatchdogLimits,
 } from '../agents/worker.js'
 import type { WatchdogReason } from '../harness/types.js'
-import { renderProgressNote } from '../domain/progress-note.js'
+import { formatElapsed, renderProgressNote } from '../domain/progress-note.js'
 import {
   validateTaskDecision,
   type TaskDecision,
@@ -217,6 +217,21 @@ export async function runWorkerRound(
     nudgeLimit,
     onNudge: (event) => {
       nudgeEvents.push(event)
+      // 续跑必须让用户看见「是接着干，不是从零重来」——否则只能看到耗时反复归零，
+      // 误以为系统在无限重试。与进度播报同一条旁路（失败吞掉、不 @、不落库）。
+      const notify = input.progressReport?.notify
+      if (notify === undefined) return
+      void notify
+        .sendProgress({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          text: [
+            `⏱ 第 ${event.attempt}/${nudgeLimit} 次自动续跑：${describeWatchdog(event.reason, watchdog)}` +
+              `（已跑 ${formatElapsed(event.elapsedMs)}，工具 ${event.toolCalls} 次）`,
+            '已中止这一轮并向**同一会话**发「继续」：已完成的改动全部保留，不是从零重试。',
+          ].join('\n'),
+        })
+        .catch(() => undefined)
     },
   }).finally(() => {
     stopProgressReport?.()
