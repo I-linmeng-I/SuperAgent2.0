@@ -321,6 +321,46 @@ SuperAgent2.0/
   - 运维诊断（`project`）：如 `/help`、`/perms`、`/outbox`
   - 飞书客户端斜杠指令菜单（`application:app_slash_command:write`）仅作前端补全，底层仍走同一套解析入口。
 
+### 4.9 panel（Web 观察面 / 设置页 / 指令页）
+
+三个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）：
+
+| 入口 | 接口 | 边界 |
+| --- | --- | --- |
+| `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect`、`GET/POST/PUT/DELETE /api/projects*`、`GET/POST /api/pick-dir`、`GET /api/repo-info`、`POST /api/repo-init`、`POST /api/open-path`、`POST /api/restart` | 写操作只有六类：手动重连（运维例外）、项目新建/编辑/删除（只写 `data/projects/*`）、系统目录对话框代选仓库路径（不读写配置）、仓库初始化（`git init` + 初始提交，仅本机回环、仅对非仓库/无提交目录生效）、在文件管理器打开任务 worktree（仅本机回环、仅绝对路径且存在的目录）、一键重启进程（重读 `data/*.json` 与角色提示词） |
+| `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
+| `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
+
+顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
+
+**内建「软件订阅」让添加仓库不再依赖 BYOK 登记**：服务商列表恒带内建项「软件订阅」（使用 Copilot / ZCode 自己登录的订阅，不落 `config.json`），模型下拉在展开时现问对应 harness 的订阅清单（Copilot 恒含 `auto`）。因此 `providers` / `models[]` 为空也能创建项目；只有用户选择 BYOK 服务商时才要求该服务商与模型已登记（后端 `createProjectConfig` 返回 `invalid` 并说明原因）。
+
+设置页布局：左列竖排分组（全局 / 服务商 / 记忆 / 编排熔断 / 飞书通信 / 执行层），右列行式条目（标签 · 控件 · 默认值与单位）。项目级设置不进设置页，留在观察面的项目卡片上。
+
+「服务商」分组下是两段表格：
+
+- **服务商**：名称 · 接口地址 · 协议类型 · API Key（一行四栏，名称可改）。首行「软件订阅」是内建项，接口地址与密钥由 harness 登录态决定，不可编辑、不可删除、不落盘。
+- **模型**：模型 ID · 显示名称 · 供应商 · 上下文窗口（供应商下拉只列非订阅服务商；模型不能登记到「软件订阅」）。**唯一键是「供应商 + 模型 ID」**：同名模型可以在不同供应商各登记一行、各写自己的显示名（例如 teamrouter 与便宜中转商都叫 `deepseek-flash`，显示名分别写「DeepSeek（贵）/（便宜）」）。只有内建「软件订阅」时不能添加模型，页面会提示先添加一个非订阅服务商（如 teamrouter）。
+
+`上下文窗口`（配置键 `contextLength`）= prompt + 输出的总容量上限，映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（同值）。留空表示不声明、用服务商默认值。**单轮输出上限不在此设置**，全由服务商决定。
+
+改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
+
+项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目有活跃任务时下拉锁定，后端也会拒绝真正发生变化的 provider 切换。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
+
+**供应商/模型改动热生效（无需重启）**：保存项目且模型配置确有变化、又无活跃任务时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄；切换 harness 走同一条路。名称、仓库路径、appId 等其它字段仍要重启进程生效。
+
+写入规则：
+
+1. **增量合并**：只把提交的键合并进原始 JSON，文件里其余字段（含手工加的注释性字段）原样保留。
+2. **全有或全无**：任一文件校验失败则整体不写，避免半写状态。
+3. **密钥打码**：`GET /api/settings` 返回首尾各 4 位的打码值；提交值等于打码串时视为未修改，不覆盖真实密钥。
+4. **原子写**：`<file>.<rand>.tmp` + `rename`，不留残文件。
+5. **`null` 删除键**：设置页的「恢复默认」与清空输入框都发 `null`，即从文件里删掉该键、回到代码默认。
+6. **设置页写入不热重载**：设置页配置只在进程启动时读一次，保存后页面提示「需重启进程生效」。（项目弹层里的供应商/模型是例外，见 §4.6：无活跃任务时保存即生效。）
+
+默认值单一来源是 `config/defaults.ts`：`memory/types.ts`、`flows/circuit.ts`、`agents/worker.ts`、`lark/*` 等处的 `export const` 都从它派生，`tests/config/modules.test.ts` 断言两者一致。
+
 ## 5. 核心端口
 
 ```ts
@@ -396,7 +436,15 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 
 ## 6. 配置
 
-两份文件，全部 gitignore。本文档里的 key 全是占位符，真实密钥不进文档。
+`data/` 下全部 gitignore。分三层：
+
+| 文件 | 作用 | 谁改 |
+| --- | --- | --- |
+| `config.json` | 端口 / 默认项目 / 服务商 / 模型登记 | 面板设置页、手改 |
+| `memory.json` · `orchestration.json` · `lark.json` · `harness.json` | 各模块运行参数 | 面板设置页、手改 |
+| `projects/<id>/project.json` | 项目选型与凭据 | 手工 |
+
+以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户可直接用「软件订阅」新建项目（**首个项目会自动成为默认项目**；纯订阅时会补最小 `config.json`），也可按「服务商 → 模型 → 新建项目」顺序配 BYOK；配好后点面板右上「↻ 重启」即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
 
 ```jsonc
 // data/config.json —— 全局唯一设置：供应商目录
@@ -417,7 +465,18 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 }
 ```
 
-`models` 是对象而不是字符串数组：**每个模型必须能给上下文与输出上限**。原因：`deepseek-flash` 不在 Copilot 内置模型目录，不显式给上限时一切按 safe defaults 处理（`BYOK-03`）。
+- `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
+- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
+- `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
+  - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
+  - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：
+    1. `config.json` 顶层 `models[].contextLength` —— 模型级默认；
+    2. `project.json models.<role>.contextLength` —— 角色级覆盖。
+    两级都没写时不声明这两个字段，**用服务商 / SDK 自己的默认值**。
+  - **为什么必须同值写两个字段**：Copilot CLI 的上下文压缩阈值取 `max_prompt_tokens ?? max_context_window_tokens`，`max_prompt_tokens` 的默认值是 128K。只写 `maxContextWindowTokens` 的话，用户填的百万级毫无作用，压缩仍在 128K 触发。
+  - **单轮输出上限不可设置**，`inference.models[].maxOutputTokens` 恒不写，全交服务商决定。
+  - 旧键 `maxTokens` 静默忽略，不做迁移。
+- 旧格式 `providers.<name>.models`（字符串数组）仍可读：面板打开时派生为模型行，保存后写成新的顶层 `models`。
 
 > **实现状态（勿误读）：** 以上 `providers` 形态是 harness 落地时的目标形态。当前 `src/config/global.ts` 只强校验 `defaultProjectId`（必须存在且指向合法项目），`web.port` 缺省 4321，`providers` 原样透传**未做校验**；实际 `data/config.json` 里 `providers.teamorouter.models` 现在是字符串数组。`contextTokens` / `maxOutputTokens` 的映射（`BYOK-03`）未实现。
 

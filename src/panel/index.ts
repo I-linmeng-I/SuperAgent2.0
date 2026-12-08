@@ -22,6 +22,7 @@ import {
   readProjectEditView,
   saveProjectEdit,
   switchProjectHarnessConfig,
+  type PanelModelEntry,
   type ProjectCreateInput,
   type ProjectEditPatch,
   type ProjectEditView,
@@ -30,6 +31,7 @@ import type {
   OpenDirResult,
   PanelChannelSource,
   PanelDataSource,
+  PanelHarnessModel,
   PanelMcpServer,
   PanelProjectInfo,
 } from './types.js'
@@ -51,6 +53,7 @@ export {
   switchProjectHarnessConfig,
 } from './projects.js'
 export type {
+  PanelModelEntry,
   PanelRole,
   ProjectCreateDefaults,
   ProjectCreateInput,
@@ -66,6 +69,7 @@ export type {
   PanelChannelSource,
   PanelChannelView,
   PanelDataSource,
+  PanelHarnessModel,
   PanelMcpServer,
   PanelProjectInfo,
   PanelSnapshot,
@@ -97,6 +101,8 @@ export function createPanelDataSource(
   options: {
     dataDir?: string
     readMcpServers?: () => Promise<PanelMcpServer[]>
+    /** 某个 harness 的软件订阅模型（模型下拉现问） */
+    readHarnessModels?: (harness: HarnessKind) => Promise<PanelHarnessModel[]>
     listActiveTasks?: (projectId: string) => Promise<FlowTask[]>
     settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
     /**
@@ -108,6 +114,8 @@ export function createPanelDataSource(
     closeProjectDb?: (projectId: string) => void
     /** 无活跃任务时热切换项目 harness 后的运行时同步钩子 */
     onHarnessSwitched?: (projectId: string, harness: HarnessKind) => Promise<void>
+    /** 无活跃任务时供应商/模型改动后的运行时同步钩子（重读配置并释放旧会话） */
+    onModelsChanged?: (projectId: string) => Promise<void>
     /** 一键重启后端服务（进程内 shutdown → start）；未提供时面板按钮报 501 */
     restartService?: () => Promise<void>
     /** 在系统文件管理器里打开任务 worktree；未提供时路径只显示纯文本 */
@@ -143,6 +151,37 @@ export function createPanelDataSource(
     // 项目编辑/删除：只写 project.json，需重启生效；内存清单同步更新，避免面板留着已删的行。
     readProject: (projectId: string) => readProjectEditView(dataDir, projectId),
     saveProject: async (projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView> => {
+      // 切供应商/模型只有在无活跃任务时才允许热生效；这里先算出「模型配置有没有变」
+      const active = options.listActiveTasks
+        ? await options.listActiveTasks(projectId).catch(() => undefined)
+        : undefined
+      const before = await readProjectEditView(dataDir, projectId).catch(() => undefined)
+      let modelsChanged = false
+      let providerChanged = false
+      if (patch.models && before) {
+        for (const [role, entry] of Object.entries(patch.models)) {
+          if (!entry) continue
+          const current = before.models[role as keyof typeof before.models]
+          if (typeof entry.provider === 'string' && entry.provider !== current?.provider) {
+            providerChanged = true
+            modelsChanged = true
+          }
+          if (
+            typeof entry.model === 'string' && entry.model !== current?.model
+          ) {
+            modelsChanged = true
+          }
+          if (entry.harness !== undefined && entry.harness !== current?.harness) {
+            modelsChanged = true
+          }
+        }
+      }
+      if (providerChanged && active && active.length > 0) {
+        throw new ProjectEditError(
+          'conflict',
+          `项目 "${projectId}" 当前有 ${active.length} 个活跃任务，请先完成或驳回后再切换供应商`,
+        )
+      }
       const view = await saveProjectEdit(dataDir, projectId, patch)
       const existing = infos.find((info) => info.id === projectId)
       if (existing) {
@@ -158,6 +197,10 @@ export function createPanelDataSource(
           baseBranch: view.baseBranch,
           harness: view.harness,
         })
+      }
+      // 供应商/模型（含每个 agent 的 harness）在无活跃任务时热生效：同步内存配置并释放旧会话
+      if (modelsChanged && (!active || active.length === 0)) {
+        await options.onModelsChanged?.(projectId)
       }
       return view
     },
@@ -205,6 +248,7 @@ export function createPanelDataSource(
     ...(options.restartService ? { restartService: options.restartService } : {}),
     // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
+    ...(options.readHarnessModels ? { readHarnessModels: options.readHarnessModels } : {}),
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
     ...(options.settleTask ? { settleTask: options.settleTask } : {}),
     ...(options.openPath ? { openPath: options.openPath } : {}),

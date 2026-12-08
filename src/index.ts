@@ -23,7 +23,7 @@ import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from
 import { loadModuleConfigs } from './config/modules.js'
 import { HarnessError, markUserNotified } from './domain/errors.js'
 import { HarnessFailure } from './harness/failures.js'
-import { resolveRoleHarness, type ProjectConfig } from './config/project.js'
+import { loadProjectConfig, resolveRoleHarness, type ProjectConfig } from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
 import { buildInference } from './config/resolve.js'
 import { createFlows, type Flows } from './flows/index.js'
@@ -45,7 +45,7 @@ import type { TaskSnapshot } from './flows/worker-report.js'
 import { createHarnessClientByKind } from './harness/factory.js'
 import { disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
-import type { HarnessClient, HarnessKind, McpServerInfo } from './harness/types.js'
+import type { HarnessClient, HarnessKind, HarnessModelInfo, McpServerInfo } from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { killPortOwner } from './flows/port-alloc.js'
@@ -456,6 +456,12 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     removeWorktree: (projectId, taskId) => gitPort.removeWorktree(projectId, taskId),
   })
 
+  /** harness 订阅模型清单缓存（面板模型下拉用；成功才缓存） */
+  const subscriptionModelCache = new Map<
+    HarnessKind,
+    { at: number; models: HarnessModelInfo[] }
+  >()
+
   // 启动即问一次 MCP 清单：包工头的 MCP 全禁依赖它。失败只告警（不阻塞启动）。
   await refreshMcpCatalog(primary.worker).catch(() => undefined)
 
@@ -809,6 +815,24 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       restartService,
       // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
       readMcpServers: () => refreshMcpCatalog(primary.worker),
+      // 模型下拉：现问该 harness 的软件订阅，成功结果缓存 60 秒（避免每次展开都冷启运行时）
+      readHarnessModels: async (harness) => {
+        const cached = subscriptionModelCache.get(harness)
+        if (cached && Date.now() - cached.at < 60_000) return cached.models
+        const client = createHarnessClientByKind(harness, {
+          baseDirectory: COPILOT_HOME,
+          mode: 'empty',
+        })
+        try {
+          const models = client.listSubscriptionModels
+            ? await client.listSubscriptionModels()
+            : []
+          subscriptionModelCache.set(harness, { at: Date.now(), models })
+          return models
+        } finally {
+          await client.stop().catch(() => [])
+        }
+      },
       listActiveTasks: flows.listActiveTasks,
       settleTask: flows.settleTask,
       // 面板手动刷新时顺手扫一遍死 worktree（单飞，不阻塞响应）
@@ -833,6 +857,21 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           },
         }
         await rt.runtime.dispose().catch(() => undefined)
+      },
+      // 无活跃任务时供应商/模型改动热生效：按落盘后的 project.json 重载该项目配置并释放旧会话
+      onModelsChanged: async (projectId) => {
+        const rt = runtimes.get(projectId)
+        if (!rt) return
+        try {
+          const reloaded = await loadProjectConfig(projectId, join(dataDir, 'projects'))
+          rt.project = reloaded
+          await rt.runtime.dispose().catch(() => undefined)
+        } catch (error) {
+          console.warn(
+            `[panel] 项目 ${projectId} 配置热生效失败（已保存，下次重启生效）：`,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
       },
     }),
     port: config.global.web.port,

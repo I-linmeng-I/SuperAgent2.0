@@ -85,8 +85,30 @@ export interface ModelSpec {
 export interface InferenceSpec {
   providers: readonly ProviderSpec[]
   models: readonly ModelSpec[]
-  /** 默认 provider 名，必须是 `providers` 里的某个 `name`。 */
+  /**
+   * 默认 provider 名，必须是 `providers` 里的某个 `name`；
+   * 纯订阅模式（`subscription` 存在且没有 BYOK 模型）时为 `''`。
+   */
   defaultProvider: string
+  /**
+   * 使用 harness 自带订阅而不是 BYOK。
+   *
+   * 出现时 `providers` / `models` 可以为空；各适配器直接按 `model` 选择会话模型，
+   * 不注入任何 provider 凭证。
+   */
+  subscription?: {
+    /** 订阅侧模型 id（如 Copilot 的 `auto`、ZCode 的 `GLM-5.4`）。 */
+    model: string
+    /** 思考强度（交给订阅侧模型解释）。 */
+    reasoningEffort?: string
+  }
+}
+
+/** 一个 harness 订阅可用的模型。 */
+export interface HarnessModelInfo {
+  id: string
+  /** 显示名；缺省时前端显示 id。 */
+  name?: string
 }
 
 /** 系统消息覆盖模式。 */
@@ -513,6 +535,8 @@ export interface HarnessClient {
   deleteSession(sessionId: string): Promise<void>
   /** 列出可发现的 MCP server（用户 + workspace + 插件 + 内建）。 */
   listMcpServers(options?: { workingDirectory?: string }): Promise<McpServerInfo[]>
+  /** 列出该 harness 订阅可用的模型（不含 BYOK 登记表；未实现时由面板退化）。 */
+  listSubscriptionModels?(): Promise<HarnessModelInfo[]>
   /** 释放指定目录下的会话占用（Windows 删除 worktree 前腾目录用；非所有 harness 都需要）。 */
   releaseUnderDirectory?(directory: string): Promise<void>
   /** 关闭全部会话与运行时，返回清理错误数组（空数组 = 全部成功）。 */

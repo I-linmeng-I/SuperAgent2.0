@@ -177,4 +177,96 @@ describe('listUnregisteredModels', () => {
     const missing = listUnregisteredModels(global, project())
     expect(missing).toHaveLength(4)
   })
+
+  it('「软件订阅」模型不当作未登记', () => {    const base = project()
+    const subscription: ProjectConfig = {
+      ...base,
+      models: {
+        router: { provider: '软件订阅', model: 'auto' },
+        planner: { provider: '软件订阅', model: 'auto' },
+        worker: { provider: '软件订阅', model: 'auto' },
+        memory: { provider: '软件订阅', model: 'auto' },
+      },
+    }
+    expect(listUnregisteredModels(globalConfig([]), subscription)).toEqual([])
+  })
+
+  it('同名模型挂在两个供应商下：按「供应商 + 模型」判定，两边都不误报', () => {
+    const global: GlobalConfig = {
+      ...globalConfig(),
+      providers: {
+        teamorouter: { baseUrl: 'https://api.example.com/v1', type: 'openai', apiKey: 'k' },
+        cheap: { baseUrl: 'https://cheap.example.com/v1', type: 'openai', apiKey: 'k2' },
+      },
+      models: [
+        { id: 'deepseek-flash', provider: 'teamorouter' },
+        { id: 'deepseek-flash', provider: 'cheap' },
+      ],
+    } as GlobalConfig
+    const base = project()
+    expect(listUnregisteredModels(global, base)).toEqual([])
+
+    const onCheap: ProjectConfig = {
+      ...base,
+      models: {
+        router: { provider: 'cheap', model: 'deepseek-flash' },
+        planner: { provider: 'cheap', model: 'deepseek-flash' },
+        worker: { provider: 'cheap', model: 'deepseek-flash' },
+        memory: { provider: 'cheap', model: 'deepseek-flash' },
+      },
+    }
+    expect(listUnregisteredModels(global, onCheap)).toEqual([])
+
+    // 只有写在 teamorouter 下的那个，挂到没登记的供应商才报未登记
+    const globalNoCheap: GlobalConfig = {
+      ...globalConfig([{ id: 'deepseek-flash', provider: 'teamorouter' }]),
+      providers: {
+        teamorouter: { baseUrl: 'https://api.example.com/v1', type: 'openai', apiKey: 'k' },
+        cheap: { baseUrl: 'https://cheap.example.com/v1', type: 'openai', apiKey: 'k2' },
+      },
+    } as GlobalConfig
+    expect(listUnregisteredModels(globalNoCheap, onCheap)).toEqual([
+      'router:cheap/deepseek-flash',
+      'planner:cheap/deepseek-flash',
+      'worker:cheap/deepseek-flash',
+      'memory:cheap/deepseek-flash',
+    ])
+  })
+})
+
+describe('buildInference 软件订阅', () => {
+  it('订阅角色不要求 BYOK provider，产出 subscription 选择', () => {
+    const base = project()
+    const subscription: ProjectConfig = {
+      ...base,
+      models: {
+        router: { provider: '软件订阅', model: 'auto' },
+        planner: { provider: '软件订阅', model: 'auto' },
+        worker: { provider: '软件订阅', model: 'auto', reasoning: 'medium' },
+        memory: { provider: '软件订阅', model: 'auto' },
+      },
+    }
+    const inference = buildInference(globalConfig([]), subscription, ['worker'])
+    expect(inference.providers).toEqual([])
+    expect(inference.models).toEqual([])
+    expect(inference.defaultProvider).toBe('')
+    expect(inference.subscription).toEqual({ model: 'auto', reasoningEffort: 'medium' })
+  })
+
+  it('BYOK 与订阅混用时两种目标都保留', () => {
+    const base = project()
+    const mixed: ProjectConfig = {
+      ...base,
+      models: {
+        router: base.models.router,
+        planner: base.models.planner,
+        worker: { provider: '软件订阅', model: 'auto' },
+        memory: base.models.memory,
+      },
+    }
+    const inference = buildInference(globalConfig([]), mixed)
+    expect(inference.providers).toHaveLength(1)
+    expect(inference.models).toHaveLength(1)
+    expect(inference.subscription).toEqual({ model: 'auto' })
+  })
 })

@@ -8,6 +8,7 @@
 import { HarnessError } from '../domain/errors.js'
 import type { GlobalConfig } from './global.js'
 import type { ProjectConfig } from './project.js'
+import { isSoftwareSubscriptionProvider } from './defaults.js'
 import type { InferenceSpec, ModelSpec, ProviderSpec } from '../harness/types.js'
 import type { Role } from '../agents/runtime.js'
 
@@ -108,10 +109,21 @@ export function buildInference(
   const roleContextLength = new Map<string, number>()
   /** `${provider}/${model}` → 角色级思考强度（冲突时取先出现的） */
   const roleReasoning = new Map<string, string>()
+  /** 订阅供应商：不注入 BYOK，只记会话模型 */
+  let subscription: InferenceSpec['subscription']
 
   for (const role of roles) {
     const config = project.models[role]
     if (!config) continue
+
+    if (isSoftwareSubscriptionProvider(config.provider)) {
+      subscription ??= {
+        model: config.model,
+        ...(config.reasoning === undefined ? {} : { reasoningEffort: config.reasoning }),
+      }
+      continue
+    }
+
     const models = used.get(config.provider) ?? new Set<string>()
     models.add(config.model)
     used.set(config.provider, models)
@@ -129,7 +141,7 @@ export function buildInference(
     }
   }
 
-  if (used.size === 0) {
+  if (used.size === 0 && subscription === undefined) {
     throw new HarnessError('invalid-options', `project "${project.id}" uses no providers`)
   }
 
@@ -154,7 +166,8 @@ export function buildInference(
   return {
     providers: providerSpecs,
     models: modelSpecs,
-    defaultProvider: providerSpecs[0]!.name,
+    defaultProvider: providerSpecs[0]?.name ?? '',
+    ...(subscription === undefined ? {} : { subscription }),
   }
 }
 
@@ -166,15 +179,18 @@ export function buildInference(
  */
 export function listUnregisteredModels(global: GlobalConfig, project: ProjectConfig): string[] {
   const providers = (global.providers ?? {}) as Record<string, unknown>
-  const declared = topLevelModelIds(global)
+  const declared = topLevelModelKeys(global)
   const missing: string[] = []
 
   for (const role of ROLES) {
     const config = project.models[role]
     if (!config) continue
+    // 订阅模型按 harness 动态拉取，不在 `models[]` 登记表里，不能误报未登记
+    if (isSoftwareSubscriptionProvider(config.provider)) continue
 
     if (declared.length > 0) {
-      if (!declared.includes(config.model)) {
+      // 同一个模型 id 可以在不同供应商各登记一行，所以按 `供应商/模型` 判定
+      if (!declared.includes(`${config.provider}/${config.model}`)) {
         missing.push(`${role}:${config.provider}/${config.model}`)
       }
       continue
@@ -189,15 +205,22 @@ export function listUnregisteredModels(global: GlobalConfig, project: ProjectCon
   return missing
 }
 
-/** 顶层 `models[]` 里的模型 id（格式非法时静默跳过，登记表不是安全边界） */
-function topLevelModelIds(global: GlobalConfig): string[] {
+/**
+ * 顶层 `models[]` 的 `供应商/模型` 键（格式非法时静默跳过，登记表不是安全边界）。
+ *
+ * 用组合键而不是裸 id：同名模型可以挂在多个供应商下，各带自己的显示名。
+ */
+function topLevelModelKeys(global: GlobalConfig): string[] {
   const list = global.models
   if (!Array.isArray(list)) return []
-  const ids: string[] = []
+  const keys: string[] = []
   for (const item of list) {
     if (!item || typeof item !== 'object') continue
-    const id = (item as { id?: unknown }).id
-    if (typeof id === 'string' && id.trim()) ids.push(id.trim())
+    const entry = item as { id?: unknown; provider?: unknown }
+    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+    const provider = typeof entry.provider === 'string' ? entry.provider.trim() : ''
+    if (!id || !provider) continue
+    keys.push(`${provider}/${id}`)
   }
-  return ids
+  return keys
 }

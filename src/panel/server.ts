@@ -598,6 +598,44 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       return
     }
 
+    // 某个 harness 的软件订阅模型：模型下拉打开时现问，不落配置。
+    if (url === '/api/harness-models') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const readModels = source.readHarnessModels
+      if (typeof readModels !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'harness_models_not_supported', models: [] })
+        return
+      }
+      const harness = requestUrl.searchParams.get('harness')?.trim() ?? ''
+      if (harness !== 'copilot' && harness !== 'zcode') {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_harness',
+          message: 'harness 只能是 copilot 或 zcode',
+          models: [],
+        })
+        return
+      }
+      try {
+        sendJson(res, 200, {
+          ok: true,
+          harness,
+          models: await readModels.call(source, harness),
+        })
+      } catch (error: unknown) {
+        sendJson(res, 502, {
+          ok: false,
+          error: 'harness_models_failed',
+          message: error instanceof Error ? error.message : String(error),
+          models: [],
+        })
+      }
+      return
+    }
+
     // 新建项目表单的前置上下文（可选 provider / 模型），只读配置文件。
     if (url === '/api/project-defaults') {      if (method !== 'GET' && method !== 'HEAD') {
         sendJson(res, 405, { error: 'method_not_allowed' })

@@ -8,7 +8,7 @@
 
 import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk'
 
-import { HarnessError, type HarnessClientOptions, type McpServerInfo, type SessionMode } from '../types.js'
+import { HarnessError, type HarnessClientOptions, type HarnessModelInfo, type McpServerInfo, type SessionMode } from '../types.js'
 import { toHarnessError } from './errors.js'
 import { validateHomePath } from './home.js'
 
@@ -32,6 +32,12 @@ export interface CopilotClientHandle {
    * 不建会话、不启动任何 server；首次调用会自动 `start()` 运行时。
    */
   listMcpServers(options?: { workingDirectory?: string }): Promise<McpServerInfo[]>
+  /**
+   * 列出当前 Copilot 订阅可用的模型（SDK `listModels`）。
+   *
+   * 未登录 / 无订阅时 SDK 会报错，调用方据此展示原因；`auto` 始终补在最前。
+   */
+  listSubscriptionModels(): Promise<HarnessModelInfo[]>
 }
 
 /**
@@ -151,6 +157,31 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
         ...(typeof server.type === 'string' ? { type: server.type } : {}),
         ...(typeof server.enabled === 'boolean' ? { enabled: server.enabled } : {}),
       }))
+    },
+
+    async listSubscriptionModels(): Promise<HarnessModelInfo[]> {
+      if (!started) {
+        try {
+          await raw.start()
+          started = true
+        } catch (error) {
+          throw toHarnessError(error)
+        }
+      }
+      let models: Awaited<ReturnType<CopilotClient['listModels']>>
+      try {
+        models = await raw.listModels()
+      } catch {
+        // 未登录 / 未订阅时仍让用户能选 Auto（Copilot 的自动选模不需要额外凭据清单）
+        return [{ id: 'auto', name: 'Auto' }]
+      }
+      const list: HarnessModelInfo[] = models.map((model) => ({
+        id: model.id,
+        ...(model.name ? { name: model.name } : {}),
+      }))
+      // Copilot 的 Auto 不是普通模型条目，但用户明确要求下拉里始终包含它
+      if (!list.some((model) => model.id === 'auto')) list.unshift({ id: 'auto', name: 'Auto' })
+      return list
     },
   }
 }

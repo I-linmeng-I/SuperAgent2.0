@@ -8,12 +8,14 @@ import {
   buildPersonalProviderConfig,
   buildZCodeCreateParams,
   isProviderSupportedByZCode,
+  listBuiltinSubscriptionModels,
   lookupBuiltinReasoningValues,
   mapProviderApiType,
   mapReasoningLevel,
   mapToolList,
   mapToolName,
   normalizeMcpServers,
+  resolveSubscriptionProviderId,
   zcodeProviderId,
 } from '../../../src/harness/zcode/options.js'
 import type { InferenceSpec } from '../../../src/harness/types.js'
@@ -223,5 +225,65 @@ describe('zcode/options 翻译与校验', () => {
     ])
 
     expect(normalizeMcpServers(mcpServers, ['github', 'blocked'])).toBeUndefined()
+  })
+
+  it('软件订阅：只列账号套餐模型、解析回账号 provider、不注入 personal provider', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zcode-builtin-'))
+    const file = join(dir, 'zcode-builtin.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'account:bigmodel-individual-coding-plan',
+                config: {
+                  access: { type: 'zhipu-account' },
+                  builtinModelIds: ['GLM-5.4', 'GLM-5.3'],
+                },
+              },
+              {
+                providerId: 'byok-provider',
+                config: { access: { type: 'api-key' }, builtinModelIds: ['not-subscription'] },
+              },
+            ],
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    expect(listBuiltinSubscriptionModels(file).map((model) => model.id)).toEqual([
+      'GLM-5.4',
+      'GLM-5.3',
+    ])
+    expect(resolveSubscriptionProviderId('GLM-5.3', file)).toBe(
+      'account:bigmodel-individual-coding-plan',
+    )
+
+    const subscription: InferenceSpec = {
+      providers: [],
+      models: [],
+      defaultProvider: '',
+      subscription: { model: 'GLM-5.4' },
+    }
+    expect(buildPersonalProviderConfig(subscription)).toEqual({
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: { providerRules: [] },
+        modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+      },
+    })
+
+    const params = buildZCodeCreateParams(
+      { workingDirectory: process.cwd(), availableTools: [] },
+      subscription,
+      { mode: 'empty', builtinConfigPath: file },
+    )
+    expect(params.model).toEqual({
+      providerId: 'account:bigmodel-individual-coding-plan',
+      modelId: 'GLM-5.4',
+    })
   })
 })

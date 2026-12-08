@@ -70,8 +70,9 @@ describe('readSettings', () => {
 
   it('密钥打码回显，旧格式 models 派生为模型列表', async () => {
     const view = await readSettings(dataDir)
-    expect(view.providers).toHaveLength(1)
-    expect(view.providers[0]!.apiKey).toBe('sk-t…0d90')
+    expect(view.providers.map((provider) => provider.name)).toEqual(['软件订阅', 'teamorouter'])
+    expect(view.providers[0]!.builtIn).toBe(true)
+    expect(view.providers[1]!.apiKey).toBe('sk-t…0d90')
     expect(view.models).toEqual([
       { id: 'm1', displayName: 'm1', provider: 'teamorouter' },
       { id: 'm2', displayName: 'm2', provider: 'teamorouter' },
@@ -207,6 +208,29 @@ describe('saveSettings', () => {
     expect(raw.providers.teamorouter.apiKey).toBe(REAL_KEY)
   })
 
+  it('内建「软件订阅」不落盘', async () => {
+    await saveSettings(dataDir, {
+      providers: [
+        baseProvider,
+        { name: '软件订阅', originalName: '软件订阅', baseUrl: '', type: 'subscription', apiKey: '' },
+      ],
+    })
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
+    expect(raw.providers['软件订阅']).toBeUndefined()
+    expect(raw.providers.teamorouter.apiKey).toBe(REAL_KEY)
+  })
+
+  it('模型不能登记到「软件订阅」', async () => {
+    await expect(
+      saveSettings(dataDir, {
+        providers: [baseProvider],
+        models: [{ id: 'auto', displayName: 'Auto', provider: '软件订阅' }],
+      }),
+    ).rejects.toThrow(/不能登记到/)
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
+    expect(raw.models).toBeUndefined()
+  })
+
   it('改服务商名字保留原密钥', async () => {
     await saveSettings(dataDir, {
       providers: [{ ...baseProvider, name: 'renamed', originalName: 'teamorouter' }],
@@ -285,7 +309,7 @@ describe('saveSettings', () => {
     ).rejects.toThrow(/不存在的服务商/)
   })
 
-  it('模型 ID 重复被拒绝', async () => {
+  it('同一服务商下模型 ID 重复被拒绝', async () => {
     await expect(
       saveSettings(dataDir, {
         providers: [baseProvider],
@@ -294,7 +318,30 @@ describe('saveSettings', () => {
           { id: 'x', provider: 'teamorouter' },
         ],
       }),
-    ).rejects.toThrow(/模型 ID 重复/)
+    ).rejects.toThrow(/重复/)
+  })
+
+  it('同一模型 ID 可挂在两个服务商下，各带自己的显示名', async () => {
+    await saveSettings(dataDir, {
+      providers: [
+        baseProvider,
+        { name: 'cheap', originalName: 'cheap', baseUrl: 'https://cheap.example.com/v1', type: 'openai', apiKey: 'sk-cheap-key-0001' },
+      ],
+      models: [
+        { id: 'deepseek-flash', displayName: 'DeepSeek（贵）', provider: 'teamorouter' },
+        { id: 'deepseek-flash', displayName: 'DeepSeek（便宜）', provider: 'cheap' },
+      ],
+    })
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
+    expect(raw.models).toEqual([
+      { id: 'deepseek-flash', displayName: 'DeepSeek（贵）', provider: 'teamorouter' },
+      { id: 'deepseek-flash', displayName: 'DeepSeek（便宜）', provider: 'cheap' },
+    ])
+    const view = await readSettings(dataDir)
+    expect(view.models.map((model) => `${model.provider}/${model.id}:${model.displayName}`)).toEqual([
+      'teamorouter/deepseek-flash:DeepSeek（贵）',
+      'cheap/deepseek-flash:DeepSeek（便宜）',
+    ])
   })
 
   it('不认识的节 id 被忽略而非报错', async () => {

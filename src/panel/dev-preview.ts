@@ -152,14 +152,18 @@ const source: PanelDataSource = {
     console.log(`[dev-preview] 删除项目：${projectId}`)
   },
   readProjectDefaults: async () => ({
-    availableProviders: ['teamorouter'],
+    availableProviders: ['软件订阅', 'teamorouter', 'cheap'],
     availableModels: ['deepseek-flash', 'deepseek-pro'],
     availableModelsByHarness: {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
       codex: ['deepseek-flash', 'deepseek-pro'],
     },
-    modelProviders: { 'deepseek-flash': 'teamorouter', 'deepseek-pro': 'teamorouter' },
+    modelEntries: [
+      { id: 'deepseek-flash', provider: 'teamorouter', displayName: 'DeepSeek（贵）' },
+      { id: 'deepseek-flash', provider: 'cheap', displayName: 'DeepSeek（便宜）' },
+      { id: 'deepseek-pro', provider: 'teamorouter', displayName: 'DeepSeek Pro' },
+    ],
   }),
   createProject: async (input) => {
     console.log(`[dev-preview] 新建项目：${input.id}`, input)
@@ -185,6 +189,15 @@ const source: PanelDataSource = {
     { name: 'unity', source: 'user', type: 'stdio', enabled: true },
     { name: 'hindsight', source: 'user', type: 'stdio', enabled: true },
   ],
+  // 假订阅模型：只证明模型下拉会按 harness 现拉；Copilot 恒含 auto
+  readHarnessModels: async (harness) =>
+    harness === 'copilot'
+      ? [
+          { id: 'auto', name: 'Auto' },
+          { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5' },
+          { id: 'gpt-5', name: 'GPT-5' },
+        ]
+      : [{ id: 'GLM-5.4', name: 'GLM-5.4' }, { id: 'GLM-5.3', name: 'GLM-5.3' }],
 }
 
 const previewModels = () => ({
@@ -215,8 +228,13 @@ function previewView(projectId: string): ProjectEditView {
     // 其中一个项目已设白名单（演示「按项目不同」）
     ...(projectId === 'html-tools' ? { workerMcpServers: ['github', 'playwright'] } : {}),
     isDefault: projectId === 'default-assistant',
-    availableProviders: ['teamorouter'],
+    availableProviders: ['软件订阅', 'teamorouter', 'cheap'],
     availableModels: ['deepseek-flash', 'deepseek-pro'],
+    modelEntries: [
+      { id: 'deepseek-flash', provider: 'teamorouter', displayName: 'DeepSeek（贵）' },
+      { id: 'deepseek-flash', provider: 'cheap', displayName: 'DeepSeek（便宜）' },
+      { id: 'deepseek-pro', provider: 'teamorouter', displayName: 'DeepSeek Pro' },
+    ],
     availableModelsByHarness: {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
@@ -240,6 +258,7 @@ function applyPreviewPatch(projectId: string, patch: ProjectEditPatch): ProjectE
   for (const role of ['router', 'planner', 'worker', 'memory'] as const) {
     const rolePatch = patch.models?.[role]
     if (!rolePatch) continue
+    if (rolePatch.provider !== undefined) view.models[role].provider = rolePatch.provider
     if (rolePatch.model !== undefined) view.models[role].model = rolePatch.model
     if (rolePatch.reasoning !== undefined) view.models[role].reasoning = rolePatch.reasoning || ''
   }
@@ -251,6 +270,7 @@ function applyPreviewPatch(projectId: string, patch: ProjectEditPatch): ProjectE
 
 const server = await startPanelServer({
   source,
-  port: Number(process.env.PANEL_PORT ?? 4321),
+  // 编排层注入 PORT / SUPERAGENT_PORT；本地手工预览仍可用 PANEL_PORT 覆盖
+  port: Number(process.env.PANEL_PORT ?? process.env.PORT ?? process.env.SUPERAGENT_PORT ?? 4321),
 })
 console.log(`面板预览：${server.url}`)
