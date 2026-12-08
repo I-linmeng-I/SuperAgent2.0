@@ -98,6 +98,12 @@ export interface PanelDataSource {
    */
   openPath?(target: string): Promise<OpenDirResult>
   /**
+   * 顺手清扫结单后没删掉的死 worktree（尽力而为、单飞、点火即忘）。
+   *
+   * 面板手动刷新（`GET /api/state`）时调用；未提供时什么都不做。
+   */
+  sweepDeadWorktrees?(): void
+  /**
    * 手动重连（运维例外，不属于业务控制面）。
    * 未提供时前端隐藏按钮，接口返回 501。
    */

@@ -144,6 +144,7 @@ SuperAgent2.0/
 │  │  ├─ artifacts-file.ts   `artifacts.json` 读写 + 机械校验（产物由工人声明）
 │  │  ├─ port-alloc.ts       网页类任务本地端口分配（池 4400–4499，排除已占）
 │  │  ├─ worktree-notice.ts  「本次任务的实际目录」提示句（建单 / 各回执统一尾部追加）
+│  │  ├─ worktree-sweep.ts   死 worktree 兜底清扫（结单/启动/面板刷新时顺手收残留目录）
 │  │  ├─ pending-create.ts   被权限闸门挡下的建单意图（权限卡「重试」接着原来那次开工）
 │  │  ├─ task-state.ts       任务阶段词表与转移断言
 │  │  ├─ exec.ts              CommandPort 实现（spawn / 超时 / 白名单）
@@ -768,6 +769,14 @@ stateDiagram-v2
 - `probeMerge` 返回三态 `clean | conflict | up-to-date`——用 `MERGE_HEAD` 是否存在区分「真合并」与「已经合过了」，**`up-to-date` 是一等结果**而不是 `clean` 的近似。
 - `commitMerge` 比较合并前后的 `HEAD`：HEAD 未变即为 `up-to-date`，**不写 `merge-commit` 账、也不再发成功卡片**。
 - `worktree-remove` 容忍 `ENOENT`（重复删除/目录已不在），并且无论删没删都跑一次 `git worktree prune`，清掉 `.git/worktrees` 里的残留登记。
+
+**删不掉的 worktree 由兜底清扫收（2026-12-08）**：结单清理遇到残留进程（工人起在别的端口的 dev server、命令行里不含路径的 `Start-Process -WorkingDirectory` 形态）会降级为告警，目录留在 `.worktrees/`。`flows/worktree-sweep.ts` 在**结单 / 进程启动 / 面板手动刷新**时顺手扫一遍，判据三条同时成立才删：
+
+1. 项目在已知清单里（未知项目目录一律跳过）；
+2. `taskId` 不在该项目 `active-tasks` 的 active 条目里（结单/驳回后条目已 invalidate + purge，「查不到」即死亡信号）；
+3. 目录 mtime 距今超过 **12 小时** —— 建单是**先建 worktree、后写 `active-tasks`**（`inbound.ts`），没有年龄门槛会误删正在创建的任务。
+
+清扫是单飞的（同一时刻只跑一轮，后来的触发直接丢弃），尽力而为：删不掉下次再试，不影响任何业务结论。删空后的 `.worktrees/<projectId>/` 目录也一并删掉。
 
 ## 9. 交付顺序
 

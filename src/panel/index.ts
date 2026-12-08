@@ -112,6 +112,8 @@ export function createPanelDataSource(
     restartService?: () => Promise<void>
     /** 在系统文件管理器里打开任务 worktree；未提供时路径只显示纯文本 */
     openPath?: (target: string) => Promise<OpenDirResult>
+    /** 面板手动刷新时顺手清扫死 worktree（单飞、不阻塞响应） */
+    sweepDeadWorktrees?: () => void
   } = {},
 ): PanelDataSource {
   const infos: PanelProjectInfo[] = projects.map((project) =>
@@ -206,5 +208,8 @@ export function createPanelDataSource(
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
     ...(options.settleTask ? { settleTask: options.settleTask } : {}),
     ...(options.openPath ? { openPath: options.openPath } : {}),
+    ...(options.sweepDeadWorktrees
+      ? { sweepDeadWorktrees: options.sweepDeadWorktrees }
+      : {}),
   }
 }

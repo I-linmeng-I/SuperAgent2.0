@@ -50,6 +50,7 @@ import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { killPortOwner } from './flows/port-alloc.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
+import { createDeadWorktreeSweeper } from './flows/worktree-sweep.js'
 import type { GitPort, MemoryPort } from './flows/ports.js'
 import { LarkCommLayer } from './lark/index.js'
 import {
@@ -432,6 +433,29 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const primary = runtimes.get(config.defaultProject.id) ?? [...runtimes.values()][0]
   if (!primary) throw new Error('no project configured')
 
+  const gitPort = createGitPort({
+    runner: gitRunner,
+    dataRoot: dataDir,
+    repoPathFor: (projectId) => runtimes.get(projectId)?.project.repoPath ?? primary.project.repoPath,
+  })
+
+  /*
+   * 死 worktree 清扫：结单 / 启动 / 面板刷新时顺手收掉「当时被占用没删掉」的残留目录。
+   * 判据见 `flows/worktree-sweep.ts`，单飞，漏一轮无所谓（下次补）。
+   */
+  const worktreeSweeper = createDeadWorktreeSweeper({
+    worktreeRoot: join(dataDir, '..', '.worktrees'),
+    projectIds: () => [...runtimes.keys()],
+    listActiveTaskIds: (projectId) =>
+      Promise.resolve(
+        (
+          runtimes.get(projectId)?.memoryStore.listActiveEntries('L1', projectId, 'active-tasks') ??
+          []
+        ).map((entry) => entry.entryKey),
+      ),
+    removeWorktree: (projectId, taskId) => gitPort.removeWorktree(projectId, taskId),
+  })
+
   // 启动即问一次 MCP 清单：包工头的 MCP 全禁依赖它。失败只告警（不阻塞启动）。
   await refreshMcpCatalog(primary.worker).catch(() => undefined)
 
@@ -490,14 +514,22 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     candidatesFor: (projectId, taskId, afterSeq) =>
       resolveProject(projectId).memory.candidatesFor(projectId, taskId, afterSeq),
     openTask: (p) => resolveProject(p.projectId).memory.openTask(p),
-    closeTask: (p) => resolveProject(p.projectId).memory.closeTask(p),
+    closeTask: async (p) => {
+      await resolveProject(p.projectId).memory.closeTask(p)
+      // 结单（批准或驳回）后立刻试一次，收掉本次删不掉的残留 worktree
+      worktreeSweeper.schedule()
+    },
     maintainAfterHandoff: (projectId, taskId, opts) =>
       resolveProject(projectId).memory.maintainAfterHandoff(projectId, taskId, opts),
     maintainOnClose: (projectId, taskId) =>
       resolveProject(projectId).memory.maintainOnClose(projectId, taskId),
     maintainOnReject: (projectId, taskId) =>
       resolveProject(projectId).memory.maintainOnReject(projectId, taskId),
-    maintainOnStartup: (projectId) => resolveProject(projectId).memory.maintainOnStartup(projectId),
+    maintainOnStartup: async (projectId) => {
+      await resolveProject(projectId).memory.maintainOnStartup(projectId)
+      // 进程启动兜底：历史残留（上次结单删不掉 / 崩溃遗留）在这里收
+      worktreeSweeper.schedule()
+    },
     compactBucket: (p) =>
       resolveProject(p.projectId ?? primary.project.id).memory.compactBucket(p),
   }
@@ -622,11 +654,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     runtime: multiRuntime,
     memory: multiMemory,
     transcript,
-    git: createGitPort({
-      runner: gitRunner,
-      dataRoot: dataDir,
-      repoPathFor: (projectId) => runtimes.get(projectId)?.project.repoPath ?? primary.project.repoPath,
-    }),
+    git: gitPort,
     command,
     lark: {
       sendToTask: (input) => lark.sendToTask(input),
@@ -782,6 +810,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       readMcpServers: () => refreshMcpCatalog(primary.worker),
       listActiveTasks: flows.listActiveTasks,
       settleTask: flows.settleTask,
+      // 面板手动刷新时顺手扫一遍死 worktree（单飞，不阻塞响应）
+      sweepDeadWorktrees: () => worktreeSweeper.schedule(),
       // 「Active 任务」里的路径链接：拉起系统文件管理器（只本机回环、只开已存在的目录）
       openPath: (target) => openDirectoryInSystem(target),
       // 删项目前先关掉该项目的 SQLite 句柄，否则 Windows 上 fs.rm 会因文件被占用失败

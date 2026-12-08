@@ -76,3 +76,15 @@
    - Manager 零工具多轮对话 + 用量上报 + 结构化输出；
    - `rewind()` 排除式回退真实验证（被回退轮次的事实在后续对话中彻底消失）；
    - Worker 工具名映射真实读文件 + `tool-call` 事件归一化 + `stop()` 资源清理。
+
+---
+
+## 8. Codex CLI 的已验证坑（2026-12-08）
+
+实测记录见 [test/harness-codex.md](test/harness-codex.md)。接 Codex 时先看这五条：
+
+- **别用 `--ignore-user-config` 做隔离**：它会把用户 `config.toml` 的 `[windows] sandbox = "elevated"` 一起丢掉，Windows 上此后所有命令（含只读）一律 `blocked by policy`。同时 `--config 'mcp_servers={}'` 覆盖不掉用户配置里的 MCP server。隔离只能靠独立 `CODEX_HOME` + 自带最小 `config.toml`。
+- **`resume` 的参数顺序**：沙箱与目录必须写在 `resume` 之前（`exec --sandbox x -C dir resume <id> "prompt"`），写在 `SESSION_ID` 之后直接报 `unexpected argument`。
+- **`hooks.json` 不受 `--ignore-user-config` 影响**：用户 hooks 仍会加载并产生 error item，最小对话固定多付 13k–31k 输入 token、36 秒起步。
+- **read-only 是真硬边界**：`approval_policy="never"` 下写入仍被 OS 拒绝（`Access to the path ... is denied`）。包工头"不可写"可直接依赖它，不需要额外审批层。
+- **商店版 CLI 路径不可枚举**：`C:\Program Files\WindowsApps` 读目录报 `EPERM`，必须显式配置 CLI 路径。

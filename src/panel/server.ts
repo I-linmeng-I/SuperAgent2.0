@@ -900,6 +900,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
     }
 
     if (url === '/api/state') {
+      // 手动刷新即顺手扫一遍死 worktree（单飞、点火即忘，不阻塞响应）
+      source.sweepDeadWorktrees?.()
       sendJson(res, 200, buildSnapshot(source))
       return
     }

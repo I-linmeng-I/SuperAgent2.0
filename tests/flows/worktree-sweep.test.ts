@@ -1,0 +1,193 @@
+/**
+ * FLOWS. worktree-sweep —— 清扫结单后没删掉的死 worktree。
+ *
+ * 三条判据必须同时成立（`src/flows/worktree-sweep.ts`）：项目已知、taskId 不在
+ * `active-tasks` 里、目录 mtime 超过 12h。年龄门槛是关键 —— 建单是先建 worktree
+ * 后写 `active-tasks`，没有它就会误删正在创建的任务。
+ *
+ * 用真实临时目录，不 mock fs；`removeWorktree` 注入假实现。
+ */
+
+import { mkdtemp, mkdir, readdir, rm, utimes } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import {
+  createDeadWorktreeSweeper,
+  DEAD_WORKTREE_MIN_AGE_MS,
+} from '../../src/flows/worktree-sweep.js'
+
+const roots: string[] = []
+
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+})
+
+async function makeRoot(tasks: string[] = ['t1']): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'worktree-sweep-'))
+  roots.push(root)
+  for (const taskId of tasks) {
+    await mkdir(join(root, '.worktrees', 'p1', taskId), { recursive: true })
+  }
+  return root
+}
+
+async function age(dir: string, ms: number): Promise<void> {
+  const when = new Date(Date.now() - ms)
+  await utimes(dir, when, when)
+}
+
+function exists(dir: string): Promise<boolean> {
+  return readdir(dir).then(
+    () => true,
+    () => false,
+  )
+}
+
+describe('FLOWS worktree-sweep', () => {
+  it('WS-01 无 active 记录 + 超过 12h → 删除目录并清掉空项目目录', async () => {
+    const root = await makeRoot()
+    const dir = join(root, '.worktrees', 'p1', 't1')
+    await age(dir, DEAD_WORKTREE_MIN_AGE_MS + 60_000)
+    const removed: string[] = []
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async (projectId, taskId) => {
+        removed.push(`${projectId}/${taskId}`)
+        await rm(dir, { recursive: true, force: true })
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(removed).toEqual(['p1/t1'])
+    expect(result.removed).toEqual(['p1/t1'])
+    expect(result.failed).toBe(0)
+    expect(await exists(dir)).toBe(false)
+    // 项目目录空了也要删掉
+    expect(await exists(join(root, '.worktrees', 'p1'))).toBe(false)
+  })
+
+  it('WS-02 仍在 active 记录里 → 不动（哪怕目录很旧）', async () => {
+    const root = await makeRoot()
+    const dir = join(root, '.worktrees', 'p1', 't1')
+    await age(dir, 30 * 24 * 60 * 60 * 1000)
+    let called = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => ['t1'],
+      removeWorktree: async () => {
+        called++
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(called).toBe(0)
+    expect(result.skipped).toBe(0)
+    expect(await exists(dir)).toBe(true)
+  })
+
+  it('WS-03 目录太新（建单竞态窗口内）→ 跳过，留待下次', async () => {
+    const root = await makeRoot()
+    const dir = join(root, '.worktrees', 'p1', 't1')
+    await age(dir, 60_000) // 1 分钟前
+    let called = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async () => {
+        called++
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(called).toBe(0)
+    expect(result.skipped).toBe(1)
+    expect(await exists(dir)).toBe(true)
+  })
+
+  it('WS-04 单条删除抛错 → 记 failed 并继续处理下一条', async () => {
+    const root = await makeRoot(['t1', 't2'])
+    for (const taskId of ['t1', 't2']) {
+      await age(join(root, '.worktrees', 'p1', taskId), DEAD_WORKTREE_MIN_AGE_MS + 1000)
+    }
+    const errors: string[] = []
+    const removed: string[] = []
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async (projectId, taskId) => {
+        if (taskId === 't1') throw new Error('still locked')
+        removed.push(`${projectId}/${taskId}`)
+      },
+      onError: (info) => {
+        errors.push(`${info.projectId}/${info.taskId}`)
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(errors).toEqual(['p1/t1'])
+    expect(removed).toEqual(['p1/t2'])
+    expect(result.failed).toBe(1)
+    expect(result.removed).toEqual(['p1/t2'])
+  })
+
+  it('WS-05 未知项目目录一律跳过（宁漏不误删）', async () => {
+    const root = await makeRoot()
+    await age(join(root, '.worktrees', 'p1', 't1'), DEAD_WORKTREE_MIN_AGE_MS + 1000)
+    let called = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => [], // p1 不在已知清单里
+      listActiveTaskIds: async () => [],
+      removeWorktree: async () => {
+        called++
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(called).toBe(0)
+    expect(result.removed).toEqual([])
+    expect(await exists(join(root, '.worktrees', 'p1', 't1'))).toBe(true)
+  })
+
+  it('WS-06 单飞：已有一轮在跑时第二次 sweep 返回空、不重复删除', async () => {
+    const root = await makeRoot()
+    const dir = join(root, '.worktrees', 'p1', 't1')
+    await age(dir, DEAD_WORKTREE_MIN_AGE_MS + 1000)
+    let called = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async (_projectId, _taskId) => {
+        called++
+        // 留出窗口让第二个 sweep 在 running=true 时进入
+        await new Promise((done) => setTimeout(done, 20))
+        await rm(dir, { recursive: true, force: true })
+      },
+    })
+
+    const [first, second] = await Promise.all([sweeper.sweep(), sweeper.sweep()])
+
+    expect(called).toBe(1)
+    expect(first.removed).toEqual(['p1/t1'])
+    expect(second).toEqual({ removed: [], skipped: 0, failed: 0 })
+  })
+})

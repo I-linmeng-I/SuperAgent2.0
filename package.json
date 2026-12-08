@@ -15,6 +15,7 @@
   "dependencies": {
     "@larksuite/channel": "^0.6.0",
     "@microsoft/copilot-sdk": "^2.0.1",
+    "@openai/codex-sdk": "^0.174.0",
     "adm-zip": "^0.6.1"
   },
   "devDependencies": {
