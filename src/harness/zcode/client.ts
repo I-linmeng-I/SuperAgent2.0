@@ -1,0 +1,358 @@
+/**
+ * ZCode 客户端生命周期包装。
+ *
+ * 职责：
+ * - 管理 `ZCodeTransport` 进程生命周期与临时 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`；
+ * - 统一处理 ZCode server → client 反向请求；
+ * - 提供 `createSession` / `resumeSession` / `deleteSession`（降级 close）/
+ *   `releaseUnderDirectory` / `listMcpServers` / `stop`。
+ */
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+import {
+  HarnessError,
+  type HarnessClient,
+  type HarnessClientOptions,
+  type InferenceSpec,
+  type McpServerInfo,
+  type PermissionMode,
+  type SessionHandle,
+  type SessionMode,
+  type SessionSpec,
+} from '../types.js'
+import { toZCodeHarnessError } from './errors.js'
+import {
+  buildPersonalProviderConfig,
+  buildWorkspace,
+  buildZCodeCreateParams,
+  buildZCodeResumeParams,
+} from './options.js'
+import {
+  ZCODE_METHODS,
+  type ZCodeMcpListResult,
+  type ZCodeMcpServerSpec,
+  type ZCodeSessionSnapshot,
+} from './protocol.js'
+import { wrapZCodeSession } from './session.js'
+import {
+  ZCodeTransport,
+  resolveZCodeLaunch,
+  type ZCodeLaunchSpec,
+} from './transport.js'
+
+export interface ZCodeClientOptions extends HarnessClientOptions {
+  /** 测试可注入自定义启动命令（如 fake app-server） */
+  launch?: ZCodeLaunchSpec
+  /** 自定义 MCP server 列表（强制 `scope: 'user'`） */
+  mcpServers?: readonly ZCodeMcpServerSpec[]
+  startupTimeoutMs?: number
+  requestTimeoutMs?: number
+}
+
+/** 必答反向请求的统一处理器。 */
+export function createZCodeServerRequestHandler(
+  getPermissionMode: (sessionId?: string) => PermissionMode | undefined,
+): (method: string, params: unknown) => unknown {
+  return (method: string, params: unknown) => {
+    switch (method) {
+      case ZCODE_METHODS.requestRuntimePreferences:
+        return {
+          nativeSearchEnhancementsEnabled: false,
+          toolSearchMode: 'off',
+          totalTokensReminderEnabled: false,
+          agentAlwaysBackgroundEnabled: false,
+          memoryEnabled: false,
+          askUserQuestionAutoResolutionEnabled: false,
+          modelContextBudgetStrategy: 'preflight-v1',
+        }
+      case ZCODE_METHODS.readReplyLanguage:
+        return { language: null }
+      case ZCODE_METHODS.requestPermission: {
+        const sid =
+          typeof params === 'object' && params !== null
+            ? (params as { sessionId?: string }).sessionId
+            : undefined
+        const mode = getPermissionMode(sid)
+        return { decision: mode === 'allow-all' ? 'allow' : 'deny' }
+      }
+      case ZCODE_METHODS.requestUserInput:
+        return { action: 'decline' }
+      case ZCODE_METHODS.requestProviderRuntimeHeaders:
+        return { headersApplied: false }
+      case ZCODE_METHODS.requestOfficialMcpAuthHeaders:
+        return { ok: false, reason: 'official_auth_unavailable' }
+      case ZCODE_METHODS.requestCredentialCipher: {
+        const requestId =
+          typeof params === 'object' && params !== null
+            ? ((params as { requestId?: string }).requestId ?? '')
+            : ''
+        return {
+          requestId,
+          result: {
+            ok: false,
+            error: {
+              code: 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
+              message: 'headless client does not provide credential cipher',
+            },
+          },
+        }
+      }
+      default:
+        return {}
+    }
+  }
+}
+
+export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
+  const mode: SessionMode = options.mode ?? 'empty'
+  const launch = options.launch ?? resolveZCodeLaunch()
+  const sessionPermissions = new Map<string, PermissionMode>()
+
+  let transport: ZCodeTransport | undefined
+  let providerConfigPath: string | undefined
+  let providerConfigJson: string | undefined
+
+  const serverRequestHandler = createZCodeServerRequestHandler((sid) =>
+    sid ? sessionPermissions.get(sid) : undefined,
+  )
+
+  const writeProviderFile = async (json: string): Promise<string> => {
+    const dir = join(tmpdir(), 'superagent-zcode')
+    await mkdir(dir, { recursive: true })
+    const file = providerConfigPath ?? join(dir, `provider-${randomUUID()}.json`)
+    await writeFile(file, json, 'utf8')
+    providerConfigPath = file
+    providerConfigJson = json
+    return file
+  }
+
+  /** 确保 transport 启动，且其加载的 personal provider 配置与当前 `inference` 一致。 */
+  const ensureTransport = async (inference?: InferenceSpec): Promise<ZCodeTransport> => {
+    let nextJson: string | undefined
+    if (inference !== undefined) {
+      nextJson = `${JSON.stringify(buildPersonalProviderConfig(inference), null, 2)}\n`
+    }
+
+    // 配置变更时重落盘并重启 transport，确保 ZCode Provider Registry 拿到新凭证/模型
+    if (nextJson !== undefined && providerConfigJson !== undefined && nextJson !== providerConfigJson) {
+      await writeProviderFile(nextJson)
+      if (transport) {
+        await transport.stop().catch(() => undefined)
+        transport = undefined
+      }
+    }
+
+    if (transport && transport.isRunning) return transport
+
+    const file =
+      nextJson !== undefined
+        ? await writeProviderFile(nextJson)
+        : (providerConfigPath ??
+          (await writeProviderFile(
+            `${JSON.stringify(
+              {
+                schemaVersion: 1,
+                config: {
+                  providerConfigRules: { providerRules: [] },
+                  modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+                },
+              },
+              null,
+              2,
+            )}\n`,
+          )))
+
+    const nextTransport = new ZCodeTransport({
+      launch,
+      env: {
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: file,
+      },
+      onServerRequest: serverRequestHandler,
+      ...(options.startupTimeoutMs !== undefined
+        ? { startupTimeoutMs: options.startupTimeoutMs }
+        : {}),
+      ...(options.requestTimeoutMs !== undefined
+        ? { requestTimeoutMs: options.requestTimeoutMs }
+        : {}),
+    })
+
+    await nextTransport.start()
+    transport = nextTransport
+    return nextTransport
+  }
+
+  return {
+    async createSession(spec: SessionSpec, inference: InferenceSpec): Promise<SessionHandle> {
+      const params = buildZCodeCreateParams(spec, inference, {
+        mode,
+        ...(launch.builtinConfigPath ? { builtinConfigPath: launch.builtinConfigPath } : {}),
+        ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
+      })
+      const active = await ensureTransport(inference)
+      try {
+        const snapshot = await active.request<ZCodeSessionSnapshot>(
+          ZCODE_METHODS.sessionCreate,
+          params,
+        )
+        const sid = snapshot.session.sessionId
+        if (spec.permissionMode) sessionPermissions.set(sid, spec.permissionMode)
+
+        await active.request(ZCODE_METHODS.sessionSubscribe, {
+          sessionId: sid,
+          deliveryKind: 'desktop-continuous',
+        })
+
+        return wrapZCodeSession({
+          transport: active,
+          snapshot,
+          spec,
+          ...(params.model ? { modelSelection: params.model } : {}),
+          createFreshSession: () => {
+            const { sessionId: _dropId, ...freshParams } = params
+            return active.request<ZCodeSessionSnapshot>(ZCODE_METHODS.sessionCreate, freshParams)
+          },
+          onSessionIdChange: (prev, next) => {
+            const perm = sessionPermissions.get(prev)
+            sessionPermissions.delete(prev)
+            if (perm) sessionPermissions.set(next, perm)
+          },
+          onClosed: (closedId) => {
+            sessionPermissions.delete(closedId)
+          },
+        })
+      } catch (error) {
+        throw toZCodeHarnessError(error)
+      }
+    },
+
+    async resumeSession(
+      sessionId: string,
+      spec: SessionSpec,
+      inference: InferenceSpec,
+    ): Promise<SessionHandle> {
+      const params = buildZCodeResumeParams(sessionId, spec, inference, {
+        mode,
+        ...(launch.builtinConfigPath ? { builtinConfigPath: launch.builtinConfigPath } : {}),
+        ...(options.mcpServers ? { mcpServers: options.mcpServers } : {}),
+      })
+      const active = await ensureTransport(inference)
+      try {
+        const snapshot = await active.request<ZCodeSessionSnapshot>(
+          ZCODE_METHODS.sessionResume,
+          params,
+        )
+        const sid = snapshot.session.sessionId
+        if (spec.permissionMode) sessionPermissions.set(sid, spec.permissionMode)
+
+        await active.request(ZCODE_METHODS.sessionSubscribe, {
+          sessionId: sid,
+          deliveryKind: 'desktop-continuous',
+        })
+
+        return wrapZCodeSession({
+          transport: active,
+          snapshot,
+          spec,
+          onSessionIdChange: (prev, next) => {
+            const perm = sessionPermissions.get(prev)
+            sessionPermissions.delete(prev)
+            if (perm) sessionPermissions.set(next, perm)
+          },
+          onClosed: (closedId) => {
+            sessionPermissions.delete(closedId)
+          },
+        })
+      } catch (error) {
+        throw toZCodeHarnessError(error)
+      }
+    },
+
+    async deleteSession(sessionId: string): Promise<void> {
+      if (!sessionId || sessionId.trim() === '') {
+        throw new HarnessError('invalid-options', 'sessionId 不能为空')
+      }
+      sessionPermissions.delete(sessionId)
+      if (!transport || !transport.isRunning) return
+      // ZCode Protocol 不提供删除磁盘会话接口，降级为 close
+      try {
+        await transport.request(ZCODE_METHODS.sessionClose, { sessionId })
+      } catch (error) {
+        throw toZCodeHarnessError(error)
+      }
+    },
+
+    async releaseUnderDirectory(directory: string): Promise<void> {
+      if (!directory || directory.trim() === '') return
+      if (!transport || !transport.isRunning) return
+      try {
+        await transport.request(ZCODE_METHODS.sessionReleaseUnderDirectory, {
+          directory: resolve(directory),
+        })
+      } catch (error) {
+        throw toZCodeHarnessError(error)
+      }
+    },
+
+    async listMcpServers(listOptions?: { workingDirectory?: string }): Promise<McpServerInfo[]> {
+      const active = await ensureTransport()
+      try {
+        const result = await active.request<ZCodeMcpListResult>(ZCODE_METHODS.mcpList, {
+          ...(listOptions?.workingDirectory
+            ? { workspace: buildWorkspace(listOptions.workingDirectory) }
+            : {}),
+        })
+        const items = result.servers ?? result.items ?? []
+        return items.map((server) => {
+          const source = server.source ?? server.scope
+          const type = server.type ?? server.transport
+          const enabled =
+            typeof server.enabled === 'boolean'
+              ? server.enabled
+              : typeof server.configuredEnabled === 'boolean'
+                ? server.configuredEnabled
+                : undefined
+          return {
+            name: server.name,
+            ...(typeof source === 'string' ? { source } : {}),
+            ...(typeof type === 'string' ? { type } : {}),
+            ...(enabled !== undefined ? { enabled } : {}),
+          }
+        })
+      } catch (error) {
+        throw toZCodeHarnessError(error)
+      }
+    },
+
+    async stop(): Promise<Error[]> {
+      const errors: Error[] = []
+      sessionPermissions.clear()
+
+      if (transport) {
+        const current = transport
+        transport = undefined
+        try {
+          await current.stop()
+        } catch (error) {
+          errors.push(error instanceof Error ? error : new Error(String(error)))
+        }
+      }
+
+      if (providerConfigPath) {
+        const file = providerConfigPath
+        providerConfigPath = undefined
+        providerConfigJson = undefined
+        try {
+          await rm(file, { force: true })
+        } catch (error) {
+          errors.push(error instanceof Error ? error : new Error(String(error)))
+        }
+      }
+
+      return errors
+    },
+  }
+}

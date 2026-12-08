@@ -25,6 +25,7 @@ import {
 import type {
   ContextUsage,
   HarnessClient,
+  HarnessKind,
   InferenceSpec,
   RewindMode,
   RewindPoints,
@@ -85,10 +86,14 @@ export interface RuntimeRunResult {
 }
 
 export interface RuntimeRouterOptions {
-  /** `empty` client：承载 router / planner / memory */
+  /** `empty` client：承载 router / planner / memory（单 harness 缺省入口） */
   managers: HarnessClient
-  /** `coding-agent` client：承载 worker */
+  /** `coding-agent` client：承载 worker（单 harness 缺省入口） */
   workers: HarnessClient
+  /** 按角色解析当前生效的 harness；缺省一律 `'copilot'` */
+  harnessFor?: (role: RuntimeRole) => HarnessKind
+  /** 按 `(role, harness)` 选取对应 client；缺省退回 `workers` / `managers` */
+  clientFor?: (role: RuntimeRole, harness: HarnessKind) => HarnessClient
   registry: SessionIdRegistry
   inferenceFor: (role: RuntimeRole) => InferenceSpec
   /** 由编排层提供的规格编译器（cwd / 工具面见 §6.2） */
@@ -116,6 +121,8 @@ interface SessionSlot {
    * `RESTART` 之后的工人会永久停在只读工具面 —— 看得见文件，改不了也跑不了命令。
    */
   restate: boolean
+  /** 该句柄所属的 harness；切换 harness 后必须断开并重建 */
+  harness: HarnessKind
 }
 
 interface ProgressTracker {
@@ -282,7 +289,12 @@ export class RuntimeRouter {
 
   private async acquire(req: RuntimeRunRequest): Promise<SessionSlot> {
     const wantRestate = req.restate === true
-    const client = req.role === 'worker' ? this.options.workers : this.options.managers
+    const harness: HarnessKind = this.options.harnessFor ? this.options.harnessFor(req.role) : 'copilot'
+    const client = this.options.clientFor
+      ? this.options.clientFor(req.role, harness)
+      : req.role === 'worker'
+        ? this.options.workers
+        : this.options.managers
     const inference = this.options.inferenceFor(req.role)
 
     // 一次性会话：不查缓存、不写注册表，每轮一条全新会话（无历史）
@@ -293,14 +305,13 @@ export class RuntimeRouter {
         this.options.compileSpec(req, sessionId),
         inference,
       )
-      return { sessionId, handle, restate: wantRestate }
+      return { sessionId: handle.sessionId || sessionId, handle, restate: wantRestate, harness }
     }
 
     const cached = this.slots.get(req.sessionKey)
-    if (cached && cached.restate === wantRestate) return cached
+    if (cached && cached.restate === wantRestate && cached.harness === harness) return cached
     if (cached) {
-      // 工具面不匹配：丢掉这个句柄（不换会话 id，磁盘状态保留），下一段按新规格
-      // resume。复述轮建的是只读句柄，正式执行轮必须重新拿一个全开的。
+      // 工具面或 harness 不匹配：丢掉旧句柄，下一段按新规格 resume 或重建。
       this.slots.delete(req.sessionKey)
       await cached.handle.disconnect().catch(() => undefined)
     }
@@ -316,7 +327,8 @@ export class RuntimeRouter {
           this.options.compileSpec(req, undefined),
           inference,
         )
-        const slot: SessionSlot = { sessionId: known, handle, restate: wantRestate }
+        const resolvedId = handle.sessionId || known
+        const slot: SessionSlot = { sessionId: resolvedId, handle, restate: wantRestate, harness }
         this.slots.set(req.sessionKey, slot)
         return slot
       } catch {
@@ -332,9 +344,10 @@ export class RuntimeRouter {
       this.options.compileSpec(req, sessionId),
       inference,
     )
+    const actualSessionId = handle.sessionId || sessionId
     // 先落盘再发 prompt：崩溃后还能找回这条会话
-    this.options.registry.save(req.projectId, req.sessionKey, sessionId)
-    const slot: SessionSlot = { sessionId, handle, restate: wantRestate }
+    this.options.registry.save(req.projectId, req.sessionKey, actualSessionId)
+    const slot: SessionSlot = { sessionId: actualSessionId, handle, restate: wantRestate, harness }
     this.slots.set(req.sessionKey, slot)
     return slot
   }
@@ -384,7 +397,12 @@ export class RuntimeRouter {
     mode: RewindMode,
   ): Promise<RewindResult> {
     const slot = this.requireSlot(sessionKey)
-    return slot.handle.rewind(eventId, mode)
+    const result = await slot.handle.rewind(eventId, mode)
+    if (result.outcome === 'success' && result.newSessionId && result.newSessionId !== slot.sessionId) {
+      slot.sessionId = result.newSessionId
+      this.options.registry.save(projectId, sessionKey, result.newSessionId)
+    }
+    return result
   }
 
   progress(sessionKey: string):

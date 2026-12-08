@@ -148,6 +148,7 @@ describe('saveProjectEdit', () => {
     expect(view.models.worker).toEqual({
       provider: 'teamorouter',
       model: 'deepseek-pro',
+      harness: 'copilot',
       reasoning: 'high',
     })
 
@@ -268,8 +269,18 @@ describe('createProjectConfig', () => {
     expect(view.id).toBe('p3')
     expect(view.hasSecret).toBe(true)
     // 未指定的角色回退到首个登记模型，且不写 reasoning
-    expect(view.models.router).toEqual({ provider: 'teamorouter', model: 'deepseek-flash', reasoning: '' })
-    expect(view.models.worker).toEqual({ provider: 'teamorouter', model: 'deepseek-pro', reasoning: 'high' })
+    expect(view.models.router).toEqual({
+      provider: 'teamorouter',
+      model: 'deepseek-flash',
+      harness: 'copilot',
+      reasoning: '',
+    })
+    expect(view.models.worker).toEqual({
+      provider: 'teamorouter',
+      model: 'deepseek-pro',
+      harness: 'copilot',
+      reasoning: 'high',
+    })
 
     const raw = await readRaw('p3')
     expect(raw.appSecret).toBe('secret-p3')

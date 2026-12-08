@@ -14,7 +14,12 @@ import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 
 import { checkRepoReady, createGitRunner, type RepoCheckResult } from '../git/index.js'
+import type { HarnessKind } from '../harness/types.js'
+import { isProviderSupportedByZCode } from '../harness/zcode/options.js'
 import { maskSecret } from './settings.js'
+
+/** 支持的 harness 白名单 */
+export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode']
 
 /** 四个角色，顺序与 `docs/framework.md` §4.1 一致 */
 export const PANEL_ROLES = ['router', 'planner', 'worker', 'memory'] as const
@@ -68,12 +73,15 @@ export interface ProjectRoleEditView {
   /** 只读：不提供 patch 入口 */
   provider: string
   model: string
+  /** 该角色绑定的 harness（继承项目级默认，缺省 `'copilot'`） */
+  harness: HarnessKind
   /** 空串 = 未设置 */
   reasoning: ReasoningLevel | ''
 }
 
 export interface ProjectRolePatch {
   model?: string
+  harness?: HarnessKind
   /** 空串或 `null` = 删除该项 */
   reasoning?: ReasoningLevel | '' | null
 }
@@ -88,6 +96,8 @@ export interface ProjectEditView {
   appSecret: string
   hasSecret: boolean
   larkChatId?: string
+  /** 项目级默认 harness（缺省 `'copilot'`） */
+  harness: HarnessKind
   models: Record<PanelRole, ProjectRoleEditView>
   /**
    * 本项目工人的 MCP 白名单；`undefined` = 未设（不限制，除全局统一禁用外全开）。
@@ -100,6 +110,8 @@ export interface ProjectEditView {
   availableProviders: string[]
   /** 可选模型 id（来自 `data/config.json` 的顶层 `models[]`） */
   availableModels: string[]
+  /** 按 harness 过滤后的可选模型 id */
+  availableModelsByHarness: Record<HarnessKind, string[]>
 }
 
 export interface ProjectEditPatch {
@@ -109,6 +121,8 @@ export interface ProjectEditPatch {
   appId?: string
   /** 空串或打码回显 = 不改 */
   appSecret?: string
+  /** 项目级默认 harness */
+  harness?: HarnessKind
   /** `null` = 删除该项（回到「不限制」）；数组 = 显式白名单（空数组 = 全禁） */
   workerMcpServers?: string[] | null
   models?: Partial<Record<PanelRole, ProjectRolePatch>>
@@ -216,7 +230,12 @@ async function writeJsonAtomic(filePath: string, value: Record<string, unknown>)
 
 async function readGlobalContext(
   dataDir: string,
-): Promise<{ defaultProjectId?: string; availableProviders: string[]; availableModels: string[] }> {
+): Promise<{
+  defaultProjectId?: string
+  availableProviders: string[]
+  availableModels: string[]
+  availableModelsByHarness: Record<HarnessKind, string[]>
+}> {
   let root: Record<string, unknown> = {}
   try {
     root = await readJsonFile(path.join(dataDir, 'config.json'), 'config.json 不存在')
@@ -226,12 +245,27 @@ async function readGlobalContext(
     root = {}
   }
 
-  const availableProviders = isRecord(root.providers) ? Object.keys(root.providers) : []
+  const providersObj = isRecord(root.providers) ? root.providers : {}
+  const availableProviders = Object.keys(providersObj)
   const availableModels: string[] = []
+  const zcodeModels: string[] = []
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
       if (isRecord(item) && typeof item.id === 'string' && item.id.trim()) {
-        availableModels.push(item.id.trim())
+        const modelId = item.id.trim()
+        availableModels.push(modelId)
+        const providerName =
+          typeof item.provider === 'string' && item.provider.trim()
+            ? item.provider.trim()
+            : (availableProviders[0] ?? '')
+        const providerRaw = providersObj[providerName]
+        const providerType =
+          isRecord(providerRaw) && typeof providerRaw.type === 'string'
+            ? providerRaw.type
+            : undefined
+        if (isProviderSupportedByZCode(providerType)) {
+          zcodeModels.push(modelId)
+        }
       }
     }
   }
@@ -241,7 +275,15 @@ async function readGlobalContext(
       ? root.defaultProjectId.trim()
       : undefined
 
-  return { ...(defaultProjectId ? { defaultProjectId } : {}), availableProviders, availableModels }
+  return {
+    ...(defaultProjectId ? { defaultProjectId } : {}),
+    availableProviders,
+    availableModels,
+    availableModelsByHarness: {
+      copilot: [...availableModels],
+      zcode: zcodeModels,
+    },
+  }
 }
 
 /**
@@ -297,19 +339,33 @@ async function findProjectUsingAppId(
 // 读
 // ---------------------------------------------------------------------------
 
+function normalizeHarness(value: unknown, fallback: HarnessKind = 'copilot'): HarnessKind {
+  if (value === undefined || value === null || value === '') return fallback
+  if (value !== 'copilot' && value !== 'zcode') {
+    throw new ProjectEditError('invalid', `harness 只能是 ${PANEL_HARNESSES.join(' / ')}`)
+  }
+  return value
+}
+
 export async function readProjectEditView(dataDir: string, projectId: string): Promise<ProjectEditView> {
   const id = assertSafeProjectId(projectId)
   const raw = await readJsonFile(projectFileOf(dataDir, id), `项目 "${id}" 不存在`)
   const context = await readGlobalContext(dataDir)
+
+  const projectHarness: HarnessKind =
+    raw.harness === 'zcode' || raw.harness === 'copilot' ? raw.harness : 'copilot'
 
   const modelsRaw = isRecord(raw.models) ? raw.models : {}
   const models = {} as Record<PanelRole, ProjectRoleEditView>
   for (const role of PANEL_ROLES) {
     const entry = isRecord(modelsRaw[role]) ? modelsRaw[role] : {}
     const reasoning = typeof entry.reasoning === 'string' ? entry.reasoning : ''
+    const roleHarness: HarnessKind =
+      entry.harness === 'zcode' || entry.harness === 'copilot' ? entry.harness : projectHarness
     models[role] = {
       provider: typeof entry.provider === 'string' ? entry.provider : '',
       model: typeof entry.model === 'string' ? entry.model : '',
+      harness: roleHarness,
       reasoning: (REASONING_LEVELS as readonly string[]).includes(reasoning)
         ? (reasoning as ReasoningLevel)
         : '',
@@ -329,6 +385,7 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
     ...(typeof raw.larkChatId === 'string' && raw.larkChatId.trim()
       ? { larkChatId: raw.larkChatId.trim() }
       : {}),
+    harness: projectHarness,
     models,
     ...(readWorkerMcpServers(raw.workerMcpServers) === undefined
       ? {}
@@ -336,6 +393,7 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
     isDefault: context.defaultProjectId === id,
     availableProviders: context.availableProviders,
     availableModels: context.availableModels,
+    availableModelsByHarness: context.availableModelsByHarness,
   }
 }
 
@@ -429,6 +487,10 @@ export async function saveProjectEdit(
     }
   }
 
+  if (patch.harness !== undefined) {
+    raw.harness = normalizeHarness(patch.harness)
+  }
+
   if (patch.models !== undefined) {
     if (!isRecord(patch.models)) {
       throw new ProjectEditError('invalid', 'models 必须是对象')
@@ -444,6 +506,10 @@ export async function saveProjectEdit(
 
       if (rolePatch.model !== undefined) {
         entry.model = assertNonEmpty(rolePatch.model, `models.${role}.model`)
+      }
+
+      if (rolePatch.harness !== undefined) {
+        entry.harness = normalizeHarness(rolePatch.harness)
       }
 
       if (rolePatch.reasoning !== undefined) {
@@ -474,6 +540,8 @@ export async function saveProjectEdit(
 export interface ProjectRoleCreateInput {
   /** 缺省时用 `data/config.json models[]` 的首个模型 */
   model?: string
+  /** 该角色使用的 harness；缺省继承项目级 harness（默认 `'copilot'`） */
+  harness?: HarnessKind
   /** 空串或 `null` = 不设置 */
   reasoning?: ReasoningLevel | '' | null
 }
@@ -491,6 +559,8 @@ export interface ProjectCreateInput {
   baseBranch: string
   appId: string
   appSecret: string
+  /** 项目级默认 harness（缺省 `'copilot'`） */
+  harness?: HarnessKind
   /** 工人 MCP 白名单；未设 = 不限制，`[]` = 全禁 */
   workerMcpServers?: string[]
   models?: Partial<Record<PanelRole, ProjectRoleCreateInput>>
@@ -500,13 +570,18 @@ export interface ProjectCreateInput {
 export interface ProjectCreateDefaults {
   availableProviders: string[]
   availableModels: string[]
+  /** 按 harness 过滤后的可选模型 id */
+  availableModelsByHarness: Record<HarnessKind, string[]>
   /** 模型 id → provider；未登记时缺省 */
   modelProviders: Record<string, string>
 }
 
 async function readModelRegistry(
   dataDir: string,
-): Promise<{ providers: string[]; models: Array<{ id: string; provider: string }> }> {
+): Promise<{
+  providers: string[]
+  models: Array<{ id: string; provider: string; providerType?: string }>
+}> {
   let root: Record<string, unknown> = {}
   try {
     root = await readJsonFile(path.join(dataDir, 'config.json'), 'config.json 不存在')
@@ -514,8 +589,9 @@ async function readModelRegistry(
     root = {}
   }
 
-  const providers = isRecord(root.providers) ? Object.keys(root.providers) : []
-  const models: Array<{ id: string; provider: string }> = []
+  const providersObj = isRecord(root.providers) ? root.providers : {}
+  const providers = Object.keys(providersObj)
+  const models: Array<{ id: string; provider: string; providerType?: string }> = []
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
       if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue
@@ -523,7 +599,16 @@ async function readModelRegistry(
         typeof item.provider === 'string' && item.provider.trim()
           ? item.provider.trim()
           : (providers[0] ?? '')
-      models.push({ id: item.id.trim(), provider })
+      const providerRaw = providersObj[provider]
+      const providerType =
+        isRecord(providerRaw) && typeof providerRaw.type === 'string'
+          ? providerRaw.type
+          : undefined
+      models.push({
+        id: item.id.trim(),
+        provider,
+        ...(providerType ? { providerType } : {}),
+      })
     }
   }
   return { providers, models }
@@ -533,9 +618,14 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
   const registry = await readModelRegistry(dataDir)
   const modelProviders: Record<string, string> = {}
   for (const model of registry.models) modelProviders[model.id] = model.provider
+  const all = registry.models.map((model) => model.id)
+  const zcode = registry.models
+    .filter((model) => isProviderSupportedByZCode(model.providerType))
+    .map((model) => model.id)
   return {
     availableProviders: registry.providers,
-    availableModels: registry.models.map((model) => model.id),
+    availableModels: all,
+    availableModelsByHarness: { copilot: all, zcode },
     modelProviders,
   }
 }
@@ -588,6 +678,7 @@ export async function createProjectConfig(
     )
   }
 
+  const projectHarness = normalizeHarness(input.harness, 'copilot')
   const models: Record<string, unknown> = {}
   for (const role of PANEL_ROLES) {
     const desired = isRecord(input.models) ? (input.models as Record<string, unknown>)[role] : undefined
@@ -601,7 +692,13 @@ export async function createProjectConfig(
         `模型 "${modelId}" 未在 data/config.json 的 models[] 登记`,
       )
     }
-    const roleConfig: Record<string, unknown> = { provider, model: modelId, tools: [] }
+    const roleHarness = normalizeHarness(entry.harness, projectHarness)
+    const roleConfig: Record<string, unknown> = {
+      provider,
+      model: modelId,
+      harness: roleHarness,
+      tools: [],
+    }
     const reasoning = normalizeReasoning(entry.reasoning)
     if (reasoning) roleConfig.reasoning = reasoning
     models[role] = roleConfig
@@ -618,6 +715,7 @@ export async function createProjectConfig(
     baseBranch,
     appId,
     appSecret,
+    harness: projectHarness,
     ...(Array.isArray(input.workerMcpServers)
       ? {
           workerMcpServers: input.workerMcpServers
@@ -630,6 +728,30 @@ export async function createProjectConfig(
   })
   // 首个项目顺手补上默认项目：否则用户建完还得去设置页再选一次，否则重启仍是引导模式
   await adoptAsDefaultWhenUnset(dataDir, id)
+  return readProjectEditView(dataDir, id)
+}
+
+/** 切换项目绑定的 harness（更新顶层 `harness` 及四角色 `models.<role>.harness`）。 */
+export async function switchProjectHarnessConfig(
+  dataDir: string,
+  projectId: string,
+  harness: HarnessKind,
+): Promise<ProjectEditView> {
+  const id = assertSafeProjectId(projectId)
+  const next = normalizeHarness(harness)
+  const filePath = projectFileOf(dataDir, id)
+  const raw = await readJsonFile(filePath, `项目 "${id}" 不存在`)
+
+  raw.harness = next
+  const current = isRecord(raw.models) ? { ...raw.models } : {}
+  for (const role of PANEL_ROLES) {
+    if (isRecord(current[role])) {
+      current[role] = { ...current[role], harness: next }
+    }
+  }
+  raw.models = current
+
+  await writeJsonAtomic(filePath, raw)
   return readProjectEditView(dataDir, id)
 }
 

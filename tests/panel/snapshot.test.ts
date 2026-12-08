@@ -172,7 +172,13 @@ describe('panel/data-source', () => {
       baseBranch: 'main',
       models: {} as never,
     })
-    expect(info).toEqual({ id: 'p1', name: 'P1', repoPath: '/repo', baseBranch: 'main' })
+    expect(info).toEqual({
+      id: 'p1',
+      name: 'P1',
+      repoPath: '/repo',
+      baseBranch: 'main',
+      harness: 'copilot',
+    })
     expect(JSON.stringify(info)).not.toContain('SUPER_SECRET')
   })
 

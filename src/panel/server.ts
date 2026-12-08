@@ -652,6 +652,59 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       return
     }
 
+    // 项目绑定 harness 切换（仅在无活跃任务时允许，写盘并热切换）
+    const projectHarnessMatch = /^\/api\/projects\/([^/]+)\/harness$/.exec(url)
+    if (projectHarnessMatch) {
+      if (method !== 'POST' && method !== 'PUT') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      let projectId: string
+      try {
+        projectId = decodeURIComponent(projectHarnessMatch[1] ?? '')
+      } catch {
+        sendJson(res, 400, { ok: false, error: 'bad_project_id', message: '项目 id 无法解码' })
+        return
+      }
+      const switchHarness = source.switchProjectHarness
+      if (typeof switchHarness !== 'function') {
+        sendJson(res, 501, { ok: false, error: 'harness_switch_not_supported' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_body',
+          message: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      const harness = (body as { harness?: unknown }).harness
+      if (harness !== 'copilot' && harness !== 'zcode') {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'invalid_harness',
+          message: 'harness 只能是 copilot 或 zcode',
+        })
+        return
+      }
+      try {
+        const view = await switchHarness.call(source, projectId, harness)
+        scheduleBroadcast()
+        sendJson(res, 200, { ok: true, project: view, restartRequired: false })
+      } catch (error: unknown) {
+        sendProjectError(res, error)
+      }
+      return
+    }
+
     // 项目编辑 / 删除：只写 data/projects/{id}/project.json，需重启进程生效。
     const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(url)
     if (projectMatch) {

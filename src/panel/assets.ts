@@ -87,6 +87,20 @@ main > .empty { column-span: all; }
 .badge.down { color: var(--down); }
 .badge.unknown { color: var(--unknown); }
 
+.harness-bar {
+  margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.harness-bar label { font-size: 11px; color: var(--text-dim); }
+.harness-bar select {
+  background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 8px; font-size: 12px; font-family: var(--mono);
+  cursor: pointer;
+}
+.harness-bar select:disabled { opacity: .55; cursor: not-allowed; }
+.harness-bar .harness-note { font-size: 11px; color: var(--text-dim); }
+.harness-bar .harness-note.err { color: #ffa198; }
+.harness-bar .harness-note.ok { color: var(--ok); }
+
 .grid { margin-top: 14px; }
 .field { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed rgba(48,54,61,.55); }
 .field:last-child { border-bottom: none; }
@@ -343,7 +357,7 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 .role-section { margin-top: 18px; }
 .role-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
 .role-row {
-  display: grid; grid-template-columns: 90px 1.1fr 1.6fr 1fr; gap: 10px; align-items: center;
+  display: grid; grid-template-columns: 78px 96px 1fr 1.5fr 1fr; gap: 10px; align-items: center;
   padding: 7px 0; border-top: 1px dashed rgba(48,54,61,.55);
 }
 .role-row .role-name { font-family: var(--mono); font-size: 12px; color: var(--text); }
@@ -373,6 +387,10 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 export const PANEL_JS = `
 const HEALTH_TEXT = { ok: '正常', degraded: '降级', down: '中断', unknown: '未上报' };
 const PROJECT_ROLES = ['router', 'planner', 'worker', 'memory'];
+const HARNESS_OPTIONS = [
+  ['copilot', 'Copilot'],
+  ['zcode', 'ZCode'],
+];
 const REASONING_OPTIONS = [
   ['', '（未设）'],
   ['none', 'none（不思考）'],
@@ -384,7 +402,8 @@ const REASONING_OPTIONS = [
 
 let lastSnapshot = null;
 let searchTerm = '';
-let capabilities = { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false };
+let capabilities = { reconnect: false, editProjects: false, createProject: false, manageTasks: false, restart: false, openPath: false, switchHarness: false };
+const harnessMessages = new Map();
 // 服务商 / 模型登记情况；null = 还没问到（按「可添加」处理，读不到不误挡）
 let modelRegistry = null;
 const flash = new Map();
@@ -916,33 +935,54 @@ async function openProjectEditor(row) {
   );
 
   const roleSection = el('section', 'role-section');
-  roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
+  roleSection.append(el('h3', null, '各 agent 的 Harness、模型与思考强度'));
   const roleHead = el('div', 'role-row role-head');
   roleHead.append(
     el('span', 'role-name', 'agent'),
+    el('span', null, 'harness'),
     el('span', null, 'provider（只读）'),
     el('span', null, '模型'),
     el('span', null, '思考强度'),
   );
   roleSection.append(roleHead);
 
-  const datalist = el('datalist');
-  datalist.id = 'model-options';
-  for (const modelId of view.availableModels || []) {
-    const opt = el('option');
-    opt.value = modelId;
-    datalist.append(opt);
+  const modelsByHarness = view.availableModelsByHarness || {
+    copilot: view.availableModels || [],
+    zcode: view.availableModels || [],
+  };
+  for (const kind of ['copilot', 'zcode']) {
+    const dl = el('datalist');
+    dl.id = 'edit-model-options-' + kind;
+    for (const modelId of modelsByHarness[kind] || []) {
+      const opt = el('option');
+      opt.value = modelId;
+      dl.append(opt);
+    }
+    roleSection.append(dl);
   }
 
+  const harnessSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
   for (const role of PROJECT_ROLES) {
-    const cfg = (view.models && view.models[role]) || { provider: '', model: '', reasoning: '' };
+    const cfg = (view.models && view.models[role]) || { provider: '', model: '', harness: view.harness || 'copilot', reasoning: '' };
+    const roleHarness = cfg.harness || view.harness || 'copilot';
     const roleRow = el('div', 'role-row');
-    roleRow.append(el('span', 'role-name', role), el('span', 'role-provider', cfg.provider || '—'));
+    roleRow.append(el('span', 'role-name', role));
+
+    const hSel = el('select');
+    for (const pair of HARNESS_OPTIONS) {
+      const opt = el('option', null, pair[1]);
+      opt.value = pair[0];
+      if (pair[0] === roleHarness) opt.selected = true;
+      hSel.append(opt);
+    }
 
     const modelInput = textInput(cfg.model, 'model id');
-    modelInput.setAttribute('list', 'model-options');
+    modelInput.setAttribute('list', 'edit-model-options-' + roleHarness);
+    hSel.addEventListener('change', () => {
+      modelInput.setAttribute('list', 'edit-model-options-' + hSel.value);
+    });
 
     const sel = el('select');
     for (const pair of REASONING_OPTIONS) {
@@ -952,12 +992,12 @@ async function openProjectEditor(row) {
       sel.append(opt);
     }
 
+    harnessSelects[role] = hSel;
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
-    roleRow.append(modelInput, sel);
+    roleRow.append(hSel, el('span', 'role-provider', cfg.provider || '—'), modelInput, sel);
     roleSection.append(roleRow);
   }
-  roleSection.append(datalist);
   form.append(roleSection);
 
   // 工人 MCP 工具：按项目配置（unity 项目不需要 blender，C++ 项目可能全都不要）
@@ -1013,6 +1053,7 @@ async function openProjectEditor(row) {
     if (secret) patch.appSecret = secret;
     for (const role of PROJECT_ROLES) {
       patch.models[role] = {
+        harness: harnessSelects[role].value,
         model: modelInputs[role].value,
         reasoning: reasoningSelects[role].value,
       };
@@ -1255,6 +1296,65 @@ function taskControls(projectId) {
   return wrap;
 }
 
+function harnessControls(row) {
+  const bar = el('div', 'harness-bar');
+  const label = el('label', null, '绑定 Harness');
+  const sel = el('select');
+  const current = row.harness === 'zcode' ? 'zcode' : 'copilot';
+  for (const pair of HARNESS_OPTIONS) {
+    const opt = el('option', null, pair[1]);
+    opt.value = pair[0];
+    if (pair[0] === current) opt.selected = true;
+    sel.append(opt);
+  }
+
+  const activeTasks = tasksByProject.get(row.id) || [];
+  const hasActive = activeTasks.length > 0;
+  sel.disabled = !capabilities.switchHarness || hasActive;
+  if (hasActive) {
+    sel.title = '当前有活跃任务，完成后才能切换 Harness';
+  } else if (!capabilities.switchHarness) {
+    sel.title = '当前运行模式不支持切换 Harness';
+  }
+
+  const note = el('span', 'harness-note', '');
+  const savedMsg = harnessMessages.get(row.id);
+  if (hasActive) {
+    note.textContent = '有活跃任务时不可切换';
+  } else if (savedMsg) {
+    note.textContent = savedMsg.text;
+    note.className = 'harness-note ' + (savedMsg.ok ? 'ok' : 'err');
+  }
+
+  sel.addEventListener('change', async () => {
+    const next = sel.value;
+    sel.disabled = true;
+    note.className = 'harness-note';
+    note.textContent = '切换中…';
+    try {
+      const res = await fetch('/api/projects/' + encodeURIComponent(row.id) + '/harness', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ harness: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.message || data.error || ('HTTP ' + res.status));
+      }
+      row.harness = next;
+      harnessMessages.set(row.id, { ok: true, text: '已切换到 ' + (next === 'zcode' ? 'ZCode' : 'Copilot') });
+      if (lastSnapshot) render(lastSnapshot);
+    } catch (err) {
+      sel.value = current;
+      harnessMessages.set(row.id, { ok: false, text: '切换失败：' + (err.message || String(err)) });
+      if (lastSnapshot) render(lastSnapshot);
+    }
+  });
+
+  bar.append(label, sel, note);
+  return bar;
+}
+
 function renderCard(row) {
   const channel = row.channel;
   const health = channel ? (channel.health || 'unknown') : 'unknown';
@@ -1267,6 +1367,7 @@ function renderCard(row) {
   if (capabilities.reconnect) head.append(reconnectControls(row));
   if (capabilities.editProjects) head.append(projectControls(row));
   card.append(head);
+  if (row.id) card.append(harnessControls(row));
 
   if (!channel) {
     card.append(el('div', 'scopes', '通信层尚未上报该项目状态（未启动或启动中）。'));
@@ -1466,35 +1567,55 @@ async function openProjectCreator() {
   );
 
   const roleSection = el('section', 'role-section');
-  roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
+  roleSection.append(el('h3', null, '各 agent 的 Harness、模型与思考强度'));
   const roleHead = el('div', 'role-row role-head');
   roleHead.append(
     el('span', 'role-name', 'agent'),
+    el('span', null, 'harness'),
     el('span', null, 'provider（按模型解析）'),
     el('span', null, '模型'),
     el('span', null, '思考强度'),
   );
   roleSection.append(roleHead);
 
-  const datalist = el('datalist');
-  datalist.id = 'model-options';
-  for (const modelId of defaults.availableModels || []) {
-    const opt = el('option');
-    opt.value = modelId;
-    datalist.append(opt);
+  const modelsByHarness = defaults.availableModelsByHarness || {
+    copilot: defaults.availableModels || [],
+    zcode: defaults.availableModels || [],
+  };
+  for (const kind of ['copilot', 'zcode']) {
+    const dl = el('datalist');
+    dl.id = 'create-model-options-' + kind;
+    for (const modelId of modelsByHarness[kind] || []) {
+      const opt = el('option');
+      opt.value = modelId;
+      dl.append(opt);
+    }
+    roleSection.append(dl);
   }
 
+  const harnessSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
   for (const role of PROJECT_ROLES) {
     const roleRow = el('div', 'role-row');
     const providerSpan = el('span', 'role-provider', modelProviders[firstModel] || '—');
-    roleRow.append(el('span', 'role-name', role), providerSpan);
+    roleRow.append(el('span', 'role-name', role));
+
+    const hSel = el('select');
+    for (const pair of HARNESS_OPTIONS) {
+      const opt = el('option', null, pair[1]);
+      opt.value = pair[0];
+      if (pair[0] === 'copilot') opt.selected = true;
+      hSel.append(opt);
+    }
 
     const modelInput = textInput(firstModel, 'model id');
-    modelInput.setAttribute('list', 'model-options');
+    modelInput.setAttribute('list', 'create-model-options-copilot');
     modelInput.addEventListener('input', () => {
       providerSpan.textContent = modelProviders[modelInput.value.trim()] || '—';
+    });
+    hSel.addEventListener('change', () => {
+      modelInput.setAttribute('list', 'create-model-options-' + hSel.value);
     });
 
     const sel = el('select');
@@ -1505,12 +1626,12 @@ async function openProjectCreator() {
       sel.append(opt);
     }
 
+    harnessSelects[role] = hSel;
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
-    roleRow.append(modelInput, sel);
+    roleRow.append(hSel, providerSpan, modelInput, sel);
     roleSection.append(roleRow);
   }
-  roleSection.append(datalist);
   form.append(roleSection);
 
   // 工人 MCP 工具：按项目配置，新建时默认「全部」（= 不限制）
@@ -1558,6 +1679,7 @@ async function openProjectCreator() {
     };
     for (const role of PROJECT_ROLES) {
       payload.models[role] = {
+        harness: harnessSelects[role].value,
         model: modelInputs[role].value.trim(),
         reasoning: reasoningSelects[role].value,
       };

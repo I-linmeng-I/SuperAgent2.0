@@ -8,6 +8,7 @@
 import type { SettleTaskInput, SettleTaskResult } from '../flows/settle.js'
 import type { FlowTask } from '../flows/index.js'
 import type { ChannelStateSnapshot, ChannelStatusEvent } from '../domain/channel-status.js'
+import type { HarnessKind } from '../harness/types.js'
 import type {
   ProjectCreateDefaults,
   ProjectCreateInput,
@@ -21,6 +22,8 @@ export interface PanelProjectInfo {
   name: string
   repoPath: string
   baseBranch: string
+  /** 项目当前绑定的默认 harness（缺省 `'copilot'`） */
+  harness?: HarnessKind
 }
 
 /** 通道快照 + 由快照时间戳派生的相对时间，供前端直接渲染 */
@@ -55,6 +58,8 @@ export interface PanelCapabilities {
   openPath: boolean
   /** 是否能把通道上的报错一键清掉（否则用户只能等下次连接恢复） */
   clearError: boolean
+  /** 是否允许在项目无活跃任务时切换绑定的 harness */
+  switchHarness: boolean
 }
 
 /** 打开系统文件管理器的结果；失败必须带原因（面板直接展示给用户） */
@@ -109,6 +114,8 @@ export interface PanelDataSource {
   readProjectDefaults?(): Promise<ProjectCreateDefaults>
   /** 新建项目配置（只写 `project.json`，需重启生效；不动仓库） */
   createProject?(input: ProjectCreateInput): Promise<ProjectEditView>
+  /** 无活跃任务时切换项目绑定的 harness（写盘并热切换生效） */
+  switchProjectHarness?(projectId: string, harness: HarnessKind): Promise<ProjectEditView>
   /**
    * 一键重启后端服务：进程内先优雅关停、再重新 `start()`。
    *

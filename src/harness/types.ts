@@ -29,6 +29,9 @@ export interface ToolArrayLike {
  */
 export type SessionMode = 'empty' | 'coding-agent'
 
+/** 支持的执行层适配器类型。 */
+export type HarnessKind = 'copilot' | 'zcode'
+
 /** 工具过滤声明：裸数组或工具集对象。 */
 export type ToolFilter = readonly string[] | ToolArrayLike
 
@@ -421,6 +424,8 @@ export interface RewindResult {
   skippedFiles: SkippedFileRestore[]
   /** 失败细节。仅失败与部分失败结果下有值。 */
   error?: string
+  /** 通过 fork 实现回退的 harness（如 zcode）在成功后返回的新 sessionId。 */
+  newSessionId?: string
 }
 
 /** 直接截断历史的结果。结构对齐 SDK `HistoryTruncateResult`。 */
@@ -506,13 +511,10 @@ export interface HarnessClient {
   ): Promise<SessionHandle>
   /** 永久删除会话及其磁盘数据。 */
   deleteSession(sessionId: string): Promise<void>
-  /**
-   * 列出可发现的 MCP server（用户 + workspace + 插件 + 内建）。
-   *
-   * 不建会话、不启动 server、无副作用（SDK `rpc.mcp.discover`）。
-   * 面板打开编辑界面时拉一次，编排层启动时也拉一次。
-   */
+  /** 列出可发现的 MCP server（用户 + workspace + 插件 + 内建）。 */
   listMcpServers(options?: { workingDirectory?: string }): Promise<McpServerInfo[]>
+  /** 释放指定目录下的会话占用（Windows 删除 worktree 前腾目录用；非所有 harness 都需要）。 */
+  releaseUnderDirectory?(directory: string): Promise<void>
   /** 关闭全部会话与运行时，返回清理错误数组（空数组 = 全部成功）。 */
   stop(): Promise<Error[]>
 }

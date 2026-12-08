@@ -2,12 +2,15 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import type { AnnounceDetail } from '../domain/gates.js'
+import type { HarnessKind } from '../harness/types.js'
 
-export type { AnnounceDetail }
+export type { AnnounceDetail, HarnessKind }
 
 export interface RoleConfig {
   provider: string
   model: string
+  /** 该角色使用的执行层适配器；未设时继承项目级 `ProjectConfig.harness`（缺省 `'copilot'`）。 */
+  harness?: HarnessKind
   /**
    * 思考强度，映射到 SDK 的 `inference.reasoningEffort`。
    *
@@ -41,6 +44,8 @@ export interface ProjectConfig {
   larkChatId?: string
   /** 播报配置；缺省 `full` */
   orchestration?: { detail?: AnnounceDetail }
+  /** 项目级默认执行层适配器；角色未单独声明 `harness` 时继承此值（缺省 `'copilot'`）。 */
+  harness?: HarnessKind
   /**
    * 本项目**工人会话**允许使用的 MCP server 名。
    *
@@ -107,6 +112,26 @@ function parseWorkerMcpServers(
   return (raw as string[]).map((item) => item.trim()).filter(Boolean)
 }
 
+function parseHarnessKind(
+  raw: unknown,
+  field: string,
+  configPath: string,
+): HarnessKind | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (raw !== 'copilot' && raw !== 'zcode') {
+    throw new Error(`"${field}" must be copilot | zcode in ${configPath}`)
+  }
+  return raw
+}
+
+/** 解析项目下某角色生效的 harness（角色显式声明 > 项目级默认 > `'copilot'`）。 */
+export function resolveRoleHarness(
+  project: ProjectConfig,
+  role: 'router' | 'planner' | 'worker' | 'memory',
+): HarnessKind {
+  return project.models[role]?.harness ?? project.harness ?? 'copilot'
+}
+
 export async function loadProjectConfig(
   projectId: string,
   projectsDir: string = 'data/projects',
@@ -149,6 +174,11 @@ export async function loadProjectConfig(
     throw new Error(`Missing required "models" roles (router/planner/worker/memory) in ${configPath}`)
   }
 
+  const projectHarness = parseHarnessKind(parsed.harness, 'harness', configPath)
+  for (const role of ['router', 'planner', 'worker', 'memory'] as const) {
+    parseHarnessKind(parsed.models[role]?.harness, `models.${role}.harness`, configPath)
+  }
+
   const detail = parseOrchestrationDetail(parsed.orchestration, configPath)
   const workerMcpServers = parseWorkerMcpServers(parsed.workerMcpServers, configPath)
   return {
@@ -161,6 +191,7 @@ export async function loadProjectConfig(
     ...(parsed.githubToken ? { githubToken: parsed.githubToken } : {}),
     ...(larkChatId ? { larkChatId } : {}),
     ...(detail ? { orchestration: { detail } } : {}),
+    ...(projectHarness ? { harness: projectHarness } : {}),
     ...(workerMcpServers === undefined ? {} : { workerMcpServers }),
     models: parsed.models,
   }

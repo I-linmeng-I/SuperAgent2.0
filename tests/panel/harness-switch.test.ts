@@ -1,0 +1,145 @@
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  createPanelDataSource,
+  readProjectCreateDefaults,
+  readProjectEditView,
+  startPanelServer,
+  type PanelServer,
+} from '../../src/panel/index.js'
+import type { FlowTask } from '../../src/flows/index.js'
+
+let dataDir: string
+let server: PanelServer | undefined
+
+beforeEach(async () => {
+  dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'panel-harness-'))
+  await fs.mkdir(path.join(dataDir, 'projects', 'p1'), { recursive: true })
+  await fs.writeFile(
+    path.join(dataDir, 'config.json'),
+    JSON.stringify(
+      {
+        defaultProjectId: 'p1',
+        providers: {
+          openaiP: { type: 'openai', baseUrl: 'https://oa.test/v1', apiKey: 'k1' },
+          anthropicP: { type: 'anthropic', baseUrl: 'https://an.test', apiKey: 'k2' },
+          azureP: { type: 'azure', baseUrl: 'https://az.test', apiKey: 'k3' },
+        },
+        models: [
+          { id: 'm-openai', provider: 'openaiP' },
+          { id: 'm-claude', provider: 'anthropicP' },
+          { id: 'm-azure', provider: 'azureP' },
+        ],
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  await fs.writeFile(
+    path.join(dataDir, 'projects', 'p1', 'project.json'),
+    JSON.stringify(
+      {
+        id: 'p1',
+        name: 'Project 1',
+        repoPath: '/repo',
+        baseBranch: 'main',
+        appId: 'cli_1',
+        appSecret: 'sec_1',
+        models: {
+          router: { provider: 'openaiP', model: 'm-openai', tools: [] },
+          planner: { provider: 'openaiP', model: 'm-openai', tools: [] },
+          worker: { provider: 'openaiP', model: 'm-openai', tools: [] },
+          memory: { provider: 'openaiP', model: 'm-openai', tools: [] },
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+})
+
+afterEach(async () => {
+  await server?.close()
+  server = undefined
+  await fs.rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+})
+
+describe('panel harness 切换与模型分流', () => {
+  it('availableModelsByHarness 为 zcode 过滤掉 azure/google 模型，copilot 保留全部', async () => {
+    const defaults = await readProjectCreateDefaults(dataDir)
+    expect(defaults.availableModelsByHarness.copilot).toEqual(['m-openai', 'm-claude', 'm-azure'])
+    expect(defaults.availableModelsByHarness.zcode).toEqual(['m-openai', 'm-claude'])
+
+    const view = await readProjectEditView(dataDir, 'p1')
+    expect(view.harness).toBe('copilot')
+    expect(view.availableModelsByHarness.zcode).toEqual(['m-openai', 'm-claude'])
+  })
+
+  it('POST /api/projects/:id/harness：无活跃任务时切换成功并热同步，有活跃任务时 409 拒绝', async () => {
+    let activeTasks: FlowTask[] = []
+    const onHarnessSwitched = vi.fn(async () => {})
+
+    const source = createPanelDataSource(
+      { getChannelStates: () => [], onChannelStateChange: () => () => {} },
+      [{ id: 'p1', name: 'Project 1', repoPath: '/repo', baseBranch: 'main', harness: 'copilot' }],
+      {
+        dataDir,
+        listActiveTasks: async () => activeTasks,
+        onHarnessSwitched,
+      },
+    )
+    server = await startPanelServer({ source, port: 0, dataDir })
+
+    // 1. 无活跃任务：切换为 zcode 成功
+    const okRes = await fetch(`${server.url}/api/projects/p1/harness`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ harness: 'zcode' }),
+    })
+    expect(okRes.status).toBe(200)
+    const okJson = (await okRes.json()) as { ok: boolean; project: { harness: string } }
+    expect(okJson.ok).toBe(true)
+    expect(okJson.project.harness).toBe('zcode')
+    expect(onHarnessSwitched).toHaveBeenCalledWith('p1', 'zcode')
+
+    const persisted = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { harness: string; models: Record<string, { harness: string }> }
+    expect(persisted.harness).toBe('zcode')
+    expect(persisted.models.worker!.harness).toBe('zcode')
+
+    // 2. 有活跃任务：拒绝切换并返回 409
+    activeTasks = [
+      {
+        projectId: 'p1',
+        taskId: 't-1',
+        title: 'active',
+        phase: 'active',
+        currentAgent: 'worker',
+        worktreePath: '/wt',
+        branch: 'task/t-1',
+      },
+    ]
+    const blockedRes = await fetch(`${server.url}/api/projects/p1/harness`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ harness: 'copilot' }),
+    })
+    expect(blockedRes.status).toBe(409)
+    expect(onHarnessSwitched).toHaveBeenCalledTimes(1)
+
+    // 3. 非法 harness 返回 400
+    const badRes = await fetch(`${server.url}/api/projects/p1/harness`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ harness: 'invalid' }),
+    })
+    expect(badRes.status).toBe(400)
+  })
+})

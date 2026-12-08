@@ -13,12 +13,15 @@
 import type { ProjectConfig } from '../config/project.js'
 import type { FlowTask } from '../flows/index.js'
 import type { SettleTaskInput, SettleTaskResult } from '../flows/settle.js'
+import type { HarnessKind } from '../harness/types.js'
 import {
+  ProjectEditError,
   createProjectConfig,
   deleteProjectConfig,
   readProjectCreateDefaults,
   readProjectEditView,
   saveProjectEdit,
+  switchProjectHarnessConfig,
   type ProjectCreateInput,
   type ProjectEditPatch,
   type ProjectEditView,
@@ -35,6 +38,7 @@ export { startPanelServer } from './server.js'
 export type { PanelServer, PanelServerOptions } from './server.js'
 export { buildSnapshot, deriveHealth, summarize, toChannelView } from './snapshot.js'
 export {
+  PANEL_HARNESSES,
   PANEL_ROLES,
   REASONING_LEVELS,
   ROLE_LABELS,
@@ -44,6 +48,7 @@ export {
   readProjectCreateDefaults,
   readProjectEditView,
   saveProjectEdit,
+  switchProjectHarnessConfig,
 } from './projects.js'
 export type {
   PanelRole,
@@ -81,6 +86,7 @@ export function toPanelProjectInfo(project: ProjectConfig): PanelProjectInfo {
     name: project.name,
     repoPath: project.repoPath,
     baseBranch: project.baseBranch,
+    harness: project.harness ?? project.models.worker?.harness ?? 'copilot',
   }
 }
 
@@ -100,6 +106,8 @@ export function createPanelDataSource(
      * 所以面板删项目前必须先把 memory.db 关掉。
      */
     closeProjectDb?: (projectId: string) => void
+    /** 无活跃任务时热切换项目 harness 后的运行时同步钩子 */
+    onHarnessSwitched?: (projectId: string, harness: HarnessKind) => Promise<void>
     /** 一键重启后端服务（进程内 shutdown → start）；未提供时面板按钮报 501 */
     restartService?: () => Promise<void>
     /** 在系统文件管理器里打开任务 worktree；未提供时路径只显示纯文本 */
@@ -114,6 +122,7 @@ export function createPanelDataSource(
           name: project.name,
           repoPath: project.repoPath,
           baseBranch: project.baseBranch,
+          ...(project.harness ? { harness: project.harness } : {}),
         },
   )
   const dataDir = options.dataDir ?? 'data'
@@ -138,14 +147,37 @@ export function createPanelDataSource(
         existing.name = view.name
         existing.repoPath = view.repoPath
         existing.baseBranch = view.baseBranch
+        existing.harness = view.harness
       } else {
         infos.push({
           id: view.id,
           name: view.name,
           repoPath: view.repoPath,
           baseBranch: view.baseBranch,
+          harness: view.harness,
         })
       }
+      return view
+    },
+    switchProjectHarness: async (
+      projectId: string,
+      harness: HarnessKind,
+    ): Promise<ProjectEditView> => {
+      if (options.listActiveTasks) {
+        const active = await options.listActiveTasks(projectId)
+        if (active.length > 0) {
+          throw new ProjectEditError(
+            'conflict',
+            `项目 "${projectId}" 当前有 ${active.length} 个活跃任务，请先完成或驳回后再切换 harness`,
+          )
+        }
+      }
+      const view = await switchProjectHarnessConfig(dataDir, projectId, harness)
+      const existing = infos.find((info) => info.id === projectId)
+      if (existing) {
+        existing.harness = view.harness
+      }
+      await options.onHarnessSwitched?.(projectId, view.harness)
       return view
     },
     deleteProject: async (projectId: string): Promise<void> => {
@@ -163,6 +195,7 @@ export function createPanelDataSource(
         name: view.name,
         repoPath: view.repoPath,
         baseBranch: view.baseBranch,
+        harness: view.harness,
       })
       return view
     },

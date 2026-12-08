@@ -23,7 +23,7 @@ import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from
 import { loadModuleConfigs } from './config/modules.js'
 import { HarnessError, markUserNotified } from './domain/errors.js'
 import { HarnessFailure } from './harness/failures.js'
-import type { ProjectConfig } from './config/project.js'
+import { resolveRoleHarness, type ProjectConfig } from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
 import { buildInference } from './config/resolve.js'
 import { createFlows, type Flows } from './flows/index.js'
@@ -42,10 +42,10 @@ import {
 import { buildBotAddedMessage } from './flows/bootstrap.js'
 import { compileSessionSpec } from './flows/spec.js'
 import type { TaskSnapshot } from './flows/worker-report.js'
-import { createHarnessClient } from './harness/copilot/index.js'
+import { createHarnessClientByKind } from './harness/factory.js'
 import { assertManagerMcpGuarded, disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
-import type { McpServerInfo } from './harness/types.js'
+import type { HarnessClient, HarnessKind, McpServerInfo } from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { killPortOwner } from './flows/port-alloc.js'
@@ -89,12 +89,18 @@ async function readPrompt(agent: string): Promise<string | undefined> {
   return readFile(path, 'utf8')
 }
 
+interface HarnessClientPair {
+  manager: HarnessClient
+  worker: HarnessClient
+}
+
 interface ProjectRuntime {
   project: ProjectConfig
   memoryStore: SqliteMemoryStore
   memory: FileMemoryPort
-  manager: ReturnType<typeof createHarnessClient>
-  worker: ReturnType<typeof createHarnessClient>
+  clients: Partial<Record<HarnessKind, HarnessClientPair>>
+  manager: HarnessClient
+  worker: HarnessClient
   runtime: RuntimeRouter
 }
 
@@ -234,7 +240,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const MCP_CATALOG_RETRIES = 3
 
   const refreshMcpCatalog = async (
-    client: ReturnType<typeof createHarnessClient>,
+    client: HarnessClient,
   ): Promise<McpServerInfo[]> => {
     let lastError: unknown
     for (let attempt = 0; attempt < MCP_CATALOG_RETRIES; attempt += 1) {
@@ -309,21 +315,39 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         ? { sessionIdleTimeoutSeconds: modules.harness.sessionIdleTimeoutSeconds }
         : {}),
     }
-    const manager = createHarnessClient({ ...harnessOptions, mode: 'empty' })
-    const worker = createHarnessClient({ ...harnessOptions, mode: 'coding-agent' })
+    const clients: Partial<Record<HarnessKind, HarnessClientPair>> = {}
+    const getClientPair = (kind: HarnessKind): HarnessClientPair => {
+      const existing = clients[kind]
+      if (existing) return existing
+      const pair: HarnessClientPair = {
+        manager: createHarnessClientByKind(kind, { ...harnessOptions, mode: 'empty' }),
+        worker: createHarnessClientByKind(kind, { ...harnessOptions, mode: 'coding-agent' }),
+      }
+      clients[kind] = pair
+      return pair
+    }
+    const defaultKind = project.harness ?? 'copilot'
+    const defaultPair = getClientPair(defaultKind)
+
+    const rtRef: { project: ProjectConfig } = { project }
 
     const runtime = new RuntimeRouter({
-      managers: manager,
-      workers: worker,
+      managers: defaultPair.manager,
+      workers: defaultPair.worker,
+      harnessFor: (role) => resolveRoleHarness(rtRef.project, role),
+      clientFor: (role, harness) => {
+        const pair = getClientPair(harness)
+        return role === 'worker' ? pair.worker : pair.manager
+      },
       registry,
-      inferenceFor: (role) => buildInference(config.global, project, [role as Role]),
+      inferenceFor: (role) => buildInference(config.global, rtRef.project, [role as Role]),
       jsonRepair: chatCompletion,
       compileSpec: (req, sessionId) => {
         const { taskId } = splitSessionKey(req.sessionKey)
         const worktreeRoot = taskId
-          ? join(dataDir, '..', '.worktrees', project.id, taskId)
+          ? join(dataDir, '..', '.worktrees', rtRef.project.id, taskId)
           : undefined
-        const taskRoot = taskId ? join(dataDir, 'projects', project.id, taskId) : undefined
+        const taskRoot = taskId ? join(dataDir, 'projects', rtRef.project.id, taskId) : undefined
         // 清单拿不到时包工头的「全禁」退化为「只禁全局名单」—— 与其静默放行，
         // 不如让这类角色直接拒绝开工。
         assertManagerMcpGuarded({
@@ -337,7 +361,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         const disabledMcpServers = disabledServersFor({
           role: req.role,
           all: mcpCatalog.names,
-          ...(project.workerMcpServers ? { workerEnabled: project.workerMcpServers } : {}),
+          ...(rtRef.project.workerMcpServers ? { workerEnabled: rtRef.project.workerMcpServers } : {}),
           ...(modules.harness.disabledMcpServers
             ? { globallyDisabled: modules.harness.disabledMcpServers }
             : {}),
@@ -388,7 +412,21 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       },
     })
 
-    runtimes.set(project.id, { project, memoryStore, memory, manager, worker, runtime })
+    const rt: ProjectRuntime = {
+      get project() {
+        return rtRef.project
+      },
+      set project(next: ProjectConfig) {
+        rtRef.project = next
+      },
+      memoryStore,
+      memory,
+      clients,
+      manager: defaultPair.manager,
+      worker: defaultPair.worker,
+      runtime,
+    }
+    runtimes.set(project.id, rt)
   }
 
   const primary = runtimes.get(config.defaultProject.id) ?? [...runtimes.values()][0]
@@ -748,6 +786,23 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       openPath: (target) => openDirectoryInSystem(target),
       // 删项目前先关掉该项目的 SQLite 句柄，否则 Windows 上 fs.rm 会因文件被占用失败
       closeProjectDb: (projectId) => runtimes.get(projectId)?.memoryStore.closeProjectDb(projectId),
+      // 无活跃任务时热切换项目绑定 harness：同步内存配置并释放旧会话句柄（无需重启进程）
+      onHarnessSwitched: async (projectId, harness) => {
+        const rt = runtimes.get(projectId)
+        if (!rt) return
+        const prev = rt.project
+        rt.project = {
+          ...prev,
+          harness,
+          models: {
+            router: { ...prev.models.router, harness },
+            planner: { ...prev.models.planner, harness },
+            worker: { ...prev.models.worker, harness },
+            memory: { ...prev.models.memory, harness },
+          },
+        }
+        await rt.runtime.dispose().catch(() => undefined)
+      },
     }),
     port: config.global.web.port,
     dataDir,
@@ -1028,8 +1083,11 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       await lark.stop()
       for (const rt of runtimes.values()) {
         await rt.runtime.dispose()
-        await rt.manager.stop()
-        await rt.worker.stop()
+        for (const pair of Object.values(rt.clients)) {
+          if (!pair) continue
+          await pair.manager.stop()
+          await pair.worker.stop()
+        }
         rt.memoryStore.closeAll()
       }
       transcript.closeAll()

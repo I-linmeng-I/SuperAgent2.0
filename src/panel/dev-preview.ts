@@ -154,6 +154,10 @@ const source: PanelDataSource = {
   readProjectDefaults: async () => ({
     availableProviders: ['teamorouter'],
     availableModels: ['deepseek-flash', 'deepseek-pro'],
+    availableModelsByHarness: {
+      copilot: ['deepseek-flash', 'deepseek-pro'],
+      zcode: ['deepseek-flash', 'deepseek-pro'],
+    },
     modelProviders: { 'deepseek-flash': 'teamorouter', 'deepseek-pro': 'teamorouter' },
   }),
   createProject: async (input) => {
@@ -183,10 +187,10 @@ const source: PanelDataSource = {
 }
 
 const previewModels = () => ({
-  router: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'low' as const },
-  planner: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'medium' as const },
-  worker: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'medium' as const },
-  memory: { provider: 'teamorouter', model: 'deepseek-flash', reasoning: 'minimal' as const },
+  router: { provider: 'teamorouter', model: 'deepseek-flash', harness: 'copilot' as const, reasoning: 'low' as const },
+  planner: { provider: 'teamorouter', model: 'deepseek-flash', harness: 'copilot' as const, reasoning: 'medium' as const },
+  worker: { provider: 'teamorouter', model: 'deepseek-flash', harness: 'copilot' as const, reasoning: 'medium' as const },
+  memory: { provider: 'teamorouter', model: 'deepseek-flash', harness: 'copilot' as const, reasoning: 'minimal' as const },
 })
 
 const previewState = new Map<string, ProjectEditView>()
@@ -205,12 +209,17 @@ function previewView(projectId: string): ProjectEditView {
     appId: 'cli_demo123456',
     appSecret: 'iEzW…5pvY',
     hasSecret: true,
+    harness: 'copilot',
     models: previewModels(),
     // 其中一个项目已设白名单（演示「按项目不同」）
     ...(projectId === 'html-tools' ? { workerMcpServers: ['github', 'playwright'] } : {}),
     isDefault: projectId === 'default-assistant',
     availableProviders: ['teamorouter'],
     availableModels: ['deepseek-flash', 'deepseek-pro'],
+    availableModelsByHarness: {
+      copilot: ['deepseek-flash', 'deepseek-pro'],
+      zcode: ['deepseek-flash', 'deepseek-pro'],
+    },
   }
   previewState.set(projectId, view)
   return view
