@@ -7,7 +7,7 @@ import type {
 } from '@larksuite/channel'
 import type { OutboundMessage } from '../../src/domain/message.js'
 import type { DownloadedAttachmentData } from '../../src/lark/attachments.js'
-import type { LarkBotClient, ReplyInThreadResult } from '../../src/lark/client.js'
+import type { LarkBotClient, RecallMessageResult, ReplyInThreadResult } from '../../src/lark/client.js'
 import { OPTIONAL_SCOPES, REQUIRED_SCOPES } from '../../src/lark/permissions.js'
 
 export interface FakeLarkBotClientOptions {
@@ -19,6 +19,8 @@ export interface FakeLarkBotClientOptions {
   failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
   /** 握手耗时（毫秒），用于模拟首发握手卡住 / 超时窗口内的重入 */
   connectDelayMs?: number
+  /** 让指定 messageId 的撤回失败；`'*'` = 全部失败（模拟超出撤回时限） */
+  recallFailMessageId?: string
 }
 
 /**
@@ -34,8 +36,11 @@ export class FakeLarkBotClient implements LarkBotClient {
   failConnect: Error | null
   failSendPredicate?: (msg: OutboundMessage, attempt: number) => Error | null
   connectDelayMs: number
+  recallFailMessageId?: string
 
   readonly sentMessages: OutboundMessage[] = []
+  /** 成功撤回过的 messageId（按调用顺序） */
+  readonly recalledMessageIds: string[] = []
   readonly resources = new Map<string, () => Promise<DownloadedAttachmentData>>()
   readonly driveFiles = new Map<string, () => Promise<DownloadedAttachmentData>>()
   readonly rawMessages = new Map<string, ApiMessageItem[]>()
@@ -62,6 +67,7 @@ export class FakeLarkBotClient implements LarkBotClient {
     this.failConnect = opts.failConnect ?? null
     this.failSendPredicate = opts.failSendPredicate
     this.connectDelayMs = opts.connectDelayMs ?? 0
+    this.recallFailMessageId = opts.recallFailMessageId
   }
 
   async connect(): Promise<void> {
@@ -133,11 +139,21 @@ export class FakeLarkBotClient implements LarkBotClient {
     return { messageId: `om_sent_${this.sentMessages.length}` }
   }
 
+  async recallMessage(messageId: string): Promise<RecallMessageResult> {
+    if (this.recallFailMessageId === '*') {
+      return { ok: false, code: 230009, message: 'Message has expired when recall message.' }
+    }
+    if (this.recallFailMessageId === messageId) {
+      return { ok: false, code: 230026, message: 'No permission to recall this message.' }
+    }
+    this.recalledMessageIds.push(messageId)
+    return { ok: true }
+  }
+
   async replyInThread(params: {
     replyToMessageId: string
     text: string
-  }): Promise<ReplyInThreadResult> {
-    if (!this.connected) {
+  }): Promise<ReplyInThreadResult> {    if (!this.connected) {
       throw new Error('Bot disconnected')
     }
     const threadId = this.messageThreads.get(params.replyToMessageId) ?? `omt_fake_${params.replyToMessageId}`

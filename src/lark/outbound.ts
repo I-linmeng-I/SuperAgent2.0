@@ -121,6 +121,7 @@ export class OutboundHandler {
       format: input.format,
       content: input.content,
       ...(input.updateMessageId ? { updateMessageId: input.updateMessageId } : {}),
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
     })
   }
 
@@ -153,6 +154,7 @@ export class OutboundHandler {
       // `markdown` 走飞书富文本（post + md 元素）；`text` 会把粗体 / 列表原样显示成符号
       format: input.format ?? 'text',
       content: text,
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
     })
   }
 
@@ -184,6 +186,7 @@ export class OutboundHandler {
       replyInThread: Boolean(target.threadId),
       format: 'card',
       content: card,
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
     })
   }
 

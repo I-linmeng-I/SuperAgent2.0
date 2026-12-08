@@ -70,6 +70,8 @@ export interface FlowsOptions {
   roleBlockFor: (agent: string) => string | undefined
   /** 通信层只读状态（`/perms` `/outbox`）；缺省时指令如实回复「未接入」 */
   channel?: InboundDeps['channel']
+  /** `/stop` 撤回服务启动卡时停掉任务端口上的进程；缺省 = 停止服务未接入 */
+  killServicePort?: InboundDeps['killServicePort']
   /** 被权限闸门挡下的建单意图（权限卡「重试」用）；缺省 = 只能回文字让用户重发 */
   pendingCreate?: InboundDeps['pendingCreate']
   /** 播报详细度：任务级 `/verbose` > 项目配置 > `full` */
@@ -280,6 +282,7 @@ export function createFlows(options: FlowsOptions): Flows {
     toolsFor: options.toolsFor,
     roleBlockFor: options.roleBlockFor,
     ...(options.channel ? { channel: options.channel } : {}),
+    ...(options.killServicePort ? { killServicePort: options.killServicePort } : {}),
     ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
     ...(options.promoteAttachments ? { promoteAttachments: options.promoteAttachments } : {}),
     ...(options.detailFor ? { detailFor: options.detailFor } : {}),

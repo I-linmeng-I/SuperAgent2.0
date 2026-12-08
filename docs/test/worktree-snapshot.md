@@ -51,3 +51,4 @@
 - 「按某历史棒还原」需要该棒的 `flow_effects` 快照记录仍在（重启后从 `raw_turn.db` 读得到，但已消费/被裁剪的历史棒拿不到）。
 - 只处理工作区文件：不改 index、不动被忽略文件、不做跨 worktree 操作。
 - 还原后的会话历史由 `/stop`、`/force-settle`、`RESTART` 各自的会话侧逻辑负责，两半互不阻塞。
+- `/stop` 现在还会撤回本轮飞书消息（出站台账 + `recallMessage`），但那部分不依赖快照，见 [feishu-recall.md](feishu-recall.md)。

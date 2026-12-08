@@ -1,6 +1,6 @@
 # 飞书通信层全量测试清单（feishu-IO）
 
-状态：通信层已完成（真实飞书服务器自动化联调 **8/8 已验证**；纯逻辑单测 **17 文件 / 92 用例已验证**；需人工在飞书客户端点击/发送的交互项 LIVE-MANUAL-03..05 未验证）。
+状态：通信层已完成（真实飞书服务器自动化联调 **8/8 + 撤回 3/3 已验证**；纯逻辑单测 **19 文件 / 102 用例已验证**；需人工在飞书客户端点击/发送的交互项 LIVE-MANUAL-03..05 未验证）。
 
 本清单覆盖 SuperAgent 2.0 飞书通信层（`src/config/`、`src/domain/`、`src/lark/`）的全部测试条目。凡涉及飞书服务器连接，均以真实服务器联调（`tests/live/lark-real.test.ts` 与 `tests/live/lark-probe.ts`）为准，每条发出消息均回拉飞书 `im.v1.message.get` 核对真实 `thread_id` 与 `sender.id`。
 
@@ -21,6 +21,7 @@
 | `LIVE-AUTO-06` | 多项目多任务断连离线队列（`outbox.jsonl`）：暂停双 Bot 队列并交叉写入 A/B/C 共 6 条，销毁并重建实例（模拟重启）连接真实飞书自动排空 | `html-tools` 按序补发 4 条（`om_x100b7f04fa78b4a8dd5343b2981e244`→A、`om_x100b7f04fa763ca4c49c7182ad42703`→B、`om_x100b7f04fa0e9ca4df0b717a4f434d1`→A、`om_x100b7f04fa04d8a4df8aeadcc200273`→B），`default-assistant` 按序补发 2 条（`om_x100b7f04fa51c0a0c05881647eab46d`→C、`om_x100b7f04fa6e9ca0df09a14559a8050`→C），回拉 `thread_id` 与 `sender.id` 100% 准确 | 已验证 |
 | `LIVE-AUTO-07` | 真实长连接被断开后，`reconnectProject`（与自动重连共用 `recoverRuntime`）重建真实 WS；`lastConnectedAt` 刷新、`reconnectAttempts` 归零、`getChannelStates().health === 'ok'`，并真实出站回拉核对 | `html-tools` `lastConnectedAt=1795427785230`、`ws=connected`；重连后出站回拉 `sender.id === cli_aa73108a3078dc1b` 且正文含 `[LIVE-AUTO-07]` | 已验证 |
 | `LIVE-AUTO-08` | 合并转发与引用回复的真实附件下载：真实 `im.v1.message.mergeForward` 合并 3 个真实文件消息（含两个同名文件），真实 `im.v1.message.reply` 引用其中一条；入站后逐个下载并校验 | 合并转发 `om_x100b7f7490d6bcb4c4e737cff618765`，`fetchRawMessage` 返回 4 项（容器 + 3 子消息）；落盘 3 个文件 `合并甲.txt \| 重名.txt \| 重名_2.txt`，`source === 'merge_forward'`，3 个 SHA-256 与本地一致；引用回复 `om_x100b7f7490e0d0b0dd14a1c80584f54` 落盘 1 个文件、`source === 'reply'`、SHA-256 一致 | 已验证 |
+| `RECALL-LIVE-01..03` | 真实飞书撤回：发一条文本消息 → `recallMessage` → 回拉核对 → 重复撤回 | `om_x100b7e47e7c21ca0ce7b7a5fb3859f1`：撤回前 `deleted=false`；撤回返回 `{ok:true}`；回拉 `deleted=true`；重复撤回仍按成功处理。详见 [feishu-recall.md](feishu-recall.md) | 已验证 |
 
 **附件来源已核实的平台行为（真实取证）：**
 

@@ -81,6 +81,8 @@ export interface NotifyLarkPort {
     taskId: string
     format: OutboundFormat
     content: string | object | OutboundFileContent | OutboundImageContent
+    /** 出站来源键（`/stop` 撤回本轮时排除自己的回执） */
+    sourceId?: string
   }): Promise<void>
   askUser(input: {
     projectId: string
@@ -91,6 +93,8 @@ export interface NotifyLarkPort {
     text: string
     /** 缺省 `text`；`markdown` 走飞书富文本（保留粗体 / 列表 / 代码块） */
     format?: 'text' | 'markdown'
+    /** 出站来源键（`/stop` 撤回本轮时排除自己的回执） */
+    sourceId?: string
   }): Promise<void>
   sendMergeCard(input: MergeCardInput): Promise<void>
   /**
@@ -109,6 +113,8 @@ export interface NotifyLarkPort {
     url?: string
     /** 工人写给用户的「打开后要做什么」；卡片正文展示 */
     nextSteps?: string
+    /** 出站来源键（`service-card:<handoffSeq>`）；撤回时识别服务卡并停进程 */
+    sourceId?: string
   }): Promise<void>
   /**
    * 失败卡片（带「重试 / 放弃」按钮）。
@@ -420,6 +426,7 @@ export class Notifier {
         ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
         text: input.text,
         format: 'markdown',
+        sourceId: input.sourceId,
       })
     } else {
       await this.deps.lark.sendToTask({
@@ -427,6 +434,7 @@ export class Notifier {
         taskId: input.taskId,
         format: 'markdown',
         content: input.text,
+        sourceId: input.sourceId,
       })
     }
     this.markEffect(input.projectId, input.taskId, effectKey, 'charter-write', {
@@ -515,6 +523,7 @@ export class Notifier {
       ...(input.port === undefined ? {} : { port: input.port }),
       ...(input.url === undefined ? {} : { url: input.url }),
       ...(input.nextSteps === undefined ? {} : { nextSteps: input.nextSteps }),
+      sourceId: `service-card:${input.handoffSeq}`,
     })
     this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
       handoffSeq: input.handoffSeq,

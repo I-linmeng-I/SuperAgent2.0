@@ -55,6 +55,8 @@ describe('SVC-NOTIFY sendServiceCard', () => {
       command: 'npm',
       args: ['run', 'dev'],
       port: 4402,
+      // 撤回时据此识别「本轮发过服务卡」，并把任务端口上的进程停掉
+      sourceId: 'service-card:3',
     })
   })
 

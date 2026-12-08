@@ -1,0 +1,111 @@
+# 回退与撤回本轮飞书消息（测试记录）
+
+被测对象：`/stop`（别名 `/undo`、`/回退`）的撤回半场 + 出站消息台账。
+
+- `src/lark/sent-log.ts`：发送成功才落台账（`messageId + at + sourceId`），按任务分文件。
+- `src/lark/index.ts`：`LarkCommLayer.recallTaskMessages` 按「本棒快照时间 → 当前」取台账，逐条撤回。
+- `src/lark/client.ts`：`recallMessage` → 飞书 `DELETE /im/v1/messages/:message_id`。
+- `src/flows/inbound.ts`：回退后调用撤回，结果与回退结论分开如实播报。
+
+## 单测 / 集成测试（离线，真实临时目录 + Fake 客户端）
+
+| 文件 | 条目 | 覆盖 | 状态 |
+| --- | --- | --- | --- |
+| `tests/lark/sent-log.test.ts` | SENTLOG-01..04 | 按任务落盘、按时间取回、移除已撤回、坏行跳过、无文件不抛错 | 已验证 |
+| `tests/lark/recall.test.ts` | RECALL-01..06 | 发送成功才落台账；时间窗外的消息不撤；`sourceId` 排除自己的回执；服务卡带 `service-card:` 来源键并计入 `serviceCards`；失败如实计数；未知项目 / 非法时间起点报错 | 已验证 |
+| `tests/flows/stop-undo-recall.test.ts` | ORC-CMD-10 / ORC-UNDO-01..02 | `/undo`、`/回退` 归一为 `/stop`；撤回调用参数（`since` + 排除回执）；部分失败 / 抛错 / 未接入 / 拿不到起点都不推翻回退结论 | 已验证 |
+| `tests/flows/stop-undo-recall.test.ts` | ORC-UNDO-03 | **空闲时对已完成的轮次发 `/undo`**：按 `flow_effects` 里的起点回退会话、还原快照并撤回消息 | 已验证 |
+| `tests/flows/stop-undo-recall.test.ts` | ORC-UNDO-04 | 本轮发过服务卡 → 按章程 `web_port` 停进程；端口无进程 / 未发服务卡 / 无端口记录 / 停进程报错都如实播报 | 已验证 |
+| `tests/flows/stop-rewind.test.ts` | ORC-STOP-* | 原有会话回退 + 文件快照还原不被撤回改动破坏 | 已验证 |
+| `tests/flows/notify-delivery.test.ts` | NOTIFY-SRC-01..03 | `sourceId` 从 Notifier 透传到 `sendToTask` / `askUser`；服务卡固定带 `service-card:<handoffSeq>` | 已验证 |
+| `tests/flows/service-card-delivery.test.ts` | SVC-NOTIFY-01 | 服务卡原料交给通信层时带 `sourceId = service-card:<handoffSeq>`（撤回时识别服务卡） | 已验证 |
+| `tests/panel/help.test.ts` | PANEL-HELP | 面板 `/help` 与飞书 `/help` 都能看到 `/stop`、`/undo`、`/回退` 与撤回说明 | 已验证 |
+
+> 真实杀进程能力沿用 `tests/flows/port-alloc.test.ts` 的 PORT-05（真实子进程 TCP / UDP，`killPortOwner` 命中并回收）；本刀新增的是「`/stop` 在 `serviceCards > 0` 时按章程 `web_port` 调它」。
+
+运行：
+
+```powershell
+node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
+node node_modules/vitest/vitest.mjs run tests/lark/sent-log.test.ts tests/lark/recall.test.ts tests/flows/stop-undo-recall.test.ts tests/flows/stop-rewind.test.ts tests/flows/notify-delivery.test.ts tests/flows/service-card-delivery.test.ts tests/panel/help.test.ts
+```
+
+真实运行结果（2026-12-08）：
+
+```text
+tests/lark/sent-log.test.ts                 4 passed
+tests/lark/recall.test.ts                   6 passed
+tests/flows/stop-undo-recall.test.ts       16 passed
+tests/flows/stop-rewind.test.ts            18 passed
+tests/flows/notify-delivery.test.ts        14 passed
+tests/flows/service-card-delivery.test.ts    3 passed
+tests/panel/help.test.ts                     2 passed
+
+Test Files  7 passed (7)
+     Tests  63 passed (63)
+```
+
+类型检查：
+
+```text
+node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
+（exit 0）
+```
+
+## 真实飞书实测（`tests/live/recall-probe.ts`）
+
+运行（在仓库根执行，使用 `data/config.json` 的真实应用凭据）：
+
+```powershell
+node node_modules/tsx/dist/cli.mjs .worktrees/<pid>/<tid>/tests/live/recall-probe.ts
+```
+
+真实输出（2026-12-08，项目 `PersonalAssistant`，测试群 `oc_f831fc6197d27b868554c46e515cc49b`）：
+
+```text
+项目=PersonalAssistant 已发送 messageId=om_x100b7e47e7c21ca0ce7b7a5fb3859f1
+撤回前 deleted=false
+[PASS] RECALL-LIVE-01 recallMessage => {"ok":true}
+[PASS] RECALL-LIVE-02 回拉 deleted=true
+[PASS] RECALL-LIVE-03 重复撤回仍按成功处理 => {"ok":true}
+```
+
+结论：
+
+- RECALL-LIVE-01：机器人可以撤回自己发出的消息（`DELETE /im/v1/messages/:message_id` 返回 `code=0`）。
+- RECALL-LIVE-02：撤回后回拉该 `message_id`，飞书返回 `deleted=true`，确认消息真实消失。
+- RECALL-LIVE-03：重复撤回报「已删除」按成功处理，重复点击不会把结果报成失败。
+
+## 真实模型实测：已完成的轮次也能回退（`tests/live/undo-completed-round-probe.ts`）
+
+模拟用户场景：第 1 棒让模型记住暗号并写文件（真实完成）；第 2 棒问暗号（证明上下文带着）；
+然后按 `/undo` 的同一套 rewind + 快照还原退到第 1 棒开始前，再问暗号。
+
+运行（在仓库根执行）：
+
+```powershell
+node node_modules/tsx/dist/cli.mjs .worktrees/<pid>/<tid>/tests/live/undo-completed-round-probe.ts
+```
+
+真实输出（2026-12-08，`deepseek-flash`）：
+
+```text
+第 1 棒（86551ms，工具 2 次）：reply="已完成。" file="undo"
+[PASS] UNDO-LIVE-01 回退前第 2 棒回答="蓝鲸七号"
+[PASS] UNDO-LIVE-02 outcome=success eventsRemoved=29 points=2 → 0
+[PASS] UNDO-LIVE-03 快照还原=restored，undo-proof.txt 已清=true，git status=干净
+[PASS] UNDO-LIVE-04 回退后第 3 棒回答="不知道"
+
+[PASS] UNDO-LIVE 汇总：4/4 通过
+```
+
+结论：**已完成的轮次可以回退**。会话事件被真实移除（29 条、回退点 2 → 0），工作区文件按快照还原，
+模型对回退前的提问不再有上下文记忆（回答「不知道」）。
+
+## 边界（已知限制）
+
+- 飞书只允许机器人撤回**自己发的**消息；撤回时限由企业管理员设置（常见 24 小时），超时返回 `230009`，只在结果里报「N 条未撤回」，不推翻回退。
+- 用户自己发的那条提问不会消失（飞书不允许机器人撤用户消息）；回退后的结果会提示用户重新发送。
+- 回退覆盖会话上下文、工作区文件与本轮飞书消息；任务级 `progress.json` / 章程里已经写入的条目不会自动回滚。
+- 断网期间积压在 `outbox.jsonl` 的消息不做撤销 —— 断网时本来就发不出飞书消息（非目标）。
+- 已批准合并进基线的改动撤不回来；那时任务已结单、话题绑定已摘，`/stop` 不会在旧话题里生效。

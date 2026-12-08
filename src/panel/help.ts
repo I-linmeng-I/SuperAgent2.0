@@ -22,12 +22,17 @@ function escapeHtml(text: string): string {
 export function renderCommandsHelp(): string {
   const rows = COMMANDS.map((command) => {
     const signature = command.usage ? `/${command.name} ${command.usage}` : `/${command.name}`
+    const alias = command.aliases?.length
+      ? `<br><span class="help-alias">别名 ${command.aliases
+          .map((item) => escapeHtml(`/${item}`))
+          .join('、')}</span>`
+      : ''
     const note = command.note
       ? `<span class="help-note">${escapeHtml(command.note)}</span>`
       : ''
     return [
       '      <tr>',
-      `        <td><code>${escapeHtml(signature)}</code></td>`,
+      `        <td><code>${escapeHtml(signature)}</code>${alias}</td>`,
       `        <td class="help-scope">${escapeHtml(COMMAND_SCOPE_LABELS[command.scope])}</td>`,
       `        <td>${escapeHtml(command.description)}${note}</td>`,
       '      </tr>',

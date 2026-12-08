@@ -48,6 +48,7 @@ import { RuntimeRouter } from './harness/router.js'
 import type { McpServerInfo } from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
+import { killPortOwner } from './flows/port-alloc.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
 import type { GitPort, MemoryPort } from './flows/ports.js'
 import { LarkCommLayer } from './lark/index.js'
@@ -641,7 +642,11 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       permissions: (projectId) => lark.checkPermissions(projectId),
       ensurePermissions: (projectId) => lark.ensurePermissions(projectId),
       status: (projectId) => lark.getStatus(projectId),
+      // `/stop`（含 /undo、/回退）撤回本轮已发的飞书消息
+      recallTaskMessages: (input) => lark.recallTaskMessages(input),
     },
+    // `/stop` 撤回服务启动卡时停掉任务端口上的进程（与结单回收同一实现）
+    killServicePort: (port) => killPortOwner(port),
     // 被权限闸门挡下的建单意图（权限卡「重试」要接着原来的请求开工）
     pendingCreate: createPendingCreateStore((projectId) =>
       join(dataDir, 'projects', projectId, 'pending-create.json'),
