@@ -207,8 +207,12 @@ async function createE2ESandbox(options: E2EOptions) {
       asks.push({ ...(input.taskId ? { taskId: input.taskId } : {}), text: input.text })
     },
     async sendMergeCard(input) {
-      cards.push({ taskId: input.taskId, title: input.title })
+      // 播报卡无底部决策按钮（buttons: []）；cards 只记合并审批卡
+      if (input.buttons?.length === 0 || !input.title) return
+      cards.push({ taskId: input.taskId ?? '', title: input.title })
     },
+    async sendServiceCard() {},
+    async sendFailureCard() {},
   }
 
   const attachmentsService = new AttachmentService(dataDir)

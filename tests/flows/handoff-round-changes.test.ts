@@ -46,14 +46,15 @@ describe('RND 播报卡只算本棒增量', () => {
     await handleInbound(h.deps, msg())
 
     const text = handoffText(h.notify.sendHandoff.mock.calls[0])
-    expect(text).toContain('## 本轮修改')
-    expect(text).toContain('- **a.ts** `src/` +3 −1')
+    expect(text).toContain('# 本轮修改')
+    expect(text).toContain("- **a.ts** `src/` <font color='green'>+3</font> <font color='red'>−1</font>")
     // 增量基准必须是开工快照的树，不是 HEAD
     expect(h.git.diffSinceSnapshot).toHaveBeenCalledWith(PROJECT, TASK, expect.any(String))
     // 余量样式对齐截图：61.2K/262K 个令牌（已用 23%）
     expect(text).toContain('61.2K/262K 个令牌')
     expect(text).toContain('已用 23%')
-    expect(text.indexOf('## 上下文余量')).toBeGreaterThan(text.indexOf('planner 判定'))
+    expect(text).not.toContain('# 上下文余量')
+    expect(text.indexOf('61.2K/262K 个令牌')).toBeGreaterThan(text.indexOf('planner 判定'))
   })
 
   it('RND-02 本棒没改文件、执行层没上报用量时，两节都不出现', async () => {
@@ -64,7 +65,7 @@ describe('RND 播报卡只算本棒增量', () => {
     await handleInbound(h.deps, msg())
 
     const text = handoffText(h.notify.sendHandoff.mock.calls[0])
-    expect(text).not.toContain('## 本轮修改')
-    expect(text).not.toContain('## 上下文余量')
+    expect(text).not.toContain('# 本轮修改')
+    expect(text).not.toContain('个令牌')
   })
 })

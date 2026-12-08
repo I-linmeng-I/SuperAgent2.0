@@ -118,15 +118,15 @@ describe('合并播报（§5）', () => {
     })
     // 一条消息：以工人行开头、以判定行收尾，中间用 `---` 分段
     expect(text.startsWith('[writer] 我完成了：')).toBe(true)
-    expect(text.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
+    expect(text.endsWith("**planner 判定：<font color='green'>通过</font>** —— 交给 checker · 满足 F1/F3")).toBe(true)
     expect(text).toContain('\n\n---\n\n## 任务进度')
     // 两节恒定出现（没填就是「无」），且都在判定之前
-    expect(text).toContain('## 任务进度\n\n- [ ] 无')
+    expect(text).toContain('## 任务进度\n\n- ⬜ 无')
     expect(text).toContain('## 风险\n\n- ⚠️ 无')
     expect(text.indexOf('## 风险')).toBeLessThan(text.indexOf('**planner 判定'))
   })
 
-  it('done 渲染成 - [x] 并排在 - [ ] 之前', () => {
+  it('done 渲染成 - ✅ 并排在 - ⬜ 之前', () => {
     const text = formatHandoffMessage({
       workerLine: formatWorkerLine({
         agent: 'writer',
@@ -137,9 +137,9 @@ describe('合并播报（§5）', () => {
       done: ['接了报错分支'],
       todos: ['映射表没建'],
     })
-    expect(text).toContain('- [x] 接了报错分支')
-    expect(text).toContain('- [ ] 映射表没建')
-    expect(text.indexOf('- [x] 接了报错分支')).toBeLessThan(text.indexOf('- [ ] 映射表没建'))
+    expect(text).toContain('- ✅ 接了报错分支')
+    expect(text).toContain('- ⬜ 映射表没建')
+    expect(text.indexOf('- ✅ 接了报错分支')).toBeLessThan(text.indexOf('- ⬜ 映射表没建'))
   })
 
   it('REJECT / UNCERTAIN / RESTART 三套模板', () => {
@@ -187,26 +187,26 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待确认' }),
     })
 
-    expect(text.startsWith('## [worker]')).toBe(true)
+    expect(text.startsWith('# [worker]')).toBe(true)
     expect(text).toContain('这个项目是什么、给谁用，请确认')
     expect(text).not.toContain('我完成了')
-    expect(text).toContain('**planner 判定：待你确认**')
+    expect(text).toContain("**planner 判定：<font color='orange'>待你确认</font>**")
     expect(text).toContain('待确认')
   })
 
-  it('sendHandoff 带 mention 时走 @ 通道，同一 handoffSeq 不重发', async () => {
-    const sent: string[] = []
+  it('sendHandoff 带 mention 时走卡片，@ 作为首个元素，同一 handoffSeq 不重发', async () => {
+    const cards: Record<string, unknown>[] = []
     const applied = new Set<string>()
     const notifier = new Notifier({
       lark: {
         sendToTask: async () => {
-          sent.push('sendToTask')
+          throw new Error('播报不该再走 sendToTask')
         },
-        askUser: async (input) => {
-          sent.push(`askUser:${input.userId}:${input.text}`)
+        askUser: async () => {
+          throw new Error('播报不该再走 askUser')
         },
-        sendMergeCard: async () => {
-          sent.push('sendMergeCard')
+        sendMergeCard: async (input) => {
+          cards.push(input as Record<string, unknown>)
         },
       },
       transcript: {
@@ -231,22 +231,26 @@ describe('转人工播报：@ 合并进同一条消息', () => {
     expect(await notifier.sendHandoff(input)).toBe('sent')
     expect(await notifier.sendHandoff(input)).toBe('duplicate')
 
-    // 只投递一次，且走 @ 用户通道（不用 sendToTask）
-    expect(sent).toHaveLength(1)
-    expect(sent[0]!.startsWith('askUser:u1:')).toBe(true)
+    // 只投递一次；@ 与正文在同一张卡里，@ 是首个元素
+    expect(cards).toHaveLength(1)
+    const elements = cards[0]!.elements as { tag: string; content?: string }[]
+    expect(elements[0]).toEqual({ tag: 'markdown', content: '<at id=u1></at>' })
+    expect(elements.some((element) => element.content?.includes('正文'))).toBe(true)
   })
 
-  it('播报一律走 markdown 通道（粗体 / 列表 / 代码块才能渲染）', async () => {
-    const formats: string[] = []
+  it('播报一律走卡片通道（只有卡片能把本轮修改折起来）', async () => {
+    const sent: string[] = []
     const notifier = new Notifier({
       lark: {
-        sendToTask: async (input) => {
-          formats.push(`sendToTask:${input.format}`)
+        sendToTask: async () => {
+          throw new Error('播报不该再走 sendToTask')
         },
-        askUser: async (input) => {
-          formats.push(`askUser:${input.format ?? 'text'}`)
+        askUser: async () => {
+          throw new Error('播报不该再走 askUser')
         },
-        sendMergeCard: async () => undefined,
+        sendMergeCard: async () => {
+          sent.push('sendMergeCard')
+        },
       },
       transcript: {
         recordEffect: () => 'applied' as const,
@@ -263,7 +267,50 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       mention: { userId: 'u1' },
     })
 
-    expect(formats).toEqual(['sendToTask:markdown', 'askUser:markdown'])
+    expect(sent).toEqual(['sendMergeCard', 'sendMergeCard'])
+  })
+
+  it('播报卡底部末尾自带「撤回本轮回复」按钮（有服务时与启动服务并排）', async () => {
+    const cards: Record<string, unknown>[] = []
+    const notifier = new Notifier({
+      lark: {
+        sendToTask: async () => undefined,
+        askUser: async () => undefined,
+        sendMergeCard: async (input) => {
+          cards.push(input as unknown as Record<string, unknown>)
+        },
+        sendServiceCard: async () => undefined,
+        sendFailureCard: async () => undefined,
+      },
+      transcript: {
+        recordEffect: () => 'applied' as const,
+        getEffect: () => undefined,
+      },
+    })
+
+    await notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 1, text: '正文' })
+    await notifier.sendHandoff({
+      projectId: 'p1',
+      taskId: 't1',
+      handoffSeq: 2,
+      text: '正文',
+      service: { label: '预览', command: 'npm', args: ['run', 'dev'], port: 4402 },
+    })
+
+    const lastOf = (idx: number) => {
+      const els = cards[idx]!.elements as Record<string, any>[]
+      return els[els.length - 1]
+    }
+    const plainButtons = lastOf(0)!.columns.map((c: any) => c.elements[0])
+    expect(plainButtons.map((b: any) => b.text.content)).toEqual(['撤回本轮回复'])
+    expect(plainButtons[0].behaviors[0].value).toEqual({
+      action: 'undo-round',
+      projectId: 'p1',
+      taskId: 't1',
+    })
+
+    const serviceButtons = lastOf(1)!.columns.map((c: any) => c.elements[0])
+    expect(serviceButtons.map((b: any) => b.text.content)).toEqual(['启动服务', '撤回本轮回复'])
   })
 
   it('工人原文块：保留换行与 Markdown，空值不炸', () => {
@@ -272,7 +319,7 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       text: '还差 **三项** 没确认：\n\n1. 项目定位\n2. 工作流\n3. 协作约定',
     })
 
-    expect(block.startsWith('## [worker]')).toBe(true)
+    expect(block.startsWith('# [worker]')).toBe(true)
     expect(block).toContain('**三项**')
     expect(block).toContain('1. 项目定位')
   })

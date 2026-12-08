@@ -81,26 +81,6 @@ describe('SVC-FILE parseServiceContent', () => {
     expect(result.problems.join()).toContain('url')
   })
 
-  it('SVC-FILE-08b nextSteps 保留换行、去首尾空白，超长截断', () => {
-    const result = parseServiceContent(
-      JSON.stringify({
-        command: 'node',
-        nextSteps: '  先点「开始」\r\n再看结果区  ',
-      }),
-    )
-    expect(result.service?.nextSteps).toBe('先点「开始」\n再看结果区')
-
-    const long = parseServiceContent(
-      JSON.stringify({ command: 'node', nextSteps: 'x'.repeat(SERVICE_FILE_LIMITS.maxNextStepsChars + 20) }),
-    )
-    expect(long.service?.nextSteps?.length).toBe(SERVICE_FILE_LIMITS.maxNextStepsChars)
-  })
-
-  it('SVC-FILE-08c nextSteps 不是字符串 / 空白 → 不设置该字段', () => {
-    expect(parseServiceContent(JSON.stringify({ command: 'node', nextSteps: 42 })).service?.nextSteps).toBeUndefined()
-    expect(parseServiceContent(JSON.stringify({ command: 'node', nextSteps: '   ' })).service?.nextSteps).toBeUndefined()
-  })
-
   it('SVC-FILE-09 isSafeCommand 与 gates.json 的命令同口径', () => {
     expect(isSafeCommand('npm')).toBe(true)
     expect(isSafeCommand('C:\\tools\\serve.cmd')).toBe(true)

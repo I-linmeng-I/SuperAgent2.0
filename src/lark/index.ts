@@ -42,7 +42,14 @@ import { Router } from './routing.js'
 import { SentMessageLog } from './sent-log.js'
 import type { ServiceCardInput } from './service-card.js'
 import { StatusHub } from './status-hub.js'
+import {
+  THINKING_CONTENT_ID,
+  THINKING_PANEL_ID,
+  buildCollapseThinkingPatch,
+  buildThinkingCard,
+} from './thinking-card.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
+import type { ThinkingStreamHandle } from '../domain/ports.js'
 
 export interface ReconnectPolicy {
   /** 是否开启自动重连，默认 true */
@@ -756,6 +763,123 @@ export class LarkCommLayer implements LarkPort {
 
   async sendServiceCard(input: ServiceCardInput): Promise<void> {
     await this.outbound.sendServiceCard(input)
+  }
+
+  /**
+   * 打开一张 CardKit 2.0 流式思考过程卡（默认展开，结束后自动折叠并关闭流式模式）。
+   *
+   * 旁路能力：缺少话题绑定、客户端不支持流式接口或发送失败时返回 `undefined` 并记 warn，
+   * 绝不阻断工人执行。成功发送后顺手记入 `sentLog`，`/stop` 撤回时一并撤掉。
+   */
+  async openThinkingStream(input: {
+    projectId: string
+    taskId: string
+    agent?: string
+    initialContent: string
+  }): Promise<ThinkingStreamHandle | undefined> {
+    const rt = this.runtimes.get(input.projectId)
+    if (
+      !rt ||
+      !rt.client.createAndSendStreamingCard ||
+      !rt.client.streamCardElementContent ||
+      !rt.client.patchCardElement ||
+      !rt.client.updateCardSettings
+    ) {
+      return undefined
+    }
+    const binding = await this.topicBindings.getBindingByTask(input.projectId, input.taskId)
+    if (!binding || !binding.chatId || !binding.rootMessageId) return undefined
+
+    let cardId: string
+    let messageId: string
+    try {
+      const created = await rt.client.createAndSendStreamingCard({
+        chatId: binding.chatId,
+        replyToMessageId: binding.rootMessageId,
+        replyInThread: true,
+        card: buildThinkingCard({
+          ...(input.agent ? { agent: input.agent } : {}),
+          initialContent: input.initialContent,
+        }),
+      })
+      cardId = created.cardId
+      messageId = created.messageId
+    } catch (error) {
+      console.warn(
+        `[thinking-stream] 开卡失败（忽略） task=${input.taskId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+      return undefined
+    }
+
+    rt.inbound.recordSentMessageId(messageId)
+    await this.sentLog
+      .record(input.projectId, {
+        messageId,
+        at: Date.now(),
+        taskId: input.taskId,
+        ...(binding.topicId ? { topicId: binding.topicId } : {}),
+        sourceId: 'thinking-stream',
+        format: 'card',
+      })
+      .catch(() => undefined)
+
+    // 飞书流式模式 10 分钟后自动关闭，第 9 分钟自动续期一次
+    const RENEW_INTERVAL_MS = 9 * 60_000
+    let sequence = 1
+    let lastStreamingRenewAt = Date.now()
+    const streamContent = rt.client.streamCardElementContent.bind(rt.client)
+    const patchElement = rt.client.patchCardElement.bind(rt.client)
+    const updateSettings = rt.client.updateCardSettings.bind(rt.client)
+
+    return {
+      async update(content: string): Promise<void> {
+        try {
+          if (Date.now() - lastStreamingRenewAt >= RENEW_INTERVAL_MS) {
+            await updateSettings(cardId, { config: { streaming_mode: true } }, sequence++)
+            lastStreamingRenewAt = Date.now()
+          }
+          await streamContent(cardId, THINKING_CONTENT_ID, content, sequence++)
+        } catch (error) {
+          console.warn(
+            `[thinking-stream] 流式推送失败（忽略） task=${input.taskId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        }
+      },
+
+      async finish(headerMarkdown: string, finalContent?: string): Promise<void> {
+        try {
+          if (finalContent !== undefined) {
+            await streamContent(cardId, THINKING_CONTENT_ID, finalContent, sequence++)
+          }
+          await patchElement(
+            cardId,
+            THINKING_PANEL_ID,
+            buildCollapseThinkingPatch(headerMarkdown),
+            sequence++,
+          )
+          await updateSettings(
+            cardId,
+            {
+              config: {
+                streaming_mode: false,
+                summary: { content: headerMarkdown.replace(/\*\*/g, '') },
+              },
+            },
+            sequence++,
+          )
+        } catch (error) {
+          console.warn(
+            `[thinking-stream] 收口折叠失败（忽略） task=${input.taskId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        }
+      },
+    }
   }
 
   async sendFailureCard(input: {

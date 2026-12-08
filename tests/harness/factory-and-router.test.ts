@@ -58,7 +58,11 @@ describe('harness factory & RuntimeRouter 多 harness 路由', () => {
   it('factory 校验 harness 类型', () => {
     expect(isHarnessKind('copilot')).toBe(true)
     expect(isHarnessKind('zcode')).toBe(true)
+    expect(isHarnessKind('codex')).toBe(true)
     expect(isHarnessKind('other')).toBe(false)
+
+    const codexClient = createHarnessClientByKind('codex', { baseDirectory: process.cwd() })
+    expect(typeof codexClient.createSession).toBe('function')
 
     expectHarnessError(
       () => createHarnessClientByKind('other' as HarnessKind, { baseDirectory: process.cwd() }),

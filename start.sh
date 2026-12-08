@@ -160,5 +160,55 @@ for (const line of lines) {
 
 detect_zcode_env
 
+# === Codex 路径配置（macOS / Linux，start.command 复用本脚本） ===
+# 优先以当前运行中的 Codex 进程目录为准；未运行时才读取下方环境变量或默认目录。
+# 如未运行且安装在自定义目录，可取消下方注释并改为实际路径：
+# export CODEX_CLI_PATH="/Applications/Codex.app/Contents/Resources/codex"
+detect_codex_env() {
+  codex_bin=""
+
+  if command -v ps >/dev/null 2>&1; then
+    codex_bin="$(ps -ax -o args= 2>/dev/null | node -e '
+const fs = require("fs");
+const path = require("path");
+const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+for (const line of lines) {
+  const t = line.trim();
+  if (!t) continue;
+  const app = /(\/[^\s"\x27]+?Codex\.app)\/Contents\//i.exec(t);
+  if (app && app[1]) {
+    const c = path.join(app[1], "Contents", "Resources", "codex");
+    if (fs.existsSync(c)) { process.stdout.write(c); break; }
+  }
+  const bin = /(\/[^\s"\x27]+?\/codex)(?:\s|$)/i.exec(t);
+  if (bin && bin[1] && fs.existsSync(bin[1])) { process.stdout.write(bin[1]); break; }
+}
+' 2>/dev/null)"
+  fi
+
+  if [ -n "$codex_bin" ] && [ -f "$codex_bin" ]; then
+    export CODEX_CLI_PATH="$codex_bin"
+    return 0
+  fi
+
+  if [ -z "${CODEX_CLI_PATH:-}" ]; then
+    for candidate in \
+      "/Applications/Codex.app/Contents/Resources/codex" \
+      "$HOME/Applications/Codex.app/Contents/Resources/codex" \
+      "$HOME/.codex/plugins/.plugin-appserver/codex" \
+      "/opt/homebrew/bin/codex" \
+      "/usr/local/bin/codex" \
+      "$HOME/.local/bin/codex"
+    do
+      if [ -f "$candidate" ]; then
+        export CODEX_CLI_PATH="$candidate"
+        break
+      fi
+    done
+  fi
+}
+
+detect_codex_env
+
 printf 'Harness 需自行安装并完成配置。\n'
 exec npm start

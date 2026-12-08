@@ -2,17 +2,20 @@
 
 > **何时出现**：任意一轮工人产出交回时。`/verbose on` 或项目默认档。
 > **谁产出**：`src/flows/render-card.ts` → `renderHandoffCard`，经 `Notifier.sendHandoff` 以
-> `format: 'markdown'` 发出（飞书侧是 **post + md 元素**，不是卡片）。
+> `sendMergeCard` 发出（飞书侧是 **CardKit 2.0 卡片**，`schema: '2.0'`，**无 header**）。
 > **结构**：工人正文 → `本轮修改` → `文件验证` / `命令验证` → `待办` → `风险` → `planner 判定`。
+> **折叠**：`本轮修改` 一节由 `renderBodyElements` 转成 `collapsible_panel`（默认收起），
+> 标题行 `本轮修改 · N 个文件 +X −Y` 一行占位，展开才出文件清单。改十几个文件时
+> 正文不再被挤掉。其余小节原样保留为 markdown 元素。
 > **只有工人正文是散文**，其余四节全由代码渲染：`本轮修改` 来自 git numstat，验证来自门禁
 > 执行结果，`待办` / `风险` 来自 worktree 根的 `status.json`（`todos` / `risks` 两个字符串数组，
 > 编排层在建单时写入空文件）。工人只填条目内容，`- [ ]` / `- ⚠️` 前缀、空值写法「无」、
 > 节内顺序都由 `renderTodos` / `renderRisks` 生成；工人若仍在正文里写了同名小节，
 > 会被先剥掉再重渲染（同一信息出现两次比不出现更糟）。
-> **注意**：播报走 **post + md 元素**，`<font color>` 在那儿**不生效**（实测），
-> 所以 `renderHandoffCard` 一律**不着色**（`renderFileLine` / `renderVerify` 的 `color` 传 `false`），
-> 改动量与验证结论都是纯文本。合并卡（`04-merge-card.md`）是真 CardKit 卡片，
-> 那里的同款标签才着色。两者共用 `render-card.ts` 同一批函数，只差一个开关。
+> **注意**：播报**曾经**走 post + md 元素（`<font color>` 不生效），现在改走 CardKit 卡片，
+> 技术上已能着色，但 `renderHandoffCard` 仍**一律不着色**（`renderFileLine` / `renderVerify`
+> 的 `color` 传 `false`），本次只换载体、不改配色。合并卡（`04-merge-card.md`）的
+> 同款标签是着色的。两者共用 `render-card.ts` 同一批函数，只差一个开关。
 
 ---
 
@@ -31,7 +34,7 @@
 
 ---
 
-## 本轮修改
+## 本轮修改 · 2 个文件 +151 −16
 
 - **README.md** +31 −8
 

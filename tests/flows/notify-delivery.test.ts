@@ -38,17 +38,17 @@ function fakeTranscript(options: { recordThrows?: boolean } = {}) {
 
 function fakeLark(options: { sendThrows?: Error | number } = {}) {
   let remaining = typeof options.sendThrows === 'number' ? options.sendThrows : options.sendThrows ? Infinity : 0
-  const sendToTask = vi.fn(async () => {
+  const maybeThrow = () => {
     if (remaining > 0) {
       remaining -= 1
       const err = options.sendThrows
       throw err instanceof Error ? err : new Error('send failed')
     }
-  })
+  }
   return {
-    sendToTask,
+    sendToTask: vi.fn(async () => maybeThrow()),
     askUser: vi.fn(async () => {}),
-    sendMergeCard: vi.fn(async () => {}),
+    sendMergeCard: vi.fn(async () => maybeThrow()),
     sendServiceCard: vi.fn(async () => {}),
   }
 }
@@ -88,7 +88,7 @@ describe('③ 播报 at-least-once', () => {
     await expect(
       notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 3, text: '第一棒' }),
     ).rejects.toThrow('网络抖动')
-    expect(lark.sendToTask).toHaveBeenCalledTimes(2)
+    expect(lark.sendMergeCard).toHaveBeenCalledTimes(2)
   })
 
   it('NOTIFY-02 已成功记账的同一 handoffSeq 不再重发', async () => {
@@ -101,7 +101,7 @@ describe('③ 播报 at-least-once', () => {
       notifier.sendHandoff({ projectId: 'p1', taskId: 't1', handoffSeq: 3, text: '第一棒' }),
     ).resolves.toBe('duplicate')
 
-    expect(lark.sendToTask).toHaveBeenCalledTimes(1)
+    expect(lark.sendMergeCard).toHaveBeenCalledTimes(1)
     expect(transcript.recordEffect).toHaveBeenCalledTimes(1)
   })
 
@@ -114,7 +114,7 @@ describe('③ 播报 at-least-once', () => {
     expect(transcript.recordEffect).toHaveBeenCalledTimes(1)
   })
 
-  it('NOTIFY-04 mention 通道同样先发后记账', async () => {
+  it('NOTIFY-04 mention 同样先发后记账，@ 合进同一张卡', async () => {
     const { notifier, transcript, lark } = makeNotifier()
 
     await expect(
@@ -127,7 +127,8 @@ describe('③ 播报 at-least-once', () => {
       }),
     ).resolves.toBe('sent')
 
-    expect(lark.askUser).toHaveBeenCalledTimes(1)
+    expect(lark.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(lark.askUser).not.toHaveBeenCalled()
     expect(lark.sendToTask).not.toHaveBeenCalled()
     expect(transcript.recorded.size).toBe(1)
   })

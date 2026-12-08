@@ -151,7 +151,7 @@ export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
       maxIdenticalToolCalls: 5,
     },
     nudgeLimit: 3,
-    progressEveryMinutes: 5,
+    progressEveryMinutes: 10,
     progressReasoningChars: 300,
   },
   inbound: { maxRounds: 6 },

@@ -225,6 +225,7 @@ The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account
 - **CS-08**：`outputSchema` 走 `--output-schema <file>`，返回原生 JSON，无需 `json-repair.ts`。
 - **CS-09**：失败形状固定 `turn.started` → 顶层 `{"type":"error"}` → `turn.failed`，CLI `exit=1`；SDK 不给结构化错误类型，只能解析事件。
 - **CS-10**：`sandboxMode: 'workspace-write'` 可真实落盘。
+- **探针临时目录**：`createdDirs` + `finally(rm)` 已实测生效（`CS-02` 跑前 `codex-sdk-*` 计数 0、跑后 0，用例仍 PASS），单文件 `tsc` `EXIT=0`。
 
 ## 6. 接入结论
 

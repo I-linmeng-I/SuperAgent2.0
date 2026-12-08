@@ -71,14 +71,16 @@ afterEach(async () => {
 })
 
 describe('panel harness 切换与模型分流', () => {
-  it('availableModelsByHarness 为 zcode 过滤掉 azure/google 模型，copilot 保留全部', async () => {
+  it('availableModelsByHarness 为 zcode 过滤掉 azure/google，为 codex 仅保留 openai，copilot 保留全部', async () => {
     const defaults = await readProjectCreateDefaults(dataDir)
     expect(defaults.availableModelsByHarness.copilot).toEqual(['m-openai', 'm-claude', 'm-azure'])
     expect(defaults.availableModelsByHarness.zcode).toEqual(['m-openai', 'm-claude'])
+    expect(defaults.availableModelsByHarness.codex).toEqual(['m-openai'])
 
     const view = await readProjectEditView(dataDir, 'p1')
     expect(view.harness).toBe('copilot')
     expect(view.availableModelsByHarness.zcode).toEqual(['m-openai', 'm-claude'])
+    expect(view.availableModelsByHarness.codex).toEqual(['m-openai'])
   })
 
   it('POST /api/projects/:id/harness：无活跃任务时切换成功并热同步，有活跃任务时 409 拒绝', async () => {
@@ -114,6 +116,18 @@ describe('panel harness 切换与模型分流', () => {
     expect(persisted.harness).toBe('zcode')
     expect(persisted.models.worker!.harness).toBe('zcode')
 
+    // 1b. 无活跃任务：切换为 codex 成功
+    const codexRes = await fetch(`${server.url}/api/projects/p1/harness`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ harness: 'codex' }),
+    })
+    expect(codexRes.status).toBe(200)
+    const codexJson = (await codexRes.json()) as { ok: boolean; project: { harness: string } }
+    expect(codexJson.ok).toBe(true)
+    expect(codexJson.project.harness).toBe('codex')
+    expect(onHarnessSwitched).toHaveBeenCalledWith('p1', 'codex')
+
     // 2. 有活跃任务：拒绝切换并返回 409
     activeTasks = [
       {
@@ -132,7 +146,7 @@ describe('panel harness 切换与模型分流', () => {
       body: JSON.stringify({ harness: 'copilot' }),
     })
     expect(blockedRes.status).toBe(409)
-    expect(onHarnessSwitched).toHaveBeenCalledTimes(1)
+    expect(onHarnessSwitched).toHaveBeenCalledTimes(2)
 
     // 3. 非法 harness 返回 400
     const badRes = await fetch(`${server.url}/api/projects/p1/harness`, {

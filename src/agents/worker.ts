@@ -7,7 +7,7 @@
 import { HarnessError } from '../domain/errors.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import type { WatchdogReason } from '../harness/types.js'
-import type { AgentRunResult, AgentRuntimePort } from './runtime.js'
+import type { AgentActivityEvent, AgentRunResult, AgentRuntimePort } from './runtime.js'
 
 /**
  * 慢轮看门狗阈值（docs/orchestration.md §9.2）。
@@ -76,6 +76,8 @@ export interface WorkerRunInput {
   nudgeLimit?: number
   /** 每次自动续跑时回调（编排层据此落 `handoff_logs`） */
   onNudge?: (event: WorkerNudgeEvent) => void | Promise<void>
+  /** 运行中实时活动回调（思考块 / 工具调用），透传给执行层 */
+  onActivity?: (event: AgentActivityEvent) => void
   /**
    * 工作区指纹（本棒开始 / 结束各取一次）。返回串不同 = 这一棒确实推进了。
    *
@@ -160,6 +162,7 @@ export async function runWorker(
       // 任何固定上限都会把正常轮次误判成超时并落一条空产出。
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       ...(input.restate ? { restate: true } : {}),
+      ...(input.onActivity ? { onActivity: input.onActivity } : {}),
       watchdog,
     })
 

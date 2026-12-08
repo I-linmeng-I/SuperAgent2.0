@@ -5,11 +5,12 @@
 import { HarnessError, type HarnessClient, type HarnessClientOptions, type HarnessKind } from './types.js'
 import { createHarnessClient as createCopilotClient } from './copilot/index.js'
 import { createZCodeClient } from './zcode/index.js'
+import { createCodexClient } from './codex/index.js'
 
-export const SUPPORTED_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode']
+export const SUPPORTED_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex']
 
 export function isHarnessKind(value: unknown): value is HarnessKind {
-  return value === 'copilot' || value === 'zcode'
+  return value === 'copilot' || value === 'zcode' || value === 'codex'
 }
 
 export function createHarnessClientByKind(
@@ -18,5 +19,6 @@ export function createHarnessClientByKind(
 ): HarnessClient {
   if (kind === 'copilot') return createCopilotClient(options)
   if (kind === 'zcode') return createZCodeClient(options)
+  if (kind === 'codex') return createCodexClient(options)
   throw new HarnessError('invalid-options', `不支持的 harness 类型: ${String(kind)}`)
 }

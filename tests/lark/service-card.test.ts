@@ -50,13 +50,6 @@ describe('SERVICE-CARD buildServiceCard', () => {
     expect(text).not.toContain('npm run dev')
   })
 
-  it('SERVICE-CARD-01b 工人给了「打开后这样做」就渲染在正文', () => {
-    const card = buildServiceCard({ ...input, nextSteps: '先点左边的「开始」，再看结果区有没有出现绿色勾。' })
-    const text = JSON.stringify(elements(card))
-    expect(text).toContain('打开后这样做')
-    expect(text).toContain('先点左边的「开始」')
-  })
-
   it('SERVICE-CARD-01c 固定标注「只能在这台电脑上打开」（服务只监听 127.0.0.1）', () => {
     const card = buildServiceCard(input)
     const text = JSON.stringify(elements(card))
@@ -94,13 +87,11 @@ describe('SERVICE-CARD buildServiceCard', () => {
     expect(serviceUrlOf({})).toBeUndefined()
   })
 
-  it('SERVICE-CARD-05 buildServiceCardPayload 可直接复用（nextSteps 不进载荷）', () => {
+  it('SERVICE-CARD-05 buildServiceCardPayload 可直接复用', () => {
     const payload = buildServiceCardPayload({
       ...input,
       url: 'http://127.0.0.1:4402/app',
-      nextSteps: '先点开始',
     })
     expect(payload['url']).toBe('http://127.0.0.1:4402/app')
-    expect(payload['nextSteps']).toBeUndefined()
   })
 })

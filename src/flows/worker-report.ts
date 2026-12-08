@@ -41,6 +41,7 @@ import { readChangesFile } from './changes-file.js'
 import { readStatusFile } from './status-file.js'
 import { readServiceFile, writeEmptyServiceFile } from './service-file.js'
 import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
+import { createThinkingStreamController } from './thinking-stream.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
 import type { ContextUsage } from '../agents/runtime.js'
 import { isOrchestrationFile } from '../domain/orchestration-files.js'
@@ -288,44 +289,70 @@ export async function runWorkerRound(
   }
   const nudgeLimit = Math.max(0, input.nudgeLimit ?? WORKER_NUDGE_LIMIT)
 
-  const stopProgressReport = startProgressReport(deps, input)
+  const notify = input.progressReport?.notify
+  const useThinkingStream = Boolean(notify?.supportsThinkingStream?.())
+  const thinkingStream = useThinkingStream
+    ? createThinkingStreamController({
+        agent: input.toAgent,
+        open: (initialContent) =>
+          notify!.openThinkingStream({
+            projectId: input.projectId,
+            taskId: input.taskId,
+            agent: input.toAgent,
+            initialContent,
+          }),
+      })
+    : undefined
+
+  // 通信层支持流式卡片时直接走流式思考卡；不支持时回退旧的定时进度文本播报
+  const stopProgressReport = thinkingStream ? undefined : startProgressReport(deps, input)
   const listChangedFiles = deps.listChangedFiles
-  const result = await runWorker(deps.runtime, {
-    projectId: input.projectId,
-    taskId: input.taskId,
-    prompt,
-    ...(input.tools ? { tools: input.tools } : {}),
-    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-    ...(input.restate ? { restate: true } : {}),
-    watchdog,
-    nudgeLimit,
-    ...(listChangedFiles
-      ? {
-          probeWorkspace: async () =>
-            (await listChangedFiles(input.worktreePath)).slice().sort().join('\n'),
-        }
-      : {}),
-    onNudge: (event) => {
-      nudgeEvents.push(event)
-      // 续跑必须让用户看见「是接着干，不是从零重来」——否则只能看到耗时反复归零，
-      // 误以为系统在无限重试。与进度播报同一条旁路（失败吞掉、不 @、不落库）。
-      const notify = input.progressReport?.notify
-      if (notify === undefined) return
-      void notify
-        .sendProgress({
-          projectId: input.projectId,
-          taskId: input.taskId,
-          text: [
-            `⏱ 第 ${event.attempt}/${nudgeLimit} 次自动续跑：${describeWatchdog(event.reason, watchdog)}` +
-              `（已跑 ${formatElapsed(event.elapsedMs)}，工具 ${event.toolCalls} 次）`,
-            '已中止这一轮并向**同一会话**发「继续」：已完成的改动全部保留，不是从零重试。',
-          ].join('\n'),
-        })
-        .catch(() => undefined)
-    },
-  }).finally(() => {
+  let workerFailed = false
+  let result: Awaited<ReturnType<typeof runWorker>>
+  try {
+    result = await runWorker(deps.runtime, {
+      projectId: input.projectId,
+      taskId: input.taskId,
+      prompt,
+      ...(input.tools ? { tools: input.tools } : {}),
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(input.restate ? { restate: true } : {}),
+      ...(thinkingStream ? { onActivity: (event) => thinkingStream.onActivity(event) } : {}),
+      watchdog,
+      nudgeLimit,
+      ...(listChangedFiles
+        ? {
+            probeWorkspace: async () =>
+              (await listChangedFiles(input.worktreePath)).slice().sort().join('\n'),
+          }
+        : {}),
+      onNudge: (event) => {
+        nudgeEvents.push(event)
+        // 续跑必须让用户看见「是接着干，不是从零重来」——否则只能看到耗时反复归零，
+        // 误以为系统在无限重试。与进度播报同一条旁路（失败吞掉、不 @、不落库）。
+        if (notify === undefined) return
+        void notify
+          .sendProgress({
+            projectId: input.projectId,
+            taskId: input.taskId,
+            text: [
+              `⏱ 第 ${event.attempt}/${nudgeLimit} 次自动续跑：${describeWatchdog(event.reason, watchdog)}` +
+                `（已跑 ${formatElapsed(event.elapsedMs)}，工具 ${event.toolCalls} 次）`,
+              '已中止这一轮并向**同一会话**发「继续」：已完成的改动全部保留，不是从零重试。',
+            ].join('\n'),
+          })
+          .catch(() => undefined)
+      },
+    })
+  } catch (error) {
+    workerFailed = true
+    throw error
+  } finally {
     stopProgressReport?.()
-  })
+    if (thinkingStream) {
+      await thinkingStream.finish({ failed: workerFailed })
+    }
+  }
 
   // §9.2：自动续跑不发卡片，但必须在流水里留痕（`action = '自动续跑'`）。
   // 用 `PASS` 作为 verdict —— 续跑不是判决，只是「本轮没有结论」，靠 `action` 区分。
@@ -736,10 +763,46 @@ export async function auditRound(
     done = recorded.snapshot.done
   }
 
+  /*
+   * 「启动服务」区：直接合并进播报卡末尾（不再另发第二张卡）。只有本棒真的声明了
+   * 可运行的端口服务（且任务有分配端口）才附带；发完立刻清空 `service.json`。
+   */
+  let embeddedService:
+    | {
+        label: string
+        command: string
+        args: readonly string[]
+        port: number
+        url?: string
+      }
+    | undefined
+  if (modeForService !== 'audit_restate' && service.present) {
+    const spec = service.service
+    const port = snapshot.charter.web_port
+    if (service.problems.length > 0) {
+      console.warn(
+        `[service] service.json 声明无效，跳过启动按钮 task=${input.taskId}: ${service.problems.join('；')}`,
+      )
+    }
+    if (spec && port !== undefined) {
+      embeddedService = {
+        label: spec.label,
+        command: spec.command,
+        args: spec.args,
+        port,
+        ...(spec.url === undefined ? {} : { url: spec.url }),
+      }
+    } else if (spec) {
+      console.warn(`[service] 工人声明了服务但没有分配端口，跳过启动按钮 task=${input.taskId}`)
+    }
+  }
+
+  const speaker = input.fromAgent ?? input.toAgent
   await deps.notify.sendHandoff({
     projectId: input.projectId,
     taskId: input.taskId,
     handoffSeq: handoff.handoffSeq,
+    title: `[${speaker}]`,
     text: formatHandoffMessage({
       workerLine,
       decision,
@@ -755,45 +818,10 @@ export async function auditRound(
       risks: status.risks,
     }),
     ...(decision.verdict === 'UNCERTAIN' && input.askUser ? { mention: input.askUser } : {}),
+    ...(embeddedService ? { service: embeddedService } : {}),
   })
 
-  /*
-   * 「启动服务」卡片：**紧跟播报卡之后**发。只有本棒真的声明了可运行的端口服务
-   * （且任务有分配端口）才发；纯讨论 / Unity 之类没有端口产出的回合不发。
-   * 发完立刻把 `service.json` 清空 —— 下一棒不重写就不会再发一遍。
-   */
   if (modeForService !== 'audit_restate' && service.present) {
-    const spec = service.service
-    const port = snapshot.charter.web_port
-    if (service.problems.length > 0) {
-      console.warn(
-        `[service] service.json 声明无效，跳过启动卡片 task=${input.taskId}: ${service.problems.join('；')}`,
-      )
-    }
-    if (spec && port !== undefined) {
-      try {
-        await deps.notify.sendServiceCard({
-          projectId: input.projectId,
-          taskId: input.taskId,
-          handoffSeq: handoff.handoffSeq,
-          label: spec.label,
-          command: spec.command,
-          args: spec.args,
-          port,
-          ...(spec.url === undefined ? {} : { url: spec.url }),
-          ...(spec.nextSteps === undefined ? {} : { nextSteps: spec.nextSteps }),
-        })
-      } catch (error) {
-        // 附卡是旁路能力：发不出去不能影响这一棒的播报与结单
-        console.warn(
-          `[service] 启动卡片发送失败（忽略） task=${input.taskId}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        )
-      }
-    } else if (spec) {
-      console.warn(`[service] 工人声明了服务但没有分配端口，跳过启动卡片 task=${input.taskId}`)
-    }
     await writeEmptyServiceFile(input.worktreePath).catch(() => undefined)
   }
 

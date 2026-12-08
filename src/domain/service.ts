@@ -29,8 +29,6 @@ export const SERVICE_FILE_LIMITS = {
   maxUrlChars: 300,
   /** 服务名的字符上限（卡片标题一行放得下） */
   maxLabelChars: 60,
-  /** 「打开后要做什么」说明的字符上限 */
-  maxNextStepsChars: 300,
   /** 记问题的条数上限 */
   maxProblems: 12,
 } as const
@@ -45,13 +43,6 @@ export interface ServiceSpec {
   args: string[]
   /** 给用户打开的相对完整地址（缺省由端口拼 `http://127.0.0.1:<port>`） */
   url?: string
-  /**
-   * 工人写给用户的「打开页面后要做什么」（卡片正文展示）。
-   *
-   * 卡片不展示启动命令 —— 懂的人不需要看，不懂的人看了也没用；用户真正需要的是
-   * 「点开之后先点哪、看哪里才能判断这次做得对不对」。
-   */
-  nextSteps?: string
 }
 
 /** 文件解析结果；`present` = 文件存在（用于每棒读完就清空） */
@@ -208,19 +199,6 @@ export function parseServiceContent(raw: string | undefined): ServiceFileResult 
     else problems.push(`service.json 的 url 不是 http(s) 地址（"${urlRaw}"），已忽略`)
   }
 
-  // 「打开后要做什么」：工人写给用户的说明，保留换行（卡片里按行渲染），超长截断
-  let nextSteps: string | undefined
-  const nextRaw = typeof candidate['nextSteps'] === 'string' ? candidate['nextSteps'] : undefined
-  if (nextRaw !== undefined) {
-    const normalized = nextRaw.replace(/\r\n/g, '\n').trim()
-    if (normalized) {
-      nextSteps =
-        normalized.length > SERVICE_FILE_LIMITS.maxNextStepsChars
-          ? `${normalized.slice(0, SERVICE_FILE_LIMITS.maxNextStepsChars - 1)}…`
-          : normalized
-    }
-  }
-
   return {
     present: true,
     service: {
@@ -228,7 +206,6 @@ export function parseServiceContent(raw: string | undefined): ServiceFileResult 
       command,
       args,
       ...(url === undefined ? {} : { url }),
-      ...(nextSteps === undefined ? {} : { nextSteps }),
     },
     problems,
   }

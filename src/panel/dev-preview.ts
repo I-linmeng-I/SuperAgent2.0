@@ -157,6 +157,7 @@ const source: PanelDataSource = {
     availableModelsByHarness: {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
+      codex: ['deepseek-flash', 'deepseek-pro'],
     },
     modelProviders: { 'deepseek-flash': 'teamorouter', 'deepseek-pro': 'teamorouter' },
   }),
@@ -219,6 +220,7 @@ function previewView(projectId: string): ProjectEditView {
     availableModelsByHarness: {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
+      codex: ['deepseek-flash', 'deepseek-pro'],
     },
   }
   previewState.set(projectId, view)

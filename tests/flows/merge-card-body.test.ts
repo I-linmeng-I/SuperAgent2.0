@@ -41,9 +41,9 @@ describe('CARD-BODY-01 段落顺序：已完成 → 本轮修改 → 验证 → 
     expect(parts[0]).toBe('任务 `task-1` 已完成，请审核合并。')
 
     // 「文件验证」「命令验证」之间也用 --- 分隔，所以用位置比较而不是固定下标
-    const changed = body.indexOf('## 本轮修改')
-    const fileVerify = body.indexOf('### 文件验证')
-    const cmdVerify = body.indexOf('### 命令验证')
+    const changed = body.indexOf('# 本轮修改')
+    const fileVerify = body.indexOf('## 文件验证')
+    const cmdVerify = body.indexOf('## 命令验证')
     const summary = body.indexOf('**摘要**：')
     expect(changed).toBeGreaterThan(0)
     expect(fileVerify).toBeGreaterThan(changed)
@@ -83,7 +83,7 @@ describe('CARD-BODY-02 冲突块：措辞分「已处理」与「尚未处理」
 
   it('冲突块排在「本轮修改」之前', () => {
     const body = renderMergeCardBody({ ...base, conflictNotes: '处理了' })
-    expect(body.indexOf('存在冲突')).toBeLessThan(body.indexOf('## 本轮修改'))
+    expect(body.indexOf('存在冲突')).toBeLessThan(body.indexOf('# 本轮修改'))
   })
 
   it('冲突文件逐条列出，并带上改动量', () => {
@@ -170,16 +170,16 @@ describe('CARD-BODY-04 fileSummaries 优先于 workerText', () => {
 describe('CARD-BODY-05 门禁小节：没有明细就不留空壳', () => {
   it('无门禁时既没有「文件验证」也没有「命令验证」', () => {
     const body = renderMergeCardBody({ taskId: 'task-1', summary: '做完了' })
-    expect(body).not.toContain('### 文件验证')
-    expect(body).not.toContain('### 命令验证')
+    expect(body).not.toContain('## 文件验证')
+    expect(body).not.toContain('## 命令验证')
   })
 
   it('只有 file_exists 时不出「命令验证」', () => {
     const gates: GateOutcome[] = [{ id: 'g1', type: 'file_exists', ok: false, path: 'src/a.ts' }]
     const body = renderMergeCardBody({ taskId: 'task-1', gates })
-    expect(body).toContain('### 文件验证')
-    expect(body).toContain('- [ ] `src/a.ts`')
-    expect(body).not.toContain('### 命令验证')
+    expect(body).toContain('## 文件验证')
+    expect(body).toContain("- <font color='red'>✘</font> `src/a.ts`")
+    expect(body).not.toContain('## 命令验证')
   })
 
   it('失败的命令门禁带输出尾部', () => {
@@ -194,7 +194,7 @@ describe('CARD-BODY-05 门禁小节：没有明细就不留空壳', () => {
       },
     ]
     const body = renderMergeCardBody({ taskId: 'task-1', gates })
-    expect(body).toContain('### 命令验证')
+    expect(body).toContain('## 命令验证')
     expect(body).toContain('npm test')
     expect(body).toContain('FAIL tests/a.test.ts')
   })

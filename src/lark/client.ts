@@ -65,6 +65,29 @@ export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientE
   fetchGrantedScopes(): Promise<string[]>
   /** 已订阅事件 / 卡片回调；拿不到的维度用 checked=false 标未知（Fake 客户端可不实现） */
   fetchSubscriptions?(): Promise<AppSubscriptions>
+  /** 创建并发送 CardKit 2.0 流式卡片（返回 `cardId` 供后续局部流式更新） */
+  createAndSendStreamingCard?(params: {
+    chatId: string
+    replyToMessageId?: string
+    replyInThread?: boolean
+    card: object
+  }): Promise<{ cardId: string; messageId: string }>
+  /** 流式更新指定富文本元素内容（`cardkit.v1.cardElement.content`） */
+  streamCardElementContent?(
+    cardId: string,
+    elementId: string,
+    content: string,
+    sequence: number,
+  ): Promise<void>
+  /** 局部更新组件属性（如折叠 `collapsible_panel`：`cardkit.v1.cardElement.patch`） */
+  patchCardElement?(
+    cardId: string,
+    elementId: string,
+    partialElement: object,
+    sequence: number,
+  ): Promise<void>
+  /** 更新卡片全局设置（如开关 `streaming_mode`：`cardkit.v1.card.settings`） */
+  updateCardSettings?(cardId: string, settings: object, sequence: number): Promise<void>
 }
 
 function pickStrings(values: Array<string | undefined> | undefined): string[] {
@@ -349,6 +372,64 @@ export class RealLarkBotClient implements LarkBotClient {
 
     const res = await this.channel.send(message.chatId, { text: bodyText }, sendOpts)
     return { messageId: res.messageId }
+  }
+
+  async createAndSendStreamingCard(params: {
+    chatId: string
+    replyToMessageId?: string
+    replyInThread?: boolean
+    card: object
+  }): Promise<{ cardId: string; messageId: string }> {
+    const sendOpts: SendOptions | undefined = params.replyToMessageId
+      ? {
+          replyTo: params.replyToMessageId,
+          ...(params.replyInThread ? { replyInThread: true } : {}),
+        }
+      : undefined
+    const { cardId } = await this.channel.createCard(params.card)
+    const res = await this.channel.send(params.chatId, { cardId }, sendOpts)
+    this.managedCards.set(res.messageId, { kind: 'card-id', cardId, sequence: 0 })
+    return { cardId, messageId: res.messageId }
+  }
+
+  async streamCardElementContent(
+    cardId: string,
+    elementId: string,
+    content: string,
+    sequence: number,
+  ): Promise<void> {
+    const resp = await this.channel.rawClient.cardkit.v1.cardElement.content({
+      path: { card_id: cardId, element_id: elementId },
+      data: { content, sequence },
+    })
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(`cardElement.content failed: code=${resp.code} msg=${resp.msg ?? ''}`)
+    }
+  }
+
+  async patchCardElement(
+    cardId: string,
+    elementId: string,
+    partialElement: object,
+    sequence: number,
+  ): Promise<void> {
+    const resp = await this.channel.rawClient.cardkit.v1.cardElement.patch({
+      path: { card_id: cardId, element_id: elementId },
+      data: { partial_element: JSON.stringify(partialElement), sequence },
+    })
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(`cardElement.patch failed: code=${resp.code} msg=${resp.msg ?? ''}`)
+    }
+  }
+
+  async updateCardSettings(cardId: string, settings: object, sequence: number): Promise<void> {
+    const resp = await this.channel.rawClient.cardkit.v1.card.settings({
+      path: { card_id: cardId },
+      data: { settings: JSON.stringify(settings), sequence },
+    })
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(`card.settings failed: code=${resp.code} msg=${resp.msg ?? ''}`)
+    }
   }
 
   async recallMessage(messageId: string): Promise<RecallMessageResult> {

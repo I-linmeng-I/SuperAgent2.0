@@ -583,11 +583,11 @@ interface TranscriptPort {
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | 工人块（`full`）    | `**[{agent}]**` + 工人原文（保留换行与 Markdown，上限 `WORKER_BLOCK_MAX = 4000` 字）；用户要靠原文判断审计判得对不对 |
 | 工人行（`compact`） | `[{agent}] {summary}，交给 {nextAgent}。`；`summary` 以「我完成了：」开头，≤ 60 字，超长加 `…`                   |
-| 分隔线                | 固定 `---`（单独一行，前后各一个空行）                                                                                 |
+| 分隔线                | 卡片 `hr` 元素（正文里的 `---` 被切分吃掉后补回，见 `renderBodyElements`）                                             |
 | 审计行                | `[planner] 判定 {verdict} · 依据 {F*} · {去向} · {门禁摘要}`                                                        |
-| 整体                  | 一条飞书消息，不分条发送                                                                                                 |
+| 整体                  | 一张飞书卡片（无 header），不分条发送                                                                                   |
 
-**必须走富文本发送**：整条经 `sendToTask({ format: 'markdown' })` 或 `askUser({ format: 'markdown' })` 投递，飞书侧编成 `post` + `md` 元素。用纯 `text` 会把 `**粗体**` / `### 标题` / 列表符号原样当成字符喷出来——2026-11-30 实测，用户无法阅读工人产出，也就无法判断 `PASS` 对不对。
+**必须走富文本发送**：整条经 `sendMergeCard` 以 CardKit 2.0 卡片投递（正文按 `SECTION_SEPARATOR` 切成 `markdown` / `hr` / `collapsible_panel` 元素）；其余通知类消息仍走 `sendToTask({ format: 'markdown' })` 或 `askUser({ format: 'markdown' })`，飞书侧编成 `post` + `md` 元素。用纯 `text` 会把 `**粗体**` / `### 标题` / 列表符号原样当成字符喷出来——2026-11-30 实测，用户无法阅读工人产出，也就无法判断 `PASS` 对不对。
 
 `[...]` 前缀只取三种：`[{工人角色名}]`、`[planner]`、`[初始化]`（仅初始化任务开场，见 §3.3）。除这三种以外不新造前缀，也不把非审计文案写成 `[planner]`。
 
@@ -711,7 +711,7 @@ interface TranscriptPort {
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
 11. `charter` + `handoff_logs` + `flow_effects` 单事务落盘。
-12. `notify` 发一条合并消息（工人块 + `---` + 审计行，`effectKey` 去重；`format: 'markdown'`）。
+12. `notify` 发一张卡片（工人块 + `hr` + 审计行，`effectKey` 去重；CardKit 2.0，`elements` 多元素，无 header）。
 13. `maintenance` 异步触发，释放锁。
 
 ### 6.1 结构化输出（`responseSchema`）—— 已实测生效，作为第一道防线
@@ -1023,7 +1023,7 @@ flowchart LR
 
 **问题**：真实任务一棒一小时起步，此前的**唯一**过程可见性是用户手发 `/status` 采样一次 —— 用户既不知道工人在干什么，又必须在 `stalled` 后手打「继续」，观感等同于坐牢。
 
-**动作**：`runWorkerRound` 期间起独立定时器，每 `worker.progressEveryMinutes`（默认 5 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
+**动作**：`runWorkerRound` 期间起独立定时器，每 `worker.progressEveryMinutes`（默认 10 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
 
 ```
 ⏳ 工人还在跑（已 12m40s，工具 38 次）
@@ -1042,7 +1042,7 @@ flowchart LR
 
 **三条硬约束**：
 
-1. **不 @ 用户** —— 走 `sendToTask`，不然每 5 分钟一条会推成手机骚扰；
+1. **不 @ 用户** —— 走 `sendToTask`，不然周期性一条会推成手机骚扰；
 2. **思考链截断** —— 只取末尾 `worker.progressReasoningChars`（默认 300）字，折叠换行、去代码块围栏（`domain/progress-note.ts`）；
 3. **绝不落库** —— 不写 `raw_turns`、不写记忆。否则下一棒 `resume` 时工人会读到自己的「剧透」，审计上下文也被污染。
 

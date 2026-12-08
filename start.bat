@@ -56,6 +56,28 @@ if not defined ZCODE_CLI_PATH (
   )
 )
 
+rem === Codex 路径配置 ===
+rem 优先以当前运行中的 Codex 进程目录为准；未运行时再探微软商店包或默认目录。
+rem 如安装在自定义目录，可取消下方注释并改为实际路径：
+rem set "CODEX_CLI_PATH=C:\Users\you\.codex\plugins\.plugin-appserver\codex.exe"
+set "CODEX_PROC_BIN="
+for /f "usebackq delims=" %%I in (`powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Name Codex,codex -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -First 1; if ($p) { $d = Split-Path -Parent $p; foreach ($c in @((Join-Path $d 'resources\codex.exe'), (Join-Path $d 'app\resources\codex.exe'), $p)) { if (Test-Path $c) { $c; break } } }" 2^>nul`) do (
+  if not defined CODEX_PROC_BIN set "CODEX_PROC_BIN=%%I"
+)
+if defined CODEX_PROC_BIN (
+  set "CODEX_CLI_PATH=%CODEX_PROC_BIN%"
+)
+if not defined CODEX_CLI_PATH (
+  for /f "usebackq delims=" %%I in (`powershell -NoProfile -NonInteractive -Command "$loc = (Get-AppxPackage -Name OpenAI.Codex -ErrorAction SilentlyContinue).InstallLocation | Select-Object -First 1; if ($loc) { $c = Join-Path $loc 'app\resources\codex.exe'; if (Test-Path $c) { $c } }" 2^>nul`) do (
+    if not defined CODEX_CLI_PATH set "CODEX_CLI_PATH=%%I"
+  )
+)
+if not defined CODEX_CLI_PATH (
+  if exist "%UserProfile%\.codex\plugins\.plugin-appserver\codex.exe" (
+    set "CODEX_CLI_PATH=%UserProfile%\.codex\plugins\.plugin-appserver\codex.exe"
+  )
+)
+
 echo Harness 需自行安装并完成配置。
 call npm start
 set "exitCode=%errorlevel%"

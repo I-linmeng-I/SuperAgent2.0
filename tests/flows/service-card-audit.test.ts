@@ -56,15 +56,15 @@ const passDecision = {
 
 function makeDeps(snap: TaskSnapshot = snapshot()): {
   deps: AuditRoundDeps
-  sendServiceCard: ReturnType<typeof vi.fn>
+  sendHandoff: ReturnType<typeof vi.fn>
 } {
-  const sendServiceCard = vi.fn(async () => 'sent')
+  const sendHandoff = vi.fn(async () => 'sent')
   const deps = {
     runtime: {
       run: vi.fn(async () => ({ text: JSON.stringify(passDecision), sessionId: 'sess' })),
     },
     transcript: { appendHandoff: vi.fn(async () => ({ handoffSeq: 7 })) },
-    notify: { sendHandoff: vi.fn(async () => undefined), sendServiceCard },
+    notify: { sendHandoff, sendServiceCard: vi.fn(async () => 'sent') },
     loadSnapshot: async () => snap,
     circuit: () => ({
       counters: { auto_restart: 0, reject_streak: 0, gate_fail_streak: 0 },
@@ -72,7 +72,7 @@ function makeDeps(snap: TaskSnapshot = snapshot()): {
       restateRound: 0,
     }),
   } as unknown as AuditRoundDeps
-  return { deps, sendServiceCard }
+  return { deps, sendHandoff }
 }
 
 function writeService(worktree: string): void {
@@ -83,18 +83,17 @@ function writeService(worktree: string): void {
         label: '网页预览',
         command: 'npm',
         args: ['run', 'dev'],
-        nextSteps: '先点「开始」，再看结果区。',
       },
     }),
     'utf8',
   )
 }
 
-describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
-  it('SVC-AUDIT-01 声明了服务 → 发卡（端口取章程），随后清空 service.json', async () => {
+describe('SVC-AUDIT 服务启动区合并进播报卡', () => {
+  it('SVC-AUDIT-01 声明了服务 → 随播报卡一起带出（端口取章程），随后清空 service.json', async () => {
     const worktree = tempWorktree()
     writeService(worktree)
-    const { deps, sendServiceCard } = makeDeps()
+    const { deps, sendHandoff } = makeDeps()
 
     await auditRound(deps, {
       projectId: 'p',
@@ -106,26 +105,30 @@ describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
       workerOutput: '服务起好了',
     })
 
-    expect(sendServiceCard).toHaveBeenCalledTimes(1)
-    expect(sendServiceCard).toHaveBeenCalledWith({
-      projectId: 'p',
-      taskId: 't',
-      handoffSeq: 7,
-      label: '网页预览',
-      command: 'npm',
-      args: ['run', 'dev'],
-      port: 4402,
-      nextSteps: '先点「开始」，再看结果区。',
-    })
+    expect(sendHandoff).toHaveBeenCalledTimes(1)
+    expect(sendHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p',
+        taskId: 't',
+        handoffSeq: 7,
+        title: '[worker]',
+        service: {
+          label: '网页预览',
+          command: 'npm',
+          args: ['run', 'dev'],
+          port: 4402,
+        },
+      }),
+    )
 
     const after = parseServiceFile(readFileSync(join(worktree, 'service.json'), 'utf8'))
     expect(after.service).toBeUndefined()
   })
 
-  it('SVC-AUDIT-02 没有声明服务 → 不发卡', async () => {
+  it('SVC-AUDIT-02 没有声明服务 → 播报卡不带 service', async () => {
     const worktree = tempWorktree()
     writeFileSync(join(worktree, 'service.json'), JSON.stringify({ service: null }), 'utf8')
-    const { deps, sendServiceCard } = makeDeps()
+    const { deps, sendHandoff } = makeDeps()
 
     await auditRound(deps, {
       projectId: 'p',
@@ -137,17 +140,18 @@ describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
       workerOutput: '只改了个 Unity 场景',
     })
 
-    expect(sendServiceCard).not.toHaveBeenCalled()
+    expect(sendHandoff).toHaveBeenCalledTimes(1)
+    expect(sendHandoff.mock.calls[0]?.[0]?.service).toBeUndefined()
   })
 
-  it('SVC-AUDIT-02b 无效服务声明 → 记录原因且不发卡', async () => {
+  it('SVC-AUDIT-02b 无效服务声明 → 记录原因且不带 service', async () => {
     const worktree = tempWorktree()
     writeFileSync(
       join(worktree, 'service.json'),
       JSON.stringify({ service: { command: 'npm run sim' } }),
       'utf8',
     )
-    const { deps, sendServiceCard } = makeDeps()
+    const { deps, sendHandoff } = makeDeps()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
     try {
@@ -161,19 +165,19 @@ describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
         workerOutput: '服务起好了',
       })
 
-      expect(sendServiceCard).not.toHaveBeenCalled()
+      expect(sendHandoff.mock.calls[0]?.[0]?.service).toBeUndefined()
       expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('service.json 声明无效，跳过启动卡片 task=t'),
+        expect.stringContaining('service.json 声明无效，跳过启动按钮 task=t'),
       )
     } finally {
       warn.mockRestore()
     }
   })
 
-  it('SVC-AUDIT-03 复述只读轮不发卡，也不动 service.json', async () => {
+  it('SVC-AUDIT-03 复述只读轮不带 service，也不动 service.json', async () => {
     const worktree = tempWorktree()
     writeService(worktree)
-    const { deps, sendServiceCard } = makeDeps()
+    const { deps, sendHandoff } = makeDeps()
 
     await auditRound(deps, {
       projectId: 'p',
@@ -186,36 +190,16 @@ describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
       mode: 'audit_restate',
     })
 
-    expect(sendServiceCard).not.toHaveBeenCalled()
+    expect(sendHandoff.mock.calls[0]?.[0]?.service).toBeUndefined()
     expect(parseServiceFile(readFileSync(join(worktree, 'service.json'), 'utf8')).service).toBeDefined()
   })
 
-  it('SVC-AUDIT-04 卡片发送失败不影响审计与播报', async () => {
-    const worktree = tempWorktree()
-    writeService(worktree)
-    const { deps, sendServiceCard } = makeDeps()
-    sendServiceCard.mockRejectedValueOnce(new Error('lark down'))
-
-    const result = await auditRound(deps, {
-      projectId: 'p',
-      taskId: 't',
-      worktreePath: worktree,
-      action: 'worker',
-      fromAgent: 'worker',
-      toAgent: 'worker',
-      workerOutput: '服务起好了',
-    })
-
-    expect(result.decision.verdict).toBe('PASS')
-    expect(deps.notify.sendHandoff).toHaveBeenCalledTimes(1)
-  })
-
-  it('SVC-AUDIT-05 任务没有分配端口 → 不发卡（没法确认也没法回收）', async () => {
+  it('SVC-AUDIT-05 任务没有分配端口 → 不带 service（没法确认也没法回收）', async () => {
     const worktree = tempWorktree()
     writeService(worktree)
     const snap = snapshot()
     delete (snap.charter as { web_port?: number }).web_port
-    const { deps, sendServiceCard } = makeDeps(snap)
+    const { deps, sendHandoff } = makeDeps(snap)
 
     await auditRound(deps, {
       projectId: 'p',
@@ -227,6 +211,6 @@ describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
       workerOutput: '服务起好了',
     })
 
-    expect(sendServiceCard).not.toHaveBeenCalled()
+    expect(sendHandoff.mock.calls[0]?.[0]?.service).toBeUndefined()
   })
 })

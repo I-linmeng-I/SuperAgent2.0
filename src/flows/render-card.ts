@@ -11,7 +11,8 @@
  * 来自 `status.json`。凡是固定格式的都由代码渲染，工人不必记前缀也不必修措辞。
  *
  * 硬约束（都来自真机试出来的）：
- * - 飞书卡片**不支持 `<span style>`**，只认 `<font color>`；颜色走 hex。
+ * - 飞书 CardKit 2.0 **不支持 `<span style>`**，也不支持 hex 色码，只认
+ *   `<font color='枚举值'>`（`green` / `red` / `orange` / `grey`，自动适配深浅主题）。
  * - 裸 HTML 行会被 Markdown 合并成一段，所以每行前面必须带 `- ` 之类的块标记。
  * - 代码块内不着色，所以「结论」必须放在代码块**外面**。
  * - 行数统计只信 git，**不让模型自己数**。
@@ -23,14 +24,16 @@ import type { PermissionCheckResult } from '../domain/channel-status.js'
 import type { FileChangeStat } from '../git/index.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 
-/** 播报配色（GitHub 调色板，飞书真实渲染验证过的三色） */
+/** 播报配色（飞书 CardKit 2.0 官方颜色枚举，浅色/深色主题自动适配） */
 export const CARD_COLORS = {
-  /** 新增 / 通过 */
-  added: '#5fb862',
-  /** 删除 / 失败 */
-  removed: '#f78381',
-  /** 风险 / 警告 */
-  warn: '#be9e71',
+  /** 新增 / 全通过 / 判定通过 */
+  added: 'green',
+  /** 删除 / 失败 / 全没过 / 驳回 */
+  removed: 'red',
+  /** 风险 / 部分通过 / 警告 / 待确认 */
+  warn: 'orange',
+  /** 无风险 / 辅助信息 */
+  muted: 'grey',
 } as const
 
 /** 判定词中文化：卡片面向用户，不出现 `PASS` / `REJECT` 这类内部枚举 */
@@ -48,22 +51,27 @@ const FENCE = '```'
 const SECTION_SEPARATOR = '\n\n---\n\n'
 /** 代码自有的几节要插在这些小节**之前**，保证「正文 → 修改 → 验证 → 进度/风险」顺序 */
 const INSERT_BEFORE_HEADINGS = [
+  '# 任务进度',
   '## 任务进度',
+  '# 待办',
   '## 待办',
+  '# 风险',
   '## 风险',
+  '# 进度与判定',
   '## 进度与判定',
+  '# 本轮修改',
   '## 本轮修改',
 ] as const
 
 function paint(color: string, text: string): string {
-  return `<font color="${color}">${text}</font>`
+  return `<font color='${color}'>${text}</font>`
 }
 
 /**
  * 着色开关：`enabled` 为 `false` 时退化成纯文本。
  *
- * **播报卡必须关**：它走 `format: 'markdown'`（飞书 post + md 元素），`<font color>`
- * 在 post 里不生效，只会把裸标签露在正文里。只有 CardKit 卡片（合并审批卡）吃这个标签。
+ * CardKit 2.0 卡片（播报卡、合并审批卡、基线清理卡）都吃 `<font color='枚举'>`；
+ * 仅在纯文本或测试关着色时传 `false`。
  */
 function paintOr(enabled: boolean, color: string, text: string): string {
   return enabled ? paint(color, text) : text
@@ -106,17 +114,18 @@ export function extractFileSummaries(body: string): Map<string, string> {
   return summaries
 }
 
-/** 删掉工人自己写的某个 `## 小节`（代码要重新渲染同一节） */
+/** 删掉工人自己写的某个 `# / ## 小节`（代码要重新渲染同一节） */
 export function stripSection(body: string, title: string): string {
   const lines = body.replace(/\r\n/g, '\n').split('\n')
   const out: string[] = []
   let skipping = false
   for (const line of lines) {
-    if (line.trim() === `## ${title}`) {
+    const trimmed = line.trim()
+    if (trimmed === `# ${title}` || trimmed === `## ${title}`) {
       skipping = true
       continue
     }
-    if (skipping && /^##\s/.test(line)) skipping = false
+    if (skipping && /^#{1,2}\s/.test(line)) skipping = false
     if (!skipping) out.push(line)
   }
   while (out.length > 0 && out[out.length - 1]?.trim() === '') out.pop()
@@ -197,6 +206,20 @@ export function renderContextUsageLine(usage: ContextUsage): string | undefined 
 }
 
 /**
+ * `本轮修改 · 21 个文件 +2006 −16`（带枚举着色）。
+ *
+ * 文件数和总改动量提到标题：一张卡动辄二十个文件，用户先看这两个数就知道要不要展开，
+ * 不必靠肉眼数列表。
+ */
+export function changedFilesTitle(files: readonly FileChangeStat[], color = true): string {
+  const insertions = files.reduce((sum, file) => sum + file.insertions, 0)
+  const deletions = files.reduce((sum, file) => sum + file.deletions, 0)
+  const added = paintOr(color, CARD_COLORS.added, `+${insertions}`)
+  const removed = paintOr(color, CARD_COLORS.removed, `−${deletions}`)
+  return `本轮修改 · ${files.length} 个文件 ${added} ${removed}`
+}
+
+/**
  * `## 本轮修改`。
  *
  * 每文件两行：带色的 `+N −M` 一行，加一句简介引用块。**不给全量 diff** ——
@@ -209,13 +232,114 @@ export function renderChangedFiles(
   color = true,
 ): string | undefined {
   if (files.length === 0) return undefined
-  const lines = ['## 本轮修改']
+  const lines = [`# ${changedFilesTitle(files, color)}`]
   for (const file of files) {
     const { name } = splitPath(file.path)
     const summary = summaries?.get(name) ?? summaries?.get(file.path)
     lines.push('', ...renderFileLine(file, summary, color))
   }
   return lines.join('\n')
+}
+
+const COLLAPSIBLE_ICON = { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '16px 16px' }
+const DEFAULT_COLLAPSIBLE_HEADINGS: readonly string[] = [
+  '# 本轮修改',
+  '## 文件验证',
+  '## 命令验证',
+]
+
+/** 把小节标题行转成折叠面板标题：去掉前导 `#`/`##`，并把首个主题词加粗 */
+function formatCollapsibleTitle(headingLine: string): string {
+  const plain = headingLine.replace(/^#{1,3}\s+/, '').trim()
+  const match = /^(\S+)([\s\S]*)$/.exec(plain)
+  if (!match) return plain
+  return `**${match[1]}**${match[2]}`
+}
+
+/** 验证节标题含 `（passed/total）` 且存在未通过项时默认展开，其余默认收起 */
+function shouldExpandPanel(headingLine: string): boolean {
+  const match = /（(\d+)\/(\d+)）/.exec(headingLine)
+  if (!match) return false
+  const passed = Number(match[1])
+  const total = Number(match[2])
+  return total > 0 && passed < total
+}
+
+/**
+ * 正文 → 卡片元素数组。命中小节标题的节折成折叠面板，其余原样。
+ *
+ * 默认折叠「本轮修改」「文件验证」「命令验证」三节：
+ * - 「本轮修改」始终默认收起；
+ * - 验证节全通过默认收起，只要有失败项（`passed < total`）自动展开；
+ * - 相邻两个折叠面板之间不插 `hr`（面板自带边框，连排更紧凑）。
+ */
+export function renderBodyElements(
+  body: string,
+  collapsibleHeadings: string | readonly string[] = DEFAULT_COLLAPSIBLE_HEADINGS,
+): Record<string, unknown>[] {
+  const headings =
+    typeof collapsibleHeadings === 'string' ? [collapsibleHeadings] : collapsibleHeadings
+  const sections = body
+    .split(SECTION_SEPARATOR)
+    .map((section) => section.trim())
+    .filter((section) => section !== '')
+
+  const elements: Record<string, unknown>[] = []
+  let prevWasCollapsible = false
+
+  for (let index = 0; index < sections.length; index += 1) {
+    const section = sections[index]!
+    const [first = '', ...rest] = section.split('\n')
+    const detail = rest.join('\n').trim()
+    const isCollapsible =
+      detail !== '' && headings.some((prefix) => first.startsWith(prefix))
+
+    const prevSection = index > 0 ? sections[index - 1] : undefined
+    const isRiskAfterProgress =
+      first.startsWith('## 风险') && (prevSection?.startsWith('## 任务进度') ?? false)
+    const isAfterVerdict = prevSection?.startsWith('**planner 判定：') ?? false
+
+    // 切分点就是正文里的 `---`；补回 hr，但相邻折叠面板之间、「任务进度 → 风险」之间、以及「planner 判定」下方不插 hr
+    if (index > 0 && !(prevWasCollapsible && isCollapsible) && !isRiskAfterProgress && !isAfterVerdict) {
+      elements.push({ tag: 'hr' })
+    }
+
+    if (!isCollapsible) {
+      elements.push({ tag: 'markdown', content: section })
+      prevWasCollapsible = false
+      continue
+    }
+
+    elements.push({
+      tag: 'collapsible_panel',
+      expanded: shouldExpandPanel(first),
+      header: {
+        title: { tag: 'markdown', content: formatCollapsibleTitle(first) },
+        vertical_align: 'center',
+        icon: COLLAPSIBLE_ICON,
+        icon_position: 'right',
+        icon_expanded_angle: -180,
+      },
+      border: { color: 'grey', corner_radius: '5px' },
+      vertical_spacing: '8px',
+      padding: '8px 8px 8px 8px',
+      elements: [{ tag: 'markdown', content: detail }],
+    })
+    prevWasCollapsible = true
+  }
+
+  return elements
+}
+
+/** 验证通过比例角标：全通过绿、部分通过橙、全没过红 */
+function verifyRatioBadge(passed: number, total: number, color: boolean): string {
+  const badgeColor =
+    passed === total
+      ? CARD_COLORS.added
+      : passed === 0
+        ? CARD_COLORS.removed
+        : CARD_COLORS.warn
+  return paintOr(color, badgeColor, `（${passed}/${total}）`)
 }
 
 function renderOutcomeConclusion(outcome: GateOutcome, color = true): string {
@@ -244,9 +368,8 @@ function renderCommandOutcome(outcome: GateOutcome, color = true): string {
  * 验证节：只有 `### 文件验证` / `### 命令验证` 两个子节，**不套 `## 验证` 总标题**
  * （多一层标题在飞书里看不出层级，只多一条分隔线和一次视觉跳级）。
  *
- * 两类天然分开：`file_exists` 只是「文件在不在」，一行一个文件名就够；
- * `command_pass` 要看到真跑出来的东西，所以给输出尾部 + 着色结论。
- * **哪类没有就不出哪一节的标题**，不留空壳。
+ * 标题带通过比例（`（passed/total）`）与三色状态，折成独立折叠面板后一眼可知
+ * 全过/部分过/全没过；有失败项时由 `renderBodyElements` 自动展开。
  */
 export function renderVerify(outcomes: readonly GateOutcome[], color = true): string | undefined {
   const files = outcomes.filter((outcome) => outcome.type === 'file_exists')
@@ -255,17 +378,23 @@ export function renderVerify(outcomes: readonly GateOutcome[], color = true): st
 
   const parts: string[] = []
   if (files.length > 0) {
-    const lines = ['### 文件验证']
+    const passed = files.filter((outcome) => outcome.ok).length
+    const lines = [`## 文件验证 ${verifyRatioBadge(passed, files.length, color)}`]
     for (const outcome of files) {
-      lines.push(`- [${outcome.ok ? 'X' : ' '}] \`${outcome.path ?? '(未指定路径)'}\``)
+      const mark = outcome.ok
+        ? paintOr(color, CARD_COLORS.added, '✔')
+        : paintOr(color, CARD_COLORS.removed, '✘')
+      lines.push(`- ${mark} \`${outcome.path ?? '(未指定路径)'}\``)
     }
     parts.push(lines.join('\n'))
   }
   if (commands.length > 0) {
+    const passed = commands.filter((outcome) => outcome.ok).length
     parts.push(
-      ['### 命令验证', ...commands.map((outcome) => renderCommandOutcome(outcome, color))].join(
-        '\n\n',
-      ),
+      [
+        `## 命令验证 ${verifyRatioBadge(passed, commands.length, color)}`,
+        ...commands.map((outcome) => renderCommandOutcome(outcome, color)),
+      ].join('\n\n'),
     )
   }
   return parts.join('\n\n---\n\n')
@@ -380,7 +509,7 @@ export function renderBaselineCardBody(input: {
       : '- （git 未列出文件）'
   const parts = [
     '**⚠️ 合并被拒绝：原仓库工作区有未提交改动**（不是代码冲突）。',
-    `以下改动会被本任务的合并覆盖：\n${list}`,
+    `# 会被覆盖的改动 · ${input.files.length} 个文件\n\n${list}`,
     [
       '**请选择一个处理方式**：',
       '- **提交原仓库改动并合并**：先把这些改动提交到原仓库的分支，再合并本任务。',
@@ -395,26 +524,35 @@ export function renderBaselineCardBody(input: {
 }
 
 /**
- * 一行判定：`**planner 判定：驳回**` —— 违背 F1 · 打回 worker · 理由。
+ * 一行判定：`**planner 判定：<font color='red'>驳回</font>**` —— 违背 F1 · 打回 worker · 理由。
  *
- * 判定词中文化，但**依据条款号、去向、偏离模式原文保留** —— 那三个是追溯用的
+ * 判定词中文化并按结果着色，**依据条款号、去向、偏离模式原文保留** —— 那三个是追溯用的
  * 坐标，翻译或省略会让后续无法定位。
  */
-export function renderVerdict(decision: TaskDecision, entryAgent?: string): string {
+export function renderVerdict(
+  decision: TaskDecision,
+  entryAgent?: string,
+  color = true,
+): string {
   const label = VERDICT_CN[decision.verdict]
   const extras: string[] = []
+  let verdictColor: string = CARD_COLORS.added
 
   switch (decision.verdict) {
     case 'PASS':
+      verdictColor = CARD_COLORS.added
       extras.push(decision.to_agent ? `交给 ${decision.to_agent}` : '提议合并')
       break
     case 'REJECT':
+      verdictColor = CARD_COLORS.removed
       extras.push(`违背 ${decision.cited_fact_ids.length > 0 ? decision.cited_fact_ids.join(',') : '无'}`)
       extras.push(`打回 ${decision.to_agent ?? '工人'}`)
       break
     case 'UNCERTAIN':
+      verdictColor = CARD_COLORS.warn
       break
     case 'RESTART':
+      verdictColor = CARD_COLORS.removed
       extras.push(`偏离：${decision.deviation_pattern ?? '未说明'}`)
       extras.push(`重开回 ${entryAgent ?? decision.to_agent ?? '入口角色'}`)
       break
@@ -423,7 +561,7 @@ export function renderVerdict(decision: TaskDecision, entryAgent?: string): stri
   const reason = decision.reason.trim()
   if (reason) extras.push(reason)
   const tail = extras.length > 0 ? ` —— ${extras.join(' · ')}` : ''
-  return `**planner 判定：${label}**${tail}`
+  return `**planner 判定：${paintOr(color, verdictColor, label)}**${tail}`
 }
 
 /**
@@ -439,15 +577,15 @@ export function renderVerdict(decision: TaskDecision, entryAgent?: string): stri
 export function renderProgress(done: readonly string[], todos: readonly string[]): string {
   const lines = ['## 任务进度', '']
   if (done.length === 0 && todos.length === 0) {
-    lines.push('- [ ] 无')
+    lines.push('- ⬜ 无')
     return lines.join('\n')
   }
-  for (const item of done) lines.push(`- [x] ${item}`)
-  for (const item of todos) lines.push(`- [ ] ${item}`)
+  for (const item of done) lines.push(`- ✅ ${item}`)
+  for (const item of todos) lines.push(`- ⬜ ${item}`)
   return lines.join('\n')
 }
 
-/** `## 风险`：每条一个 `- ⚠️`，空则 `- ⚠️ 无`（同 `renderProgress` 的理由） */
+/** `## 风险`：保持正文原色，每条 `- ⚠️ ...`，空则 `- ⚠️ 无`（同 `renderProgress` 的理由） */
 export function renderRisks(risks: readonly string[]): string {
   const lines = ['## 风险', '']
   if (risks.length === 0) lines.push('- ⚠️ 无')
@@ -498,28 +636,37 @@ export function renderHandoffCard(input: {
   body = stripSection(body, '待办')
   body = stripSection(body, '风险')
 
-  // 播报卡走 post + md 元素，`<font color>` 在那儿不生效 —— 一律不着色，免得裸标签露出来
-  const block = [
-    // 本棒增量优先：用户要的是「这次回复改了什么」，前几棒的结果回看旧卡片即可
-    renderChangedFiles(
-      input.roundChanges ?? input.gate?.changedFiles ?? [],
-      summaries,
-      false,
-    ),
-    renderVerify(input.gate?.gates ?? [], false),
+  // 播报卡已迁为 CardKit 2.0 卡片，统一使用飞书颜色枚举着色
+  // 顺序：工人正文 → 任务进度 / 风险 → planner 判定 → 本轮修改 / 验证（折叠区）→ 上下文余量
+  const summaryBlock = [
     renderProgress(input.done ?? [], input.todos ?? []),
     renderRisks(input.risks ?? []),
   ]
     .filter((part): part is string => Boolean(part))
     .join(SECTION_SEPARATOR)
 
+  const detailBlock = [
+    // 本棒增量优先：用户要的是「这次回复改了什么」，前几棒的结果回看旧卡片即可
+    renderChangedFiles(
+      input.roundChanges ?? input.gate?.changedFiles ?? [],
+      summaries,
+      true,
+    ),
+    renderVerify(input.gate?.gates ?? [], true),
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(SECTION_SEPARATOR)
+
   const usageLine =
     input.contextUsage === undefined ? undefined : renderContextUsageLine(input.contextUsage)
-  const usageSection =
-    usageLine === undefined ? undefined : ['## 上下文余量', '', usageLine].join('\n')
 
-  const merged = insertBeforeSections(body, block, INSERT_BEFORE_HEADINGS)
-  return [merged, renderVerdict(input.decision, input.entryAgent), usageSection]
+  const merged = insertBeforeSections(body, summaryBlock, INSERT_BEFORE_HEADINGS)
+  return [
+    merged,
+    renderVerdict(input.decision, input.entryAgent, true),
+    detailBlock || undefined,
+    usageLine,
+  ]
     .filter((part): part is string => part !== undefined && part.trim() !== '')
     .join(SECTION_SEPARATOR)
 }

@@ -18,6 +18,7 @@ import {
   extractFileSummaries,
   insertBeforeSections,
   renderChangedFiles,
+  renderBodyElements,
   renderContextUsageLine,
   renderHandoffCard,
   renderMergeCardBody,
@@ -137,11 +138,11 @@ describe('CARD renderChangedFiles', () => {
     const out = renderChangedFiles([fileStat()])
     expect(out).toBe(
       [
-        '## 本轮修改',
+        `# 本轮修改 · 1 个文件 <font color='${CARD_COLORS.added}'>+120</font> <font color='${CARD_COLORS.removed}'>−8</font>`,
         '',
         '- **assets.ts** `src/panel/` ' +
-          `<font color="${CARD_COLORS.added}">+120</font> ` +
-          `<font color="${CARD_COLORS.removed}">−8</font>`,
+          `<font color='${CARD_COLORS.added}'>+120</font> ` +
+          `<font color='${CARD_COLORS.removed}'>−8</font>`,
       ].join('\n'),
     )
   })
@@ -159,7 +160,7 @@ describe('CARD renderChangedFiles', () => {
 
   it('二进制文件不报行数', () => {
     const out = renderChangedFiles([fileStat({ path: 'a.png', binary: true })])
-    expect(out).toContain(`<font color="${CARD_COLORS.warn}">二进制</font>`)
+    expect(out).toContain(`<font color='${CARD_COLORS.warn}'>二进制</font>`)
     expect(out).not.toContain('+0')
   })
 
@@ -168,30 +169,114 @@ describe('CARD renderChangedFiles', () => {
   })
 })
 
+describe('CARD renderBodyElements', () => {
+  const body = [
+    '工人正文',
+    '# 本轮修改 · 2 个文件 <font color=\'green\'>+5</font> <font color=\'red\'>−1</font>\n- **a.ts** `src/` +3 −0',
+    "## 文件验证 <font color='green'>（2/2）</font>\n- [X] `a.ts`\n- [X] `b.ts`",
+    "## 命令验证 <font color='orange'>（1/2）</font>\n- 失败详情",
+    '# 风险\n- ⚠️ 无',
+  ].join('\n\n---\n\n')
+
+  it('本轮修改与验证各自独立折叠：全过默认收起、有失败默认展开、相邻面板间不插 hr', () => {
+    const elements = renderBodyElements(body)
+    expect(elements.map((el) => el.tag)).toEqual([
+      'markdown',
+      'hr',
+      'collapsible_panel',
+      'collapsible_panel',
+      'collapsible_panel',
+      'hr',
+      'markdown',
+    ])
+
+    const changes = elements[2] as Record<string, unknown>
+    expect(changes.expanded).toBe(false)
+    expect((changes.header as Record<string, any>).title.content).toBe(
+      "**本轮修改** · 2 个文件 <font color='green'>+5</font> <font color='red'>−1</font>",
+    )
+    expect((changes.elements as Record<string, unknown>[])[0].content).toBe('- **a.ts** `src/` +3 −0')
+
+    const fileVerify = elements[3] as Record<string, unknown>
+    expect(fileVerify.expanded).toBe(false)
+    expect((fileVerify.header as Record<string, any>).title.content).toBe(
+      "**文件验证** <font color='green'>（2/2）</font>",
+    )
+
+    const cmdVerify = elements[4] as Record<string, unknown>
+    expect(cmdVerify.expanded).toBe(true)
+    expect((cmdVerify.header as Record<string, any>).title.content).toBe(
+      "**命令验证** <font color='orange'>（1/2）</font>",
+    )
+  })
+
+  it('非目标小节原样保留', () => {
+    const elements = renderBodyElements(body)
+    expect((elements[0] as Record<string, unknown>).content).toBe('工人正文')
+    expect((elements[6] as Record<string, unknown>).content).toBe('# 风险\n- ⚠️ 无')
+  })
+
+  it('只有标题没有明细时不折成空面板', () => {
+    const elements = renderBodyElements('# 本轮修改 · 0 个文件')
+    expect(elements.map((el) => el.tag)).toEqual(['markdown'])
+  })
+
+  it('可指定别的小节折叠', () => {
+    const elements = renderBodyElements('# 会被覆盖的改动 · 1 个文件\n\n- `a.ts`', '# 会被覆盖的改动')
+    expect(elements[0].tag).toBe('collapsible_panel')
+  })
+
+  it('任务进度与风险之间、以及 planner 判定下方均不插分隔线', () => {
+    const elements = renderBodyElements(
+      [
+        '## 任务进度\n\n- ⬜ 无',
+        '## 风险\n\n- ⚠️ 无',
+        "**planner 判定：<font color='green'>通过</font>** —— 交给 checker",
+        '# 本轮修改 · 1 个文件\n- **a.ts**',
+      ].join('\n\n---\n\n'),
+    )
+    expect(elements.map((el) => el.tag)).toEqual([
+      'markdown',
+      'markdown',
+      'hr',
+      'markdown',
+      'collapsible_panel',
+    ])
+  })
+})
+
 describe('CARD renderVerify', () => {
   it('没有任何门禁时整节不出现', () => {
     expect(renderVerify([])).toBeUndefined()
   })
 
-  it('只有文件验证时不出现命令验证标题', () => {
+  it('只有文件验证时不出现命令验证标题，全过着绿色', () => {
     const out = renderVerify([
       gate({ type: 'file_exists', path: 'README.md', command: undefined }),
       gate({ type: 'file_exists', path: 'src/panel/assets.ts', command: undefined }),
     ])
-    expect(out).toContain('### 文件验证')
-    expect(out).toContain('- [X] `README.md`')
-    expect(out).toContain('- [X] `src/panel/assets.ts`')
-    expect(out).not.toContain('### 命令验证')
+    expect(out).toContain(`## 文件验证 <font color='${CARD_COLORS.added}'>（2/2）</font>`)
+    expect(out).toContain(`- <font color='${CARD_COLORS.added}'>✔</font> \`README.md\``)
+    expect(out).toContain(`- <font color='${CARD_COLORS.added}'>✔</font> \`src/panel/assets.ts\``)
+    expect(out).not.toContain('## 命令验证')
   })
 
-  it('文件缺失时方括号留空', () => {
-    expect(renderVerify([gate({ type: 'file_exists', path: 'x.ts', ok: false })])).toContain('- [ ] `x.ts`')
+  it('文件缺失时标红叉，全没过着红色、部分过着橙色', () => {
+    const allFail = renderVerify([gate({ type: 'file_exists', path: 'x.ts', ok: false })])
+    expect(allFail).toContain(`- <font color='${CARD_COLORS.removed}'>✘</font> \`x.ts\``)
+    expect(allFail).toContain(`## 文件验证 <font color='${CARD_COLORS.removed}'>（0/1）</font>`)
+
+    const partial = renderVerify([
+      gate({ type: 'file_exists', path: 'a.ts', ok: true }),
+      gate({ type: 'file_exists', path: 'b.ts', ok: false }),
+    ])
+    expect(partial).toContain(`## 文件验证 <font color='${CARD_COLORS.warn}'>（1/2）</font>`)
   })
 
   it('只有命令验证时不出现文件验证标题', () => {
     const out = renderVerify([gate()])
-    expect(out).toContain('### 命令验证')
-    expect(out).not.toContain('### 文件验证')
+    expect(out).toContain('## 命令验证')
+    expect(out).not.toContain('## 文件验证')
   })
 
   it('命令输出进 cmd 代码块，结论在块外着色', () => {
@@ -199,7 +284,7 @@ describe('CARD renderVerify', () => {
     expect(out).toContain('**验证指令：`npm test`**')
     expect(out).toContain('```cmd\nTest Files  91 passed\n      Tests  829 passed\n```')
     // 结论必须在代码块之后（代码块内不着色）
-    expect(out.indexOf(`<font color="${CARD_COLORS.added}">✔ 通过（exit 0）</font>`)).toBeGreaterThan(
+    expect(out.indexOf(`<font color='${CARD_COLORS.added}'>✔ 通过（exit 0）</font>`)).toBeGreaterThan(
       out.indexOf('```cmd'),
     )
   })
@@ -213,33 +298,39 @@ describe('CARD renderVerify', () => {
 
   it('失败与超时都着红色', () => {
     const failed = renderVerify([gate({ ok: false, exitCode: 2, command: 'npm test' })])
-    expect(failed).toContain(`<font color="${CARD_COLORS.removed}">✘ 失败（exit 2）</font>`)
+    expect(failed).toContain(`<font color='${CARD_COLORS.removed}'>✘ 失败（exit 2）</font>`)
     const timedOut = renderVerify([gate({ ok: false, timedOut: true })])
-    expect(timedOut).toContain(`<font color="${CARD_COLORS.removed}">✘ 超时</font>`)
+    expect(timedOut).toContain(`<font color='${CARD_COLORS.removed}'>✘ 超时</font>`)
   })
 
   it('两类都存在时文件验证在前，节间用分隔线', () => {
     const out = renderVerify([gate({ type: 'file_exists', path: 'a.ts' }), gate()])
-    expect(out!.indexOf('### 文件验证')).toBeLessThan(out!.indexOf('### 命令验证'))
+    expect(out!.indexOf('## 文件验证')).toBeLessThan(out!.indexOf('## 命令验证'))
     expect(out).toContain('\n\n---\n\n')
   })
 })
 
 describe('CARD renderVerdict', () => {
-  it('四种判定都中文化', () => {
+  it('四种判定都中文化并按语义着色', () => {
     expect(Object.keys(VERDICT_CN)).toEqual(['PASS', 'REJECT', 'UNCERTAIN', 'RESTART'])
-    expect(renderVerdict(decision({ verdict: 'PASS' }))).toContain('**planner 判定：通过**')
-    expect(renderVerdict(decision({ verdict: 'REJECT', to_agent: 'writer' }))).toContain(
-      '**planner 判定：驳回**',
+    expect(renderVerdict(decision({ verdict: 'PASS' }))).toContain(
+      `**planner 判定：<font color='${CARD_COLORS.added}'>通过</font>**`,
     )
-    expect(renderVerdict(decision({ verdict: 'UNCERTAIN' }))).toContain('**planner 判定：待你确认**')
+    expect(renderVerdict(decision({ verdict: 'REJECT', to_agent: 'writer' }))).toContain(
+      `**planner 判定：<font color='${CARD_COLORS.removed}'>驳回</font>**`,
+    )
+    expect(renderVerdict(decision({ verdict: 'UNCERTAIN' }))).toContain(
+      `**planner 判定：<font color='${CARD_COLORS.warn}'>待你确认</font>**`,
+    )
     expect(renderVerdict(decision({ verdict: 'RESTART', to_agent: 'writer' }))).toContain(
-      '**planner 判定：重做**',
+      `**planner 判定：<font color='${CARD_COLORS.removed}'>重做</font>**`,
     )
   })
 
   it('PASS 带去向，无去向时提议合并', () => {
-    expect(renderVerdict(decision())).toBe('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')
+    expect(renderVerdict(decision())).toBe(
+      `**planner 判定：<font color='${CARD_COLORS.added}'>通过</font>** —— 交给 checker · 满足 F1/F3`,
+    )
     expect(renderVerdict(decision({ to_agent: null }))).toContain('提议合并')
   })
 
@@ -247,7 +338,9 @@ describe('CARD renderVerdict', () => {
     const out = renderVerdict(
       decision({ verdict: 'REJECT', to_agent: 'writer', cited_fact_ids: ['NG2'], reason: '越界' }),
     )
-    expect(out).toBe('**planner 判定：驳回** —— 违背 NG2 · 打回 writer · 越界')
+    expect(out).toBe(
+      `**planner 判定：<font color='${CARD_COLORS.removed}'>驳回</font>** —— 违背 NG2 · 打回 writer · 越界`,
+    )
   })
 
   it('REJECT 无引用条款时写「无」', () => {
@@ -256,7 +349,7 @@ describe('CARD renderVerdict', () => {
 
   it('UNCERTAIN 只带理由', () => {
     expect(renderVerdict(decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待你拍板' }))).toBe(
-      '**planner 判定：待你确认** —— 待你拍板',
+      `**planner 判定：<font color='${CARD_COLORS.warn}'>待你确认</font>** —— 待你拍板`,
     )
   })
 
@@ -271,35 +364,35 @@ describe('CARD renderVerdict', () => {
 
   it('理由为空时不留空分隔', () => {
     expect(renderVerdict(decision({ verdict: 'PASS', to_agent: 'checker', reason: '' }))).toBe(
-      '**planner 判定：通过** —— 交给 checker',
+      `**planner 判定：<font color='${CARD_COLORS.added}'>通过</font>** —— 交给 checker`,
     )
   })
 })
 
 describe('CARD renderProgress / renderRisks', () => {
   it('既无已完成也无待办 → 一条「无」，不是空节', () => {
-    expect(renderProgress([], [])).toBe('## 任务进度\n\n- [ ] 无')
+    expect(renderProgress([], [])).toBe('## 任务进度\n\n- ⬜ 无')
   })
 
-  it('已完成在前（- [x]），未完成在后（- [ ]），各自保持传入顺序', () => {
+  it('已完成在前（- ✅），未完成在后（- ⬜），各自保持传入顺序', () => {
     expect(renderProgress(['接了报错分支', '补了两个用例'], ['还差一步', '映射表没建'])).toBe(
-      '## 任务进度\n\n- [x] 接了报错分支\n- [x] 补了两个用例\n- [ ] 还差一步\n- [ ] 映射表没建',
+      '## 任务进度\n\n- ✅ 接了报错分支\n- ✅ 补了两个用例\n- ⬜ 还差一步\n- ⬜ 映射表没建',
     )
   })
 
   it('只有已完成时不出「无」', () => {
-    expect(renderProgress(['全做完了'], [])).toBe('## 任务进度\n\n- [x] 全做完了')
+    expect(renderProgress(['全做完了'], [])).toBe('## 任务进度\n\n- ✅ 全做完了')
   })
 
   it('只有未完成时也不出「无」', () => {
-    expect(renderProgress([], ['还差一步'])).toBe('## 任务进度\n\n- [ ] 还差一步')
+    expect(renderProgress([], ['还差一步'])).toBe('## 任务进度\n\n- ⬜ 还差一步')
   })
 
-  it('无风险渲染成一条「无」', () => {
+  it('无风险渲染成原色一条「无」', () => {
     expect(renderRisks([])).toBe('## 风险\n\n- ⚠️ 无')
   })
 
-  it('每条风险一行，带 ⚠️ 前缀', () => {
+  it('每条风险一行，保持原色带 ⚠️ 前缀', () => {
     expect(renderRisks(['可能翻车'])).toBe('## 风险\n\n- ⚠️ 可能翻车')
   })
 })
@@ -307,7 +400,7 @@ describe('CARD renderProgress / renderRisks', () => {
 describe('CARD renderHandoffCard', () => {
   // 工人正文：只有散文。任务进度 / 风险不写在这里，走 `status.json`。
   const body = [
-    '## [worker]',
+    '# [worker]',
     '',
     '记事本走纯前端。',
     '',
@@ -316,7 +409,7 @@ describe('CARD renderHandoffCard', () => {
     '> 补文档',
   ].join('\n')
 
-  it('段落顺序：正文 → 本轮修改 → 验证 → 任务进度 → 风险 → 判定', () => {
+  it('段落顺序：正文 → 任务进度 → 风险 → 判定 → 本轮修改 → 验证', () => {
     const out = renderHandoffCard({
       body,
       decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '待拍板' }),
@@ -331,14 +424,14 @@ describe('CARD renderHandoffCard', () => {
       risks: ['选 B 要改入口'],
     })
 
-    // 验证节只有 `### 文件验证` / `### 命令验证` 两个子标题，不再有 `## 验证` 总标题
+    // 正文与判定在前，本轮修改 / 验证折叠区在后
     const order = [
-      '## [worker]',
-      '## 本轮修改',
-      '### 命令验证',
+      '# [worker]',
       '## 任务进度',
       '## 风险',
-      '**planner 判定：待你确认**',
+      `**planner 判定：<font color='${CARD_COLORS.warn}'>待你确认</font>**`,
+      '# 本轮修改',
+      '## 命令验证',
     ]
     let last = -1
     for (const marker of order) {
@@ -347,14 +440,14 @@ describe('CARD renderHandoffCard', () => {
       last = index
     }
     // 已完成的勾在前，未完成的在后
-    expect(out.indexOf('- [x] 接入报错分支')).toBeLessThan(out.indexOf('- [ ] Ping 路线未定'))
-    expect(out).toContain('- [ ] Ping 路线未定')
+    expect(out.indexOf('- ✅ 接入报错分支')).toBeLessThan(out.indexOf('- ⬜ Ping 路线未定'))
+    expect(out).toContain('- ⬜ Ping 路线未定')
     expect(out).toContain('- ⚠️ 选 B 要改入口')
   })
 
   it('没给 done / todos / risks 时两节都渲染成「无」（不是省略）', () => {
-    const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
-    expect(out).toContain('## 任务进度\n\n- [ ] 无')
+    const out = renderHandoffCard({ body: '# [worker]\n\n做完了', decision: decision() })
+    expect(out).toContain('## 任务进度\n\n- ⬜ 无')
     expect(out).toContain('## 风险\n\n- ⚠️ 无')
   })
 
@@ -392,9 +485,10 @@ describe('CARD renderHandoffCard', () => {
     expect(out.match(/## 任务进度/g)).toHaveLength(1)
     expect(out.match(/## 风险/g)).toHaveLength(1)
     expect(out).not.toContain('## 待办')
-    expect(out).toContain('- [x] 代码给的已完成')
-    expect(out).toContain('- [ ] 代码给的待办')
-    expect(out).toContain('- ⚠️ 无')
+    expect(out).not.toContain('# 待办')
+    expect(out).toContain('- ✅ 代码给的已完成')
+    expect(out).toContain('- ⬜ 代码给的待办')
+    expect(out).toContain('⚠️ 无')
   })
 
   it('工人自己写的同名小节先删掉再重渲染（不出现两次）', () => {
@@ -405,7 +499,7 @@ describe('CARD renderHandoffCard', () => {
       gate: { status: 'pass', passedKinds: [], changedFiles: [fileStat()], gates: [] },
     })
     expect(out).not.toContain('+9999')
-    expect(out.match(/## 本轮修改/g)).toHaveLength(1)
+    expect(out.match(/# 本轮修改/g)).toHaveLength(1)
   })
 
   it('工人写的简介被搬到代码生成的文件行下', () => {
@@ -422,11 +516,11 @@ describe('CARD renderHandoffCard', () => {
   })
 
   it('没有门禁明细时没有本轮修改与验证，但任务进度 / 风险仍在判定之前', () => {
-    const out = renderHandoffCard({ body: '## [worker]\n\n做完了', decision: decision() })
-    expect(out).toContain('## [worker]')
-    expect(out).not.toContain('## 本轮修改')
-    expect(out).not.toContain('## 验证')
-    expect(out.endsWith('**planner 判定：通过** —— 交给 checker · 满足 F1/F3')).toBe(true)
+    const out = renderHandoffCard({ body: '# [worker]\n\n做完了', decision: decision() })
+    expect(out).toContain('# [worker]')
+    expect(out).not.toContain('# 本轮修改')
+    expect(out).not.toContain('## 文件验证')
+    expect(out.endsWith(`**planner 判定：<font color='${CARD_COLORS.added}'>通过</font>** —— 交给 checker · 满足 F1/F3`)).toBe(true)
     expect(out.indexOf('## 任务进度')).toBeLessThan(out.indexOf('**planner 判定'))
   })
 
@@ -481,7 +575,7 @@ describe('CARD renderHandoffCard', () => {
     expect(out.slice(fileLine, fileLine + 200)).toContain('> 补文档')
   })
 
-  it('播报卡不着色：post 通道不吃 <font color>', () => {
+  it('播报卡使用飞书枚举着色（不再用 hex）', () => {
     const out = renderHandoffCard({
       body,
       decision: decision(),
@@ -493,10 +587,10 @@ describe('CARD renderHandoffCard', () => {
       },
     })
 
-    // 裸标签比没有颜色更糟：飞书 post 会把它当普通文字原样露出来
-    expect(out).not.toContain('<font')
-    expect(out).toContain('- **README.md** +31 −8')
-    expect(out).toContain('- ✔ 通过（exit 0）')
+    expect(out).toContain(`<font color='${CARD_COLORS.added}'>+31</font>`)
+    expect(out).toContain(`<font color='${CARD_COLORS.removed}'>−8</font>`)
+    expect(out).toContain(`<font color='${CARD_COLORS.added}'>✔ 通过（exit 0）</font>`)
+    expect(out).not.toContain('#5fb862')
   })
 
   it('有本棒增量时只列本棒文件，不再列任务累计', () => {
@@ -514,7 +608,7 @@ describe('CARD renderHandoffCard', () => {
       roundChanges: [fileStat({ path: 'README.md', insertions: 3, deletions: 1 })],
     })
 
-    expect(out).toContain('- **README.md** +3 −1')
+    expect(out).toContain(`- **README.md** <font color='${CARD_COLORS.added}'>+3</font> <font color='${CARD_COLORS.removed}'>−1</font>`)
     expect(out).not.toContain('old-round.md')
   })
 
@@ -530,7 +624,7 @@ describe('CARD renderHandoffCard', () => {
       roundChanges: [],
     })
 
-    expect(out).not.toContain('## 本轮修改')
+    expect(out).not.toContain('# 本轮修改')
     expect(out).not.toContain('old-round.md')
   })
 })
@@ -562,36 +656,37 @@ describe('CARD 上下文余量', () => {
     expect(renderContextUsageLine({ tokens: Number.NaN, limit: 128000 })).toBeUndefined()
   })
 
-  it('播报卡末尾出现该节；未上报时整节不出现', () => {
-    const body = '## [worker]\n\n做完了'
+  it('播报卡末尾直接出一行余量（不加多余标题）；未上报时不出现', () => {
+    const body = '# [worker]\n\n做完了'
     const withUsage = renderHandoffCard({
       body,
       decision: decision(),
       contextUsage: { tokens: 1000, limit: 128000 },
     })
-    expect(withUsage).toContain('## 上下文余量')
-    expect(withUsage.indexOf('## 上下文余量')).toBeGreaterThan(
+    expect(withUsage).not.toContain('# 上下文余量')
+    expect(withUsage).toContain('1K/128K 个令牌')
+    expect(withUsage.indexOf('1K/128K 个令牌')).toBeGreaterThan(
       withUsage.indexOf('planner 判定'),
     )
 
     const without = renderHandoffCard({ body, decision: decision() })
-    expect(without).not.toContain('## 上下文余量')
+    expect(without).not.toContain('个令牌')
   })
 })
 
 describe('CARD 着色开关', () => {
-  it('同一份数据：合并卡着色、播报卡不着色', () => {
+  it('合并卡与播报卡均使用飞书颜色枚举着色', () => {
     const changedFiles = [fileStat({ path: 'README.md', insertions: 31, deletions: 8 })]
     const gates = [gate()]
 
     const merge = renderMergeCardBody({ taskId: 't1', changedFiles, gates })
-    expect(merge).toContain(`<font color="${CARD_COLORS.added}">+31</font>`)
+    expect(merge).toContain(`<font color='${CARD_COLORS.added}'>+31</font>`)
 
     const handoff = renderHandoffCard({
-      body: '## [worker]\n\n做完了',
+      body: '# [worker]\n\n做完了',
       decision: decision(),
       gate: { status: 'pass', passedKinds: ['command_pass'], changedFiles, gates },
     })
-    expect(handoff).not.toContain('<font')
+    expect(handoff).toContain(`<font color='${CARD_COLORS.added}'>+31</font>`)
   })
 })

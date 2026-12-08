@@ -4,7 +4,8 @@
 > **谁产出**：正文由 `src/flows/render-card.ts` → `renderMergeCardBody` 拼，外层由
 > `src/lark/outbound.ts` → `buildMergeCard` 套，经 `Notifier.sendMergeCard` 发出。
 > **注意**：这是**真卡片**（`schema: '2.0'`），不是 markdown 消息 —— 卡片支持 `<font>`、`text_size`、
-> `hr`、按钮、header 配色；播报卡走的 post markdown 这些都不支持。两者排版能力不同。
+> `hr`、按钮、`collapsible_panel`、header 配色。播报卡现在也是 CardKit 卡片（无 header），
+> 三处「本轮修改」都做成默认收起的折叠面板，长清单不再挤掉正文。
 
 分层的原因：`lark/` 层不认识「本轮修改」这类业务概念，只负责套 header 和按钮；
 正文长什么样全在 `flows/` 里算好。所以调排版不用碰 `lark/`。
@@ -21,9 +22,9 @@
 │                                                  │
 │ ────────────────────────────────────────────────  │
 │                                                  │
-│ ## 本轮修改                                       │
+│ ## 本轮修改 · 2 个文件 +24 −0                    │  ← 折叠面板标题，默认收起
 │                                                  │
-│ - **average.ts** `src/util/` +24 −0              │  ← +N 绿、−M 红
+│ - **average.ts** `src/util/` +24 −0              │  ← 展开后：+N 绿、−M 红
 │                                                  │
 │ > 新增 average()，对空数组返回 0…                  │  ← 简介（来自 changes.json）
 │                                                  │
@@ -70,7 +71,7 @@
 │                                                  │
 │ ────────────────────────────────────────────────  │
 │                                                  │
-│ ## 本轮修改                                       │
+│ ## 本轮修改 · 2 个文件 +65 −0                    │  ← 折叠面板，默认收起
 │ …                                                │
 └──────────────────────────────────────────────────┘
 ```
@@ -91,7 +92,7 @@
 
 1. 首行：``任务 `T-…` 已完成，请审核合并。``
 2. 冲突块（有 `conflictFiles` 时）
-3. `## 本轮修改`（有 `changedFiles` 时）
+3. `## 本轮修改 · N 个文件 +X −Y`（有 `changedFiles` 时）→ 折叠面板
 4. `### 文件验证` / `### 命令验证`（有对应 gate 时）
 5. `**摘要**：`（有 `summary` 时）
 
@@ -120,10 +121,11 @@
 > 与 main 上的 `average()` 重名。保留了本分支的签名（空数组返回 0），把 main 上的 JSDoc 合并进来。
 ```
 
-**`## 本轮修改`** —— 每个文件一行，行下缩进一个 blockquote 放简介：
+**`## 本轮修改 · N 个文件 +X −Y`** —— 整节变成**默认收起**的折叠面板；标题行只放统计，
+展开后每个文件一行，行下缩进一个 blockquote 放简介：
 
 ```markdown
-## 本轮修改
+## 本轮修改 · 2 个文件 +24 −0
 
 - **average.ts** `src/util/` <font color="#5fb862">+24</font> <font color="#f78381">−0</font>
 
@@ -191,7 +193,12 @@ src/util/average.ts
   },
   body: {
     elements: [
-      { tag: 'markdown', content: body },       // ← 上面那一整段正文，一个元素装完
+      { tag: 'markdown', content: '任务 `T-…` 已完成，请审核合并。' },
+      { tag: 'hr' },
+      { tag: 'collapsible_panel', expanded: false,      // ← 本轮修改节，默认收起
+        header: { title: { tag: 'markdown', content: '本轮修改 · 2 个文件 +24 −0' }, … },
+        elements: [ { tag: 'markdown', content: '<文件行…>' } ] },
+      { tag: 'markdown', content: '### 命令验证\n…' },
       { tag: 'hr' },
       { tag: 'column_set', flex_mode: 'none', horizontal_spacing: 'small',
         columns: [批准合并/primary, 打回返工/default, 直接驳回/danger] },
@@ -201,7 +208,10 @@ src/util/average.ts
 ```
 
 - `title` 由 `flows/` 决定，`lark/` 原样放到 header 和 `config.summary`，**不自己拼**。
-- 正文是**单个** markdown 元素，不是每节一个元素 —— 少几个元素，少几次渲染跳变。
+- 正文由 `flows/` 侧 `renderBodyElements` 按 `SECTION_SEPARATOR` 切成**多个**元素：
+  普通节是 `markdown`，节间补 `hr`（正文里的 `---` 被切分吃掉后补回），
+  `本轮修改` 那一节变 `collapsible_panel`。播报卡、基线清理卡走同一条路。
+- 只有 `elements`（无 `title`）时整卡不出 header、不出 `config.summary` —— 播报卡就是这样发的。
 - 按钮是 `column_set` 里的 `button`，`behaviors: [{ type: 'callback', value: { action, taskId, projectId } }]`。
 
 ## 每节的数据从哪来
@@ -238,7 +248,7 @@ src/util/average.ts
 
 ---
 
-## 本轮修改
+## 本轮修改 · 1 个文件 +8 −2
 
 - `AGENTS.md`  +8 −2
 

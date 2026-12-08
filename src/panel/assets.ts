@@ -390,7 +390,9 @@ const PROJECT_ROLES = ['router', 'planner', 'worker', 'memory'];
 const HARNESS_OPTIONS = [
   ['copilot', 'Copilot'],
   ['zcode', 'ZCode'],
+  ['codex', 'Codex'],
 ];
+const HARNESS_LABELS = { copilot: 'Copilot', zcode: 'ZCode', codex: 'Codex' };
 const REASONING_OPTIONS = [
   ['', '（未设）'],
   ['none', 'none（不思考）'],
@@ -961,6 +963,7 @@ async function openProjectEditor(row) {
   const modelsByHarness = view.availableModelsByHarness || {
     copilot: view.availableModels || [],
     zcode: view.availableModels || [],
+    codex: view.availableModels || [],
   };
 
   const harnessSelects = {};
@@ -1302,7 +1305,7 @@ function harnessControls(row) {
   const bar = el('div', 'harness-bar');
   const label = el('label', null, '绑定 Harness');
   const sel = el('select');
-  const current = row.harness === 'zcode' ? 'zcode' : 'copilot';
+  const current = HARNESS_LABELS[row.harness] ? row.harness : 'copilot';
   for (const pair of HARNESS_OPTIONS) {
     const opt = el('option', null, pair[1]);
     opt.value = pair[0];
@@ -1344,7 +1347,7 @@ function harnessControls(row) {
         throw new Error(data.message || data.error || ('HTTP ' + res.status));
       }
       row.harness = next;
-      harnessMessages.set(row.id, { ok: true, text: '已切换到 ' + (next === 'zcode' ? 'ZCode' : 'Copilot') });
+      harnessMessages.set(row.id, { ok: true, text: '已切换到 ' + (HARNESS_LABELS[next] || next) });
       if (lastSnapshot) render(lastSnapshot);
     } catch (err) {
       sel.value = current;
@@ -1583,6 +1586,7 @@ async function openProjectCreator() {
   const modelsByHarness = defaults.availableModelsByHarness || {
     copilot: defaults.availableModels || [],
     zcode: defaults.availableModels || [],
+    codex: defaults.availableModels || [],
   };
 
   const harnessSelects = {};

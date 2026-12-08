@@ -1,0 +1,226 @@
+/**
+ * Codex 会话选项翻译、环境构造与隔离 CODEX_HOME 准备。
+ *
+ * 边界：只做领域规格 → Codex SDK 选项与最小隔离目录的翻译，不启动子进程、不发网络请求。
+ * 实测约束见 `docs/test/harness-codex.md` §5–§6 与 `docs/harness-adapter-pitfalls.md` §8。
+ */
+
+import { copyFile, mkdir, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+import type { ModelReasoningEffort, SandboxMode, ThreadOptions } from '@openai/codex-sdk'
+
+import {
+  HarnessError,
+  type InferenceSpec,
+  type ModelSpec,
+  type ProviderSpec,
+  type SessionMode,
+  type SessionSpec,
+} from '../types.js'
+import { validateInference, validateSessionName } from '../copilot/options.js'
+
+const REQUIRED_NO_PROXY = ['127.0.0.1', 'localhost', '::1'] as const
+
+const VALID_CODEX_EFFORTS = new Set<ModelReasoningEffort>([
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+])
+
+/** Codex 仅支持 OpenAI 兼容协议（或原生 ChatGPT 账号登录态），不支持 anthropic / google / azure / winml。 */
+export function isProviderSupportedByCodex(type: string | undefined): boolean {
+  return type === undefined || type === 'openai'
+}
+
+/**
+ * 把领域 `reasoningEffort` 映射到 Codex `ModelReasoningEffort`。
+ *
+ * 面板支持 `none | minimal | low | medium | high`；Codex 仅接受 `minimal | low | medium | high | xhigh`。
+ * `none` 省略不传（避免 CLI 校验报错）；其余合法值透传。
+ */
+export function mapCodexReasoningEffort(
+  effort: string | undefined,
+): ModelReasoningEffort | undefined {
+  if (!effort || !effort.trim()) return undefined
+  const normalized = effort.trim().toLowerCase()
+  if (normalized === 'none' || normalized === 'disabled') return undefined
+  if (VALID_CODEX_EFFORTS.has(normalized as ModelReasoningEffort)) {
+    return normalized as ModelReasoningEffort
+  }
+  if (normalized === 'max') return 'xhigh'
+  return undefined
+}
+
+/** 合并 `NO_PROXY` 值，确保本地回环不被代理吞掉。 */
+function ensureLoopbackNoProxy(existing: string | undefined): string {
+  const parts = (existing ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const lowerSet = new Set(parts.map((item) => item.toLowerCase()))
+  for (const required of REQUIRED_NO_PROXY) {
+    if (!lowerSet.has(required)) {
+      parts.push(required)
+      lowerSet.add(required)
+    }
+  }
+  return parts.join(',')
+}
+
+/**
+ * 构造传给 `@openai/codex-sdk` `CodexOptions.env` 的完整环境变量。
+ *
+ * SDK 的 `env` 是**整体替换**而非合并，因此必须基于 `baseEnv` 完整复制（保留 `PATH`/`SystemRoot`/`TEMP`），
+ * 覆写 `CODEX_HOME`，并保证 `NO_PROXY` / `no_proxy` 包含本地回环地址。
+ */
+export function buildCodexEnv(
+  codexHome: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (typeof value === 'string') {
+      result[key] = value
+    }
+  }
+  result.CODEX_HOME = resolve(codexHome)
+  const noProxy = ensureLoopbackNoProxy(result.NO_PROXY || result.no_proxy)
+  result.NO_PROXY = noProxy
+  result.no_proxy = noProxy
+  return result
+}
+
+/**
+ * 生成隔离 `CODEX_HOME` 的最小 `config.toml`。
+ *
+ * Windows 上必须自带 `[windows] sandbox = "elevated"`，否则所有命令（含只读）一律 `blocked by policy`。
+ */
+export function buildCodexConfigToml(platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    return '[windows]\nsandbox = "elevated"\n'
+  }
+  return '# SuperAgent isolated CODEX_HOME\n'
+}
+
+export interface PrepareCodexHomeOptions {
+  platform?: NodeJS.Platform
+  /** 源 `auth.json` 路径；默认 `~/.codex/auth.json` */
+  sourceAuthPath?: string
+}
+
+/**
+ * 准备稳定的隔离 `CODEX_HOME` 目录（非 `%TEMP%`，避免 `Refusing to create helper binaries under temporary dir`）。
+ *
+ * 幂等：仅在缺失时写入最小 `config.toml` 与复制 `auth.json`。
+ */
+export async function prepareCodexHome(
+  codexHome: string,
+  options: PrepareCodexHomeOptions = {},
+): Promise<string> {
+  const resolved = resolve(codexHome)
+  await mkdir(resolved, { recursive: true })
+
+  const configPath = join(resolved, 'config.toml')
+  if (!existsSync(configPath)) {
+    await writeFile(configPath, buildCodexConfigToml(options.platform), 'utf8')
+  }
+
+  const targetAuth = join(resolved, 'auth.json')
+  const sourceAuth = options.sourceAuthPath ?? join(homedir(), '.codex', 'auth.json')
+  if (!existsSync(targetAuth) && existsSync(sourceAuth)) {
+    await copyFile(sourceAuth, targetAuth)
+  }
+
+  return resolved
+}
+
+export interface CodexCompiledSessionConfig {
+  threadOptions: ThreadOptions
+  /** BYOK provider 凭证；未提供时走 `auth.json` 的 ChatGPT 账号登录态 */
+  baseUrl?: string
+  apiKey?: string
+  /** 模型声明的上下文窗口上限（用于精确上报 ContextUsage，不估算） */
+  contextLength?: number
+}
+
+function resolveTargetModel(
+  spec: SessionSpec,
+  inference: InferenceSpec,
+): { modelSpec: ModelSpec; provider: ProviderSpec } {
+  const modelId = spec.model?.trim() || inference.models[0]?.id
+  if (!modelId) {
+    throw new HarnessError('invalid-options', 'Codex 必须显式指定模型（spec.model 或 inference.models[0]）')
+  }
+  const modelSpec = inference.models.find((m) => m.id === modelId)
+  if (!modelSpec) {
+    throw new HarnessError('invalid-options', `模型 "${modelId}" 未在 InferenceSpec.models 中声明`)
+  }
+  const provider = inference.providers.find((p) => p.name === modelSpec.provider)
+  if (!provider) {
+    throw new HarnessError('invalid-options', `模型 "${modelId}" 指向的 provider "${modelSpec.provider}" 不存在`)
+  }
+  if (!isProviderSupportedByCodex(provider.type)) {
+    throw new HarnessError(
+      'invalid-options',
+      `Codex 不支持 provider "${provider.name}" 的协议类型 "${provider.type}"（仅支持 openai）`,
+    )
+  }
+  return { modelSpec, provider }
+}
+
+/**
+ * 把领域 `SessionSpec` + `InferenceSpec` + `SessionMode` 翻译为 Codex `ThreadOptions` 与 BYOK 参数。
+ */
+export function buildCodexSessionConfig(
+  spec: SessionSpec,
+  inference: InferenceSpec,
+  mode: SessionMode,
+): CodexCompiledSessionConfig {
+  validateInference(inference)
+  if (spec.name !== undefined) validateSessionName(spec.name)
+
+  const { modelSpec, provider } = resolveTargetModel(spec, inference)
+  const wireModel = modelSpec.wireModel?.trim() || modelSpec.id
+  const reasoningEffort = mapCodexReasoningEffort(modelSpec.reasoningEffort)
+
+  // Manager（empty）：OS 级 read-only + 禁网 + 禁搜索 + never 审批（零人工交互挂起）
+  // Worker（coding-agent）：allow-all 下开 workspace-write，否则保守 read-only；approval 恒为 never 防卡死
+  const sandboxMode: SandboxMode =
+    mode === 'coding-agent' && spec.permissionMode === 'allow-all'
+      ? 'workspace-write'
+      : 'read-only'
+
+  const workingDirectory = spec.workingDirectory ? resolve(spec.workingDirectory) : undefined
+  const additionalDirectories =
+    mode === 'coding-agent' && spec.additionalDirectories && spec.additionalDirectories.length > 0
+      ? spec.additionalDirectories.map((dir) => resolve(dir))
+      : undefined
+
+  const threadOptions: ThreadOptions = {
+    model: wireModel,
+    sandboxMode,
+    approvalPolicy: 'never',
+    networkAccessEnabled: false,
+    webSearchMode: 'disabled',
+    skipGitRepoCheck: true,
+    ...(workingDirectory ? { workingDirectory } : {}),
+    ...(additionalDirectories ? { additionalDirectories } : {}),
+    ...(reasoningEffort ? { modelReasoningEffort: reasoningEffort } : {}),
+  }
+
+  // 仅当 provider 同时给出 apiKey 与 baseUrl 时才启用 BYOK；否则留空走 auth.json ChatGPT 账号态
+  const apiKey = provider.apiKey?.trim() || undefined
+  const baseUrl = apiKey && provider.baseUrl?.trim() ? provider.baseUrl.trim() : undefined
+
+  return {
+    threadOptions,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(modelSpec.contextLength !== undefined ? { contextLength: modelSpec.contextLength } : {}),
+  }
+}

@@ -48,36 +48,52 @@ function decisionButton(
 }
 
 /**
- * 构造 CardKit 2.0 合并审批卡片（批准 / 打回 / 驳回）。
+ * 构造 CardKit 2.0 卡片（合并审批 / 基线待处理 / 权限重试共用）。
  *
- * 正文**整块由 `flows/render-card.ts` 的 `renderMergeCardBody` 渲染好再传进来**：
- * `lark/` 不认识「本轮修改」「门禁」这类业务概念，只负责套 header 与按钮。
+ * 正文**整块由 `flows/render-card.ts` 渲染好再传进来**：`lark/` 不认识
+ * 「本轮修改」「门禁」这类业务概念，只负责套 header 与按钮。
  * 标题只出现在 header 一处 —— 正文再抄一遍就是同一句话说两次。
+ *
+ * `title` 缺省即不出 header（播报卡要的正是无标题栏的样子）；
+ * `buttons` 给空数组即不出按钮区。
  */
 export function buildMergeCard(input: MergeCardInput): Record<string, unknown> {
   const buttons = input.buttons ?? DEFAULT_BUTTONS
   const elements: Record<string, unknown>[] = [
-    { tag: 'markdown', content: input.body },
-    { tag: 'hr' },
-    {
-      tag: 'column_set',
-      flex_mode: 'none',
-      horizontal_spacing: 'small',
-      columns: buttons.map((button) => decisionButton(input, button)),
-    },
+    ...(input.elements ?? [{ tag: 'markdown', content: input.body ?? '' }]),
   ]
+  if (buttons.length > 0) {
+    elements.push(
+      { tag: 'hr' },
+      {
+        tag: 'column_set',
+        flex_mode: 'none',
+        horizontal_spacing: 'small',
+        columns: buttons.map((button) => decisionButton(input, button)),
+      },
+    )
+  }
 
-  return {
+  const card: Record<string, unknown> = {
     schema: '2.0',
     config: {
-      summary: { content: input.title },
+      update_multi: true,
+      ...(input.title ? { summary: { content: input.title } } : {}),
     },
-    header: {
+    body: {
+      direction: 'vertical',
+      padding: '12px 12px 12px 12px',
+      elements,
+    },
+  }
+  if (input.title) {
+    card.header = {
       title: { tag: 'plain_text', content: input.title },
       template: input.tone === 'warning' ? 'orange' : 'blue',
-    },
-    body: { elements },
+      padding: '12px 12px 12px 12px',
+    }
   }
+  return card
 }
 
 export class OutboundHandler {
@@ -170,6 +186,7 @@ export class OutboundHandler {
       replyInThread: Boolean(target.threadId),
       format: 'card',
       content: card,
+      ...(input.sourceId ? { sourceId: input.sourceId } : {}),
     })
   }
 

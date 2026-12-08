@@ -662,6 +662,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       sendMergeCard: (input) => lark.sendMergeCard(input),
       sendFailureCard: (input) => lark.sendFailureCard(input),
       sendServiceCard: (input) => lark.sendServiceCard(input),
+      openThinkingStream: (input) => lark.openThinkingStream(input),
     },
     loadSnapshot,
     progress,
@@ -914,6 +915,34 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
               },
             })
             // 同合并卡：失败必须上抛，否则去重表记账后用户再也点不动
+            throw error
+          }
+          return
+        }
+        /*
+         * 「撤回本轮回复」按钮：等价于在任务话题里发 `/undo`（复用现有 `/stop` 回退、快照还原与消息撤回链路）。
+         */
+        if (action === 'undo-round' && typeof value?.taskId === 'string') {
+          try {
+            await flows.handleInbound({
+              ...message,
+              kind: 'message',
+              taskId: value.taskId,
+              text: '/undo',
+            })
+            console.log(`[undo] project=${message.projectId} task=${value.taskId} triggered by card button`)
+          } catch (error) {
+            console.error('[undo] 撤回本轮回复失败', error)
+            log.write({
+              level: 'error',
+              source: 'lark',
+              message: 'undo-round 按钮处理失败',
+              detail: {
+                projectId: message.projectId,
+                taskId: value.taskId,
+                ...serializeError(error),
+              },
+            })
             throw error
           }
           return

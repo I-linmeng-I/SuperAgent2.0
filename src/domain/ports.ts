@@ -91,15 +91,23 @@ export interface MergeCardInput {
    * 投递目标完全由 `target` 决定。
    */
   taskId?: string
-  /** 卡片标题（header 与消息摘要共用；正文不再重复一遍标题） */
-  title: string
+  /** 卡片标题（header 与消息摘要共用；正文不再重复一遍标题）。缺省 = 不出标题栏 */
+  title?: string
   /**
    * 正文 markdown，由 `flows/render-card.ts` 的渲染函数渲染好传入。
    *
    * 冲突文件清单、工人冲突处理说明、本轮修改、验证证据、摘要都在里面 ——
    * 排版属于业务层，通信层只负责套 header 与按钮。
+   *
+   * 与 `elements` 二选一：给了 `elements` 就以它为准（需要折叠等元素级控制时用）。
    */
-  body: string
+  body?: string
+  /**
+   * 正文元素数组，由 `renderBodyElements` 切好传入。给了就不再用 `body`。
+   *
+   * 通信层不认识「本轮修改」这类业务概念，哪一节该收起由 `flows/` 决定。
+   */
+  elements?: readonly Record<string, unknown>[]
   /** header 配色：`warning` = 有冲突 / 有阻塞（橙），缺省蓝 */
   tone?: 'info' | 'warning'
   /**
@@ -115,6 +123,16 @@ export interface MergeCardInput {
    * 权限卡用它带 `token`：回调要能取回被打断的那次建单意图。
    */
   payload?: Record<string, unknown>
+  /** 出站来源键（播报卡内嵌服务按钮时带 `service-card:<handoffSeq>`，撤回时据此停进程） */
+  sourceId?: string
+}
+
+/** 飞书 CardKit 2.0 流式思考卡片句柄（通信层创建，编排层驱动更新与收起） */
+export interface ThinkingStreamHandle {
+  /** 流式刷入全量思考文本（飞书自动按前缀差分做打字机渲染） */
+  update(content: string): Promise<void>
+  /** 结束流式：可选推最后一次内容 → 自动折叠面板并改标题 → 关闭 `streaming_mode` */
+  finish(headerMarkdown: string, finalContent?: string): Promise<void>
 }
 
 /** 开新任务并在原消息下建话题的输入 */

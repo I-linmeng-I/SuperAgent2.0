@@ -30,6 +30,12 @@ export interface AgentModelRef {
   reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high'
 }
 
+/** 工人运行中的轻量活动事件（供流式思考过程卡实时消费） */
+export interface AgentActivityEvent {
+  kind: 'tool' | 'reasoning'
+  text: string
+}
+
 export interface AgentRunRequest {
   role: Role
   /** 项目级会话也需要它：会话 id 按项目分库存放 */
@@ -54,6 +60,8 @@ export interface AgentRunRequest {
    * 累积历史既会把 token 撑成二次方，也会让不同桶的判决互相污染。
    */
   ephemeral?: boolean
+  /** 运行中实时活动回调（思考块 / 工具调用）；旁路能力，异常会被忽略 */
+  onActivity?: (event: AgentActivityEvent) => void
 }
 
 export interface AgentRunResult {

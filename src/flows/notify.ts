@@ -11,17 +11,23 @@
 
 import type { ContextUsage } from '../agents/runtime.js'
 import type { TaskDecision } from '../agents/decision.js'
-import type { MergeCardInput, ReplyTarget } from '../domain/ports.js'
+import type { MergeCardInput, ReplyTarget, ThinkingStreamHandle } from '../domain/ports.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import { FAILURE_KIND_LABELS, type FailureKind, type HarnessFailure } from '../harness/failures.js'
 import type { FileChangeStat } from '../git/index.js'
+import {
+  buildServiceElements,
+  buildUndoRoundButtonColumn,
+  type ServiceCardInput,
+} from '../lark/service-card.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 import type { TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
 import {
   VERDICT_CN,
   renderBaselineCardBody,
+  renderBodyElements,
   renderContextUsageLine,
   renderHandoffCard,
   renderMergeCardBody,
@@ -111,8 +117,6 @@ export interface NotifyLarkPort {
     args: readonly string[]
     port?: number
     url?: string
-    /** 工人写给用户的「打开后要做什么」；卡片正文展示 */
-    nextSteps?: string
     /** 出站来源键（`service-card:<handoffSeq>`）；撤回时识别服务卡并停进程 */
     sourceId?: string
   }): Promise<void>
@@ -132,6 +136,13 @@ export interface NotifyLarkPort {
     at: number
     role?: string
   }): Promise<void>
+  /** 可选：打开 CardKit 2.0 流式思考过程卡（缺省则编排层自动退回定时进度播报） */
+  openThinkingStream?(input: {
+    projectId: string
+    taskId: string
+    agent?: string
+    initialContent: string
+  }): Promise<ThinkingStreamHandle | undefined>
 }
 
 /** 工人摘要（`compact` 档一行）的字数上限 */
@@ -184,7 +195,7 @@ export function formatWorkerBlock(input: {
     chars.length <= max
       ? chars.join('')
       : `${chars.slice(0, max).join('')}\n\n[…已截断，完整原文见 raw_turn.db]`
-  return `## [${input.agent}]\n\n${body}`
+  return `# [${input.agent}]\n\n${body}`
 }
 
 export function formatGateSummary(gate?: GateResultSummary): string {
@@ -333,6 +344,19 @@ function failureAdviceForUser(failure: HarnessFailure): string {
   }
 }
 
+/** 顶栏已显示角色名（如 `[worker]`）时，剥掉正文首行重复的 `# [worker]` 或 `## [worker]` */
+function stripDuplicateHeading(text: string, title?: string): string {
+  if (!title) return text
+  const normalized = text.replace(/\r\n/g, '\n')
+  for (const prefix of [`# ${title.trim()}`, `## ${title.trim()}`]) {
+    if (!normalized.startsWith(prefix)) continue
+    const rest = normalized.slice(prefix.length)
+    if (rest !== '' && !rest.startsWith('\n')) continue
+    return rest.replace(/^\n+/, '')
+  }
+  return text
+}
+
 export class Notifier {
   /** 失败指纹 → 上次播报时间。`sendFailure` 专用，不落盘（进程重启重新开始抑制无妨）。 */
   private readonly failureReports = new Map<string, number>()
@@ -340,17 +364,23 @@ export class Notifier {
   constructor(private readonly deps: NotifyDeps) {}
 
   /**
-   * 合并播报（工人行 + 审计行），按 `handoff_seq` 去重。
+   * 合并播报（工人行 + 审计行 + 可选服务启动区），按 `handoff_seq` 去重。
    *
-   * `mention` 提供时改用 `@用户` 通道投递**同一条**文本：串行时（转人工、熔断）
-   * 调用方**不再**额外发一条「需你确认：…」—— 那会和这条重复。
+   * 走 CardKit 2.0 卡片投递：
+   * - `title` 提供时显示蓝底角色顶栏（如 `[worker]`），并自动剥掉正文首行同名 `## [worker]`；
+   * - `mention` 提供时置顶 `<at id=...></at>`，不另发第二条消息；
+   * - `service` 提供时把「一键启动本地服务」区直接拼在卡尾，并挂 `service-card:<handoffSeq>` 来源键供撤回停进程。
    */
   async sendHandoff(input: {
     projectId: string
     taskId: string
     handoffSeq: number
     text: string
+    /** 卡片顶栏标题（如 `[worker]`）；缺省则无顶栏 */
+    title?: string
     mention?: { userId: string; userName?: string }
+    /** 本棒声明的可运行本地服务；提供时直接内嵌在播报卡末尾 */
+    service?: Omit<ServiceCardInput, 'projectId' | 'taskId' | 'sourceId'>
   }): Promise<SendOutcome> {
     const effectKey = computeEffectKey({
       projectId: input.projectId,
@@ -364,27 +394,45 @@ export class Notifier {
       return 'duplicate'
     }
 
-    if (input.mention) {
-      await this.deps.lark.askUser({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        userId: input.mention.userId,
-        ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
-        text: input.text,
-        format: 'markdown',
-      })
-      this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
-        handoffSeq: input.handoffSeq,
-      })
-      return 'sent'
-    }
-
-    await this.deps.lark.sendToTask({
+    const bodyText = stripDuplicateHeading(input.text, input.title)
+    const undoColumn = buildUndoRoundButtonColumn({
       projectId: input.projectId,
       taskId: input.taskId,
-      // 播报正文含粗体 / 列表 / 代码块，必须走富文本；纯 text 会把 Markdown 原样显示
-      format: 'markdown',
-      content: input.text,
+    })
+    const actionElements: Record<string, unknown>[] = input.service
+      ? [
+          { tag: 'hr' },
+          ...buildServiceElements(
+            {
+              projectId: input.projectId,
+              taskId: input.taskId,
+              ...input.service,
+            },
+            { embedded: true, extraButtonColumns: [undoColumn] },
+          ),
+        ]
+      : [
+          { tag: 'hr' },
+          {
+            tag: 'column_set',
+            flex_mode: 'none',
+            horizontal_spacing: 'small',
+            columns: [undoColumn],
+          },
+        ]
+
+    // 播报走 CardKit 2.0 卡片：折叠面板、枚举着色、服务按钮与撤回按钮都在同一张卡里完成
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      ...(input.title ? { title: input.title } : {}),
+      buttons: [],
+      ...(input.service ? { sourceId: `service-card:${input.handoffSeq}` } : {}),
+      elements: [
+        ...(input.mention ? [{ tag: 'markdown', content: `<at id=${input.mention.userId}></at>` }] : []),
+        ...renderBodyElements(bodyText),
+        ...actionElements,
+      ],
     })
     this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
       handoffSeq: input.handoffSeq,
@@ -467,6 +515,28 @@ export class Notifier {
     }
   }
 
+  /** 是否支持流式思考过程卡（通信层实现了 `openThinkingStream` 即启用） */
+  supportsThinkingStream(): boolean {
+    return typeof this.deps.lark.openThinkingStream === 'function'
+  }
+
+  /** 打开一张流式思考过程卡；未启用或失败返回 `undefined` */
+  async openThinkingStream(input: {
+    projectId: string
+    taskId: string
+    agent?: string
+    initialContent: string
+  }): Promise<ThinkingStreamHandle | undefined> {
+    if (!this.deps.lark.openThinkingStream) return undefined
+    try {
+      return await this.deps.lark.openThinkingStream(input)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[thinking-stream] 开卡失败（忽略） task=${input.taskId}: ${message}`)
+      return undefined
+    }
+  }
+
   /**
    * 旁路信息（按钮回执等）：同样**不查账不记账**，发送失败吞掉。
    *
@@ -488,10 +558,10 @@ export class Notifier {
   }
 
   /**
-   * 「一键启动本地服务」卡片：每棒最多一张，按 `handoffSeq` 幂等。
+   * 「一键启动本地服务」独立卡片：每棒最多一张，按 `handoffSeq` 幂等。
    *
-   * 投递失败**上抛**给调用方：调用方（`auditRound`）会吞掉并记 warn，不影响
-   * 这一棒的播报与结单；这里不自己吞是为了让「发没发出去」可断言。
+   * 注：正常播报已通过 `sendHandoff({ service })` 内嵌在同一张卡片里；本方法保留
+   * 供独立重发或测试调用。
    */
   async sendServiceCard(input: {
     projectId: string
@@ -502,7 +572,6 @@ export class Notifier {
     args: readonly string[]
     port?: number
     url?: string
-    nextSteps?: string
   }): Promise<SendOutcome> {
     const effectKey = computeEffectKey({
       projectId: input.projectId,
@@ -522,7 +591,6 @@ export class Notifier {
       args: input.args,
       ...(input.port === undefined ? {} : { port: input.port }),
       ...(input.url === undefined ? {} : { url: input.url }),
-      ...(input.nextSteps === undefined ? {} : { nextSteps: input.nextSteps }),
       sourceId: `service-card:${input.handoffSeq}`,
     })
     this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
@@ -717,7 +785,7 @@ export class Notifier {
    * 发合并审批卡。
    *
    * 正文在这里现算（`renderMergeCardBody`），通信层只拿到套好 header 所需的
-   * `title` / `tone` / `body` —— `lark/` 不认识「本轮修改」「门禁」这些业务概念。
+   * `title` / `tone` / `elements` —— `lark/` 不认识「本轮修改」「门禁」这些业务概念。
    */
   async sendMergeCard(input: MergeCardParams): Promise<void> {
     const body = renderMergeCardBody({
@@ -738,6 +806,7 @@ export class Notifier {
       taskId: input.taskId,
       title: input.title,
       body,
+      elements: renderBodyElements(body),
       ...(input.conflictFiles && input.conflictFiles.length > 0 ? { tone: 'warning' as const } : {}),
     })
   }
@@ -778,14 +847,16 @@ export class Notifier {
     files: readonly string[]
     detail?: string
   }): Promise<void> {
+    const body = renderBaselineCardBody({
+      files: input.files,
+      ...(input.detail ? { detail: input.detail } : {}),
+    })
     await this.deps.lark.sendMergeCard({
       projectId: input.projectId,
       taskId: input.taskId,
       title: `任务 ${input.taskId} 待合并：基线工作区有未提交改动`,
-      body: renderBaselineCardBody({
-        files: input.files,
-        ...(input.detail ? { detail: input.detail } : {}),
-      }),
+      body,
+      elements: renderBodyElements(body, '# 会被覆盖的改动'),
       tone: 'warning',
       buttons: [
         { action: 'commit-baseline', label: '提交基线改动并合并', type: 'primary' },

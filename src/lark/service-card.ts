@@ -23,8 +23,6 @@ export interface ServiceCardInput {
   port?: number
   /** 展示 / 回执地址；缺省由端口拼 `http://127.0.0.1:<port>` */
   url?: string
-  /** 工人写给用户的「打开页面后要做什么」；卡片正文展示（不展示启动命令） */
-  nextSteps?: string
   /** 出站来源键（`service-card:<handoffSeq>`）；撤回时据此识别服务卡并停进程 */
   sourceId?: string
 }
@@ -53,37 +51,58 @@ export function buildServiceCardPayload(input: ServiceCardInput): Record<string,
   }
 }
 
+export function buildUndoRoundButtonColumn(input: {
+  projectId: string
+  taskId: string
+}): Record<string, unknown> {
+  return {
+    tag: 'column',
+    width: 'auto',
+    elements: [
+      {
+        tag: 'button',
+        text: { tag: 'plain_text', content: '撤回本轮回复' },
+        type: 'danger',
+        behaviors: [
+          {
+            type: 'callback',
+            value: {
+              action: 'undo-round',
+              projectId: input.projectId,
+              taskId: input.taskId,
+            },
+          },
+        ],
+      },
+    ],
+  }
+}
+
 /**
- * 构造启动卡片：
- * - header：绿色，`任务结果准备就绪 · <服务名>`
- * - 正文块：服务名 / 地址 / **打开后要做什么**（工人写的说明）
- * - 提示：点按钮启动；已经在跑会先关旧进程再重开
+ * 构造服务启动区元素（独立服务卡与播报卡内嵌服务区共用）：
+ * - 服务名 / 地址
  * - 本机限制：服务只监听 `127.0.0.1`，手机上 / 别的电脑打不开
- * - 按钮：**只有一个**「启动服务」（primary）
+ * - 按钮：「启动服务」（primary），内嵌模式末尾可并排追加额外按钮列（如「撤回本轮回复」）
  *
- * **不展示启动命令**：懂的人不用看，不懂的人看了也没用；用户真正需要的是
- * 「点开之后先点哪、看哪里才能判断这次做得对不对」。
+ * **不展示启动命令**，也不再额外印「打开后这样做」——验收说明直接写在播报正文里即可。
  */
-export function buildServiceCard(input: ServiceCardInput): Record<string, unknown> {
-  const title = `任务结果准备就绪 · ${truncate(input.label, TITLE_MAX_LENGTH)}`
+export function buildServiceElements(
+  input: ServiceCardInput,
+  options?: { embedded?: boolean; extraButtonColumns?: readonly Record<string, unknown>[] },
+): Record<string, unknown>[] {
   const url = serviceUrlOf(input)
+  const embedded = options?.embedded === true
 
   const lines: string[] = [`**服务**：${input.label}`]
   if (url) lines.push(`**地址**：${url}`)
-  const nextSteps = input.nextSteps?.trim()
-  if (nextSteps) lines.push('', '**打开后这样做：**', nextSteps)
 
   const elements: Record<string, unknown>[] = [
     { tag: 'markdown', content: lines.join('\n') },
     {
       tag: 'markdown',
-      content: '点下面的按钮就能启动这次做好的服务；如果已经在跑，会先关掉旧进程再重开，方便随时确认效果。',
-    },
-    {
-      tag: 'markdown',
       content: '⚠️ **只能在这台电脑上打开**：服务只监听本机地址（127.0.0.1），手机或别的电脑访问不到。',
     },
-    { tag: 'hr' },
+    ...(embedded ? [] : [{ tag: 'hr' }]),
     {
       tag: 'column_set',
       flex_mode: 'none',
@@ -106,10 +125,20 @@ export function buildServiceCard(input: ServiceCardInput): Record<string, unknow
             },
           ],
         },
+        ...(options?.extraButtonColumns ?? []),
       ],
     },
   ]
+  return elements
+}
 
+/**
+ * 构造独立启动卡片：
+ * - header：绿色，`任务结果准备就绪 · <服务名>`
+ * - 正文与按钮复用 `buildServiceElements`
+ */
+export function buildServiceCard(input: ServiceCardInput): Record<string, unknown> {
+  const title = `任务结果准备就绪 · ${truncate(input.label, TITLE_MAX_LENGTH)}`
   return {
     schema: '2.0',
     config: {
@@ -119,6 +148,6 @@ export function buildServiceCard(input: ServiceCardInput): Record<string, unknow
       title: { tag: 'plain_text', content: title },
       template: 'green',
     },
-    body: { elements },
+    body: { elements: buildServiceElements(input) },
   }
 }

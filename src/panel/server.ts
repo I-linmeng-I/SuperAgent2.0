@@ -687,11 +687,11 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       const harness = (body as { harness?: unknown }).harness
-      if (harness !== 'copilot' && harness !== 'zcode') {
+      if (harness !== 'copilot' && harness !== 'zcode' && harness !== 'codex') {
         sendJson(res, 400, {
           ok: false,
           error: 'invalid_harness',
-          message: 'harness 只能是 copilot 或 zcode',
+          message: 'harness 只能是 copilot、zcode 或 codex',
         })
         return
       }

@@ -30,7 +30,7 @@ export interface ToolArrayLike {
 export type SessionMode = 'empty' | 'coding-agent'
 
 /** 支持的执行层适配器类型。 */
-export type HarnessKind = 'copilot' | 'zcode'
+export type HarnessKind = 'copilot' | 'zcode' | 'codex'
 
 /** 工具过滤声明：裸数组或工具集对象。 */
 export type ToolFilter = readonly string[] | ToolArrayLike

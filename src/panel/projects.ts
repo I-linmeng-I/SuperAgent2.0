@@ -16,10 +16,11 @@ import path from 'node:path'
 import { checkRepoReady, createGitRunner, type RepoCheckResult } from '../git/index.js'
 import type { HarnessKind } from '../harness/types.js'
 import { isProviderSupportedByZCode } from '../harness/zcode/options.js'
+import { isProviderSupportedByCodex } from '../harness/codex/options.js'
 import { maskSecret } from './settings.js'
 
 /** 支持的 harness 白名单 */
-export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode']
+export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex']
 
 /** 四个角色，顺序与 `docs/framework.md` §4.1 一致 */
 export const PANEL_ROLES = ['router', 'planner', 'worker', 'memory'] as const
@@ -249,6 +250,7 @@ async function readGlobalContext(
   const availableProviders = Object.keys(providersObj)
   const availableModels: string[] = []
   const zcodeModels: string[] = []
+  const codexModels: string[] = []
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
       if (isRecord(item) && typeof item.id === 'string' && item.id.trim()) {
@@ -266,6 +268,9 @@ async function readGlobalContext(
         if (isProviderSupportedByZCode(providerType)) {
           zcodeModels.push(modelId)
         }
+        if (isProviderSupportedByCodex(providerType)) {
+          codexModels.push(modelId)
+        }
       }
     }
   }
@@ -282,6 +287,7 @@ async function readGlobalContext(
     availableModelsByHarness: {
       copilot: [...availableModels],
       zcode: zcodeModels,
+      codex: codexModels,
     },
   }
 }
@@ -341,7 +347,7 @@ async function findProjectUsingAppId(
 
 function normalizeHarness(value: unknown, fallback: HarnessKind = 'copilot'): HarnessKind {
   if (value === undefined || value === null || value === '') return fallback
-  if (value !== 'copilot' && value !== 'zcode') {
+  if (value !== 'copilot' && value !== 'zcode' && value !== 'codex') {
     throw new ProjectEditError('invalid', `harness 只能是 ${PANEL_HARNESSES.join(' / ')}`)
   }
   return value
@@ -353,7 +359,9 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
   const context = await readGlobalContext(dataDir)
 
   const projectHarness: HarnessKind =
-    raw.harness === 'zcode' || raw.harness === 'copilot' ? raw.harness : 'copilot'
+    raw.harness === 'zcode' || raw.harness === 'codex' || raw.harness === 'copilot'
+      ? raw.harness
+      : 'copilot'
 
   const modelsRaw = isRecord(raw.models) ? raw.models : {}
   const models = {} as Record<PanelRole, ProjectRoleEditView>
@@ -361,7 +369,9 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
     const entry = isRecord(modelsRaw[role]) ? modelsRaw[role] : {}
     const reasoning = typeof entry.reasoning === 'string' ? entry.reasoning : ''
     const roleHarness: HarnessKind =
-      entry.harness === 'zcode' || entry.harness === 'copilot' ? entry.harness : projectHarness
+      entry.harness === 'zcode' || entry.harness === 'codex' || entry.harness === 'copilot'
+        ? entry.harness
+        : projectHarness
     models[role] = {
       provider: typeof entry.provider === 'string' ? entry.provider : '',
       model: typeof entry.model === 'string' ? entry.model : '',
@@ -622,10 +632,13 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
   const zcode = registry.models
     .filter((model) => isProviderSupportedByZCode(model.providerType))
     .map((model) => model.id)
+  const codex = registry.models
+    .filter((model) => isProviderSupportedByCodex(model.providerType))
+    .map((model) => model.id)
   return {
     availableProviders: registry.providers,
     availableModels: all,
-    availableModelsByHarness: { copilot: all, zcode },
+    availableModelsByHarness: { copilot: all, zcode, codex },
     modelProviders,
   }
 }

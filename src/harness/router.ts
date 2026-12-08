@@ -68,6 +68,8 @@ export interface RuntimeRunRequest {
   timeoutMs?: number
   /** 慢轮看门狗（§9.2）；不传则不中止 */
   watchdog?: TurnWatchdog
+  /** 运行中实时活动回调（思考块 / 工具调用）；旁路能力 */
+  onActivity?: (event: { kind: 'tool' | 'reasoning'; text: string }) => void
 }
 
 export interface RuntimeRunResult {
@@ -173,8 +175,18 @@ export class RuntimeRouter {
       if (event.type === 'tool-call') {
         tracker.toolCalls += 1
         tracker.lastTool = event.detail ?? event.name
+        try {
+          req.onActivity?.({ kind: 'tool', text: event.detail ?? event.name })
+        } catch {
+          // 旁路回调绝不能影响主流程
+        }
       } else if (event.type === 'reasoning') {
         tracker.reasoningTail = tail(event.text, PROGRESS_TAIL_MAX)
+        try {
+          req.onActivity?.({ kind: 'reasoning', text: event.text })
+        } catch {
+          // 旁路回调绝不能影响主流程
+        }
       } else if (event.type === 'message') {
         tracker.textTail = tail(event.text, PROGRESS_TAIL_MAX)
       }

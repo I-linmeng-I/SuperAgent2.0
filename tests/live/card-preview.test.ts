@@ -21,8 +21,18 @@ import type { TaskDecision } from '../../src/agents/decision.js'
 import { loadWorkspaceConfig } from '../../src/config/global.js'
 import type { GateResultSummary } from '../../src/flows/gate.js'
 import { formatHandoffMessage, formatWorkerBlock } from '../../src/flows/notify.js'
+import { renderBodyElements } from '../../src/flows/render-card.js'
 import type { FileChangeStat } from '../../src/git/index.js'
 import { RealLarkBotClient } from '../../src/lark/client.js'
+import { buildMergeCard } from '../../src/lark/outbound.js'
+import { buildServiceElements, buildUndoRoundButtonColumn } from '../../src/lark/service-card.js'
+import {
+  THINKING_CONTENT_ID,
+  THINKING_PANEL_ID,
+  buildCollapseThinkingPatch,
+  buildThinkingCard,
+} from '../../src/lark/thinking-card.js'
+import { createThinkingStreamController } from '../../src/flows/thinking-stream.js'
 
 /** 与 `tests/live/lark-real.test.ts` 同一个测试群 */
 const FALLBACK_CHAT_ID = 'oc_f831fc6197d27b868554c46e515cc49b'
@@ -70,31 +80,8 @@ const SELF_REPORTED_CHANGES = joinLines([
   '> 设置页新增「模型」分组，读写 `data/harness.json` 的 `contextLength`；字段描述与默认值的单一来源仍是 `src/config/defaults.ts`。',
 ])
 
-const PLAN_SECTIONS = joinLines([
-  '## 待办',
-  '',
-  '- [ ] **Ping 路线 A / B 未定** —— 阻塞第 2 步',
-  '- [ ] 记事本与 Ping：同一页还是两个页面 —— 未定',
-  '- [ ] 笔记数据存放位置 —— 未定',
-  '- [ ] 第 2 步・工作流 —— 未开始',
-  '- [ ] 第 3 步・协作约定 —— 未开始',
-  '',
-  '## 风险',
-  '',
-  '- <font color="#be9e71">⚠️ 若最终选 B，「能 ping 指定 IP」须改为「可达性探测」，定位段要再改一次</font>',
-  '- <font color="#be9e71">⚠️ 本轮产出仅文档，未起网页服务（端口 4400 未使用），功能零验证</font>',
-  '',
-  '## 进度与判定',
-  '',
-  '| 步骤 | 状态 |',
-  '| --- | --- |',
-  '| 1・项目定位 | 部分完成（已确认落盘，Ping 形态未定） |',
-  '| 2・工作流 | 未开始 |',
-  '| 3・协作约定 | 未开始 |',
-])
-
-/** 场景 A 的正文：一轮完整播报 */
-const BODY_FULL = joinLines([NARRATIVE, '', SELF_REPORTED_CHANGES, '', PLAN_SECTIONS])
+/** 场景 A 的正文：一轮完整播报（不再塞无用的「进度与判定」表格） */
+const BODY_FULL = joinLines([NARRATIVE, '', SELF_REPORTED_CHANGES])
 
 /** 场景 B 的正文：工人做错了，门禁挂了 */
 const BODY_FAILED = joinLines([
@@ -119,10 +106,27 @@ const BODY_QUESTION = joinLines([
   '支持的话，`pdf` 需要额外依赖（约 3 MB），`docx` 要模板文件。',
 ])
 
+/** 模拟真实编码场景：20 个文件修改 + 20 个文件验证 */
 const CHANGED_FILES_FULL: FileChangeStat[] = [
   { path: 'README.md', insertions: 31, deletions: 8, binary: false },
   { path: 'src/panel/assets.ts', insertions: 120, deletions: 8, binary: false },
-  // 二进制项：验证「二进制」这种无行数的着色
+  { path: 'src/panel/settings.ts', insertions: 84, deletions: 12, binary: false },
+  { path: 'src/panel/server.ts', insertions: 45, deletions: 6, binary: false },
+  { path: 'src/flows/render-card.ts', insertions: 162, deletions: 48, binary: false },
+  { path: 'src/flows/notify.ts', insertions: 95, deletions: 31, binary: false },
+  { path: 'src/flows/worker-report.ts', insertions: 42, deletions: 19, binary: false },
+  { path: 'src/flows/inbound.ts', insertions: 28, deletions: 4, binary: false },
+  { path: 'src/flows/merge-decision.ts', insertions: 33, deletions: 7, binary: false },
+  { path: 'src/lark/outbound.ts', insertions: 54, deletions: 18, binary: false },
+  { path: 'src/lark/service-card.ts', insertions: 47, deletions: 9, binary: false },
+  { path: 'src/lark/client.ts', insertions: 16, deletions: 3, binary: false },
+  { path: 'src/domain/ports.ts', insertions: 22, deletions: 5, binary: false },
+  { path: 'src/config/defaults.ts', insertions: 18, deletions: 2, binary: false },
+  { path: 'tests/flows/render-card.test.ts', insertions: 210, deletions: 64, binary: false },
+  { path: 'tests/flows/handoff-notify.test.ts', insertions: 38, deletions: 14, binary: false },
+  { path: 'tests/flows/merge-card-body.test.ts', insertions: 29, deletions: 11, binary: false },
+  { path: 'tests/flows/service-card-audit.test.ts', insertions: 44, deletions: 27, binary: false },
+  { path: 'tests/flows/bootstrap.test.ts', insertions: 6, deletions: 6, binary: false },
   { path: 'docs/private/lark-comm-layer.drawio', insertions: 0, deletions: 0, binary: true },
 ]
 
@@ -130,8 +134,12 @@ const GATE_PASS: GateResultSummary = {
   status: 'pass',
   passedKinds: ['file_exists', 'command_pass'],
   gates: [
-    { id: 'file-readme', type: 'file_exists', ok: true, path: 'README.md' },
-    { id: 'file-assets', type: 'file_exists', ok: true, path: 'src/panel/assets.ts' },
+    ...CHANGED_FILES_FULL.map((file, idx) => ({
+      id: `file-${idx + 1}`,
+      type: 'file_exists' as const,
+      ok: true,
+      path: file.path,
+    })),
     {
       id: 'test',
       type: 'command_pass',
@@ -249,8 +257,8 @@ describe('播报卡真机预览', () => {
         httpTimeoutMs: 20_000,
       })
 
-      const send = async (content: string): Promise<string> => {
-        const message = { projectId: project.id, chatId, format: 'markdown' as const, content }
+      const send = async (card: Record<string, unknown>): Promise<string> => {
+        const message = { projectId: project.id, chatId, format: 'card' as const, content: card }
         try {
           const result = await client!.sendMessage(message)
           return result.messageId
@@ -267,22 +275,154 @@ describe('播报卡真机预览', () => {
       // eslint-disable-next-line no-console
       console.log(`\n[card-preview] bot=${project.id} chatId=${chatId}`)
 
-      for (const scenario of SCENARIOS) {
+      for (let idx = 0; idx < SCENARIOS.length; idx += 1) {
+        const scenario = SCENARIOS[idx]!
         const content = formatHandoffMessage({
           workerLine: '预览',
           workerText: formatWorkerBlock({ agent: 'worker', text: scenario.body }),
           decision: scenario.decision,
           ...(scenario.gate ? { gate: scenario.gate } : {}),
           entryAgent: 'worker',
+          done: idx === 0 ? ['补齐 README 项目定位', '新增设置页模型分组'] : [],
+          todos: idx === 0 ? ['Ping 路线 A/B 待拍板'] : ['修复 contextLength 写入测试'],
+          risks: idx === 0 ? ['若选 B，需把「能 ping 指定 IP」改成可达性探测'] : [],
+          contextUsage: { tokens: 61234, limit: 262144 },
+        })
+        const stripped = content.replace(/^#{1,2}\s+\[worker\]\n+/, '')
+        const undoColumn = buildUndoRoundButtonColumn({
+          projectId: project.id,
+          taskId: 'preview-task',
+        })
+        const actionElements: Record<string, unknown>[] =
+          idx === 0
+            ? [
+                { tag: 'hr' },
+                ...buildServiceElements(
+                  {
+                    projectId: project.id,
+                    taskId: 'preview-task',
+                    label: '网页设置页预览',
+                    command: 'npm',
+                    args: ['run', 'dev'],
+                    port: 4402,
+                  },
+                  { embedded: true, extraButtonColumns: [undoColumn] },
+                ),
+              ]
+            : [
+                { tag: 'hr' },
+                {
+                  tag: 'column_set',
+                  flex_mode: 'none',
+                  horizontal_spacing: 'small',
+                  columns: [undoColumn],
+                },
+              ]
+
+        const card = buildMergeCard({
+          projectId: project.id,
+          taskId: 'preview-task',
+          title: '[worker]',
+          buttons: [],
+          elements: [...renderBodyElements(stripped), ...actionElements],
         })
 
         // eslint-disable-next-line no-console
-        console.log(`\n===== ${scenario.label} =====\n${content}\n`)
+        console.log(`\n===== ${scenario.label} =====\n`)
 
-        const messageId = await send(content)
+        const messageId = await send(card)
         // eslint-disable-next-line no-console
         console.log(`[card-preview] 已发送 ${scenario.label} → ${messageId}`)
       }
+    },
+    SCENARIO_TIMEOUT_MS,
+  )
+
+  it(
+    '流式思考过程卡：默认展开打字机输出 → 结束后自动折叠收起',
+    async () => {
+      const dataDir = path.resolve('data')
+      const config = await loadWorkspaceConfig(dataDir)
+      const project = config.projects[0]
+      if (!project) throw new Error('data/projects 下没有可用项目配置')
+
+      const chatId =
+        process.env.CARD_PREVIEW_CHAT_ID?.trim() || project.larkChatId?.trim() || FALLBACK_CHAT_ID
+
+      client = new RealLarkBotClient({
+        appId: project.appId,
+        appSecret: project.appSecret,
+        connectTimeoutMs: 20_000,
+        httpTimeoutMs: 20_000,
+      })
+
+      let cardId = ''
+      let messageId = ''
+      let seq = 1
+
+      const ctrl = createThinkingStreamController({
+        agent: 'worker',
+        throttleMs: 300,
+        open: async (initialContent) => {
+          const created = await client!.createAndSendStreamingCard({
+            chatId,
+            card: buildThinkingCard({ agent: 'worker', initialContent }),
+          })
+          cardId = created.cardId
+          messageId = created.messageId
+          // eslint-disable-next-line no-console
+          console.log(`[thinking-preview] 已发送流式卡 → messageId=${messageId} cardId=${cardId}`)
+          return {
+            update: async (content) => {
+              await client!.streamCardElementContent(cardId, THINKING_CONTENT_ID, content, seq++)
+            },
+            finish: async (headerMarkdown, finalContent) => {
+              if (finalContent !== undefined) {
+                await client!.streamCardElementContent(
+                  cardId,
+                  THINKING_CONTENT_ID,
+                  finalContent,
+                  seq++,
+                )
+              }
+              await client!.patchCardElement(
+                cardId,
+                THINKING_PANEL_ID,
+                buildCollapseThinkingPatch(headerMarkdown),
+                seq++,
+              )
+              await client!.updateCardSettings(
+                cardId,
+                {
+                  config: {
+                    streaming_mode: false,
+                    summary: { content: headerMarkdown.replace(/\*\*/g, '') },
+                  },
+                },
+                seq++,
+              )
+            },
+          }
+        },
+      })
+
+      ctrl.onActivity({ kind: 'reasoning', text: '正在检查仓库里的飞书卡片渲染代码与单测覆盖情况…' })
+      await new Promise((r) => setTimeout(r, 1200))
+      ctrl.onActivity({ kind: 'tool', text: 'read_file src/flows/render-card.ts' })
+      await new Promise((r) => setTimeout(r, 1000))
+      ctrl.onActivity({
+        kind: 'reasoning',
+        text: '确认折叠面板、颜色枚举和流式更新接口全部对齐，准备执行类型检查与单元测试。',
+      })
+      await new Promise((r) => setTimeout(r, 1200))
+      ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck → exit 0' })
+      await new Promise((r) => setTimeout(r, 1000))
+      ctrl.onActivity({ kind: 'tool', text: 'npx vitest run tests/flows/thinking-stream.test.ts → 6/6 passed' })
+      await new Promise((r) => setTimeout(r, 1200))
+
+      await ctrl.finish()
+      // eslint-disable-next-line no-console
+      console.log(`[thinking-preview] 已自动折叠并关闭流式模式 → messageId=${messageId} seq=${seq - 1}`)
     },
     SCENARIO_TIMEOUT_MS,
   )
