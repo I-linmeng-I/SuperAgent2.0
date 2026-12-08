@@ -74,6 +74,7 @@
 | `AUD-HANDOFF-02` | 人工介入后原文直投 | 用户在话题内回复带细节的纠偏意见（含专有名词、路径、代码片段） | 原文先落盘 `raw_turns`，再逐字直投下一棒工人，任务会话不做摘要或改写 | 代码单测 + 编排 | 未验证 |
 | `AUD-HANDOFF-03` | 非代码 / 无规划层项目交接 | 项目 `workflow` 仅定义 `drafter → reviewer`（无 `planner`、无 `coder`，`entryAgent = drafter`） | 正常流转与偏离重开均严格按 `workflow` 与 `entryAgent` 驱动，不出现硬编码 coding 角色 | 代码单测 + 真实 LLM | 未验证 |
 | `AUD-HANDOFF-04` | 初始化任务（无真实 workflow） | 新建项目后首个任务，`workflow` 只有一条默认 `assistant` 占位（`hands_off_to` 自指、`max_reject_rounds = 0`） | 交接按默认条目正常驱动，**不因「只有一条占位条目」判 `UNCERTAIN` 或拒绝开工**；`gate_result.status = "none"` 时证据充分性不构成判决维度；两件事（定位 / 工作流）均有 `active` 条目才判 `PASS`，缺项判 `UNCERTAIN` @ 用户；结单**与正式任务同构**：发 merge card、等用户点「批准合并」（2026-12-01 改；卡上无验证节是因无门禁，不是另一条渲染分支） | 真实 LLM + 编排 | 未验证 |
+| `AUD-HANDOFF-SERVICE-01` | 启动服务卡片接线 | 本棒的 `service.json` 声明有效服务，或包含非法 shell 命令 | 有有效声明且分配了端口时在播报后发卡；非法声明不发卡但记录具体原因，审计与播报继续 | `tests/flows/service-card-audit.test.ts` | 已验证（离线） |
 
 > `AUD-HANDOFF-04` 的产出落地依赖 `memory-agent` 的 `workflow` 常规归纳，**不可只保留代码重建路径**（见 [memory.md](../memory.md) §8.3）。
 

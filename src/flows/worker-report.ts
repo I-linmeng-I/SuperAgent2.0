@@ -765,6 +765,11 @@ export async function auditRound(
   if (modeForService !== 'audit_restate' && service.present) {
     const spec = service.service
     const port = snapshot.charter.web_port
+    if (service.problems.length > 0) {
+      console.warn(
+        `[service] service.json 声明无效，跳过启动卡片 task=${input.taskId}: ${service.problems.join('；')}`,
+      )
+    }
     if (spec && port !== undefined) {
       try {
         await deps.notify.sendServiceCard({

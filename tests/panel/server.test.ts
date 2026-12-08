@@ -120,6 +120,15 @@ describe('panel/server', () => {
     expect(js).toContain("['none', 'none（不思考）']")
   })
 
+  it('项目模型使用选择框，避免原生 datalist 弹层错位', async () => {
+    const h = harness()
+    server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })
+
+    const js = await (await fetch(`${server.url}/app.js`)).text()
+    expect(js).toContain('function setModelOptions(select, models, selected)')
+    expect(js).not.toContain("el('datalist')")
+  })
+
   it('returns a snapshot from /api/state', async () => {
     const h = harness()
     server = await startPanelServer({ source: h.source, port: 0, heartbeatMs: 0, minPushIntervalMs: 10 })

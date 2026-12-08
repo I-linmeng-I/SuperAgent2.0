@@ -236,6 +236,16 @@ SuperAgent2.0/
 | `config/defaults.ts` | 四个模块配置的**契约与默认值**（零依赖、零 IO）。业务层的 `export const` 常量全部从这里派生，防两处数值漂移 | 不读盘、不校验 |
 | `config/modules.ts` | 解析 `data/{memory,orchestration,lark,harness}.json`：文件缺失用默认值（不写盘），字段类型/范围非法报错并指出文件与字段，未知字段忽略 | 不写盘（写盘在 `panel/settings.ts`） |
 
+#### 本地启动
+
+安装 Node.js 和 npm 后，在仓库目录执行一次 `npm install`。之后按系统启动：
+
+- Windows：双击 `start.bat`。
+- macOS：双击 `start.command`；如提示权限不足，在终端执行 `chmod +x start.command`。
+- Linux：在终端执行 `sh start.sh`；如需直接运行或双击，先执行 `chmod +x start.sh`。
+
+启动脚本会切换到仓库目录并执行 `npm start`，不会自动安装或更新依赖。首次启动会按入口逻辑初始化数据目录并进入面板配置流程。
+
 ### 4.2 domain（纯类型）
 
 | 文件               | 实现内容                                                                                                               | 边界                                      |

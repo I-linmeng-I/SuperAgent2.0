@@ -140,6 +140,36 @@ describe('SVC-AUDIT 播报卡之后附启动服务卡片', () => {
     expect(sendServiceCard).not.toHaveBeenCalled()
   })
 
+  it('SVC-AUDIT-02b 无效服务声明 → 记录原因且不发卡', async () => {
+    const worktree = tempWorktree()
+    writeFileSync(
+      join(worktree, 'service.json'),
+      JSON.stringify({ service: { command: 'npm run sim' } }),
+      'utf8',
+    )
+    const { deps, sendServiceCard } = makeDeps()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      await auditRound(deps, {
+        projectId: 'p',
+        taskId: 't',
+        worktreePath: worktree,
+        action: 'worker',
+        fromAgent: 'worker',
+        toAgent: 'worker',
+        workerOutput: '服务起好了',
+      })
+
+      expect(sendServiceCard).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('service.json 声明无效，跳过启动卡片 task=t'),
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('SVC-AUDIT-03 复述只读轮不发卡，也不动 service.json', async () => {
     const worktree = tempWorktree()
     writeService(worktree)

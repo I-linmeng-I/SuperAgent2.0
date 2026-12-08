@@ -600,6 +600,18 @@ function textInput(value, placeholder) {
   return input;
 }
 
+function setModelOptions(select, models, selected) {
+  const options = [...new Set(models || [])];
+  if (!options.includes(selected)) options.unshift(selected);
+  select.replaceChildren();
+  for (const modelId of options) {
+    const option = el('option', null, modelId || '（未设置）');
+    option.value = modelId;
+    select.append(option);
+  }
+  select.value = selected;
+}
+
 // 把错误写进弹层提示框；fix 是非空数组时再渲染成可复制的命令块。
 // 服务端返回的 fix 原本就是给用户照着敲的，原样展示、不做改写。
 function showFormError(errorBox, prefix, message, fix) {
@@ -950,19 +962,9 @@ async function openProjectEditor(row) {
     copilot: view.availableModels || [],
     zcode: view.availableModels || [],
   };
-  for (const kind of ['copilot', 'zcode']) {
-    const dl = el('datalist');
-    dl.id = 'edit-model-options-' + kind;
-    for (const modelId of modelsByHarness[kind] || []) {
-      const opt = el('option');
-      opt.value = modelId;
-      dl.append(opt);
-    }
-    roleSection.append(dl);
-  }
 
   const harnessSelects = {};
-  const modelInputs = {};
+  const modelSelects = {};
   const reasoningSelects = {};
   for (const role of PROJECT_ROLES) {
     const cfg = (view.models && view.models[role]) || { provider: '', model: '', harness: view.harness || 'copilot', reasoning: '' };
@@ -978,10 +980,10 @@ async function openProjectEditor(row) {
       hSel.append(opt);
     }
 
-    const modelInput = textInput(cfg.model, 'model id');
-    modelInput.setAttribute('list', 'edit-model-options-' + roleHarness);
+    const modelSelect = el('select');
+    setModelOptions(modelSelect, modelsByHarness[roleHarness] || [], cfg.model);
     hSel.addEventListener('change', () => {
-      modelInput.setAttribute('list', 'edit-model-options-' + hSel.value);
+      setModelOptions(modelSelect, modelsByHarness[hSel.value] || [], modelSelect.value);
     });
 
     const sel = el('select');
@@ -993,9 +995,9 @@ async function openProjectEditor(row) {
     }
 
     harnessSelects[role] = hSel;
-    modelInputs[role] = modelInput;
+    modelSelects[role] = modelSelect;
     reasoningSelects[role] = sel;
-    roleRow.append(hSel, el('span', 'role-provider', cfg.provider || '—'), modelInput, sel);
+    roleRow.append(hSel, el('span', 'role-provider', cfg.provider || '—'), modelSelect, sel);
     roleSection.append(roleRow);
   }
   form.append(roleSection);
@@ -1054,7 +1056,7 @@ async function openProjectEditor(row) {
     for (const role of PROJECT_ROLES) {
       patch.models[role] = {
         harness: harnessSelects[role].value,
-        model: modelInputs[role].value,
+        model: modelSelects[role].value,
         reasoning: reasoningSelects[role].value,
       };
     }
@@ -1582,19 +1584,9 @@ async function openProjectCreator() {
     copilot: defaults.availableModels || [],
     zcode: defaults.availableModels || [],
   };
-  for (const kind of ['copilot', 'zcode']) {
-    const dl = el('datalist');
-    dl.id = 'create-model-options-' + kind;
-    for (const modelId of modelsByHarness[kind] || []) {
-      const opt = el('option');
-      opt.value = modelId;
-      dl.append(opt);
-    }
-    roleSection.append(dl);
-  }
 
   const harnessSelects = {};
-  const modelInputs = {};
+  const modelSelects = {};
   const reasoningSelects = {};
   for (const role of PROJECT_ROLES) {
     const roleRow = el('div', 'role-row');
@@ -1609,13 +1601,14 @@ async function openProjectCreator() {
       hSel.append(opt);
     }
 
-    const modelInput = textInput(firstModel, 'model id');
-    modelInput.setAttribute('list', 'create-model-options-copilot');
-    modelInput.addEventListener('input', () => {
-      providerSpan.textContent = modelProviders[modelInput.value.trim()] || '—';
+    const modelSelect = el('select');
+    setModelOptions(modelSelect, modelsByHarness.copilot || [], firstModel);
+    modelSelect.addEventListener('change', () => {
+      providerSpan.textContent = modelProviders[modelSelect.value] || '—';
     });
     hSel.addEventListener('change', () => {
-      modelInput.setAttribute('list', 'create-model-options-' + hSel.value);
+      setModelOptions(modelSelect, modelsByHarness[hSel.value] || [], modelSelect.value);
+      providerSpan.textContent = modelProviders[modelSelect.value] || '—';
     });
 
     const sel = el('select');
@@ -1627,9 +1620,9 @@ async function openProjectCreator() {
     }
 
     harnessSelects[role] = hSel;
-    modelInputs[role] = modelInput;
+    modelSelects[role] = modelSelect;
     reasoningSelects[role] = sel;
-    roleRow.append(hSel, providerSpan, modelInput, sel);
+    roleRow.append(hSel, providerSpan, modelSelect, sel);
     roleSection.append(roleRow);
   }
   form.append(roleSection);
@@ -1680,7 +1673,7 @@ async function openProjectCreator() {
     for (const role of PROJECT_ROLES) {
       payload.models[role] = {
         harness: harnessSelects[role].value,
-        model: modelInputs[role].value.trim(),
+        model: modelSelects[role].value.trim(),
         reasoning: reasoningSelects[role].value,
       };
     }
