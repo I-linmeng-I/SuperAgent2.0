@@ -1,0 +1,27 @@
+{
+  "cli": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-02",
+      "title": "隔离 CODEX_HOME（复制 auth.json）",
+      "status": "PASS",
+      "elapsedMs": 44619,
+      "detail": {
+        "home": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-home-cp0i69",
+        "proxySource": "fallback",
+        "model": "gpt-5.6-luna",
+        "threadId": "01a25670-0e7d-72d1-96c5-4f8dbbe72fb4",
+        "text": "OK",
+        "usage": {
+          "input_tokens": 11390,
+          "cached_input_tokens": 9728,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "errorItems": [],
+        "elapsedMs": 44613
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "cli": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-09",
+      "title": "turn.failed 错误形状与可分类性",
+      "status": "PASS",
+      "elapsedMs": 31379,
+      "detail": {
+        "model": "gpt-6.1-sol",
+        "error": "Error: Codex Exec exited with code 1: Reading prompt from stdin...\n2026-12-08T16:13:44.518454Z  WARN codex_mcp_startup: MCP server unavailable server_name=\"unityMCP\" reason=\"startup still pending; omitted from this turn\"\n2026-12-08T16:13:48.386804Z ERROR codex_models_manager::manager: failed to refr…(340)",
+        "eventTypes": [
+          "thread.started",
+          "item.completed",
+          "turn.started",
+          "error",
+          "turn.failed"
+        ],
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json",
+          "Model metadata for `gpt-6.1-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+        ],
+        "text": "",
+        "elapsedMs": 31378
+      }
+    }
+  ]
+}

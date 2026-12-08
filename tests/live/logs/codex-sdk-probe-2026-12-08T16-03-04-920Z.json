@@ -1,0 +1,27 @@
+{
+  "cli": "C:\\Users\\linmeng\\.codex\\plugins\\.plugin-appserver\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-02",
+      "title": "隔离 CODEX_HOME（复制 auth.json）",
+      "status": "PASS",
+      "elapsedMs": 45204,
+      "detail": {
+        "home": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-home-ZyEdsd",
+        "proxySource": "fallback",
+        "model": "gpt-6-luna",
+        "threadId": "01a25664-400b-7fd3-97d3-d385687e5346",
+        "text": "OK",
+        "usage": {
+          "input_tokens": 13325,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "errorItems": [],
+        "elapsedMs": 45201
+      }
+    }
+  ]
+}

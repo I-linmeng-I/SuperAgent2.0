@@ -1,0 +1,199 @@
+{
+  "cli": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-01",
+      "title": "默认 home 冒烟：SDK 事件协议与二进制 flag 兼容性",
+      "status": "PASS",
+      "elapsedMs": 28790,
+      "detail": {
+        "cli": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+        "model": "gpt-6-luna",
+        "threadId": "01a25671-3d7a-7891-b552-e3b4c7fda2df",
+        "text": "OK",
+        "eventTypes": [
+          "thread.started",
+          "item.completed",
+          "turn.started",
+          "turn.completed"
+        ],
+        "usage": {
+          "input_tokens": 15020,
+          "cached_input_tokens": 6656,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json"
+        ],
+        "elapsedMs": 28789
+      }
+    },
+    {
+      "id": "CS-02",
+      "title": "隔离 CODEX_HOME（复制 auth.json）",
+      "status": "PASS",
+      "elapsedMs": 48061,
+      "detail": {
+        "home": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-home-mtQKtk",
+        "proxySource": "fallback",
+        "model": "gpt-6-luna",
+        "threadId": "01a25671-ae47-7f01-8615-d264c8cb107a",
+        "text": "OK",
+        "usage": {
+          "input_tokens": 12957,
+          "cached_input_tokens": 10880,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "errorItems": [],
+        "elapsedMs": 48057
+      }
+    },
+    {
+      "id": "CS-03",
+      "title": "隔离 home 缺 auth.json（反向用例）",
+      "status": "PASS",
+      "elapsedMs": 82117,
+      "detail": {
+        "home": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-home-pcxhzC",
+        "expectedFailure": true,
+        "text": "",
+        "errorItems": [
+          "Falling back from WebSockets to HTTPS transport. unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses, cf-ray: a66d17fd7c5f2ba2-LAX"
+        ],
+        "error": "Error: Codex Exec exited with code 1: WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"C:\\\\Users\\\\linmeng\\\\AppData\\\\Local\\\\Temp\\\\\" (codex_home: AbsolutePathBuf(\"C:\\\\Users\\\\linmeng\\\\AppData\\\\Local\\\\Temp\\\\codex-sdk-home-pcxhzC\"))\nReading prompt from stdin...\n2026-12-08T16:17:51.569462Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown\n2026-12-08T16:17:52.600002Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown\n2026-12-08T16:17:56.560293Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown\n2026-12-08T16:17:59.019258Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown\n2026-12-08T16:18:18.783317Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown\n2026-12-08T16:18:24.764513Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown\n",
+        "elapsedMs": 82115
+      }
+    },
+    {
+      "id": "CS-04",
+      "title": "config: { mcp_servers: {} } 关闭用户 MCP",
+      "status": "PASS",
+      "elapsedMs": 24241,
+      "detail": {
+        "home": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-home-ORYHdG",
+        "threadId": "01a25673-aadf-7e52-8ea0-423824841ea1",
+        "text": "OK",
+        "usage": {
+          "input_tokens": 12956,
+          "cached_input_tokens": 10880,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "elapsedMs": 24238
+      }
+    },
+    {
+      "id": "CS-05",
+      "title": "resumeThread 上下文保真",
+      "status": "PASS",
+      "elapsedMs": 113946,
+      "detail": {
+        "threadId": "01a25674-0939-7e63-a384-7815666bd39d",
+        "firstText": "OK",
+        "answer": "BLUE-WHALE-77",
+        "expected": "BLUE-WHALE-77"
+      }
+    },
+    {
+      "id": "CS-06",
+      "title": "并发两个 thread 互不干扰",
+      "status": "PASS",
+      "elapsedMs": 44900,
+      "detail": {
+        "a": {
+          "threadId": "01a25675-c648-7e50-b8b8-c20c174895f0",
+          "text": "OK",
+          "elapsedMs": 36132
+        },
+        "b": {
+          "threadId": "01a25675-c632-7b12-8950-69f173b20f55",
+          "text": "YES",
+          "elapsedMs": 44899
+        },
+        "threadIdsDiffer": true
+      }
+    },
+    {
+      "id": "CS-07",
+      "title": "AbortSignal 取消运行中的 turn",
+      "status": "PASS",
+      "elapsedMs": 5024,
+      "detail": {
+        "aborted": true,
+        "elapsedMs": 5023,
+        "error": "AbortError: The operation was aborted",
+        "text": ""
+      }
+    },
+    {
+      "id": "CS-08",
+      "title": "outputSchema 结构化输出",
+      "status": "PASS",
+      "elapsedMs": 31107,
+      "detail": {
+        "text": "{\"name\":\"echo\",\"port\":8080}",
+        "parsed": {
+          "name": "echo",
+          "port": 8080
+        },
+        "usage": {
+          "input_tokens": 15551,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 20,
+          "reasoning_output_tokens": 0
+        }
+      }
+    },
+    {
+      "id": "CS-09",
+      "title": "turn.failed 错误形状与可分类性",
+      "status": "PASS",
+      "elapsedMs": 26821,
+      "detail": {
+        "model": "gpt-6.1-sol",
+        "error": "Error: Codex Exec exited with code 1: Reading prompt from stdin...\n2026-12-08T16:22:50.870903Z  WARN codex_mcp_startup: MCP server unavailable server_name=\"unityMCP\" reason=\"startup still pending; omitted from this turn\"\n",
+        "eventTypes": [
+          "thread.started",
+          "item.completed",
+          "turn.started",
+          "error",
+          "turn.failed"
+        ],
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json",
+          "Model metadata for `gpt-6.1-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."
+        ],
+        "text": "",
+        "elapsedMs": 26821
+      }
+    },
+    {
+      "id": "CS-10",
+      "title": "workspace-write 沙箱可写工作目录",
+      "status": "PASS",
+      "elapsedMs": 50907,
+      "detail": {
+        "target": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-probe-FFby59\\work\\probe-write.txt",
+        "fileExists": true,
+        "text": "我会在当前工作目录创建 `probe-write.txt`，写入 `OK`。DONE",
+        "error": "undefined",
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json"
+        ],
+        "elapsedMs": 50905
+      }
+    }
+  ]
+}

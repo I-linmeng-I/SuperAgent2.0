@@ -103,6 +103,33 @@ describe('自交接空转护栏', () => {
     expect(String(h.notify.askUser.mock.calls[0]![0].text)).toContain('连续自交接')
   })
 
+  it('结单判定的正文含等待用户确认标记时仍然发合并卡片', async () => {
+    const h = makeInboundHarness({
+      entries: launched,
+      workflow: [
+        {
+          role: 'writer',
+          isEntry: true,
+          expectedOutput: '写',
+          handsOffTo: [],
+          maxRejectRounds: 2,
+        },
+      ],
+      decisions: [decisionFixture({ to_agent: null, action: '提议合并' })],
+      workerReplies: [
+        `${WAITING_USER_MARKER}：这两项可以点「批准合并」吗？`,
+      ],
+    })
+
+    await handleInbound(h.deps, msg())
+
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(h.notify.askUser).not.toHaveBeenCalled()
+    expect(String(h.notify.sendMergeCard.mock.calls[0]![0].workerText)).toContain(
+      WAITING_USER_MARKER,
+    )
+  })
+
   it('换角色交接不受自交接上限影响', async () => {
     const h = makeInboundHarness({
       entries: launched,

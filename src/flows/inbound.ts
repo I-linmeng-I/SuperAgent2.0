@@ -2380,8 +2380,14 @@ export async function continueTask(
          * 工人在问「项目定位对不对」，planner 连判两次 `PASS + to_agent=worker`，
          * 第二轮工人明确说「我收到的只有上一棒的回传，没有你的确认」，仍在自转。
          * 这不是门禁，也不判断内容质量，只认机器标记与交接拓扑。
+         *
+         * 结单（`to_agent=null`）豁免：没有下一棒就不存在空转，合并卡片本身就是
+         * 「等用户确认」的正确形态。2026-12-08 任务 `t-mxe8sfgb-001` 实测，工人写
+         * 「等待用户确认：这两项可以点「批准合并」吗？」（其实是在请求合并），
+         * 被这里拦成「本轮没有可继续的产出」，合并卡片三次都没发出去。
          */
-        const waiting = declaresWaitingUser(run.text)
+        const closing = audit.decision.to_agent === null
+        const waiting = !closing && declaresWaitingUser(run.text)
         // 「自交接」= 下一棒还是本角色（与输入来自用户还是工人无关）
         const selfHandoff = audit.decision.to_agent === current
         const stuckSelfLoop = selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF
@@ -2477,6 +2483,9 @@ export async function continueTask(
             ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
             workerText: run.text,
           })
+          console.log(
+            `[merge-card] 已发 task=${taskId} probe=${probe.status} 冲突=${'files' in probe ? probe.files.length : 0} 改动=${changedFiles.length}`,
+          )
           // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
           await deliverArtifacts(deps, msg.projectId, taskId, artifacts)
           // 提议合并出口也必须跑记忆维护：用户可能在这一轮直接确认了定位/偏好并宣告完成

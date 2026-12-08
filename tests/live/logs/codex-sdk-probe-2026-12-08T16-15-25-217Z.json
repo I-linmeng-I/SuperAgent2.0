@@ -1,0 +1,36 @@
+{
+  "cli": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-01",
+      "title": "默认 home 冒烟：SDK 事件协议与二进制 flag 兼容性",
+      "status": "PASS",
+      "elapsedMs": 36193,
+      "detail": {
+        "cli": "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+        "model": "gpt-6-luna",
+        "threadId": "01a2566f-ad56-7ca2-b83b-4208c2411cec",
+        "text": "OK",
+        "eventTypes": [
+          "thread.started",
+          "item.completed",
+          "turn.started",
+          "turn.completed"
+        ],
+        "usage": {
+          "input_tokens": 15122,
+          "cached_input_tokens": 12160,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json"
+        ],
+        "elapsedMs": 36190
+      }
+    }
+  ]
+}

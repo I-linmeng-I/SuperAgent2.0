@@ -1,0 +1,98 @@
+{
+  "cli": "C:\\Users\\linmeng\\.codex\\plugins\\.plugin-appserver\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-06",
+      "title": "并发两个 thread 互不干扰",
+      "status": "PASS",
+      "elapsedMs": 64113,
+      "detail": {
+        "a": {
+          "threadId": "01a25669-52bf-78c1-ab6f-1c445ddf98dc",
+          "text": "OK",
+          "elapsedMs": 64112
+        },
+        "b": {
+          "threadId": "01a25669-52c0-7802-87b0-7fd2990c9ed6",
+          "text": "YES",
+          "elapsedMs": 60801
+        },
+        "threadIdsDiffer": true
+      }
+    },
+    {
+      "id": "CS-07",
+      "title": "AbortSignal 取消运行中的 turn",
+      "status": "PASS",
+      "elapsedMs": 5019,
+      "detail": {
+        "aborted": true,
+        "elapsedMs": 5018,
+        "error": "AbortError: The operation was aborted",
+        "text": ""
+      }
+    },
+    {
+      "id": "CS-08",
+      "title": "outputSchema 结构化输出",
+      "status": "PASS",
+      "elapsedMs": 39098,
+      "detail": {
+        "text": "{\"name\":\"echo\",\"port\":8080}",
+        "parsed": {
+          "name": "echo",
+          "port": 8080
+        },
+        "usage": {
+          "input_tokens": 15856,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 20,
+          "reasoning_output_tokens": 0
+        }
+      }
+    },
+    {
+      "id": "CS-09",
+      "title": "turn.failed 错误形状与可分类性",
+      "status": "PASS",
+      "elapsedMs": 37465,
+      "detail": {
+        "model": "gpt-6.1-sol",
+        "error": "Error: Codex Exec exited with code 1: Reading prompt from stdin...\n2026-12-08T16:09:45.914794Z ERROR codex_models_manager::manager: failed to refresh available models: request timed out\n2026-12-08T16:09:45.977027Z ERROR codex_models_manager::manager: failed to refresh available models: request timed…(1798)",
+        "eventTypes": [
+          "thread.started",
+          "item.completed",
+          "turn.started",
+          "error",
+          "turn.failed"
+        ],
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json"
+        ],
+        "text": "",
+        "elapsedMs": 37464
+      }
+    },
+    {
+      "id": "CS-10",
+      "title": "workspace-write 沙箱可写工作目录",
+      "status": "PASS",
+      "elapsedMs": 63038,
+      "detail": {
+        "target": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-probe-64FPpr\\work\\probe-write.txt",
+        "fileExists": true,
+        "text": "我会在工作目录创建 `probe-write.txt` 并写入 `OK`。DONE",
+        "error": "undefined",
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json"
+        ],
+        "elapsedMs": 63037
+      }
+    }
+  ]
+}

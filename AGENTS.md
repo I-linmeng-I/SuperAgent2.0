@@ -1,50 +1,92 @@
 # AGENTS.md
 
-给在本仓库工作的 AI agent 的说明。
+给在本仓库工作的 AI agent 的说明。随设计推进更新。
 
-## 项目
+## 这是什么
 
-SuperAgent 2.0 是「项目 + 任务」坐标上的自动化工厂 / 包工头体系。
-本仓库既是产品，也是被开发对象；人机协作规则见 [docs/collaboration.md](docs/collaboration.md)。
+SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项目 + 任务」为坐标向包工头下达意图，由包工头拆解、派活、收口，而不是直接指挥单个 agent。
 
-## 必读文档
+**当前状态：通信层、执行层（Copilot 封装）、记忆层（`src/memory/` + `src/session/`）已落地并验证，审计与记忆提示词已完成实测校准。**
 
-- 体系与消息模型：[docs/architecture.md](docs/architecture.md)
-- 代码分层与目录：[docs/framework.md](docs/framework.md)
-- 编排设计与验收：[docs/orchestration.md](docs/orchestration.md)
-- 记忆系统：[docs/memory.md](docs/memory.md)
-- 协作方式：[docs/collaboration.md](docs/collaboration.md)
-- 研究参考：[docs/references.md](docs/references.md)
-- 测试证据：[docs/test/](docs/test/)
+- `src/lark/` + `src/config/` + `src/domain/` 已实现并通过真实飞书联调（[docs/test/feishu-IO.md](docs/test/feishu-IO.md)）。
+- `src/harness/`（Copilot SDK 2.0.1 封装、失败分类、Rewind 封装）与 `src/agents/{capability,role-block}.ts` 已实现并通过单测（`tests/harness/` 9 个文件 / 97 用例）；`harness/router.ts` 未建。
+- `src/memory/`（L1/L2 SQLite 常驻记忆、Verdict 翻译、硬校验、渲染与维护管道）与 `src/session/transcript.ts`（`raw_turn.db`）已实现并通过单测与高对抗测试 60/60 PASS（[docs/test/memory.md](docs/test/memory.md)）；生产流程接线待 `flows/` 落地。
+- `planner.md` 与 `memory.md` 提示词已落盘并通过真实 LLM 评测 36/36 PASS（[docs/test/audit-handoff.md](docs/test/audit-handoff.md)）。
+- 智能体业务壳（`router/planner/worker/memory-agent`）、编排（`src/flows/`）、`src/git/`、Web 面板均未实现。实现进度表见 [docs/framework.md](docs/framework.md) §0。动代码前先对齐 `docs/`。
 
-文档冲突时，先改对应设计文档，再改代码。
-实现细节、事故复盘、已完成修复不要堆进本文件；分别写入架构、编排、执行层或测试文档。
+**技术选型（已定）：** TypeScript 实现；执行层 **v0 用 Copilot CLI**（BYOK 环境变量模式，无订阅、免登录，实测见 [docs/test/harness-byok.md](docs/test/harness-byok.md)），四个角色全部走它。DeepSeek Harness（DSH，经官方 SDK `@deepseek-ai/dsh-sdk-client`）保留为**后续第二条实现**，v0 不做。后续做一个 Web 面板来操控这套体系。
 
-## 当前边界
+## 两个上游仓库
 
-- 三层是「项目包工头 → 任务包工头 → 工人」，不是四层。
-- 用户只与项目 bot 和任务话题交互；工人产出由 bot 转发。
-- 一个任务一个 harness session；任务会话和工人会话必须分离。
-- 角色切换只放在当轮 prompt 末尾，不靠 `--agent` 或切换 system prompt。
-- 飞书通信、Copilot 执行、记忆、git、编排分别由 `src/lark/`、`src/harness/`、`src/memory/`、`src/git/`、`src/flows/` 承担。
-- 真实飞书通信已联调；完整飞书 + 真实模型端到端矩阵以 [docs/test/e2e-real.md](docs/test/e2e-real.md) 为准。
+| 仓库                                      | 在本项目里扮演什么   |
+| ----------------------------------------- | -------------------- |
+| `zarazhangrui/lark-coding-agent-bridge` | 与飞书的通信层       |
+| `HKUDS/DeepTutor`                       | 记忆系统的结构与写法 |
 
-## 执行约束
+## 先读哪里
 
-- 动代码前先对齐本节对应文档。
-- 方案先确认，再改多个文件；一次只改一个独立问题。
-- 不做未被要求的重构、抽象、配置和兼容分支。
-- 数据、用户原文、会话历史、git 工作区不得静默丢失。
-- Bug 修复先找所有调用方，再修根因。
-- 真实外部连接必须实测，不用 Mock 冒充飞书、模型或 git 通过。
-- 宣称通过前，先执行对应测试并保留真实日志或证据。
-- 测试完成后更新对应 `docs/test/` 条目，不在本文件堆时间线。
+- 体系分层与飞书消息模型 → [docs/architecture.md](docs/architecture.md)
+- 代码分层、目录、端口、执行层约束 → [docs/framework.md](docs/framework.md)
+- 设计期的协作习惯与用户画像 → [docs/collaboration.md](docs/collaboration.md)
+- 记忆系统 → [docs/memory.md](docs/memory.md)
+- 研究参考与论文索引 → [docs/references.md](docs/references.md)
 
-## 回复格式
+不要把这些文档的内容复制到别处，需要引用就链接。
+
+## 三条最容易搞错的地方
+
+1. **三层，不是四层。** 项目包工头 → 任务包工头 → 工人。
+2. **用户只 @ 项目 bot。** 工人的产出由 bot 代为发出，形态是 `[agent 名] 我完成了，交给 agent 名2。` 工人对用户不直接可见。
+3. **任务会话与工人会话必须分离。** 理由不是成本，是判断独立性：两者要在不同上下文、不同思考链下判断。合并等于让工人自己审自己。
+
+## 会话模型
+
+| 项            | 结论                                                                                                                                                                                                                                                                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 会话边界      | 一个任务 = 一个 harness session。v0 用 Copilot `--session-id` 贯穿任务生命周期，续接复用同一 id                                                                                                                                                                                                                                             |
+| 任务会话定位  | **接线员 + 审计员**。零语义修改：用户的回复逐字经代码落盘后完整投递，工人需人工介入时原文直发飞书                                                                                                                                                                                                                                       |
+| system prompt | 由 Copilot 自身决定，一个任务内不变；角色切换只靠当轮 prompt 末尾的角色块                                                                                                                                                                                                                                                                     |
+| 工具面        | 由 `--available-tools` / `--excluded-tools` / MCP 开关固定，一次定死的最小必要并集                                                                                                                                                                                                                                                        |
+| 角色切换      | 角色块放当轮 prompt **末尾**；不换 agent、不换工具面                                                                                                                                                                                                                                                                                    |
+| 角色块内容    | 从目标 agent 的 `.md` 剥离 frontmatter 与名字行，正文原文保留，前置祈使语气标记；不做语义改写                                                                                                                                                                                                                                                |
+| 角色块生产    | **零 LLM，编排层每次 handoff 现算**（`buildRoleBlock`）；不缓存、不落盘、不经任务会话                                                                                                                                                                                                                                                          |
+| 偏离处置      | 三情况分流：**情况 1**（用户觉得不对，任务会话未交接）→ 对现有任务会话调 `SessionHandle.rewind`（底层 `session.rpc.history.rewind`）退到偏离点，**不新建 sessionId**；**情况 2 / 3**（工人偏离，任务会话判定出 / 未判定出）→ **新建 sessionId**。判定依据见 [docs/architecture.md](docs/architecture.md) §6.3.1 |
+
+## 执行层约束
+
+**实测（Copilot CLI 1.0.112 + BYOK `deepseek-flash`，历史约 2.1 万 token）：** 下表数字来自 Copilot CLI 本身，v0 走的就是这条路径，换到 DSH 后需重新验证。
+
+| 改动                     | cache 命中   |
+| ------------------------ | ------------ |
+| system 不变              | 99.6%        |
+| system 只改 1 个字符     | **0%** |
+| 角色卡加在 system 最前面 | **0%** |
+| 角色卡放在当轮 user 末尾 | 99.5%        |
+
+- **换 agent 定义不丢信息**：换掉整个 system 角色后，仍能准确答出历史正文里的内容。
+- **resume 是完整历史重发**，不是只发增量（请求体字节逐轮增长）。
+- **工具集规模是缓存分水岭**：96 工具 / 32,741 tok → 命中 95%+；167 工具 / 48,611 tok → 命中 0。阈值落在两者之间，**未确认**。
+- **`--agent` 不可用于角色轮转**：它同时改 system prompt 与工具集，两项都会把缓存打到 0。DSH 里的等价物是 profile / preset，同样不可用于轮转。
+- **按轮回退底层只在 SDK 的 `session.rpc.history`，执行层已封装**：CLI 命令行面与 `CopilotSession` 公开方法均无 `rewind`；`rewind` / `truncate` / `previewRewind` / `listRewindPoints` 都在 `session.rpc.history.*`，现已包进 `SessionHandle`（同名 4 方法，`src/harness/copilot/session.ts`），上层不再直接调 SDK。文件回滚需建会话时 `trackFileChanges: true`（`SessionSpec`）。实测 7/7 PASS（`tests/live/rewind-probe.ts`，含 1 条走执行层）。离线封装单测见 `tests/harness/rewind.test.ts`。文档见 [docs/harness-capabilities.md](docs/harness-capabilities.md) §3.4。
+- **能力面不靠 `COPILOT_HOME` 隔离**：单一全局 home；包工头 `mode: "empty"` + `enableConfigDiscovery: true` + `addBuiltIn(按需) + addMcp('*')`（内建按需、MCP 全开），工人 `mode: "coding-agent"` 不传 `tools`（默认全开）。实测 10/10 见 [docs/harness-capabilities.md](docs/harness-capabilities.md) §3.5。
+
+## Output Style
+
+**默认生效，无需触发。** 对用户的每条回复按 `.agents/skills/ste-zh/SKILL.md` 的规则写：
+
+- 关键信息先行，一句一事，短句
+- 状态词固定：已完成 / 部分完成 / 未开始 / 进行中 / 已验证 / 未验证 / 失败 / 跳过 / 阻塞 / 未确认
+- 如实写验证状态；未执行的检查写「未验证」
+- 不叙述过程，证据写 `路径:行号` 或完整命令
+- 待决定事项列编号选项，推荐项第一
+
+只管**对话回复**。代码、注释、commit message、写入项目的文件不受约束。
+
+用户说「停止 ste」或「stop ste」后才恢复默认写法。
+
+## 约定
 
 - 中文。
-- 关键信息先行，一句一事，短句。
 - 状态词只用：已完成 / 部分完成 / 未开始 / 进行中 / 已验证 / 未验证 / 失败 / 跳过 / 阻塞 / 未确认。
-- 如实写验证状态；未执行的检查写「未验证」。
-- 证据写文件链接、行号或完整命令，不叙述过程。
-- 待决定事项列编号选项，推荐项第一。
+- 未确认的设计不要写成定论，标 `未确认` 或 `待定`。
+- 方案先确认，再动手改文件。

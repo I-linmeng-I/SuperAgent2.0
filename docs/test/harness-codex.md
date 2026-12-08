@@ -1,18 +1,24 @@
-# Codex 接入实测（第 0 步：边界确认）
+# Codex 接入实测
 
-状态：部分完成（CLI 边界已实测；适配器未写）。
-探针：`tests/live/codex-probe.ts`。该脚本已通过 `npx tsc --noEmit`，但**整体运行未执行**（环境权限审查拦截了 `npx tsx`）；下表的每个结果均由等价的手工单例命令取得，参数与脚本一致。
+状态：已验证（CLI 边界 + SDK 接入全量实测完成；适配器未写）。
+
+探针：
+
+- `tests/live/codex-probe.ts` —— 第 0 步，CLI 边界（本文第 1–4 节）。该脚本已通过 `npx tsc --noEmit`，但**整体运行未执行**（环境权限审查拦截了 `npx tsx`）；第 1–4 节的每个结果均由等价的手工单例命令取得，参数与脚本一致。
+- `tests/live/codex-sdk-probe.ts` —— 第 1 步，SDK 接入，CS-01..CS-10（本文第 5–6 节）。**真实整体运行**，报告落在 `tests/live/logs/codex-sdk-probe-*.json`。
+
 记录时间：2026-12-08。
 
-注意：`@openai/codex-sdk` 未能安装（`npm install` 被环境权限审查阻断），本次全部经商店版 CLI 实测。SDK 只是同一 CLI 的封装，事件与参数语义一致。
+`@openai/codex-sdk` **已安装**（`^0.174.0`）。第 0 步的 CLI 结论在 SDK 路径下全部复现成立：SDK 就是同一 CLI 的封装，`thread.run()` / `runStreamed()` 每次 spawn 一个 `codex exec --experimental-json` 子进程。
 
 ## 1. 环境
 
 | 项 | 值 |
 | --- | --- |
 | OS | Windows 11 |
-| CLI | `codex-cli 0.174.0-alpha.17`（商店版，不在 `PATH`） |
-| CLI 路径 | `C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\resources\codex.exe` |
+| CLI（推荐） | `codex-cli 0.174.0-alpha.17`（商店版，不在 `PATH`；与 SDK `^0.174.0` 版本对齐） |
+| CLI 路径（推荐） | `C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\resources\codex.exe` |
+| CLI（备选） | `codex-cli 0.165.0-alpha.1.2`，路径 `C:\Users\linmeng\.codex\plugins\.plugin-appserver\codex.exe` |
 | Node | v24.13.0 |
 | 鉴权 | 复用 `~/.codex/auth.json`（ChatGPT 登录）；未使用 API key |
 
@@ -107,7 +113,7 @@
 
 `--ignore-user-config` 不会关掉 `hooks.json`；hooks 走 `--dangerously-bypass-hook-trust` 之外无法在命令行关闭。
 
-## 4. 结论
+## 4. 第 0 步结论
 
 接入 Codex 的可行参数组合：
 
@@ -122,9 +128,124 @@ codex exec --json --skip-git-repo-check
 - 删除会话（`deleteSession`）：删除 `CODEX_HOME/sessions` 下对应 rollout 文件，需实测确认命名规则。
 - 回退：按既定方案用 `src/git/snapshot.ts`，不依赖 Harness。
 
-未确认项：
+## 5. 第 1 步：SDK 接入实测
 
-1. 独立 `CODEX_HOME` 下如何提供凭证（复制 `auth.json` 被环境权限拒绝；可用 `CODEX_API_KEY`）。
+探针：`tests/live/codex-sdk-probe.ts`。
+
+```
+npx tsx tests/live/codex-sdk-probe.ts              # 全部 CS-01..CS-10
+npx tsx tests/live/codex-sdk-probe.ts CS-02 CS-05  # 指定用例
+CODEX_PROBE_MODEL=gpt-5.6-luna                     # 覆盖模型
+CODEX_CLI=<path>                                   # 覆盖二进制
+```
+
+报告写到 `tests/live/logs/codex-sdk-probe-<ISO>.json`。
+
+### 5.1 用例结果（双版本）
+
+| 用例 | 0.165 appserver | 0.174 商店版 | 关键观测 |
+| --- | --- | --- | --- |
+| CS-01 默认 home 冒烟 | PASS 56 853 ms | PASS 28 790 ms | `errorItems` 3 条 |
+| CS-02 隔离 home | PASS 45 201 ms | PASS 48 061 ms | `errorItems` 0 条 |
+| CS-03 缺 auth（反向） | PASS 90 012 ms | PASS 82 117 ms | 401 + 6 次 websocket 重试 |
+| CS-04 `config.mcp_servers={}` | PASS 40 306 ms | PASS 24 241 ms | turn 不受影响 |
+| CS-05 `resumeThread` | PASS 90 647 ms | PASS 113 946 ms | `answer = BLUE-WHALE-77` |
+| CS-06 并发两 thread | PASS 64 113 ms | PASS 44 900 ms | `threadIdsDiffer = true` |
+| CS-07 `AbortSignal` | PASS 5 019 ms | PASS 5 024 ms | `AbortError`，text 空 |
+| CS-08 `outputSchema` | PASS 39 098 ms | PASS 31 107 ms | 原生 JSON，无围栏 |
+| CS-09 `turn.failed` 形状 | PASS 37 465 ms | PASS 26 821 ms | `error` + `turn.failed` |
+| CS-10 `workspace-write` | PASS 63 038 ms | PASS 50 907 ms | `fileExists = true` |
+
+两次汇总均为 `10 例，PASS 10，FAIL 0`：
+
+- 0.174：`tests/live/logs/codex-sdk-probe-2026-12-08T16-24-07-427Z.json`
+- 0.165：`16-04-16-399Z`（CS-01）、`16-03-04-920Z`（CS-02）、`16-08-24-137Z`（CS-03/04/05）、`16-11-21-317Z`（CS-06..CS-10）
+
+耗时波动大（CS-02 单例 23 335 ms vs 全量跑 48 061 ms），**只取量级，不写死性能结论**。
+
+### 5.2 模型可用性（唯一硬阻塞）
+
+`threadOptions.model` 与 CLI `-m` 等价。默认模型 `gpt-6.1-sol` 被拒：
+
+```
+The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.
+```
+
+8 个模型实测：
+
+| 模型 | 0.165 | 0.174 |
+| --- | --- | --- |
+| `gpt-6.1-sol`（内置默认） | ❌ 50 142 ms | ❌ 31 379 ms |
+| `gpt-6.1-terra` | ❌ 28 247 ms | 目录无 |
+| `gpt-6-sol` | ❌ 28 243 ms | 目录无 |
+| `gpt-6-astra` | ❌ 35 996 ms | 目录无 |
+| `gpt-5.6-sol` | ❌ 37 646 ms | 目录无 |
+| `gpt-5.5` | ❌ 77 497 ms | 目录无 |
+| **`gpt-6-luna`** | ✅ 多例 | ✅ 多例 |
+| **`gpt-5.6-luna`** | ✅ 57 630 ms | ✅ 44 619 ms |
+
+**规律：只有 `-luna` 可用。** 同隔离 home，`gpt-6-luna` 23 335 ms vs `gpt-5.6-luna` 44 619 ms → 默认取 `gpt-6-luna`。
+
+`codex debug models` 两版本行为不同：
+
+- 0.165 输出 745 520 字节、裸数组 12 条，**全量内置目录、不按账号过滤**（`gpt-6.1-sol` 仍 `visibility: list`）。
+- 0.174 输出 262 945 字节、`{ models: [...] }` 5 条，**按账号过滤**；`visibility: list` 的正是 `gpt-6-luna`、`gpt-5.6-luna` —— 与实测可用集合完全一致。
+
+### 5.3 `codex doctor` 与网络
+
+- `auth is configured` / `stored auth mode chatgpt` / 存储 ChatGPT token。
+- `websocket connected (HTTP 101 Switching Protocols)`、ChatGPT 推理地址 `HTTP 405`（可达）。
+- `proxy env vars present`、`respect system proxy disabled` → **codex 只读环境变量，不读 Windows 系统代理**，SDK 子进程须显式注入 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` 与 `NO_PROXY=127.0.0.1,localhost,::1`（否则本地回环被代理吞掉）。
+- `install method other`、`managed by npm: no` → 生产必须 `codexPathOverride`。
+
+### 5.4 默认 home vs 隔离 home
+
+隔离 `CODEX_HOME` 只放 `auth.json` + 极简 `config.toml`：
+
+| 指标 | CS-01 默认 home | CS-02 隔离 home |
+| --- | --- | --- |
+| `errorItems` | 3 条 | 0 条 |
+| 0.165 input token | 15 817 | 13 325 |
+| 0.174 input token | 15 020 / 15 122 | 12 957 / 12 958 |
+
+3 条噪音两版本一致：`features.rmcp_client is ignored` ×2、`clamping SessionEnd hook timeout to 3s`。隔离后稳定省 ~2 000–2 800 input token。
+
+两个额外约束：
+
+- 隔离 home 放 `%TEMP%` 会报 `WARNING: could not create PATH aliases: Refusing to create helper binaries under temporary dir`（两版本均复现）→ **必须放非 temp 稳定目录**。
+- 复制 `auth.json` 会带入账号级远程 MCP（`https://chatgpt.com/backend-api/ps/mcp`），`features list` 无 `rmcp` 开关可关；`config.mcp_servers={}`（CS-04）也无法消除。
+
+### 5.5 各用例结论
+
+- **CS-03**：缺凭证时不是快速失败，而是 401 → websocket 回退 HTTPS → 重试 6 次，82–90 s 才失败。**接入层必须自带超时 / `AbortSignal`。**
+- **CS-04**：隔离 home 的 `config.toml` 本来就没有 `mcp_servers`，该参数是 no-op（12 956 vs 12 957 token）。**只能证明它被接受、不破坏 turn；降 token 效果未验证。**
+- **CS-05**：`resumeThread(threadId)` 上下文保真，`BLUE-WHALE-77` 正确复述。
+- **CS-06**：两个 thread 并发、`threadId` 互异、互不串话；每次 `run()` 都是独立子进程。
+- **CS-07**：`signal` 直接传给 `spawn`，abort 后 5 s 内抛 `AbortError`。
+- **CS-08**：`outputSchema` 走 `--output-schema <file>`，返回原生 JSON，无需 `json-repair.ts`。
+- **CS-09**：失败形状固定 `turn.started` → 顶层 `{"type":"error"}` → `turn.failed`，CLI `exit=1`；SDK 不给结构化错误类型，只能解析事件。
+- **CS-10**：`sandboxMode: 'workspace-write'` 可真实落盘。
+
+## 6. 接入结论
+
+`src/harness/` 接线清单：
+
+1. **模型**：显式 `model: 'gpt-6-luna'`，备选 `gpt-5.6-luna`。不显式指定就走内置默认 `gpt-6.1-sol`，必失败。
+2. **二进制**：`codexPathOverride` 指向 `C:\Program Files\WindowsApps\OpenAI.Codex_26.1201.5006.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`（0.174，与 SDK 版本对齐）。`WindowsApps` 不可枚举，路径须写死；商店升级后目录名变化会失效，届时换 `CODEX_CLI`。
+3. **home 隔离**：`env.CODEX_HOME` 指向非 temp 稳定目录，自建极简 `config.toml` 且**必须带 `[windows] sandbox = "elevated"`**（否则 Windows 命令一律 `blocked by policy`，见 CX-02），凭证复制 `auth.json`（已实测可行）。
+4. **env 整体替换**：SDK 传 `env` 时不与 `process.env` 合并（`Object.assign(env, envOverride)`），必须手动带上 `PATH`、`SystemRoot`、`TEMP` 等，并注入三个代理变量 + `NO_PROXY`。
+5. **错误处理**：SDK 无结构化错误类型，靠 `turn.failed` / 顶层 `error` 事件 + 自带超时（缺凭证要 82–90 s 才失败）。
+6. **用量**：取 `turn.completed.usage`（`input_tokens` / `cached_input_tokens` / `output_tokens`）。
+7. **会话**：一 turn 一子进程；并发用多个 `Thread` 实例（CS-06 已证）；续接用 `codex.resumeThread(threadId, options)`。
+8. **结构化输出**：用 `turnOptions.outputSchema`，无需自建 JSON 修复。
+9. **取消**：`turnOptions.signal` 直通 `spawn`，abort 即杀子进程。
+10. **磁盘清理**：隔离 home 每次失败会话留 `active rollouts`（~105 KB/次），需清理策略。
+
+## 7. 未确认项
+
+1. `config.mcp_servers={}` 能否降低 input token（CS-04 场景不可验证）。
 2. `codex mcp list --json` 的真实输出结构。
-3. 自有 `config.toml` 的最小可用字段集（尤其 `[windows] sandbox` 在独立 home 下的取值）。
-4. 多会话并发：`codex exec` 每次都是新进程，进程内多 thread 的可行性只在 SDK（app-server）路径下成立，本次未测。
+3. `gpt-5.6-terra`、`gpt-reserve`、`codex-auto-review` 未实测。
+4. 账号级远程 MCP（rmcp）能否消除，`features list` 无对应开关。
+5. 0.165 与 0.174 的完整行为差异未逐项比对；0.174 的 `cached_input_tokens` 高命中（10 880）是否稳定未复现。
+6. 删除会话（`deleteSession`）：`CODEX_HOME/sessions` 下 rollout 文件命名规则未确认。

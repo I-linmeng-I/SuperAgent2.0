@@ -1,0 +1,21 @@
+{
+  "cli": "C:\\Users\\linmeng\\.codex\\plugins\\.plugin-appserver\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-02",
+      "title": "隔离 CODEX_HOME（复制 auth.json）",
+      "status": "FAIL",
+      "elapsedMs": 65571,
+      "detail": {
+        "home": "C:\\Users\\linmeng\\AppData\\Local\\Temp\\codex-sdk-home-c0jnLa",
+        "proxySource": "fallback",
+        "threadId": "01a25654-778f-71f0-9be3-e92d3df550aa",
+        "text": "",
+        "usage": null,
+        "errorItems": [],
+        "error": "Error: Codex Exec exited with code 1: WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"C:\\\\Users\\\\linmeng\\\\AppData\\\\Local\\\\Temp\\\\\" (codex_home: AbsolutePathBuf(\"C:\\\\Users\\\\linmeng\\\\AppData\\\\Local\\\\Temp\\\\codex-sdk-home-c0jnLa\"))\nReading prompt from stdin...\n2026-12-08T15:45:10.872284Z ERROR codex_models_manager::manager: failed to refresh available models: request timed out\n2026-12-08T15:45:10.963710Z ERROR codex_models_manager::manager: failed to refresh available models: request timed out\n2026-12-08T15:45:15.976397Z ERROR codex_models_manager::manager: failed to refresh available models: request timed out\n2026-12-08T15:45:21.156089Z ERROR codex_models_manager::manager: failed to refresh available models: request timed out\n2026-12-08T15:45:46.115019Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest(\"http/request failed: error sending request for url (https://chatgpt.com/backend-api/ps/mcp)\")))\n",
+        "elapsedMs": 65567
+      }
+    }
+  ]
+}

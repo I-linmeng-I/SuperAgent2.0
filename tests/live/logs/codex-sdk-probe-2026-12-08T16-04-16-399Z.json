@@ -1,0 +1,36 @@
+{
+  "cli": "C:\\Users\\linmeng\\.codex\\plugins\\.plugin-appserver\\codex.exe",
+  "cases": [
+    {
+      "id": "CS-01",
+      "title": "默认 home 冒烟：SDK 事件协议与二进制 flag 兼容性",
+      "status": "PASS",
+      "elapsedMs": 56854,
+      "detail": {
+        "cli": "C:\\Users\\linmeng\\.codex\\plugins\\.plugin-appserver\\codex.exe",
+        "model": "gpt-6-luna",
+        "threadId": "01a25665-285f-76e1-8705-6ce689843db6",
+        "text": "OK",
+        "eventTypes": [
+          "thread.started",
+          "item.completed",
+          "turn.started",
+          "turn.completed"
+        ],
+        "usage": {
+          "input_tokens": 15817,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 5,
+          "reasoning_output_tokens": 0
+        },
+        "errorItems": [
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n  user (C:\\Users\\linmeng\\.codex\\config.toml): `features.rmcp_client` is ignored.",
+          "clamping SessionEnd hook timeout to 3s in C:\\Users\\linmeng\\.codex\\hooks.json"
+        ],
+        "elapsedMs": 56853
+      }
+    }
+  ]
+}

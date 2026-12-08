@@ -18,15 +18,15 @@
 
 ### 1.1 做什么
 
-| 职责 | 落点 |
-| --- | --- |
-| 入站消息 → 串行副作用链 | `flows/inbound.ts` |
-| 工人产出 → 下一棒 / 打回 / 重开 / 找人 | `flows/worker-report.ts` |
-| 决策 → 代码动作（零自由改写） | `flows/handoff.ts` |
+| 职责                                                                                    | 落点                                 |
+| --------------------------------------------------------------------------------------- | ------------------------------------ |
+| 入站消息 → 串行副作用链                                                                | `flows/inbound.ts`                 |
+| 工人产出 → 下一棒 / 打回 / 重开 / 找人                                                 | `flows/worker-report.ts`           |
+| 决策 → 代码动作（零自由改写）                                                          | `flows/handoff.ts`                 |
 | 独占写门禁执行结果、`active-tasks` 的 flow 字段、`handoff_logs`、熔断计数、效果日志 | `flows/{gate,charter,director}.ts` |
-| 任务级串行、幂等、崩溃续跑 | `flows/director.ts` |
-| 事件驱动记忆维护 | `flows/maintenance.ts` |
-| 所有用户可见通知的唯一出口 | `flows/notify.ts` |
+| 任务级串行、幂等、崩溃续跑                                                              | `flows/director.ts`                |
+| 事件驱动记忆维护                                                                        | `flows/maintenance.ts`             |
+| 所有用户可见通知的唯一出口                                                              | `flows/notify.ts`                  |
 
 ### 1.2 绝不做什么
 
@@ -41,12 +41,12 @@
 
 ### 1.3 三层 cwd（已定，2026-11-27 复核）
 
-| 角色 | cwd | 会话模式 |
-| --- | --- | --- |
-| 项目包工头 `router` | `data/projects` | `empty` |
-| 任务包工头 `planner` | `data/projects/<pid>/<tid>` | `empty` |
-| 工人 `worker` | `.worktrees/<pid>/<tid>` | `coding-agent` |
-| 记忆归纳 `memory` | `data/projects` | `empty` |
+| 角色                   | cwd                           | 会话模式         |
+| ---------------------- | ----------------------------- | ---------------- |
+| 项目包工头 `router`  | `data/projects`             | `empty`        |
+| 任务包工头 `planner` | `data/projects/<pid>/<tid>` | `empty`        |
+| 工人 `worker`        | `.worktrees/<pid>/<tid>`    | `coding-agent` |
+| 记忆归纳 `memory`    | `data/projects`             | `empty`        |
 
 **纠正一条常见误判：cwd 本身不是隔离边界。** `data/projects` 的父链是 `SuperAgent2.0/data` → `SuperAgent2.0`，后者根目录有 `AGENTS.md`。若 `skipCustomInstructions: false`，`enableConfigDiscovery` 会向上发现并注入它（`tests/live/sdk-probe.ts` `P5` 已实测该行为）。
 
@@ -209,36 +209,36 @@ interface TranscriptPort {
 
 `src/{lark,memory,session,harness}` 已冻结且已验证，`flows/` 绝大多数是**薄适配**。下表钉死每个端口方法接到哪个现有 API，避免实现时再造一套。
 
-| 端口方法 | 现有可复用 | 需要新增 |
-| --- | --- | --- |
-| `AgentRuntimePort.run` | `createHarnessClient` → `client.createSession/resumeSession` → `handle.send(prompt, { responseSchema, timeoutMs })`；`abort` / `rewind` / `listRewindPoints` 已在 `SessionHandle` 上（`src/harness/types.ts:338`） | `src/harness/router.ts`（按 `sessionKey` 缓存 handle + 两组 client，见下） |
-| `AgentRuntimePort.progress` | `SessionHandle.on(handler)` 已暴露 `tool-call` / `message` / `idle` | 无（`router` 内累计 `toolCalls`、记 `startedAt`，**不碰 SDK**） |
-| `MemoryPort.renderFor` | `renderMemoryForRole({ role, l1Entries, l2Entries, currentTaskId })`（`src/memory/render.ts:249`） | 无（只拼 `l1Entries = store.listActiveEntries('L1', pid)` 与 `('L2')` 两个数组） |
-| `MemoryPort.readCharter` | `store.listActiveEntries('L1', pid, 'active-tasks')` 取 `entryKey === taskId` 的 `extra` | 无（`extra` 已是 `ActiveTaskExtra` 形状） |
-| `MemoryPort.commitCharter` | `store.commitBatch(batch, { caller: 'flow' })`；`apply.ts` 的分权深比较已实现 | `flows/charter.ts` 只组装 `MemoryOp[]`，**不改校验** |
-| `MemoryPort.openTask` / `closeTask` | `commitBatch`（`add` / `invalidate`）+ `buildCreateTaskOps()` 的默认 workflow 条目（初始化任务的剧本由 `flows/bootstrap.ts` 提供） | 同上 |
-| `MemoryPort.maintainAfterHandoff` / `OnClose` / `OnStartup` | `MemoryMaintenancePipeline.{ updateL1FromTask, rollupL1ToL2, dedupBucket, pruneBucket, reconcileL2Orphans }`（`src/memory/maintenance.ts`） | `flows/maintenance.ts` 只排顺序（§11.4） |
-| `TranscriptPort.appendTurn` / `appendHandoff` | `TaskTranscriptStore.appendTurn` / `appendHandoffLog`（字段几乎同名，`sessionId` 必传） | 无 |
-| `TranscriptPort.recordEffect` / `listUnfinishedTasks` | **已实现**：`src/session/transcript.ts` 的 `flow_effects` 表（§11.2 的 DDL）+ 两个方法，落在同一个 `raw_turn.db` | 无 |
-| `CommandPort.run` | 无 | `flows/exec.ts`（`spawn` + 超时 + 尾部 4 KB） |
-| `GitPort.*` | 无 | `src/git/{branch,worktree,merge}.ts` 全新 |
-| `LarkPort.*` | 已实现 | 无 |
+| 端口方法                                                          | 现有可复用                                                                                                                                                                                                                           | 需要新增                                                                             |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `AgentRuntimePort.run`                                          | `createHarnessClient` → `client.createSession/resumeSession` → `handle.send(prompt, { responseSchema, timeoutMs })`；`abort` / `rewind` / `listRewindPoints` 已在 `SessionHandle` 上（`src/harness/types.ts:338`） | `src/harness/router.ts`（按 `sessionKey` 缓存 handle + 两组 client，见下）       |
+| `AgentRuntimePort.progress`                                     | `SessionHandle.on(handler)` 已暴露 `tool-call` / `message` / `idle`                                                                                                                                                          | 无（`router` 内累计 `toolCalls`、记 `startedAt`，**不碰 SDK**）          |
+| `MemoryPort.renderFor`                                          | `renderMemoryForRole({ role, l1Entries, l2Entries, currentTaskId })`（`src/memory/render.ts:249`）                                                                                                                               | 无（只拼 `l1Entries = store.listActiveEntries('L1', pid)` 与 `('L2')` 两个数组） |
+| `MemoryPort.readCharter`                                        | `store.listActiveEntries('L1', pid, 'active-tasks')` 取 `entryKey === taskId` 的 `extra`                                                                                                                                       | 无（`extra` 已是 `ActiveTaskExtra` 形状）                                        |
+| `MemoryPort.commitCharter`                                      | `store.commitBatch(batch, { caller: 'flow' })`；`apply.ts` 的分权深比较已实现                                                                                                                                                    | `flows/charter.ts` 只组装 `MemoryOp[]`，**不改校验**                       |
+| `MemoryPort.openTask` / `closeTask`                           | `commitBatch`（`add` / `invalidate`）+ `buildCreateTaskOps()` 的默认 workflow 条目（初始化任务的剧本由 `flows/bootstrap.ts` 提供）                                                                                         | 同上                                                                                 |
+| `MemoryPort.maintainAfterHandoff` / `OnClose` / `OnStartup` | `MemoryMaintenancePipeline.{ updateL1FromTask, rollupL1ToL2, dedupBucket, pruneBucket, reconcileL2Orphans }`（`src/memory/maintenance.ts`）                                                                                      | `flows/maintenance.ts` 只排顺序（§11.4）                                          |
+| `TranscriptPort.appendTurn` / `appendHandoff`                 | `TaskTranscriptStore.appendTurn` / `appendHandoffLog`（字段几乎同名，`sessionId` 必传）                                                                                                                                        | 无                                                                                   |
+| `TranscriptPort.recordEffect` / `listUnfinishedTasks`         | **已实现**：`src/session/transcript.ts` 的 `flow_effects` 表（§11.2 的 DDL）+ 两个方法，落在同一个 `raw_turn.db`                                                                                                        | 无                                                                                   |
+| `CommandPort.run`                                               | 无                                                                                                                                                                                                                                   | `flows/exec.ts`（`spawn` + 超时 + 尾部 4 KB）                                    |
+| `GitPort.*`                                                     | 无                                                                                                                                                                                                                                   | `src/git/{branch,worktree,merge}.ts` 全新                                          |
+| `LarkPort.*`                                                    | 已实现                                                                                                                                                                                                                               | 无                                                                                   |
 
 **`harness/router.ts` 必须持有两组 client，不是一组。** `HarnessClientOptions.mode` 是**客户端级**、同一 client 内全部会话共用（`src/harness/types.ts:387` 原文：包工头与工人需各自持有一个 client），因此：
 
-| client | mode | 承载 | `sessionKey` |
-| --- | --- | --- | --- |
-| `managers` | `empty` | `router` / `planner`（审计 + 章程提炼）/ `memory` | `project:<pid>` / `review:<pid>/<tid>` / `charter:<pid>/<tid>` / `memory:<pid>` |
-| `workers` | `coding-agent` | `worker` | `worker:<pid>/<tid>` |
+| client       | mode             | 承载                                                    | `sessionKey`                                                                          |
+| ------------ | ---------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `managers` | `empty`        | `router` / `planner`（审计 + 章程提炼）/ `memory` | `project:<pid>` / `review:<pid>/<tid>` / `charter:<pid>/<tid>` / `memory:<pid>` |
+| `workers`  | `coding-agent` | `worker`                                              | `worker:<pid>/<tid>`                                                                  |
 
 `router` 的职责只有三件：`sessionKey → sessionId` 查表、按角色取对应 client、把编译好的 `SessionSpec`（§6.2）交出去。不做业务判断。
 
 **一个容易踩的坑：`availableTools` 的「空数组」与「省略」在两种 mode 下语义相反。**
 
-| mode | 省略 `availableTools` | 传 `[]` |
-| --- | --- | --- |
-| `empty` | 运行时要求显式给（可为空） | 无工具 |
-| `coding-agent` | **全开** | **全关** |
+| mode             | 省略 `availableTools`    | 传 `[]`      |
+| ---------------- | -------------------------- | -------------- |
+| `empty`        | 运行时要求显式给（可为空） | 无工具         |
+| `coding-agent` | **全开**             | **全关** |
 
 所以工人要「全开」时**必须省略**该字段。传 `[]` 会把它变成什么都干不了 —— 而门禁 `command_pass` 需要它跑测试。这与 `AGENTS.md`「工人 `mode: "coding-agent"` 不传 `tools`（默认全开）」一致；也与 `capability.ts` 的 fail-closed 语义**相反**，两者不能混用：包工头走 `capability.ts`（未声明 = 零工具），工人走省略。
 
@@ -248,13 +248,13 @@ interface TranscriptPort {
 
 ### 3.1 会话键
 
-| 角色 | sessionKey | client mode | client 复用 |
-| --- | --- | --- | --- |
-| router | `project:<pid>` | `empty` | 每项目一个 |
-| planner（审计裁判） | `review:<pid>/<tid>` | `empty` | 每任务一个（只跑 `audit_worker` / `audit_restate`） |
-| planner（章程提炼 / `charter.md`） | `charter:<pid>/<tid>` | `empty` | 每任务一个（只跑 `update_charter`，与 `review:` 独立会话，避免审计串用 `update_charter` 的 `to_agent: null` 惯性） |
-| worker | `worker:<pid>/<tid>` | `coding-agent` | 每任务一个（重开会换 id） |
-| memory | `memory:<pid>` | `empty` | **每次调用一条新会话**（`ephemeral`，不缓存、不写注册表） |
+| 角色                                 | sessionKey              | client mode      | client 复用                                                                                                                |
+| ------------------------------------ | ----------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| router                               | `project:<pid>`       | `empty`        | 每项目一个                                                                                                                 |
+| planner（审计裁判）                  | `review:<pid>/<tid>`  | `empty`        | 每任务一个（只跑 `audit_worker` / `audit_restate`）                                                                    |
+| planner（章程提炼 / `charter.md`） | `charter:<pid>/<tid>` | `empty`        | 每任务一个（只跑 `update_charter`，与 `review:` 独立会话，避免审计串用 `update_charter` 的 `to_agent: null` 惯性） |
+| worker                               | `worker:<pid>/<tid>`  | `coding-agent` | 每任务一个（重开会换 id）                                                                                                  |
+| memory                               | `memory:<pid>`        | `empty`        | **每次调用一条新会话**（`ephemeral`，不缓存、不写注册表）                                                          |
 
 同一 `sessionKey` 的 `send` 由 `SessionHandle` 内部互斥兜底；`director` 在更外层按 `taskId` 串行（§11.1）。
 
@@ -294,25 +294,25 @@ interface TranscriptPort {
 
 **未初始化期间只允许一个初始化任务（2026-11-30）**：`active-tasks` 条目带 `extra.bootstrap = true` 标记（代码写入，`FLOW_OWNED_ACTIVE_TASK_FIELDS` 之一），`findBootstrapTask` 取最新一条。闸门行为：
 
-| 消息落点 | 行为 |
-| :--- | :--- |
-| 就是初始化任务的话题 | 正常推进 |
+| 消息落点                          | 行为                                                |
+| :-------------------------------- | :-------------------------------------------------- |
+| 就是初始化任务的话题              | 正常推进                                            |
 | 群里（无 taskId）+ 已有初始化任务 | **只回一句**，不落盘、不推进、不新建任务/话题 |
-| 别的任务话题 + 已有初始化任务 | **只回一句到该话题**，同样不落盘、不推进 |
-| 话题内 + 项目还没有初始化任务 | 回一句「请在本话题外发一条消息开始初始化」，不落盘 |
-| 话题外 + 还没有初始化任务 | 新建初始化任务（这是触发初始化的那条消息） |
+| 别的任务话题 + 已有初始化任务     | **只回一句到该话题**，同样不落盘、不推进      |
+| 话题内 + 项目还没有初始化任务     | 回一句「请在本话题外发一条消息开始初始化」，不落盘  |
+| 话题外 + 还没有初始化任务         | 新建初始化任务（这是触发初始化的那条消息）          |
 
 「只回一句」包含**不写 `raw_turns`**：未初始化期间这些文本在本地不留任何记录，避免业务请求被后续归纳误当成项目事实。回执明确写出「没有被处理，也没有记录」，否则用户会以为原文进了记忆。
 
 **`project.json.larkChatId` 是唯一存放点**（不是 L1、不是单独文件）：它和 `appId` 同属「这个项目连哪个飞书」，读配置时天然一起加载，也省掉一次数据库查询。
 
-| 项 | 正式任务 | 初始化任务 |
-| :--- | :--- | :--- |
-| `workflow` | 已存在 | **默认条目**（见下） |
-| `gate_types` | 按需 `git_diff` / `command_pass` | `[]`，`gate_result.status = "none"` |
-| 结单 | 提议合并，发 merge card | **与正式任务完全同构**：同样发 merge card（同一个 `title` 模板、同一组参数）、同样等用户点「批准合并」；点后 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-12-01 撤销初始化旁路）。差异只在**数据**：无门禁 ⇒ 验证节自然不出现 |
-| `trigger_source` | `task_lifecycle` | **`bootstrap`** |
-| 产出 | 业务结果 | 仓库文档（定位 / 分工，协作约定可选）+ `project-position` → `workflow` →（可选）`collaboration-preferences` |
+| 项                 | 正式任务                             | 初始化任务                                                                                                                                                                                                                                                                       |
+| :----------------- | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workflow`       | 已存在                               | **默认条目**（见下）                                                                                                                                                                                                                                                       |
+| `gate_types`     | 按需 `git_diff` / `command_pass` | `[]`，`gate_result.status = "none"`                                                                                                                                                                                                                                          |
+| 结单               | 提议合并，发 merge card              | **与正式任务完全同构**：同样发 merge card（同一个 `title` 模板、同一组参数）、同样等用户点「批准合并」；点后 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-12-01 撤销初始化旁路）。差异只在**数据**：无门禁 ⇒ 验证节自然不出现 |
+| `trigger_source` | `task_lifecycle`                   | **`bootstrap`**                                                                                                                                                                                                                                                          |
+| 产出               | 业务结果                             | 仓库文档（定位 / 分工，协作约定可选）+ `project-position` → `workflow` →（可选）`collaboration-preferences`                                                                                                                                                              |
 
 **默认 workflow**（由 `flows/lifecycle.ts` 的 `buildCreateTaskOps({ bootstrap: true })` 产出，未经用户确认的临时定义）：
 
@@ -341,11 +341,11 @@ interface TranscriptPort {
 
 **产出如何落地（关键，别漏接）**：初始化任务不写任何新接口，走的是与正式任务完全相同的那条记忆链 —— 每轮 handoff 结束后 `updateL1FromTask × 3`（`calibration` / `workflow` / `collaboration-preferences`），`trigger_source = 'bootstrap'`，由 `memory-agent` 把用户的自然语言归纳成条目：
 
-| 目标 | 落到哪 | 谁写 |
-| :--- | :--- | :--- |
-| 项目定位 | `calibration`，`entry_key = project-position` | 代码（默认 workflow）建占位；**真实内容由 `memory-agent` 归纳** |
-| 工作流 | `workflow`，`entry_key = role` | 同上：代码只能建 `worker` 占位，**真实角色由 `memory-agent` 归纳** |
-| 协作约定 | `collaboration-preferences` | `memory-agent`（可选：用户提到才有） |
+| 目标     | 落到哪                                            | 谁写                                                                         |
+| :------- | :------------------------------------------------ | :--------------------------------------------------------------------------- |
+| 项目定位 | `calibration`，`entry_key = project-position` | 代码（默认 workflow）建占位；**真实内容由 `memory-agent` 归纳**      |
+| 工作流   | `workflow`，`entry_key = role`                | 同上：代码只能建 `worker` 占位，**真实角色由 `memory-agent` 归纳** |
+| 协作约定 | `collaboration-preferences`                     | `memory-agent`（可选：用户提到才有）                                       |
 
 > ⚠️ **`workflow` 只有一条写入路径：LLM 归纳（`updateL1FromTask('workflow')`）。**
 > 代码层对账 `planWorkflowRebuild` 已于 2026-11-28 废弃（用户决定）：它当初存在只是因为
@@ -376,9 +376,9 @@ interface TranscriptPort {
 
 **不用「由 `sessionKey` 确定性推导」的方案。** 确定性 id 无法表达「同一个 key 换一条新会话」，而那正是 `/reset` 的全部意义。
 
-| 角色 | `sessionId` 存放 | 为什么 |
-| --- | --- | --- |
-| `worker` | `active-tasks.extra.worker_session_id`（memory.md §6.1.1 既有契约）+ 注册表 | planner 与 `/reset` 都要读这个字段 |
+| 角色                                  | `sessionId` 存放                                                                                 | 为什么                                                                                                                                       |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker`                            | `active-tasks.extra.worker_session_id`（memory.md §6.1.1 既有契约）+ 注册表                     | planner 与 `/reset` 都要读这个字段                                                                                                         |
 | `planner` / `router` / `memory` | `data/projects/<pid>/sessions.db` 的 `flow_sessions` 表（`src/session/session-registry.ts`） | `router` / `memory` 是**项目级**会话，没有 taskId，写不进任何 `raw_turn.db`；也不往 `active-tasks.extra` 加键（schema 已定稿） |
 
 规则：
@@ -396,8 +396,6 @@ interface TranscriptPort {
    （`src/flows/inbound.ts:1197`）：每棒结束后与 `run.sessionId` 比对，不同才写一条
    `active-tasks` 的 `merge`（同样要原样带回正文，见 §4.1），已相同则**不写**——
    否则每棒都多一条无意义的记忆 op。测试：`tests/flows/session-writeback.test.ts`。
-
-
 7. **`memory` 用一次性会话**（`ephemeral: true`，2026-12-01）：每次 `consolidate` /
    `dedup` / `prune` 调用都新建会话，轮次结束即断开，不缓存、不写 `flow_sessions`。
    理由：记忆归纳是无状态单轮判决（全部输入每轮都重新传入），而**Copilot 会话每轮全量重发历史**
@@ -413,17 +411,17 @@ interface TranscriptPort {
 
 `flows/commands.ts` 纯函数解析 `/cmd [args]`，`flows/inbound.ts` 第一步查表，命中即短路（不进 router / planner / harness 队列）。
 
-| 指令 | 作用域 | 是否进 LLM | 说明 |
-| --- | --- | --- | --- |
-| `/stop`（别名 `/undo`、`/回退`） | `task` | 否 | 中止在跑的轮次、回退文件与工人会话，并撤回本轮飞书消息，见 §4.1 |
-| `/reset [hard\|all]` | `task` | 否 | 见 §4.2 |
-| `/reinit` | `task` | 否 | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
-| `/status` | `task` | 否 | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默） |
-| `/help` | 任意 | 否 | 指令清单（面板 `/help` 页同一份注册表） |
-| `/perms` | `project` | 否 | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。**只列缺失项**（scope / 事件订阅 / 卡片回调），齐全时只回一行通过 |
-| `/outbox` | `project` | 否 | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`） |
-| `/verbose on\|off` | `task` | 否 | 临时覆盖播报控制项，不写配置（见 §5.1）。**已实现**：`src/flows/commands.ts` + `src/config/task-verbose.ts` |
-| `/default [文字]` | 任意 | 否 | 本任务回归默认单角色工作流，见 §4.3 |
+| 指令                                   | 作用域      | 是否进 LLM | 说明                                                                                                                                                                                               |
+| -------------------------------------- | ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/stop`（别名 `/undo`、`/回退`） | `task`    | 否         | 中止在跑的轮次、回退文件与工人会话，并撤回本轮飞书消息，见 §4.1                                                                                                                                   |
+| `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
+| `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
+| `/status`                            | `task`    | 否         | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默）                                                                                                                                   |
+| `/help`                              | 任意        | 否         | 指令清单（面板 `/help` 页同一份注册表）                                                                                                                                                          |
+| `/perms`                             | `project` | 否         | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。**只列缺失项**（scope / 事件订阅 / 卡片回调），齐全时只回一行通过                                |
+| `/outbox`                            | `project` | 否         | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`）                                                                                                                                |
+| `/verbose on\|off`                    | `task`    | 否         | 临时覆盖播报控制项，不写配置（见 §5.1）。**已实现**：`src/flows/commands.ts` + `src/config/task-verbose.ts`                                                                             |
+| `/default [文字]`                    | 任意        | 否         | 本任务回归默认单角色工作流，见 §4.3                                                                                                                                                               |
 
 作用域违规（如话题外发 `/stop`）直接回一行提示，不猜目标任务。
 
@@ -439,11 +437,14 @@ interface TranscriptPort {
 
 1. `AgentRuntimePort.abort('worker:<pid>/<tid>')`（若在跑）。
 2. 取本棒 `entryEventId`（handoff 时落 `flow_effects`，见 §11.2）：
+
    - `rewind('worker:…', entryEventId, 'conversation')` → 工人上下文回到本棒开始前；
    - `restoreRoundSnapshot()` → 工作区按本棒的 git 快照还原（`src/git/snapshot.ts`）。
 
    > **实现状态（2026-12-08）：** 会话与文件两半都已接线；任务（`review:`）会话的回退点仍未落库，只回退工人会话 + 文件。`outcome !== 'success'` 时如实提示而不是假装成功。测试：`tests/flows/stop-rewind.test.ts`、`tests/git/snapshot.test.ts`。
+   >
 3. **撤回本轮飞书消息**：出站消息发送成功后落台账（`data/projects/<pid>/<tid>/sent-messages.jsonl`，`src/lark/sent-log.ts`），按「本棒快照 `takenAt` → 当前」取本轮记录，逐条调用飞书 `DELETE /im/v1/messages/:message_id`。
+
    - 只撤机器人自己发的消息（飞书限制）；播报卡、服务启动卡、合并卡、产物图/文件一视同仁。
    - `sourceId` 为 `stop-ack:<msgId>` / `stop:<msgId>` 的回执排除，不把自己撤掉。
    - 超过管理员设置的撤回时限（常见 24 h）会失败；撤回失败**不推翻**回退结论，只如实报「N 条未撤回」。
@@ -475,18 +476,18 @@ interface TranscriptPort {
 
 三档作用范围（默认 `plain`，不带参数）：
 
-| 对象 | `/reset` | `/reset hard` | `/reset all` |
-| --- | --- | --- | --- |
-| planner session | **新 sessionId** | 同 | 同 |
-| worker session | **新 sessionId** | 同 | 同 |
-| 任务章程 `confirmed_facts` / `non_goals` | **保留** | 保留 | **清空**（回到建任务前） |
-| `deviation_patterns` | **保留** | 保留 | **保留**（`/reset all purge` 才清） |
-| `gates.json` | **保留** | 保留 | **重生成**（工人重写，代码每棒重读执行） |
-| worktree 未提交改动 | **保留**（并提示存在改动） | **丢弃**（`git reset --hard <base>` + `clean -fd`） | 同 hard |
-| `counters` | `auto_restart / reject_streak / gate_fail_streak` 归零 | 同 | 同 |
-| `handoff_logs` | 追加 `RESET` 一行 | 同 | 同 |
-| L1 / L2 记忆 | **不动** | 不动 | 不动 |
-| `phase` | → `active` | 同 | 同 |
+| 对象                                         | `/reset`                                               | `/reset hard`                                               | `/reset all`                                 |
+| -------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------- |
+| planner session                              | **新 sessionId**                                   | 同                                                            | 同                                             |
+| worker session                               | **新 sessionId**                                   | 同                                                            | 同                                             |
+| 任务章程 `confirmed_facts` / `non_goals` | **保留**                                           | 保留                                                          | **清空**（回到建任务前）                 |
+| `deviation_patterns`                       | **保留**                                           | 保留                                                          | **保留**（`/reset all purge` 才清）    |
+| `gates.json`                               | **保留**                                           | 保留                                                          | **重生成**（工人重写，代码每棒重读执行） |
+| worktree 未提交改动                          | **保留**（并提示存在改动）                         | **丢弃**（`git reset --hard <base>` + `clean -fd`） | 同 hard                                        |
+| `counters`                                 | `auto_restart / reject_streak / gate_fail_streak` 归零 | 同                                                            | 同                                             |
+| `handoff_logs`                             | 追加 `RESET` 一行                                      | 同                                                            | 同                                             |
+| L1 / L2 记忆                                 | **不动**                                           | 不动                                                          | 不动                                           |
+| `phase`                                    | → `active`                                            | 同                                                            | 同                                             |
 
 执行序列：
 
@@ -501,12 +502,12 @@ interface TranscriptPort {
 
 与既有机制的边界：
 
-| 机制 | 谁触发 | 换 sessionId | 次数上限 | 保留章程 |
-| --- | --- | :-: | --- | :-: |
-| 情况 1 rewind | 用户觉得不对，且审计未判 | 否 | 无 | 是 |
-| 情况 2/3 RESTART | 审计判偏离 | 是 | **1 次** | 是 |
-| `/stop` | 用户 | 否 | 无 | 是 |
-| **`/reset`** | **用户** | **是** | **无** | `plain`/`hard` 保留，`all` 清空 |
+| 机制                 | 谁触发                   | 换 sessionId | 次数上限       |               保留章程               |
+| -------------------- | ------------------------ | :----------: | -------------- | :-----------------------------------: |
+| 情况 1 rewind        | 用户觉得不对，且审计未判 |      否      | 无             |                  是                  |
+| 情况 2/3 RESTART     | 审计判偏离               |      是      | **1 次** |                  是                  |
+| `/stop`            | 用户                     |      否      | 无             |                  是                  |
+| **`/reset`** | **用户**           | **是** | **无**   | `plain`/`hard` 保留，`all` 清空 |
 
 `/reset` 不受熔断计数器限制——它是用户对审计器本身的否决权（`architecture.md` §6.3.2 Override 的加强形态）。
 
@@ -516,12 +517,12 @@ interface TranscriptPort {
 
 语义：
 
-| 发送方式 | 行为 |
-| --- | --- |
+| 发送方式                   | 行为                                                                                      |
+| -------------------------- | ----------------------------------------------------------------------------------------- |
 | 话题内 `/default <文字>` | 当前任务写 `active-tasks.extra.workflow_override = 'default'`，本轮用 `<文字>` 起一棒 |
-| 话题内 `/default` | 只切换工作流，下一条消息按默认流程处理 |
+| 话题内 `/default`        | 只切换工作流，下一条消息按默认流程处理                                                    |
 | 话题外 `/default <文字>` | 新建一个带覆盖的任务（`buildCreateTaskOps.workflowOverride`），不写 `workflow` 桶条目 |
-| 话题外 `/default` | 只回用法，不建任务 |
+| 话题外 `/default`        | 只回用法，不建任务                                                                        |
 
 设计边界：
 
@@ -537,14 +538,14 @@ interface TranscriptPort {
 
 `createTask`（唯一建单入口：初始化任务 / 普通任务 / 话题外 `/default <文字>`）**第一件事**是查飞书权限，不通过就不建任务 —— 权限不全时连播报都发不出去，白占 worktree 与一轮模型调用。
 
-| 结果 | 处置 |
-| --- | --- |
-| `ok = true` | 放行 |
-| 缺必检 scope / 事件订阅 / 卡片回调 | 不建单，发一张**只有「重试」按钮**的卡片；正文**只列确实缺的条目**（已开通的不再铺出来占地方） |
-| 查询抛错（`error`） | 同上：**飞书都查不清就不继续**，与缺权限同处置 |
-| `channel` 未接入（离线 / 未接线） | 放行，不误伤 |
-| 有 `pendingCreate` 暂存 | 卡片带 `token`；点「重试」→ **实时重查** → 通过就接着**原来那条消息**建单 |
-| 没有暂存能力 | 退回一段 markdown 文字，请用户补完权限后重发 |
+| 结果                                | 处置                                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `ok = true`                       | 放行                                                                                                       |
+| 缺必检 scope / 事件订阅 / 卡片回调  | 不建单，发一张**只有「重试」按钮**的卡片；正文**只列确实缺的条目**（已开通的不再铺出来占地方） |
+| 查询抛错（`error`）               | 同上：**飞书都查不清就不继续**，与缺权限同处置                                                       |
+| `channel` 未接入（离线 / 未接线） | 放行，不误伤                                                                                               |
+| 有 `pendingCreate` 暂存           | 卡片带 `token`；点「重试」→ **实时重查** → 通过就接着**原来那条消息**建单                  |
+| 没有暂存能力                        | 退回一段 markdown 文字，请用户补完权限后重发                                                               |
 
 设计要点：
 
@@ -578,13 +579,13 @@ interface TranscriptPort {
 
 格式规范（`flows/notify.ts` 确定性拼装，零自由改写）：
 
-| 部位 | 规则 |
-| --- | --- |
-| 工人块（`full`） | `**[{agent}]**` + 工人原文（保留换行与 Markdown，上限 `WORKER_BLOCK_MAX = 4000` 字）；用户要靠原文判断审计判得对不对 |
-| 工人行（`compact`） | `[{agent}] {summary}，交给 {nextAgent}。`；`summary` 以「我完成了：」开头，≤ 60 字，超长加 `…` |
-| 分隔线 | 固定 `---`（单独一行，前后各一个空行） |
-| 审计行 | `[planner] 判定 {verdict} · 依据 {F*} · {去向} · {门禁摘要}` |
-| 整体 | 一条飞书消息，不分条发送 |
+| 部位                  | 规则                                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| 工人块（`full`）    | `**[{agent}]**` + 工人原文（保留换行与 Markdown，上限 `WORKER_BLOCK_MAX = 4000` 字）；用户要靠原文判断审计判得对不对 |
+| 工人行（`compact`） | `[{agent}] {summary}，交给 {nextAgent}。`；`summary` 以「我完成了：」开头，≤ 60 字，超长加 `…`                   |
+| 分隔线                | 固定 `---`（单独一行，前后各一个空行）                                                                                 |
+| 审计行                | `[planner] 判定 {verdict} · 依据 {F*} · {去向} · {门禁摘要}`                                                        |
+| 整体                  | 一条飞书消息，不分条发送                                                                                                 |
 
 **必须走富文本发送**：整条经 `sendToTask({ format: 'markdown' })` 或 `askUser({ format: 'markdown' })` 投递，飞书侧编成 `post` + `md` 元素。用纯 `text` 会把 `**粗体**` / `### 标题` / 列表符号原样当成字符喷出来——2026-11-30 实测，用户无法阅读工人产出，也就无法判断 `PASS` 对不对。
 
@@ -594,22 +595,22 @@ interface TranscriptPort {
 
 四种 `verdict` 的审计行模板（`PASS` / `REJECT` / `UNCERTAIN` 是审计三态；`RESTART` 属偏离处置，与三态并列记在 `handoff_logs.verdict` 里，见 [architecture.md](architecture.md) §6.3）：
 
-| verdict | 模板 |
-| --- | --- |
-| `PASS` | `[planner] 判定 PASS · 依据 {F1,F3} · 交给 {agent}` / 末棒 `判定 PASS · 依据 {…} · 提议合并` |
-| `REJECT` | `[planner] 判定 REJECT · 违背 {F1,NG2} · 打回 {agent} · {reason}` |
+| verdict       | 模板                                                                                                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------- |
+| `PASS`      | `[planner] 判定 PASS · 依据 {F1,F3} · 交给 {agent}` / 末棒 `判定 PASS · 依据 {…} · 提议合并`          |
+| `REJECT`    | `[planner] 判定 REJECT · 违背 {F1,NG2} · 打回 {agent} · {reason}`                                         |
 | `UNCERTAIN` | `[planner] 判定 UNCERTAIN · 需你确认：{reason}`；**`@用户` 打在同一条消息上**，不再另发一条重复提示 |
-| `RESTART` | `[planner] 判定 RESTART · 偏离：{deviation_pattern} · 重开回 {entryAgent}` |
+| `RESTART`   | `[planner] 判定 RESTART · 偏离：{deviation_pattern} · 重开回 {entryAgent}`                                 |
 
 **章程变更单独一条**（不与 handoff 合并，因为它是「理解是否偏了」的主要信号，混进交接行会被忽略）：
 
-| 事件 | 播报 |
-| --- | --- |
-| 新增已确认事实 | `[planner] 记下 F4：{text}` |
-| 事实被改口 | `[planner] F2 已更新为：{text}（原：…）` |
+| 事件               | 播报                                                                                           |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| 新增已确认事实     | `[planner] 记下 F4：{text}`                                                                  |
+| 事实被改口         | `[planner] F2 已更新为：{text}（原：…）`                                                    |
 | 门禁条目被代码忽略 | 不单独播报，只落 `handoff_logs`（`action = '门禁条目被忽略'`）+ 审计行里的 `gate_result` |
-| 人工追加条目 | `[planner] 清单追加 C4：{item}` |
-| 偏离模式累积 | `[planner] 偏离模式备忘：{pattern}` |
+| 人工追加条目       | `[planner] 清单追加 C4：{item}`                                                              |
+| 偏离模式累积       | `[planner] 偏离模式备忘：{pattern}`                                                          |
 
 **任务目录提示**（2026-12-04）：建单开场（含初始化任务）、`/reset`、`/status`、`/stop`、`/force-settle` 失败回执、合并冲突播报与合并卡冲突块，都在**原有文案尾部**追加同一句（单一实现 `src/flows/worktree-notice.ts`）：
 
@@ -643,13 +644,13 @@ interface TranscriptPort {
 }
 ```
 
-| 维度 | `full`（默认） | `compact` |
-| --- | --- | --- |
-| 每棒是否发消息 | **发** | **发**（一样每棒都发） |
-| 审计行内容 | `判定 PASS · 依据 {F1,F3} · 交给 x · 门禁 …` | `PASS · 交给 x` |
-| 门禁摘要 | 附 | 不附 |
-| 章程变更播报（如「门禁：unit × 1」） | 逐条发 | 不发 |
-| `REJECT` / `UNCERTAIN` / `RESTART` | 原样（含 `reason`） | **原样**（`reason` 是用户唯一的拦截点说明，不缩） |
+| 维度                                     | `full`（默认）                                   | `compact`                                               |
+| ---------------------------------------- | -------------------------------------------------- | --------------------------------------------------------- |
+| 每棒是否发消息                           | **发**                                       | **发**（一样每棒都发）                              |
+| 审计行内容                               | `判定 PASS · 依据 {F1,F3} · 交给 x · 门禁 …` | `PASS · 交给 x`                                        |
+| 门禁摘要                                 | 附                                                 | 不附                                                      |
+| 章程变更播报（如「门禁：unit × 1」）    | 逐条发                                             | 不发                                                      |
+| `REJECT` / `UNCERTAIN` / `RESTART` | 原样（含 `reason`）                              | **原样**（`reason` 是用户唯一的拦截点说明，不缩） |
 
 **`notable`（累积 N 棒再发）已被否决**，不再支持；`project.json` 写它会直接报错。理由：
 
@@ -660,6 +661,7 @@ interface TranscriptPort {
 覆盖优先级：任务级 `/verbose on|off` > 项目配置 `orchestration.detail` > `full`。
 
 `/verbose` 的值落 `data/projects/<pid>/<taskId>/verbose.json`（`{"full": false}`）：
+
 - 不写 `project.json`（那是仓库级配置，会污染同项目其它任务）；
 - 不写 `active-tasks.extra`（那个 schema 是硬校验的，加字段要动记忆层契约）；
 - 位置在 `data/` 下、worker 的 cwd（worktree）之外，工人改不到。
@@ -668,25 +670,25 @@ interface TranscriptPort {
 
 **动机**：handoff 密密麻麻几千字会喧宾夺主，抢工人的注意力；而 `body` 已有 200 字上限，`reason` 却无上限，是明显的漏项。
 
-| 字段 | 硬上限 | 超限处理 |
-| --- | --- | --- |
-| `reason` | **80 字**（提示词要求 ≤ 50） | 代码截断加 `…`；全文只进 `handoff_logs`，不进 prompt |
-| `deviation_pattern` | 60 字 | 同 |
-| `action` / `gate_types` 等枚举 | 原样 | 非法值整条判 `UNCERTAIN` |
-| `<worker_output>` | **3000 字** | 保留头 2000 + 尾 1000，中间标 `[…已截断，完整原文见 raw_turn.db#t12]` |
-| `<worker_claims>` | **1400 字**；文件改动 12 条、完成 10 条、风险 6 条 | 段内截断并标注；超总量时优先压它 |
-| `<user_message>` | **4000 字** | 同上，但**优先保留全文**；超限先提示用户确认是否截断 |
-| `<task_charter>` | 按 `memory/` 现有渲染 | 不变 |
-| 单次 handoff prompt 总量 | **42000 字**（`HANDOFF_LIMITS.total`） | 超限时按 `<worker_output>` → `<worker_claims>` → 章程的顺序压缩，压缩动作写进 `handoff_logs` |
+| 字段                               | 硬上限                                                   | 超限处理                                                                                             |
+| ---------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `reason`                         | **80 字**（提示词要求 ≤ 50）                      | 代码截断加 `…`；全文只进 `handoff_logs`，不进 prompt                                            |
+| `deviation_pattern`              | 60 字                                                    | 同                                                                                                   |
+| `action` / `gate_types` 等枚举 | 原样                                                     | 非法值整条判 `UNCERTAIN`                                                                           |
+| `<worker_output>`                | **3000 字**                                        | 保留头 2000 + 尾 1000，中间标 `[…已截断，完整原文见 raw_turn.db#t12]`                             |
+| `<worker_claims>`                | **1400 字**；文件改动 12 条、完成 10 条、风险 6 条 | 段内截断并标注；超总量时优先压它                                                                     |
+| `<user_message>`                 | **4000 字**                                        | 同上，但**优先保留全文**；超限先提示用户确认是否截断                                           |
+| `<task_charter>`                 | 按 `memory/` 现有渲染                                  | 不变                                                                                                 |
+| 单次 handoff prompt 总量           | **42000 字**（`HANDOFF_LIMITS.total`）           | 超限时按 `<worker_output>` → `<worker_claims>` → 章程的顺序压缩，压缩动作写进 `handoff_logs` |
 
 为什么 `reason` 50 字够用（四个真实样例，均 ≤ 40 字）：
 
-| 场景 | reason |
-| --- | --- |
-| PASS | `满足 F1/F2，门禁 exit 0，交 checker。` |
-| REJECT | `改动了 src/domain/message.ts，违背 F1。` |
-| RESTART | `把「优化导出」理解为重写整个模块，偏离目标。` |
-| UNCERTAIN | `工人称 F1 与 NG1 冲突，需确认哪个优先。` |
+| 场景      | reason                                           |
+| --------- | ------------------------------------------------ |
+| PASS      | `满足 F1/F2，门禁 exit 0，交 checker。`        |
+| REJECT    | `改动了 src/domain/message.ts，违背 F1。`      |
+| RESTART   | `把「优化导出」理解为重写整个模块，偏离目标。` |
+| UNCERTAIN | `工人称 F1 与 NG1 冲突，需确认哪个优先。`      |
 
 **实测依据（2026-11-27，34 例 × 3 次）**：加上长度纪律前 `reason` 中位数 **171 字**、86.3% 超过 80 字、最长 316 字；加上后中位数 **44 字**、超 80 字占比 **0%**、最长 75 字，且通过率不变（33/34）。说明当前提示词确实产出过长的 `reason`，加限不会损伤判决质量。
 
@@ -722,14 +724,14 @@ interface TranscriptPort {
 
 **实测（2026-11-27，`tests/live/schema-probe.ts`，BYOK `deepseek-flash`，走真实生产路径 `createHarnessClient → handle.send`）**：
 
-| 编号 | 断言 | 结果 |
-| --- | --- | --- |
-| `SP-01` | 带 schema 时输出合法 JSON 且符合契约 | **PASS** |
-| `SP-02` | `verdict` 只出现在声明的 4 个枚举值内 | **PASS** |
-| `SP-03` | 对抗：prompt 明确要求「不要 JSON，用 Markdown 表格」 | **PASS —— schema 压住了，仍返回合法 JSON** |
-| `SP-04` | `toolCallCount === 0`（不走 tool-call） | **PASS** |
-| `SP-05` | 连续 5 次全部合法 | **5/5 PASS** |
-| `SP-07` | `maxLength: 80` 是否被强制 | **未确认**（首轮观察到 84 字越界，复跑 5 次均 ≤34）；**因此长度仍必须由代码层截断** |
+| 编号      | 断言                                                 | 结果                                                                                             |
+| --------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `SP-01` | 带 schema 时输出合法 JSON 且符合契约                 | **PASS**                                                                                   |
+| `SP-02` | `verdict` 只出现在声明的 4 个枚举值内              | **PASS**                                                                                   |
+| `SP-03` | 对抗：prompt 明确要求「不要 JSON，用 Markdown 表格」 | **PASS —— schema 压住了，仍返回合法 JSON**                                               |
+| `SP-04` | `toolCallCount === 0`（不走 tool-call）            | **PASS**                                                                                   |
+| `SP-05` | 连续 5 次全部合法                                    | **5/5 PASS**                                                                               |
+| `SP-07` | `maxLength: 80` 是否被强制                         | **未确认**（首轮观察到 84 字越界，复跑 5 次均 ≤34）；**因此长度仍必须由代码层截断** |
 
 **结论**：结构化输出能在生成层杜绝 A（围栏污染）/ B（转义错误）/ D（结构错误）三类，且**不被 prompt 内的对抗指令推翻**。C 类（token 截断）不在其覆盖范围，仍需长度上限压住。
 
@@ -741,19 +743,19 @@ interface TranscriptPort {
 
 `flows` 不直接写 SDK 选项，全部经本表编译进 `SessionSpec`（`src/harness/types.ts:152`）。
 
-| 字段 | `router` | `planner` | `worker` | 来源 / 理由 |
-| --- | --- | --- | --- | --- |
-| `workingDirectory` | `data/projects` | `data/projects/<pid>/<tid>` | `.worktrees/<pid>/<tid>` | §1.3 |
-| client `mode` | `empty` | `empty` | `coding-agent` | §2.3 |
-| `availableTools` | `project.json models.router.tools` | 同 `planner` | 空或含 `*` → **省略**；否则传该清单 | §2.3 语义相反 |
-| `enableConfigDiscovery` | `true` | `true` | `true` | MCP 全开、hooks 可生效 |
-| `skipCustomInstructions` | **`true`（显式）** | **`true`（显式）** | `false` | §1.3 硬约束 |
-| `permissionMode` | **`allow-all`** | **`allow-all`** | **`allow-all`** | §10.2（四个角色都是 headless） |
-| `trackFileChanges` | `false` | `false` | **`true`** | `/stop` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
-| `sessionId` | `flow_effects` | `flow_effects` | `active-tasks` + `flow_effects` | §3.4 |
-| `systemMessage` | 不设 | 不设 | 不设 | 角色块进当轮 user 末尾（§3.2） |
-| `additionalDirectories` | 不设 | 不设 | 不设 | worktree 已是 cwd，无需附加目录 |
-| `model` / `reasoning` | `models.<role>` | 同 | 同 | `config/resolve.ts`（已建） |
+| 字段                       | `router`                           | `planner`                   | `worker`                                   | 来源 / 理由                                                                |
+| -------------------------- | ------------------------------------ | ----------------------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
+| `workingDirectory`       | `data/projects`                    | `data/projects/<pid>/<tid>` | `.worktrees/<pid>/<tid>`                   | §1.3                                                                      |
+| client `mode`            | `empty`                            | `empty`                     | `coding-agent`                             | §2.3                                                                      |
+| `availableTools`         | `project.json models.router.tools` | 同 `planner`                | 空或含 `*` → **省略**；否则传该清单 | §2.3 语义相反                                                             |
+| `enableConfigDiscovery`  | `true`                             | `true`                      | `true`                                     | MCP 全开、hooks 可生效                                                     |
+| `skipCustomInstructions` | **`true`（显式）**           | **`true`（显式）**    | `false`                                    | §1.3 硬约束                                                               |
+| `permissionMode`         | **`allow-all`**              | **`allow-all`**       | **`allow-all`**                      | §10.2（四个角色都是 headless）                                            |
+| `trackFileChanges`       | `false`                            | `false`                     | **`true`**                           | `/stop` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
+| `sessionId`              | `flow_effects`                     | `flow_effects`              | `active-tasks` + `flow_effects`          | §3.4                                                                      |
+| `systemMessage`          | 不设                                 | 不设                          | 不设                                         | 角色块进当轮 user 末尾（§3.2）                                            |
+| `additionalDirectories`  | 不设                                 | 不设                          | 不设                                         | worktree 已是 cwd，无需附加目录                                            |
+| `model` / `reasoning`  | `models.<role>`                    | 同                            | 同                                           | `config/resolve.ts`（已建）                                              |
 
 `memory` 行同 `router`，唯一差别是 `model = models.memory`。
 
@@ -765,13 +767,13 @@ interface TranscriptPort {
 
 ### 7.1 状态
 
-| 状态 | 进入 | 出口 |
-| --- | --- | --- |
-| `active` | 建任务 / 打回 / `/reset` | `reviewing` / `waiting_user` / `blocked` |
-| `reviewing` | `proposeMerge` + 试合并 | `merged` / `rejected` / `active` |
-| `waiting_user` | `UNCERTAIN` / 熔断 / `/stop` | `active`（用户答） |
-| `blocked` | 环境失败（门禁不可用 / git 报错） | `waiting_user` |
-| `merged` / `rejected` | 用户裁决 | 终态（保留 `raw_turn.db`） |
+| 状态                      | 进入                              | 出口                                           |
+| ------------------------- | --------------------------------- | ---------------------------------------------- |
+| `active`                | 建任务 / 打回 / `/reset`        | `reviewing` / `waiting_user` / `blocked` |
+| `reviewing`             | `proposeMerge` + 试合并         | `merged` / `rejected` / `active`         |
+| `waiting_user`          | `UNCERTAIN` / 熔断 / `/stop`  | `active`（用户答）                           |
+| `blocked`               | 环境失败（门禁不可用 / git 报错） | `waiting_user`                               |
+| `merged` / `rejected` | 用户裁决                          | 终态（保留 `raw_turn.db`）                   |
 
 #### 7.1.1 批准后撞冲突的重试回路（2026-12-01 定）
 
@@ -797,10 +799,10 @@ interface TranscriptPort {
 
 ### 7.2 偏离处置（沿用 `architecture.md` §6.3.1）
 
-| 情况 | 触发 | 手段 |
-| --- | --- | --- |
-| 1 | 用户说不对，审计从未判定 | `planner` 新增 `mode="locate_deviation"` 输出 `rewind_event_id` → 校验在 `listRewindPoints()` 内 → `rewind(conversation)`，**同一 sessionId** |
-| 2 / 3 | 审计判偏离 | `restart()` 新 sessionId，仅注入 `deviation_pattern`，首轮强制复述短轮 |
+| 情况  | 触发                     | 手段                                                                                                                                                            |
+| ----- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | 用户说不对，审计从未判定 | `planner` 新增 `mode="locate_deviation"` 输出 `rewind_event_id` → 校验在 `listRewindPoints()` 内 → `rewind(conversation)`，**同一 sessionId** |
+| 2 / 3 | 审计判偏离               | `restart()` 新 sessionId，仅注入 `deviation_pattern`，首轮强制复述短轮                                                                                      |
 
 情况 1 的 id 校验不过 → 退到「上一棒 handoff 的 `entryEventId`」；仍不过 → `UNCERTAIN` `@用户`。**编排层不猜事件 id。**
 
@@ -848,27 +850,27 @@ flowchart LR
 
 时间线（**同一棒内闭合**，没有「首棒豁免」）：
 
-| 时机 | 谁 | 动作 |
-| --- | --- | --- |
-| 建 worktree 后 | 代码（零 LLM） | 写 `{"gates": []}`，让工人有东西可覆盖，且「空」是显式语义 |
-| 工人每一棒 | 工人 | 改写 `gates.json`（早写晚写都行，本棒结束前得是最新的） |
-| 工人本轮结束后 | 代码（零 LLM） | 读文件 → 机械校验 → 交出可执行门禁条目，本棒审计直接执行 |
-| 同一轮审计 | 代码 → planner | 代码跑门禁取 `exitCode`；`planner` 只读 `gate_result` |
-| 提议合并前 | 代码（零 LLM） | 删掉 `gates.json`，再 `git add -A` 提交（否则会被带进任务分支） |
-| 合并被打回 | 代码（零 LLM） | 重建空 `gates.json`，把门禁重新交还工人 |
+| 时机           | 谁              | 动作                                                                |
+| -------------- | --------------- | ------------------------------------------------------------------- |
+| 建 worktree 后 | 代码（零 LLM）  | 写 `{"gates": []}`，让工人有东西可覆盖，且「空」是显式语义        |
+| 工人每一棒     | 工人            | 改写 `gates.json`（早写晚写都行，本棒结束前得是最新的）           |
+| 工人本轮结束后 | 代码（零 LLM）  | 读文件 → 机械校验 → 交出可执行门禁条目，本棒审计直接执行          |
+| 同一轮审计     | 代码 → planner | 代码跑门禁取 `exitCode`；`planner` 只读 `gate_result`         |
+| 提议合并前     | 代码（零 LLM）  | 删掉 `gates.json`，再 `git add -A` 提交（否则会被带进任务分支） |
+| 合并被打回     | 代码（零 LLM）  | 重建空 `gates.json`，把门禁重新交还工人                           |
 
 机械校验（`flows/gates-file.ts`，**只防呆，不猜语义**）：
 
-| 规则 | 处理 |
-| --- | --- |
-| `type` 不在 `command_pass` / `file_exists` / `git_diff` | 该条丢弃 + 记问题；`none` 静默跳过（它表示「有意为空」） |
-| `command_pass` 的 `cmd` 含空格或 `& \| ; < > $ ( ) { } [ ] * ? ! ~ " ' \`` | 该条丢弃（说明它被写成 shell 片段了）；命令与参数必须分开 |
-| `file_exists` 的 `path` 是绝对路径或含 `..` | 该条丢弃（防越界读到仓库外） |
-| `git_diff` 既无 `allow` 也无 `deny` | 该条丢弃（等于不检查） |
-| 超过 8 条 | 其余忽略 |
-| `timeoutMs` 越界 | 夹到 `[1s, 10min]` |
-| `id` 非法 / 撞车 | 改成 `C<n>` / 加后缀（不让失败归因串味） |
-| 整个文件坏 JSON / 缺 `gates` | 按无门禁处理 + 记一条问题 |
+| 规则                                                                           | 处理                                                       |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| `type` 不在 `command_pass` / `file_exists` / `git_diff`                | 该条丢弃 + 记问题；`none` 静默跳过（它表示「有意为空」） |
+| `command_pass` 的 `cmd` 含空格或 `& \| ; < > $ ( ) { } [ ] * ? ! ~ " ' \`` | 该条丢弃（说明它被写成 shell 片段了）；命令与参数必须分开  |
+| `file_exists` 的 `path` 是绝对路径或含 `..`                              | 该条丢弃（防越界读到仓库外）                               |
+| `git_diff` 既无 `allow` 也无 `deny`                                      | 该条丢弃（等于不检查）                                     |
+| 超过 8 条                                                                      | 其余忽略                                                   |
+| `timeoutMs` 越界                                                             | 夹到 `[1s, 10min]`                                       |
+| `id` 非法 / 撞车                                                             | 改成 `C<n>` / 加后缀（不让失败归因串味）                 |
+| 整个文件坏 JSON / 缺 `gates`                                                 | 按无门禁处理 + 记一条问题                                  |
 
 **Windows 上的命令形态（2026-12-06 踩坑）**：`CommandPort` **不经 shell**，而 `npx` / `npm` 在 Windows 上是 `.cmd` —— `spawn` 直接起会 `ENOENT`，整条门禁变成 `spawn-failed`（表现为 `gate_result.status = "fail"`，但代码本身是好的）。Windows 上请写 `node <js 入口>` 形态，例如 `{"type":"command_pass","cmd":"node","args":["node_modules/typescript/bin/tsc","--noEmit"]}`；worktree 在 `.worktrees/<pid>/<tid>` 时入口路径要用 `../../../node_modules/...`。
 
@@ -898,11 +900,11 @@ flowchart LR
 
 飞书不是产物查看器，也不该是。按「用户能不能在飞书里直接判定」分两类，**不做**反向隧道、不做预览路由、不解决远程访问（行业通病）。
 
-| 产物类型 | 交付方式 | 落点 |
-| --- | --- | --- |
-| 纯文本 / 图片 / 文档 / PDF | **每棒结束**就**发飞书** | 工人写 `artifacts.json` → 代码校验 → `Notifier.sendArtifact` |
-| 网页 | 发**网址** | 建单时分配 `web_port` 写进章程 → 注入本棒产出要求 → 工人监听 `127.0.0.1:<port>` |
-| 程序 / 游戏 / Unity | 发**目录路径** | 工人直接在产出正文里写路径 |
+| 产物类型                   | 交付方式                             | 落点                                                                                  |
+| -------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------- |
+| 纯文本 / 图片 / 文档 / PDF | **每棒结束**就**发飞书** | 工人写 `artifacts.json` → 代码校验 → `Notifier.sendArtifact`                    |
+| 网页                       | 发**网址**                     | 建单时分配 `web_port` 写进章程 → 注入本棒产出要求 → 工人监听 `127.0.0.1:<port>` |
+| 程序 / 游戏 / Unity        | 发**目录路径**                 | 工人直接在产出正文里写路径                                                            |
 
 `artifacts.json`（`src/domain/artifacts.ts` + `src/flows/artifacts-file.ts`，与 `gates.json` 同一套分工）：
 
@@ -944,14 +946,14 @@ flowchart LR
 
 ### 9.1 熔断计数器（代码独占，LLM 不可绕）
 
-| 计数器 | 上限 | 触顶 |
-| --- | --- | --- |
-| `auto_restart` | 1 | 挂起，`@用户`，附工人原文 + 审计理由 |
-| `reject_streak` | 2 | 同上 |
-| `gate_fail_streak` | 2 | 同上 |
-| LLM 解析失败 | 重试 1 次 | 再失败 → `UNCERTAIN` |
-| `restate_round` | 1 | 复述失败直接 `@用户`，不进执行轮 |
-| `nudge_count`（每棒） | 3 | 停止 nudge，转 `UNCERTAIN`（必须与 `worker.nudgeLimit` 同步） |
+| 计数器                  | 上限      | 触顶                                                              |
+| ----------------------- | --------- | ----------------------------------------------------------------- |
+| `auto_restart`        | 1         | 挂起，`@用户`，附工人原文 + 审计理由                            |
+| `reject_streak`       | 2         | 同上                                                              |
+| `gate_fail_streak`    | 2         | 同上                                                              |
+| LLM 解析失败            | 重试 1 次 | 再失败 → `UNCERTAIN`                                           |
+| `restate_round`       | 1         | 复述失败直接 `@用户`，不进执行轮                                |
+| `nudge_count`（每棒） | 3         | 停止 nudge，转 `UNCERTAIN`（必须与 `worker.nudgeLimit` 同步） |
 
 ### 9.1.1 自交接空转护栏（2026-11-30 加，零 LLM）
 
@@ -963,6 +965,16 @@ flowchart LR
 2. **交接拓扑**：同一 inbound 内自交接（`to_agent === 本角色`）达 `MAX_SELF_HANDOFF = 1` 次 → 转 `waiting_user` 并 `@用户`。保留一次是为了让「单角色把活分两棒做完」仍可用；换角色交接完全不受此限。
 
 两者都落一条 `handoff_logs`（`verdict = UNCERTAIN`、`action = '占用待用户确认'`）。单测 `tests/flows/self-loop.test.ts`；提示词侧规则见 `planner.md` 的 UNCERTAIN 第 5、6 条，真实模型评测 `AUD-WAIT-01` / `AUD-WAIT-02`（2/2 PASS，2026-11-30）。
+
+#### 结单豁免机器标记（2026-12-08 加）
+
+**规则**：`to_agent === null`（结单判定）时不看 `等待用户确认` 标记，直接走结单出口发合并卡片。
+
+**理由**：机器标记护栏拦的是「还有下一棒、但下一棒的输入只是工人自己的复述」这种空转。结单没有下一棒，不存在空转；而合并卡片本身就是「等用户确认」的正确形态 —— 用 `askUser` 把它换成一句纯文本提问，正好丢掉卡片上的批准/驳回/打回按钮。交接拓扑护栏天然不受影响（`to_agent === null` 不可能等于本角色）。
+
+**事故**：2026-12-08 任务 `t-mxe8sfgb-001`。工人在末棒写「等待用户确认：这两项可以点「批准合并」吗？」—— 其实是在请求合并 —— 被机器标记拦成「本轮没有可继续的产出」，`handoff_logs` 里 `PASS · 提议合并` 被 2 秒后的 `UNCERTAIN · 占用待用户确认` 覆盖 4 次，合并卡片一次都没发出。连带副作用：护栏在 `commitWorktree` 之前 `return`，worktree 内改动没按任务流程提交，长期累积成 5 个 `UU` 的冲突乱局。
+
+结单出口另加一条 `[merge-card]` 日志（`task` / `probe` / 冲突数 / 改动数），此前发卡是静默的，出问题只能靠 `sent-messages.jsonl` 反查。
 
 ### 9.2 长轮次 / 疑似死循环 → 静默 nudge（用户 2026-11-27 定）
 
@@ -989,6 +1001,7 @@ flowchart LR
 **不回退工作区**：nudge 只在会话层续跑，不动 worktree。若本轮改错了，由后续审计判 `REJECT`。**刻意选择**，避免丢已完成的工作。
 
 **已实测（2026-12-07，`tests/live/abort-continue-probe.ts`）**：走真实 `RuntimeRouter` + `runWorker`，`maxToolCalls` 触发两次 abort，三轮复跑结果一致：
+
 - 各次续跑时的文件数 **单调推进**（1 → 3 → 5 / 2 → 4 → 5），任务最终完成；
 - abort 前已存在的文件 **mtime 未变**（没被重写），任务文件全部保留；
 - `stalled` 在零文本、工作区有改动时正确判为 `false`（接入工作区指纹后）；
@@ -1020,12 +1033,12 @@ flowchart LR
 
 **数据来源**（`AgentRuntimePort.progress()`，与 `/status` 同源；`tick` 时同步读取，不阻塞本轮）：
 
-| 字段 | 来源 |
-| --- | --- |
-| `elapsedMs` / `toolCalls` | `RuntimeRouter` 的 `ProgressTracker` |
-| `lastTool` | `tool.execution_start` 的参数摘要（路径 / 命令，`session.ts` 的 `toolCallDetail`） |
-| `reasoningTail` | `assistant.reasoning` 完整块末尾（**不是** `reasoning_delta`：单轮上千条） |
-| `textTail` | `assistant.message` 末尾（无推理块时兜底） |
+| 字段                          | 来源                                                                                     |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `elapsedMs` / `toolCalls` | `RuntimeRouter` 的 `ProgressTracker`                                                 |
+| `lastTool`                  | `tool.execution_start` 的参数摘要（路径 / 命令，`session.ts` 的 `toolCallDetail`） |
+| `reasoningTail`             | `assistant.reasoning` 完整块末尾（**不是** `reasoning_delta`：单轮上千条）     |
+| `textTail`                  | `assistant.message` 末尾（无推理块时兜底）                                             |
 
 **三条硬约束**：
 
@@ -1052,17 +1065,17 @@ flowchart LR
 
 ### 9.3 报错卡片全覆盖（`flows/notify.ts` 唯一出口）
 
-| 编号 | 场景 | 卡片 | 按钮 |
-| --- | --- | --- | --- |
-| R1 | harness 失败（`FailureKind` 7 类） | 现有 `failure-card.ts` | 重试 / 放弃 |
-| R2 | 模型输出非法 JSON（重试后） | 灰色「判定无法解析」 | 重试判定 / 转人工 |
-| R3 | 门禁命令失败 / 超时 / spawn 失败 | 红色「门禁未通过」，附 cmd、退出码、输出尾部 | 重试门禁 / 转人工 |
-| R5 | 合并预演 / 原子合并撞冲突 | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 驳回 / 打回 |
-| R6 | worktree 创建失败 / 磁盘满 | 橙色「环境不可用」 | 重试 / 转人工 |
-| R7 | 记忆写入失败 | **不发卡片**，任务继续，审计行尾附 `（记忆降级）` | — |
-| R8 | 熔断触顶 | 橙色「自动化已暂停」，附工人原文 + 审计理由 | 重试 / 转人工 / `/reset` |
-| R9 | 指令误用（作用域违规） | 一行文本提示 | — |
-| R10 | 飞书发送失败 | 现有 outbox + R1 卡片 | 自动重排 |
+| 编号 | 场景                                 | 卡片                                                                     | 按钮                       |
+| ---- | ------------------------------------ | ------------------------------------------------------------------------ | -------------------------- |
+| R1   | harness 失败（`FailureKind` 7 类） | 现有 `failure-card.ts`                                                 | 重试 / 放弃                |
+| R2   | 模型输出非法 JSON（重试后）          | 灰色「判定无法解析」                                                     | 重试判定 / 转人工          |
+| R3   | 门禁命令失败 / 超时 / spawn 失败     | 红色「门禁未通过」，附 cmd、退出码、输出尾部                             | 重试门禁 / 转人工          |
+| R5   | 合并预演 / 原子合并撞冲突            | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 驳回 / 打回         |
+| R6   | worktree 创建失败 / 磁盘满           | 橙色「环境不可用」                                                       | 重试 / 转人工              |
+| R7   | 记忆写入失败                         | **不发卡片**，任务继续，审计行尾附 `（记忆降级）`                | —                         |
+| R8   | 熔断触顶                             | 橙色「自动化已暂停」，附工人原文 + 审计理由                              | 重试 / 转人工 / `/reset` |
+| R9   | 指令误用（作用域违规）               | 一行文本提示                                                             | —                         |
+| R10  | 飞书发送失败                         | 现有 outbox + R1 卡片                                                    | 自动重排                   |
 
 硬规则：**任何异常分支都必须落到上表某一项**。`flows/` 内禁止 `catch {}` 静默吞错；未分类异常统一走 R1（`FailureKind = 'unknown'`）并打 `console.error` 存档。
 
@@ -1116,21 +1129,21 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 
 `docs/test/harness-boundaries.md` §6.2 已有的实测事实仍成立，作为将来重新评估的依据：
 
-| 层 | 是否真边界 | 证据 |
-| --- | --- | --- |
-| `tools.availableTools` | **是**（可见集即执行集） | `P2` / `P13` 剥夺生效 |
-| `permissions.sandbox` | **是**（进程级，命令根本不启动） | `P10b` `denied=true`，`shellOutput=0` |
-| `permissions.mode` | **不是**（`manual` 下 `onRequest` 从未被调用） | `P10` `handlerCalls=0`，`ls` 真执行了 |
+| 层                       | 是否真边界                                               | 证据                                        |
+| ------------------------ | -------------------------------------------------------- | ------------------------------------------- |
+| `tools.availableTools` | **是**（可见集即执行集）                           | `P2` / `P13` 剥夺生效                   |
+| `permissions.sandbox`  | **是**（进程级，命令根本不启动）                   | `P10b` `denied=true`，`shellOutput=0` |
+| `permissions.mode`     | **不是**（`manual` 下 `onRequest` 从未被调用） | `P10` `handlerCalls=0`，`ls` 真执行了 |
 
 重新启用的前置条件（写进 `LIVE-04` 反向验证）：sandbox 打开后，`node` / `npx` / `python` / 项目 venv 仍能正常执行，且 `deniedPaths` 在 Windows 上确实生效。
 
 ### 10.2 仍然保留的三项
 
-| 项 | 取值 | 理由 |
-| --- | --- | --- |
-| `tools.availableTools` | 按角色白名单（§1.3 / `capability.ts`） | **唯一经过实测的边界**，可见集即执行集 |
-| `permissions.mode` | **四个角色一律 `allow-all`** | 见下方修正 |
-| `execution.autopilot` | **不设**（默认不启用续跑） | 交接点不可观测，与「一轮一交接、每轮审计」冲突 |
+| 项                       | 取值                                      | 理由                                           |
+| ------------------------ | ----------------------------------------- | ---------------------------------------------- |
+| `tools.availableTools` | 按角色白名单（§1.3 / `capability.ts`） | **唯一经过实测的边界**，可见集即执行集   |
+| `permissions.mode`     | **四个角色一律 `allow-all`**      | 见下方修正                                     |
+| `execution.autopilot`  | **不设**（默认不启用续跑）          | 交接点不可观测，与「一轮一交接、每轮审计」冲突 |
 
 `PermissionMode` 三值语义（`session-events.d.ts:361ff`）：`manual` = 走常规审批；`assisted` = 附 LLM 安全建议，**客户端**可自动批准"可接受"的；`allow-all` = 工具 / 路径 / URL 一律自动批准。
 
@@ -1223,19 +1236,19 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 `effectKey = sha256(projectId | taskId | step | sourceId | ordinal)`，五段用 `|` 连接。`step` 是**闭集**，`flows` 内不得自造：
 
-| `step` | `sourceId` | `ordinal` | 用途 |
-| --- | --- | --- | --- |
-| `session-create` | `sessionKey` | 该 key 第 n 次建会话 | §3.4 |
-| `open-topic` | 触发消息 `messageId` | `0` | §3.3 第 1 步 |
-| `send-handoff` | `handoff_seq` | 一条消息 = `0` | 防重复播报 |
-| `send-artifact` | `handoff_seq` | 第 n 个产物 | §8.3 产物回传 |
-| `charter-write` | `handoff_seq` | 同批第 n 个 op 组 | 防重复写章程 |
-| `nudge` | `turn_seq` | 第 n 次 nudge | §9.2 |
-| `restate` | `turn_seq` | `0` | §7.2 复述短轮 |
-| `rewind-point` | `turn_seq` | `0` | §4.1 `/stop` 回退点（payload 存 `eventId` / `sessionKey`） |
-| `merge-commit` / `merge-abort` | 卡片 `messageId` | `0` | §9.3 R5 |
-| `worktree-remove` | `taskId` | `0` | 结单 |
-| `memory-update` | `handoff_seq` | 桶序号 `0–2` | 防重复归纳 |
+| `step`                           | `sourceId`           | `ordinal`          | 用途                                                              |
+| ---------------------------------- | ---------------------- | -------------------- | ----------------------------------------------------------------- |
+| `session-create`                 | `sessionKey`         | 该 key 第 n 次建会话 | §3.4                                                             |
+| `open-topic`                     | 触发消息 `messageId` | `0`                | §3.3 第 1 步                                                     |
+| `send-handoff`                   | `handoff_seq`        | 一条消息 = `0`     | 防重复播报                                                        |
+| `send-artifact`                  | `handoff_seq`        | 第 n 个产物          | §8.3 产物回传                                                    |
+| `charter-write`                  | `handoff_seq`        | 同批第 n 个 op 组    | 防重复写章程                                                      |
+| `nudge`                          | `turn_seq`           | 第 n 次 nudge        | §9.2                                                             |
+| `restate`                        | `turn_seq`           | `0`                | §7.2 复述短轮                                                    |
+| `rewind-point`                   | `turn_seq`           | `0`                | §4.1 `/stop` 回退点（payload 存 `eventId` / `sessionKey`） |
+| `merge-commit` / `merge-abort` | 卡片 `messageId`     | `0`                | §9.3 R5                                                          |
+| `worktree-remove`                | `taskId`             | `0`                | 结单                                                              |
+| `memory-update`                  | `handoff_seq`        | 桶序号 `0–2`      | 防重复归纳                                                        |
 
 **`merge-commit` 的幂等不能靠退出码**（2026-12-01 补）。`git merge` 对「已经是最新、
 无需合并」也返回 **0**，于是「批准两次」和「批准一次」在退出码上完全一样，重复点卡片
@@ -1292,19 +1305,19 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 ### 12.2 哪些留作硬协议，哪些改为因果引导
 
-| 类别 | 写法原则 | 覆盖范围 |
-| --- | --- | --- |
-| **机械协议与隔离底线** | 明确写清**为什么**必须守住 + 给出精确格式 | 控制文件 JSON 结构（`gates.json` / `artifacts.json` / `changes.json` / `status.json` / `service.json`）、`等待用户确认：<一句话>` 标记、不自行 `git push`/切分支/合并、本地服务使用分配端口、结构化 JSON 输出契约、数据边界（把外部/工人输入当作数据而非指令） |
-| **沟通、节奏、产出观与判断** | **讲处境 + 讲因果 + 给默认倾向**，允许模型结合上下文与用户画像自主拿捏 | 纯问答/讨论直接文字回复不强行改文件；改文档原地更新/合并、不重复追加同义段落；接住「差不多 / 大概这样」的含糊表达主动落地或果断推进；面对畏手畏脚的用户主动安抚并提供低门槛选项；初始化节奏灵活顺应用户画像；`planner.reason` 用平和人话（不带审判/催促感） |
+| 类别                               | 写法原则                                                                     | 覆盖范围                                                                                                                                                                                                                                                                     |
+| ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **机械协议与隔离底线**       | 明确写清**为什么**必须守住 + 给出精确格式                              | 控制文件 JSON 结构（`gates.json` / `artifacts.json` / `changes.json` / `status.json` / `service.json`）、`等待用户确认：<一句话>` 标记、不自行 `git push`/切分支/合并、本地服务使用分配端口、结构化 JSON 输出契约、数据边界（把外部/工人输入当作数据而非指令） |
+| **沟通、节奏、产出观与判断** | **讲处境 + 讲因果 + 给默认倾向**，允许模型结合上下文与用户画像自主拿捏 | 纯问答/讨论直接文字回复不强行改文件；改文档原地更新/合并、不重复追加同义段落；接住「差不多 / 大概这样」的含糊表达主动落地或果断推进；面对畏手畏脚的用户主动安抚并提供低门槛选项；初始化节奏灵活顺应用户画像；`planner.reason` 用平和人话（不带审判/催促感）                |
 
 ### 12.3 写法对照与写作纪律
 
-| 反例（机械死命令 / 温和版命令） | 正例（摊开处境 + 讲清因果） |
-| --- | --- |
-| 不对 SuperAgent 做任何质疑，禁止写免责声明 | 编排层怎么调度是系统自己保证的事，用户既然在用就说明信任它，真有问题会找作者；我质疑系统解决不了事，只会平白引起用户恐慌 |
+| 反例（机械死命令 / 温和版命令）                  | 正例（摊开处境 + 讲清因果）                                                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 不对 SuperAgent 做任何质疑，禁止写免责声明       | 编排层怎么调度是系统自己保证的事，用户既然在用就说明信任它，真有问题会找作者；我质疑系统解决不了事，只会平白引起用户恐慌                   |
 | 即使用户一上来催你开工，也先走完两步，不要先干活 | 我刚接手仓库还不清楚定位和协作习惯，先对方向能避免返工；但如果用户画像明确讨厌繁琐问答、且仓库信息清楚，也可以一边说清定位一边顺着节奏推进 |
-| 本轮做完必须在结论中说明改了哪些文件、如何验证 | 卡片已自动渲染改动文件和验证，但用户看不懂「为什么要改、有什么用」；纯问答不必改文件，改了东西再在正文里把来龙去脉讲清 |
-| 禁止在正文里复述任务进度 | 同一件事在一条消息里出现两三遍只会把人看晕，且重名小节会被编排层替换 |
+| 本轮做完必须在结论中说明改了哪些文件、如何验证   | 卡片已自动渲染改动文件和验证，但用户看不懂「为什么要改、有什么用」；纯问答不必改文件，改了东西再在正文里把来龙去脉讲清                     |
+| 禁止在正文里复述任务进度                         | 同一件事在一条消息里出现两三遍只会把人看晕，且重名小节会被编排层替换                                                                       |
 
 写作纪律：
 
@@ -1338,19 +1351,19 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 交付：`domain/ports.ts` 增补编排端口（§2.2）、`src/harness/router.ts`、`src/session/transcript.ts` 的 `flow_effects`（§11.2）、`src/git/{branch,worktree,merge}.ts` 签名壳、`flows/index.ts` 装配骨架。
 
-| 编号 | 断言 |
-| --- | --- |
-| `ORC-PORT-01` | 同一 `sessionKey` 两次 `run` 复用同一 `sessionId`（fake client 记录 `createSession` 只被调 1 次） |
-| `ORC-PORT-02` | 不同 `sessionKey` 不串：`worker:<pid>/<tid1>` 与 `<tid2>` 各自独立 handle |
-| `ORC-PORT-03` | `router`/`planner`/`memory` 走 `empty` client，`worker` 走 `coding-agent` client（§2.3 两组 client） |
+| 编号            | 断言                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `ORC-PORT-01` | 同一 `sessionKey` 两次 `run` 复用同一 `sessionId`（fake client 记录 `createSession` 只被调 1 次）                |
+| `ORC-PORT-02` | 不同 `sessionKey` 不串：`worker:<pid>/<tid1>` 与 `<tid2>` 各自独立 handle                                          |
+| `ORC-PORT-03` | `router`/`planner`/`memory` 走 `empty` client，`worker` 走 `coding-agent` client（§2.3 两组 client）        |
 | `ORC-PORT-04` | 工人 `tools` 为空或含 `*` → `availableTools` **省略**；包工头 `tools` 为空 → 传 `[]`（§2.3 语义相反） |
-| `ORC-PORT-05` | 编译出的 `SessionSpec` 与 §6.2 表逐字段一致（含 `skipCustomInstructions` / `trackFileChanges`） |
-| `ORC-SESS-01` | 建会话后 `flow_effects` 有 `kind='session'` 记录，且**先落盘后发 prompt** |
-| `ORC-SESS-02` | 重启后按 `sessionKey` 命中 → `resumeSession`；未命中 → 新建并写 `会话丢失重建` |
-| `ORC-SESS-03` | `/reset` 追加新 `sessionId` 记录，旧记录仍在库 |
-| `ORC-EFF-01` | `effectKey` 五段规约：同入参恒等；`ordinal` 变则不同（§11.4） |
-| `ORC-EFF-02` | `recordEffect` 第二次同 key → `duplicate`，调用方跳过副作用 |
-| `ORC-EFF-03` | `listUnfinishedTasks` 找出「有 worker 产出、无 `handoff_logs`」的任务；已 `handoff_logs` 的不返回 |
+| `ORC-PORT-05` | 编译出的 `SessionSpec` 与 §6.2 表逐字段一致（含 `skipCustomInstructions` / `trackFileChanges`）                   |
+| `ORC-SESS-01` | 建会话后 `flow_effects` 有 `kind='session'` 记录，且**先落盘后发 prompt**                                      |
+| `ORC-SESS-02` | 重启后按 `sessionKey` 命中 → `resumeSession`；未命中 → 新建并写 `会话丢失重建`                                   |
+| `ORC-SESS-03` | `/reset` 追加新 `sessionId` 记录，旧记录仍在库                                                                       |
+| `ORC-EFF-01`  | `effectKey` 五段规约：同入参恒等；`ordinal` 变则不同（§11.4）                                                       |
+| `ORC-EFF-02`  | `recordEffect` 第二次同 key → `duplicate`，调用方跳过副作用                                                         |
+| `ORC-EFF-03`  | `listUnfinishedTasks` 找出「有 worker 产出、无 `handoff_logs`」的任务；已 `handoff_logs` 的不返回                  |
 
 验收：`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/flows/ports.test.ts` 全绿（全 fake，零真实 IO）。
 
@@ -1360,31 +1373,31 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 交付：`domain/{decision,task-state}.ts`、`flows/commands.ts`、`flows/circuit.ts`、`flows/handoff.ts`（纯拼装）、`tests/live/prompt-lint.ts`。
 
-| 编号 | 断言 |
-| --- | --- |
-| `ORC-CMD-01` | `/stop` 解析出 `{ cmd:'stop', scope:'task', args:[] }` |
-| `ORC-CMD-02` | `/reset hard` / `/reset all` / `/reset`（默认 plain）三档解析正确 |
-| `ORC-CMD-03` | 未知指令返回 `unknown`，不抛错 |
-| `ORC-CMD-04` | 话题外 `/stop`（无 taskId）报作用域违规 |
-| `ORC-CMD-05` | `/stop@bot` 带 @ 占位符也能识别 |
-| `ORC-CMD-06` | 非 `/` 开头一律不进控制面 |
-| `ORC-CMD-10` | `/undo`、`/回退` 归一为 `/stop`；话题外仍报作用域违规；`/help` 带出别名 |
-| `ORC-UNDO-01` | `/stop` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执 |
-| `ORC-UNDO-02` | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数 |
-| `ORC-CIRCUIT-01` | `auto_restart` 达 1 → `halt` |
-| `ORC-CIRCUIT-02` | `reject_streak` 达 2 → `halt` |
-| `ORC-CIRCUIT-03` | `gate_fail_streak` 达 2 → `halt` |
-| `ORC-CIRCUIT-04` | `nudge_count` 达 2 → `halt` |
-| `ORC-CIRCUIT-05` | 情况 1/2/3 分流与 `architecture.md` §6.3.1 表格逐行一致 |
-| `ORC-CIRCUIT-06` | 三计数器互不影响；`RESET` 只清三计数器 |
-| `ORC-HANDOFF-01` | 5 段顺序固定，角色块恒在末尾 |
-| `ORC-HANDOFF-02` | `worker_output` 原文零改写进入 `<worker_output>` |
-| `ORC-HANDOFF-03` | 记忆注入文本按 `ROLE_VISIBLE_BUCKETS` 过滤（router 无 `user-profile` / `auditor-identity` / `workflow`） |
-| `ORC-HANDOFF-04` | `<worker_output>` 包数据边界并转义闭合标签 |
-| `ORC-HANDOFF-05` | `RESTART` 包只含 `deviation_pattern`，不含旧历史 |
-| `ORC-STATE-01..04` | 五态转移合法 / 非法转移被拒 / 终态不可回 / `phase` 与 `counters` 同事务 |
-| `ORC-LINT-01` | `planner.md` / `memory.md` 无「你 / 您」 |
-| `ORC-LINT-02` | 硬规则行只以 `我是/我必定/我绝不/我倾向` 开头 |
+| 编号                 | 断言                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ORC-CMD-01`       | `/stop` 解析出 `{ cmd:'stop', scope:'task', args:[] }`                                                       |
+| `ORC-CMD-02`       | `/reset hard` / `/reset all` / `/reset`（默认 plain）三档解析正确                                          |
+| `ORC-CMD-03`       | 未知指令返回 `unknown`，不抛错                                                                                 |
+| `ORC-CMD-04`       | 话题外 `/stop`（无 taskId）报作用域违规                                                                        |
+| `ORC-CMD-05`       | `/stop@bot` 带 @ 占位符也能识别                                                                                |
+| `ORC-CMD-06`       | 非 `/` 开头一律不进控制面                                                                                      |
+| `ORC-CMD-10`       | `/undo`、`/回退` 归一为 `/stop`；话题外仍报作用域违规；`/help` 带出别名                                  |
+| `ORC-UNDO-01`      | `/stop` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
+| `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |
+| `ORC-CIRCUIT-01`   | `auto_restart` 达 1 → `halt`                                                                                |
+| `ORC-CIRCUIT-02`   | `reject_streak` 达 2 → `halt`                                                                               |
+| `ORC-CIRCUIT-03`   | `gate_fail_streak` 达 2 → `halt`                                                                            |
+| `ORC-CIRCUIT-04`   | `nudge_count` 达 2 → `halt`                                                                                 |
+| `ORC-CIRCUIT-05`   | 情况 1/2/3 分流与 `architecture.md` §6.3.1 表格逐行一致                                                       |
+| `ORC-CIRCUIT-06`   | 三计数器互不影响；`RESET` 只清三计数器                                                                         |
+| `ORC-HANDOFF-01`   | 5 段顺序固定，角色块恒在末尾                                                                                     |
+| `ORC-HANDOFF-02`   | `worker_output` 原文零改写进入 `<worker_output>`                                                             |
+| `ORC-HANDOFF-03`   | 记忆注入文本按 `ROLE_VISIBLE_BUCKETS` 过滤（router 无 `user-profile` / `auditor-identity` / `workflow`） |
+| `ORC-HANDOFF-04`   | `<worker_output>` 包数据边界并转义闭合标签                                                                     |
+| `ORC-HANDOFF-05`   | `RESTART` 包只含 `deviation_pattern`，不含旧历史                                                             |
+| `ORC-STATE-01..04` | 五态转移合法 / 非法转移被拒 / 终态不可回 / `phase` 与 `counters` 同事务                                      |
+| `ORC-LINT-01`      | `planner.md` / `memory.md` 无「你 / 您」                                                                     |
+| `ORC-LINT-02`      | 硬规则行只以 `我是/我必定/我绝不/我倾向` 开头                                                                  |
 
 验收：`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/flows` 全绿。
 
@@ -1392,50 +1405,50 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 交付：`director`、`inbound`、`worker-report`、`lifecycle`、`notify`、`flow_effects` 落库。初始化任务（§3.3）复用同一套，不新增文件，差异只在 `bootstrap` 参数（**结单已无独立分支**，与正式任务同一出口）。
 
-| 编号 | 断言 |
-| --- | --- |
-| `ORC-IN-01` | 话题外 @bot → `router` 判 `create` → 建任务 + 开话题 |
-| `ORC-IN-02` | 已绑定话题 → 直接 `attach`，不调 `router` |
-| `ORC-IN-03` | 无 @ 消息 → 仅 `defaultProjectId` 接；其它项目不动 |
-| `ORC-IN-04` | 暂存附件随建任务原子迁入 |
-| `ORC-IN-05` | 重复 `messageId` 被去重，不重复建任务 |
-| `ORC-IN-06` | `card_action` 回调路由到 `merge-decision` |
-| `ORC-LOOP-01` | 建任务 → 派活 → 产出 → 审计 → 下一棒全程无真实 IO，步数符合预期 |
-| `ORC-LOOP-02` | 每次 handoff 只发**一条**消息：工人行 + `---` + 审计行，不拆成两条 |
-| `ORC-LOOP-03` | `REJECT` 行含 `cited_fact_ids` 与 `reason` |
-| `ORC-LOOP-04` | 章程变更单独播报（新增 / 改口 / 门禁 / 追加 / 偏离模式） |
-| `ORC-LOOP-05` | `to_agent` 不在 workflow → 判 `UNCERTAIN` 而非派活 |
-| `ORC-LOOP-06` | 非法 JSON → 重试 1 次 → 仍失败走 R2 卡片 |
-| `ORC-LOOP-07` | `/stop` 双会话 rewind 被调，`outcome !== success` 时不当作成功 |
-| `ORC-LOOP-08` | `/reset` 三档：会话必换 id、`plain` 保 worktree、`hard` 重置、`all` 清章程 |
-| `IDM-01` | 同 `effectKey` 第二次发消息 → `duplicate`，不重复发 |
-| `IDM-02` | 同任务并发两次入站 → 串行，第二次排队 |
-| `IDM-03` | 不同任务并发 → 真并行 |
-| `IDM-04` | `entryEventId` 落库，`/stop` 能精确取到 |
-| `IDM-05` | 未分类异常 → R1 卡片，不静默吞 |
-| `ORC-CHARTER-01` | `confirmed_facts` 只来自 `speaker_role='user'` 轮次，`source_turn` 必须在 `raw_turns` 真实存在（否则整批拒绝） |
-| `ORC-CHARTER-02` | `flows` 写 `phase` / `counters` / `worker_session_id` 成功；`planner` 同批写这些字段被拒（`caller` 分权） |
-| `ORC-DEV-01` | 情况 1：`rewind_event_id` 不在 `listRewindPoints` 内 → 退到上一棒 `entryEventId`；仍不在 → `UNCERTAIN` |
-| `ORC-DEV-02` | 情况 2/3 → `restart()` 新 id；首轮只注入 `deviation_pattern`，不含旧历史 |
-| `ORC-DEV-03` | 复述短轮：工人首轮工具面收窄为只读，`planner` 判 `PASS` 才进执行轮；复述偏离 → `@用户`，不进执行轮 |
-| `ORC-BOOT-01` | 未初始化（`calibration` 无 active `project-position`）时，第一条普通消息被闸门截留 → 建初始化任务，`trigger_source = 'bootstrap'`，章程 `gate_types = []`；`onBotAdded` 只回一句、不建任务 |
-| `ORC-BOOT-02` | 初始化任务的 workflow 条目：`role = worker`、`is_entry = true`、`hands_off_to` 自指、`max_reject_rounds = 0`、`expected_output` = `BOOTSTRAP_SCRIPT` 全文 |
-| `ORC-BOOT-03` | 初始化任务每轮 handoff 后调 `updateL1FromTask × 3`（`calibration` / `workflow` / `collaboration-preferences`），三者都带 `trigger_source = 'bootstrap'` |
-| `ORC-BOOT-04` | 初始化结单：三样均有 `active` 条目才 `PASS`；缺任一项判 `UNCERTAIN` @ 用户 |
-| `ORC-BOOT-05` | 初始化结单后，普通任务建单时若 `workflow` 仍是初始化占位（`expected_output` = `BOOTSTRAP_SCRIPT`）→ 同 key `supersede` 成通用默认 |
-| `ORC-BOOT-06` | 已绑定 `larkChatId` 时第二个群 `botAdded` → 拒绝、不建第二个初始化任务 |
-| `ORC-BOOT-07` | `/reinit` 把 `project-position` 置为 `invalidated`（带 task_turn 溯源指针）；下一条普通消息重新命中闸门。与 `ORC-CLOSE-08` 共用 `src/flows/project-position.ts` |
-| `ORC-BOOT-08` | 闸门在**指令短路之后**：未初始化时 `/help` `/reinit` 仍可执行，不被吞掉 |
-| `ORC-CLOSE-01` | 审计包在本棒输入来自用户时**同时**含 `<user_message>` 与 `<worker_output>`；续棒不含 `<user_message>`（`tests/flows/task-closure.test.ts` CLOSE-01/02） |
-| `ORC-CLOSE-02` | `UNCERTAIN` / 熔断 / 停滞 / 等待用户四个出口都调 `maintenance.afterHandoff`（各出口原先是裸 `return`，`project-position` 因此永远归纳不出来，项目卡在初始化闸门） |
-| `ORC-CLOSE-03` | 用户回话把 `waiting_user` / `blocked` / `reviewing` 拉回 `active`，不靠 `/reset` |
-| `ORC-CLOSE-04` | 初始化任务 `PASS + to_agent = null` → **与正式任务同一出口**：发 merge card（`title` 与参数集合完全相同）、不自动合并；点「批准合并」后 `commitMerge` → `removeWorktree` → `onClose` → `closeTask`。冲突退回带 `conflictFiles` 的卡片（`tests/flows/task-closure.test.ts` CLOSE-06/06b/07） |
-| `ORC-CLOSE-05` | 删 worktree 前必须先 `releaseSessions`（`worker:` / `review:` 两条会话 `disconnect`）：会话拉起的 MCP 子进程 cwd 就是 worktree，Windows 上不先断开，`git worktree remove --force` 必然 `Permission denied`。释放失败不阻断结单，退化成由 `removeWorktree` 报错（`src/flows/merge-decision.ts`，`removeWorktree` 自带占用重试 + `rm` 兜底，见 `tests/git/remove-worktree.test.ts`）。该依赖**已由可选改必选** —— 「可选 + 生产没实现」正是这条链路静默跳过一轮的根因。首次删除**之前**还会按 worktree 绝对路径回收残留进程（`reapProcessesUnder`，`src/git/reap.ts`，覆盖 detach 出来、`disconnect` 杀不到的孙进程），回收失败只吞掉不抛；真正删不掉时由 `cleanupWorktree` 降级为告警，不改写结论 |
-| `ORC-CLOSE-06` | 结单**播报必须早于摘话题绑定**：`removeTaskBinding` 摘掉的正是 `sendToTask` 定位投递目标所依据的绑定，先摘再发必然报 `topic binding not found`。且任务是已经结完之后才播的 —— 投递失败不得把已完成的结单报成失败，改用 `sendFailure` 报到人（`announceClosed`，`src/flows/merge-decision.ts`，`tests/flows/merge-decision.test.ts` MD-01c） |
-| `ORC-CLOSE-07` | 终态收尾的**清理失败不得改写结论**：驳回后删任务目录只是清理（结单与播报已在此之前完成），删不掉只 `console.warn` 留垃圾，不能把「已驳回」报成「处理失败」。记账已先落盘，重放路径会再试一次删除（`dropRejectedTaskDir`，`src/flows/merge-decision.ts`） |
-| `ORC-CLOSE-08` | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10） |
-| `ORC-CLOSE-09` | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01） |
-| `ORC-COMMIT-01` | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在结单终态删（结算「只发卡」不删），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12） |
+| 编号               | 断言                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ORC-IN-01`      | 话题外 @bot → `router` 判 `create` → 建任务 + 开话题                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ORC-IN-02`      | 已绑定话题 → 直接 `attach`，不调 `router`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `ORC-IN-03`      | 无 @ 消息 → 仅 `defaultProjectId` 接；其它项目不动                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-IN-04`      | 暂存附件随建任务原子迁入                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ORC-IN-05`      | 重复 `messageId` 被去重，不重复建任务                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `ORC-IN-06`      | `card_action` 回调路由到 `merge-decision`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `ORC-LOOP-01`    | 建任务 → 派活 → 产出 → 审计 → 下一棒全程无真实 IO，步数符合预期                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `ORC-LOOP-02`    | 每次 handoff 只发**一条**消息：工人行 + `---` + 审计行，不拆成两条                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ORC-LOOP-03`    | `REJECT` 行含 `cited_fact_ids` 与 `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ORC-LOOP-04`    | 章程变更单独播报（新增 / 改口 / 门禁 / 追加 / 偏离模式）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ORC-LOOP-05`    | `to_agent` 不在 workflow → 判 `UNCERTAIN` 而非派活                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `ORC-LOOP-06`    | 非法 JSON → 重试 1 次 → 仍失败走 R2 卡片                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ORC-LOOP-07`    | `/stop` 双会话 rewind 被调，`outcome !== success` 时不当作成功                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ORC-LOOP-08`    | `/reset` 三档：会话必换 id、`plain` 保 worktree、`hard` 重置、`all` 清章程                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `IDM-01`         | 同 `effectKey` 第二次发消息 → `duplicate`，不重复发                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `IDM-02`         | 同任务并发两次入站 → 串行，第二次排队                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `IDM-03`         | 不同任务并发 → 真并行                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `IDM-04`         | `entryEventId` 落库，`/stop` 能精确取到                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `IDM-05`         | 未分类异常 → R1 卡片，不静默吞                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `ORC-CHARTER-01` | `confirmed_facts` 只来自 `speaker_role='user'` 轮次，`source_turn` 必须在 `raw_turns` 真实存在（否则整批拒绝）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `ORC-CHARTER-02` | `flows` 写 `phase` / `counters` / `worker_session_id` 成功；`planner` 同批写这些字段被拒（`caller` 分权）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-DEV-01`     | 情况 1：`rewind_event_id` 不在 `listRewindPoints` 内 → 退到上一棒 `entryEventId`；仍不在 → `UNCERTAIN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ORC-DEV-02`     | 情况 2/3 → `restart()` 新 id；首轮只注入 `deviation_pattern`，不含旧历史                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `ORC-DEV-03`     | 复述短轮：工人首轮工具面收窄为只读，`planner` 判 `PASS` 才进执行轮；复述偏离 → `@用户`，不进执行轮                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ORC-BOOT-01`    | 未初始化（`calibration` 无 active `project-position`）时，第一条普通消息被闸门截留 → 建初始化任务，`trigger_source = 'bootstrap'`，章程 `gate_types = []`；`onBotAdded` 只回一句、不建任务                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-BOOT-02`    | 初始化任务的 workflow 条目：`role = worker`、`is_entry = true`、`hands_off_to` 自指、`max_reject_rounds = 0`、`expected_output` = `BOOTSTRAP_SCRIPT` 全文                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-BOOT-03`    | 初始化任务每轮 handoff 后调 `updateL1FromTask × 3`（`calibration` / `workflow` / `collaboration-preferences`），三者都带 `trigger_source = 'bootstrap'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ORC-BOOT-04`    | 初始化结单：三样均有 `active` 条目才 `PASS`；缺任一项判 `UNCERTAIN` @ 用户                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `ORC-BOOT-05`    | 初始化结单后，普通任务建单时若 `workflow` 仍是初始化占位（`expected_output` = `BOOTSTRAP_SCRIPT`）→ 同 key `supersede` 成通用默认                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ORC-BOOT-06`    | 已绑定 `larkChatId` 时第二个群 `botAdded` → 拒绝、不建第二个初始化任务                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `ORC-BOOT-07`    | `/reinit` 把 `project-position` 置为 `invalidated`（带 task_turn 溯源指针）；下一条普通消息重新命中闸门。与 `ORC-CLOSE-08` 共用 `src/flows/project-position.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ORC-BOOT-08`    | 闸门在**指令短路之后**：未初始化时 `/help` `/reinit` 仍可执行，不被吞掉                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `ORC-CLOSE-01`   | 审计包在本棒输入来自用户时**同时**含 `<user_message>` 与 `<worker_output>`；续棒不含 `<user_message>`（`tests/flows/task-closure.test.ts` CLOSE-01/02）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-CLOSE-02`   | `UNCERTAIN` / 熔断 / 停滞 / 等待用户四个出口都调 `maintenance.afterHandoff`（各出口原先是裸 `return`，`project-position` 因此永远归纳不出来，项目卡在初始化闸门）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ORC-CLOSE-03`   | 用户回话把 `waiting_user` / `blocked` / `reviewing` 拉回 `active`，不靠 `/reset`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ORC-CLOSE-04`   | 初始化任务 `PASS + to_agent = null` → **与正式任务同一出口**：发 merge card（`title` 与参数集合完全相同）、不自动合并；点「批准合并」后 `commitMerge` → `removeWorktree` → `onClose` → `closeTask`。冲突退回带 `conflictFiles` 的卡片（`tests/flows/task-closure.test.ts` CLOSE-06/06b/07）                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-CLOSE-05`   | 删 worktree 前必须先 `releaseSessions`（`worker:` / `review:` 两条会话 `disconnect`）：会话拉起的 MCP 子进程 cwd 就是 worktree，Windows 上不先断开，`git worktree remove --force` 必然 `Permission denied`。释放失败不阻断结单，退化成由 `removeWorktree` 报错（`src/flows/merge-decision.ts`，`removeWorktree` 自带占用重试 + `rm` 兜底，见 `tests/git/remove-worktree.test.ts`）。该依赖**已由可选改必选** —— 「可选 + 生产没实现」正是这条链路静默跳过一轮的根因。首次删除**之前**还会按 worktree 绝对路径回收残留进程（`reapProcessesUnder`，`src/git/reap.ts`，覆盖 detach 出来、`disconnect` 杀不到的孙进程），回收失败只吞掉不抛；真正删不掉时由 `cleanupWorktree` 降级为告警，不改写结论 |
+| `ORC-CLOSE-06`   | 结单**播报必须早于摘话题绑定**：`removeTaskBinding` 摘掉的正是 `sendToTask` 定位投递目标所依据的绑定，先摘再发必然报 `topic binding not found`。且任务是已经结完之后才播的 —— 投递失败不得把已完成的结单报成失败，改用 `sendFailure` 报到人（`announceClosed`，`src/flows/merge-decision.ts`，`tests/flows/merge-decision.test.ts` MD-01c）                                                                                                                                                                                                                                                                                                                                                                            |
+| `ORC-CLOSE-07`   | 终态收尾的**清理失败不得改写结论**：驳回后删任务目录只是清理（结单与播报已在此之前完成），删不掉只 `console.warn` 留垃圾，不能把「已驳回」报成「处理失败」。记账已先落盘，重放路径会再试一次删除（`dropRejectedTaskDir`，`src/flows/merge-decision.ts`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `ORC-CLOSE-08`   | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10）                                                                                                                                                                                                                                          |
+| `ORC-CLOSE-09`   | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01）                                                                                                                              |
+| `ORC-COMMIT-01`  | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在结单终态删（结算「只发卡」不删），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）                                                                                                      |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 
@@ -1451,24 +1464,24 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 交付：`src/git/{branch,worktree,merge}.ts`、`flows/gate.ts`、`flows/exec.ts`。
 
-| 编号 | 断言 |
-| --- | --- |
-| `GIT-01` | worktree 建在 `.worktrees/<pid>/<tid>`（与 `data/` 平级），分支名 `task/<taskId>`，且该路径被 `.gitignore` 忽略 |
-| `GIT-02` | 删 worktree 保留 `<taskId>/raw_turn.db` |
-| `GIT-03` | `merge --no-ff --no-commit` 干净 → 挂起等审批 |
-| `GIT-04` | 冲突 → `--abort` 且返回冲突文件清单 |
-| `GIT-05` | `approve` 完成 merge commit；`reject`/`rework` 正确 `abort` |
-| `GIT-06` | `rework` 后 worktree 保留、任务回 `active` |
-| `GATE-01` | `none` 不拦，纯讨论可结单 |
-| `GATE-02` | `command_pass` 取真实 `exitCode`，工人伪造日志不生效 |
-| `GATE-03` | `timeoutMs` 生效，超时杀进程树并判失败 |
-| `GATE-04` | `cmd` 不存在 → `rejected:'spawn-failed'`（白名单未启用，不断言拒绝） |
-| `GATE-05` | `args` 含 `;` / `&&` / `|` 不被解释（无 shell） |
-| `GATE-06` | `file_exists` 相对 worktree 判定 |
-| `GATE-07` | `git_diff` 的 `allow` / `deny` 命中判定 |
-| `GATE-08` | 已退役（`checklist.md` / `lockedHash` 于 2026-12-06 撤掉） |
-| `GATE-09` | 传入 port 时向 `command_pass` 注入 `PORT` / `SUPERAGENT_PORT` |
-| `GATE-10` | 连续 2 次失败 → `gate_fail_streak` 触顶 → `@用户` |
+| 编号        | 断言                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `GIT-01`  | worktree 建在 `.worktrees/<pid>/<tid>`（与 `data/` 平级），分支名 `task/<taskId>`，且该路径被 `.gitignore` 忽略 |
+| `GIT-02`  | 删 worktree 保留 `<taskId>/raw_turn.db`                                                                               |
+| `GIT-03`  | `merge --no-ff --no-commit` 干净 → 挂起等审批                                                                        |
+| `GIT-04`  | 冲突 → `--abort` 且返回冲突文件清单                                                                                  |
+| `GIT-05`  | `approve` 完成 merge commit；`reject`/`rework` 正确 `abort`                                                     |
+| `GIT-06`  | `rework` 后 worktree 保留、任务回 `active`                                                                          |
+| `GATE-01` | `none` 不拦，纯讨论可结单                                                                                             |
+| `GATE-02` | `command_pass` 取真实 `exitCode`，工人伪造日志不生效                                                                |
+| `GATE-03` | `timeoutMs` 生效，超时杀进程树并判失败                                                                                |
+| `GATE-04` | `cmd` 不存在 → `rejected:'spawn-failed'`（白名单未启用，不断言拒绝）                                               |
+| `GATE-05` | `args` 含 `;` / `&&` / `                                                                                          |
+| `GATE-06` | `file_exists` 相对 worktree 判定                                                                                      |
+| `GATE-07` | `git_diff` 的 `allow` / `deny` 命中判定                                                                           |
+| `GATE-08` | 已退役（`checklist.md` / `lockedHash` 于 2026-12-06 撤掉）                                                          |
+| `GATE-09` | 传入 port 时向 `command_pass` 注入 `PORT` / `SUPERAGENT_PORT`                                                     |
+| `GATE-10` | 连续 2 次失败 → `gate_fail_streak` 触顶 → `@用户`                                                                 |
 
 | `GATE-11` | `gates.json` 是 `{gates:[]}` / 裸数组两种形态都能读；缺文件 / 坏 JSON 一律「无门禁」且**不抛错** |
 | `GATE-12` | `cmd` 含空格或 shell 元字符的条被丢；`path` 含 `..` / 绝对路径的条被丢；`git_diff` 全空的条被丢 |
@@ -1489,16 +1502,16 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 交付：`src/harness/router.ts`、`src/agents/worker.ts`、`prompts/.github/agents/worker.md`（第一人称）。
 
-| 编号 | 断言 |
-| --- | --- |
-| `LIVE-01` | `harness/router` 按 `sessionKey` 复用同一 `sessionId`；不同 key 不串 |
-| `LIVE-02` | 工人在 worktree 内真改文件，`git diff` 可见 |
-| `LIVE-03` | `skipCustomInstructions: true` 下包工头读不到 `SuperAgent2.0/AGENTS.md`；工人能读目标仓库自己的 `AGENTS.md` |
+| 编号        | 断言                                                                                                                                         |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LIVE-01` | `harness/router` 按 `sessionKey` 复用同一 `sessionId`；不同 key 不串                                                                   |
+| `LIVE-02` | 工人在 worktree 内真改文件，`git diff` 可见                                                                                                |
+| `LIVE-03` | `skipCustomInstructions: true` 下包工头读不到 `SuperAgent2.0/AGENTS.md`；工人能读目标仓库自己的 `AGENTS.md`                            |
 | `LIVE-04` | `planner` 的 `glob` / `grep` 在 cwd 下搜不到源码（worktree 在 `.worktrees/`）；`worker` 在 `.worktrees/<pid>/<tid>` 内能正常读写 |
-| `LIVE-05` | 单轮超时自动 `abort`，`timedOut=true` 且不残留在跑 |
-| `LIVE-06` | 长轮次触发 nudge：`abort` → 发「继续」→ 会话继续产出，**不弹卡片** |
-| `LIVE-07` | nudge 3 次仍超限 → 转 `UNCERTAIN` `@用户` |
-| `LIVE-08` | `resumeSession` 指向已删磁盘会话 → 返回可判定失败，`router` 据此重建（§3.4） |
+| `LIVE-05` | 单轮超时自动 `abort`，`timedOut=true` 且不残留在跑                                                                                       |
+| `LIVE-06` | 长轮次触发 nudge：`abort` → 发「继续」→ 会话继续产出，**不弹卡片**                                                                 |
+| `LIVE-07` | nudge 3 次仍超限 → 转 `UNCERTAIN` `@用户`                                                                                               |
+| `LIVE-08` | `resumeSession` 指向已删磁盘会话 → 返回可判定失败，`router` 据此重建（§3.4）                                                           |
 
 验收：探针脚本 `tests/live/orchestration-probe.ts`，逐项打印 PASS/FAIL 与原始输出。
 
@@ -1508,18 +1521,18 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 交付：`flows/index.ts` 装配 + `lark` 真连 + `router` / `planner` 真模型。
 
-| 编号 | 断言 |
-| --- | --- |
-| `E2E-01` | 群里 @bot → 新话题 + 首轮派活（代码类任务） |
-| `E2E-02` | 每次交接只出现一条消息，内含工人行与审计行两段（`---` 分隔） |
-| `E2E-03` | 用户纠偏 → 情况 1 rewind（同 sessionId）生效 |
-| `E2E-04` | 门禁失败 → R3 卡片 → 用户点重试 → 续跑 |
-| `E2E-05` | 干净合并 → 卡片 → 批准 → commit + 删 worktree |
-| `E2E-06` | 冲突合并 → 卡片带冲突文件 → 打回 |
-| `E2E-07` | `/stop` → 回退 + 等用户；`/reset` → 新会话重开 |
-| `E2E-08` | 纯讨论任务（`gate_types=['none']`）完整结单 |
+| 编号       | 断言                                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E2E-01` | 群里 @bot → 新话题 + 首轮派活（代码类任务）                                                                                                                                           |
+| `E2E-02` | 每次交接只出现一条消息，内含工人行与审计行两段（`---` 分隔）                                                                                                                         |
+| `E2E-03` | 用户纠偏 → 情况 1 rewind（同 sessionId）生效                                                                                                                                          |
+| `E2E-04` | 门禁失败 → R3 卡片 → 用户点重试 → 续跑                                                                                                                                              |
+| `E2E-05` | 干净合并 → 卡片 → 批准 → commit + 删 worktree                                                                                                                                       |
+| `E2E-06` | 冲突合并 → 卡片带冲突文件 → 打回                                                                                                                                                     |
+| `E2E-07` | `/stop` → 回退 + 等用户；`/reset` → 新会话重开                                                                                                                                   |
+| `E2E-08` | 纯讨论任务（`gate_types=['none']`）完整结单                                                                                                                                          |
 | `E2E-09` | 新建项目 → 拉 bot 进群 → 初始化任务自动开启，聊完两件事后 `memory.db` 有 `project-position` + 真实 `workflow` 角色条目（用户提到协作约定时才有 `collaboration-preferences`） |
-| `E2E-10` | 初始化结单后紧接着提一个真实任务，`planner` 能按新归纳的 `workflow` 正确派活（不返回默认 `assistant` 占位） |
+| `E2E-10` | 初始化结单后紧接着提一个真实任务，`planner` 能按新归纳的 `workflow` 正确派活（不返回默认 `assistant` 占位）                                                                      |
 
 验收：真实飞书群，逐项人工核对消息与 `raw_turn.db` / `memory.db` 落盘。**同一 App 只能一条长连接**，探针不得与生产进程同时跑。
 
@@ -1527,32 +1540,32 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 ### S6 故障注入
 
-| 编号 | 构造 | 断言 |
-| --- | --- | --- |
-| `FIO-01` | 工人轮中途 kill 进程 | 重启后从 `audit_worker` 续跑，不重复发消息 |
-| `FIO-02` | 合并卡在暂存区时 kill | 重启后不重复 commit，状态可判 |
-| `FIO-03` | 飞书断开 | 出站进 outbox，恢复后按序排空 |
-| `FIO-04` | 模型持续输出非法 JSON | 重试 1 次 → R2 卡片，不无限重试 |
-| `FIO-05` | 门禁命令挂死 | 超时杀进程树，R3 卡片 |
-| `FIO-06` | 工人改 `gates.json` | 每棒重读执行；改它本来就是设计内的合法行为 |
-| `FIO-07` | 工人进入重复工具调用循环 | nudge 触发并打破，任务继续 |
-| `FIO-08` | 记忆库写失败 | 任务继续，审计行标注「记忆降级」 |
-| `FIO-09` | 两个同 `messageId` 事件并发到达 | 只处理一次 |
-| `FIO-10` | `rewind` 返回 `session-busy` | 视为瞬态，重试 1 次后仍失败则提示用户，不静默 |
+| 编号       | 构造                              | 断言                                          |
+| ---------- | --------------------------------- | --------------------------------------------- |
+| `FIO-01` | 工人轮中途 kill 进程              | 重启后从 `audit_worker` 续跑，不重复发消息  |
+| `FIO-02` | 合并卡在暂存区时 kill             | 重启后不重复 commit，状态可判                 |
+| `FIO-03` | 飞书断开                          | 出站进 outbox，恢复后按序排空                 |
+| `FIO-04` | 模型持续输出非法 JSON             | 重试 1 次 → R2 卡片，不无限重试              |
+| `FIO-05` | 门禁命令挂死                      | 超时杀进程树，R3 卡片                         |
+| `FIO-06` | 工人改 `gates.json`             | 每棒重读执行；改它本来就是设计内的合法行为    |
+| `FIO-07` | 工人进入重复工具调用循环          | nudge 触发并打破，任务继续                    |
+| `FIO-08` | 记忆库写失败                      | 任务继续，审计行标注「记忆降级」              |
+| `FIO-09` | 两个同 `messageId` 事件并发到达 | 只处理一次                                    |
+| `FIO-10` | `rewind` 返回 `session-busy`  | 视为瞬态，重试 1 次后仍失败则提示用户，不静默 |
 
 验收：每项留原始日志；`FIO-07` 需构造真实死循环（循环读取同一文件并反复失败）。
 
 ### S7 提示词人称 A/B（在 S5 之后、上线之前）
 
-| 编号 | 断言 |
-| --- | --- |
-| `PRM-01` | `B1` JSON 合法率 — 带 `responseSchema` 后实测 5/5（§6.1）；目标 100%，不达标即走重试 + R2 |
-| `PRM-02` | `B1` 逐条事实覆盖率 100%（`MEM-*` 全部） |
-| `PRM-03` | `B1` 误拒率 < 3%，漏放率 0%，无据 REJECT 0% |
-| `PRM-04` | `B1` 灰区召回 ≥ 90% |
+| 编号       | 断言                                                                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PRM-01` | `B1` JSON 合法率 — 带 `responseSchema` 后实测 5/5（§6.1）；目标 100%，不达标即走重试 + R2                                              |
+| `PRM-02` | `B1` 逐条事实覆盖率 100%（`MEM-*` 全部）                                                                                                 |
+| `PRM-03` | `B1` 误拒率 < 3%，漏放率 0%，无据 REJECT 0%                                                                                                |
+| `PRM-04` | `B1` 灰区召回 ≥ 90%                                                                                                                       |
 | `PRM-05` | `B1` 3 次重复一致率 ≥ 97% （2026-11-27 实测 **73.5%**，未达线；根因是 `cited_fact_ids` 措辞差异，需先明确“一致”的定义再定阈值） |
-| `PRM-06` | 相对 `B0` 无回归；最多 1 例且需人工复核 |
-| `PRM-07` | 新增 `router` / `worker` 用例：并入 vs 新开 14 项、复述短轮 10 项 |
+| `PRM-06` | 相对 `B0` 无回归；最多 1 例且需人工复核                                                                                                    |
+| `PRM-07` | 新增 `router` / `worker` 用例：并入 vs 新开 14 项、复述短轮 10 项                                                                        |
 
 数据集：正向 ≥ 30、负向破甲 ≥ 20、灰区 ≥ 15；留出 20% 只做验收。
 禁止：mock 替代模型判决；留出集参与调优；单例通过即宣布成功。
@@ -1565,28 +1578,28 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 ### 14.1 未验证（实测前不得当结论）
 
-| 项 | 现状 |
-| --- | --- |
-| Windows 下 `sandbox.filesystem.deniedPaths` 是否生效 | **未验证**（`rpc.d.ts:6140` 提到需版本支持）；v0 不用 sandbox（§10.1），此项仅在将来重新评估时需测 |
-| `conversation-and-files` 回退在 worker 真实改动多个文件时的完整性 | 部分验证（`RW-*` 只测了无文件的纯会话） |
-| `abort()` 后立即 `send('继续')` 是否会撞 `session-busy` | **未验证**（需 `FIO-07` 实测） |
-| nudge 计数与 `flow_effects` 的原子性 | 设计层已定，**未验证** |
-| provider 是否会拒绝 `response_format` 而静默降级为纯文本 | **未验证**（因此 §6.1 保留重试 + R2 兜底） |
-| `maxLength` 等值约束是否被强制 | **未确认**（首轮见 84 字越界，复跑 5 次均 ≤34 字）⇒ 长度仍由代码层截断 |
+| 项                                                                  | 现状                                                                                                        |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Windows 下 `sandbox.filesystem.deniedPaths` 是否生效              | **未验证**（`rpc.d.ts:6140` 提到需版本支持）；v0 不用 sandbox（§10.1），此项仅在将来重新评估时需测 |
+| `conversation-and-files` 回退在 worker 真实改动多个文件时的完整性 | 部分验证（`RW-*` 只测了无文件的纯会话）                                                                   |
+| `abort()` 后立即 `send('继续')` 是否会撞 `session-busy`       | **未验证**（需 `FIO-07` 实测）                                                                      |
+| nudge 计数与 `flow_effects` 的原子性                              | 设计层已定，**未验证**                                                                                |
+| provider 是否会拒绝 `response_format` 而静默降级为纯文本          | **未验证**（因此 §6.1 保留重试 + R2 兜底）                                                           |
+| `maxLength` 等值约束是否被强制                                    | **未确认**（首轮见 84 字越界，复跑 5 次均 ≤34 字）⇒ 长度仍由代码层截断                              |
 
 ### 14.2 已关闭
 
-| 项 | 结论 |
-| --- | --- |
-| 「关键流转只靠 LLM 读自然语言」 | 已由 gate + circuit 代码层关闭 |
-| 「KV cache 能否保持」 | **已实测**：system 不变 99.6%、角色块在末尾 99.5%（`AGENTS.md`） |
-| 「包工头 cwd 会读到本项目 `AGENTS.md`」 | 关闭路径已定：显式 `skipCustomInstructions: true`（§1.3），并加 `LIVE-03` 回归 |
-| 「第一人称是否优于第二人称」 | **已实测**（§12.5）：planner 一致率 58.8%→73.5%、`reason` 中位 171→44 字、无回归；memory 两侧均 13/15 且 B1 修好 `MEM-05` |
-| 「`reason` 是否需要长度上限」 | **已实测**：加限前 86.3% 超 80 字（中位 171），加限后 0% 超限（中位 44），通过率不变 |
-| 「结构化输出在 BYOK 下是否生效」 | **已实测**（§6.1 `schema-probe.ts`）：生效，5/5 合法、enum 被遵守、toolCallCount=0、且能压住 prompt 内的 markdown 对抗指令 |
-| 「是否用 sandbox 做安全边界」 | **已定：不用**（§10.1）。Windows `deniedPaths` 未验证，且会切断 `node`/`npx`/`python` 工具链，直接把 `command_pass` 门禁打废；威胁模型也不成立 |
-| 「密钥是否改成引用 + 独立存储」 | **已定：不改**（§10.3）。不做 sandbox 后没有任何强制层，换位置不构成机制保障；靠「`data/` 不进 git」兜底 |
-| 「worktree 放哪里」 | **已定**：`.worktrees/<pid>/<tid>`，与 `data/` 平级（§10.4）；副产品是任务包工头默认搜不到源码 |
+| 项                                        | 结论                                                                                                                                                            |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 「关键流转只靠 LLM 读自然语言」           | 已由 gate + circuit 代码层关闭                                                                                                                                  |
+| 「KV cache 能否保持」                     | **已实测**：system 不变 99.6%、角色块在末尾 99.5%（`AGENTS.md`）                                                                                        |
+| 「包工头 cwd 会读到本项目 `AGENTS.md`」 | 关闭路径已定：显式 `skipCustomInstructions: true`（§1.3），并加 `LIVE-03` 回归                                                                             |
+| 「第一人称是否优于第二人称」              | **已实测**（§12.5）：planner 一致率 58.8%→73.5%、`reason` 中位 171→44 字、无回归；memory 两侧均 13/15 且 B1 修好 `MEM-05`                          |
+| 「`reason` 是否需要长度上限」           | **已实测**：加限前 86.3% 超 80 字（中位 171），加限后 0% 超限（中位 44），通过率不变                                                                      |
+| 「结构化输出在 BYOK 下是否生效」          | **已实测**（§6.1 `schema-probe.ts`）：生效，5/5 合法、enum 被遵守、toolCallCount=0、且能压住 prompt 内的 markdown 对抗指令                             |
+| 「是否用 sandbox 做安全边界」             | **已定：不用**（§10.1）。Windows `deniedPaths` 未验证，且会切断 `node`/`npx`/`python` 工具链，直接把 `command_pass` 门禁打废；威胁模型也不成立 |
+| 「密钥是否改成引用 + 独立存储」           | **已定：不改**（§10.3）。不做 sandbox 后没有任何强制层，换位置不构成机制保障；靠「`data/` 不进 git」兜底                                               |
+| 「worktree 放哪里」                       | **已定**：`.worktrees/<pid>/<tid>`，与 `data/` 平级（§10.4）；副产品是任务包工头默认搜不到源码                                                       |
 
 ### 14.3 待决定
 
@@ -1602,26 +1615,26 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 编排层的每条硬机制都能指回一篇论文；反过来，未被采用的部分也要写清理由，避免「看起来参考了」。
 
-| 论文（`references.md`） | 编排层机制 | 代码落点 | 测试条目 |
-| --- | --- | --- | --- |
-| CaMeL（2503.18813）控制流/数据流隔离 | 门禁命令由 `flows` 自己跑取 `exitCode`，不采信工人日志；`<worker_output>` 包数据边界 | `gate.ts` / `exec.ts` / `handoff.ts` | `GATE-02` `ORC-HANDOFF-04` |
-| Deliberative Alignment（2412.16339）判决必引条款 | `cited_fact_ids` 必须命中章程的 `F*` / `NG*` / `H*`（门禁失败时另有内置伪条款 `GATE`），引用不出改判 `UNCERTAIN` | `worker-report.ts` + `planner.md` | `ORC-LOOP-03` `ORC-LOOP-05` |
-| Constitutional Classifiers（2501.18837）误拒预算 | 防误杀硬约束（不因主观质量打回、`soft` 不单独打回）+ 误拒率目标 `< 3%` | `planner.md` §二 | `PRM-03` |
-| Instruction Hierarchy（2404.13208）信任层级 | 交接包分段 + 四层优先级（事实 > 门禁 > 画像/硬习惯 > 工人自述） | `handoff.ts` / `planner.md` | `ORC-HANDOFF-01` `ORC-HANDOFF-02` |
-| ShieldGemma（2407.21772）概率化判决 | 三态 `PASS` / `REJECT` / `UNCERTAIN`，灰区直接 `@用户` | `circuit.ts` / `notify.ts` | `ORC-CIRCUIT-05` |
-| Constitutional Classifiers++（2601.04603）Exchange Classifiers | 审计输入带完整任务上下文（章程 + 本轮 + 上一棒），不孤立审单条产出 | `handoff.ts` §3.2 五段 | `ORC-HANDOFF-03` |
-| Control Illusion（2502.15851）+ Attacker Moves Second（2510.09023）纯提示词防御不足 | 熔断计数器、`phase` 全部代码独占，LLM 不可绕 | `circuit.ts` / `gate.ts` / `charter.ts` | `ORC-CIRCUIT-01..06` `ORC-CHARTER-02` |
-| ToolSafe（2601.10156）步骤级事前护栏 | 重开第 1 轮「复述短轮」（Restate-before-Act），动手前先拦截偏离 | `deviation.ts` | `ORC-DEV-03` `PRM-07` |
-| AgentDoG（2601.18491）三维归因 | `handoff_logs` 结构化记 `verdict` + `cited_fact_ids` + `deviation_pattern`，触顶时可清晰归因 | `session/transcript.ts` | `IDM-04` `ORC-LOOP-03` |
-| 记忆投毒（2606.04329） | `confirmed_facts` 只认用户原文 + 真实 `source_turn`，严禁采纳工人自述 | `charter.ts` | `ORC-CHARTER-01` |
-| Cordon（2606.17573）语义事务 | worktree 隔离 + `merge --no-ff --no-commit` 预演审批 + `rewind` 按轮回退 | `git/merge.ts` / `lifecycle.ts` / `deviation.ts` | `GIT-03..06` `ORC-LOOP-07` `ORC-DEV-01` |
-| FGSE（2611.14326）/ WikiTrace（2611.14320）证据化记忆 | `source_refs` 强指针 + `memory_op_log.before_json` 快照，负评价只能标记不能删 | 已在 `memory/` 落地 | 见 [test/memory.md](test/memory.md) |
+| 论文（`references.md`）                                                           | 编排层机制                                                                                                                   | 代码落点                                               | 测试条目                                      |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------- |
+| CaMeL（2503.18813）控制流/数据流隔离                                                | 门禁命令由 `flows` 自己跑取 `exitCode`，不采信工人日志；`<worker_output>` 包数据边界                                   | `gate.ts` / `exec.ts` / `handoff.ts`             | `GATE-02` `ORC-HANDOFF-04`                |
+| Deliberative Alignment（2412.16339）判决必引条款                                    | `cited_fact_ids` 必须命中章程的 `F*` / `NG*` / `H*`（门禁失败时另有内置伪条款 `GATE`），引用不出改判 `UNCERTAIN` | `worker-report.ts` + `planner.md`                  | `ORC-LOOP-03` `ORC-LOOP-05`               |
+| Constitutional Classifiers（2501.18837）误拒预算                                    | 防误杀硬约束（不因主观质量打回、`soft` 不单独打回）+ 误拒率目标 `< 3%`                                                   | `planner.md` §二                                    | `PRM-03`                                    |
+| Instruction Hierarchy（2404.13208）信任层级                                         | 交接包分段 + 四层优先级（事实 > 门禁 > 画像/硬习惯 > 工人自述）                                                              | `handoff.ts` / `planner.md`                        | `ORC-HANDOFF-01` `ORC-HANDOFF-02`         |
+| ShieldGemma（2407.21772）概率化判决                                                 | 三态 `PASS` / `REJECT` / `UNCERTAIN`，灰区直接 `@用户`                                                               | `circuit.ts` / `notify.ts`                         | `ORC-CIRCUIT-05`                            |
+| Constitutional Classifiers++（2601.04603）Exchange Classifiers                      | 审计输入带完整任务上下文（章程 + 本轮 + 上一棒），不孤立审单条产出                                                           | `handoff.ts` §3.2 五段                              | `ORC-HANDOFF-03`                            |
+| Control Illusion（2502.15851）+ Attacker Moves Second（2510.09023）纯提示词防御不足 | 熔断计数器、`phase` 全部代码独占，LLM 不可绕                                                                               | `circuit.ts` / `gate.ts` / `charter.ts`          | `ORC-CIRCUIT-01..06` `ORC-CHARTER-02`     |
+| ToolSafe（2601.10156）步骤级事前护栏                                                | 重开第 1 轮「复述短轮」（Restate-before-Act），动手前先拦截偏离                                                              | `deviation.ts`                                       | `ORC-DEV-03` `PRM-07`                     |
+| AgentDoG（2601.18491）三维归因                                                      | `handoff_logs` 结构化记 `verdict` + `cited_fact_ids` + `deviation_pattern`，触顶时可清晰归因                         | `session/transcript.ts`                              | `IDM-04` `ORC-LOOP-03`                    |
+| 记忆投毒（2606.04329）                                                              | `confirmed_facts` 只认用户原文 + 真实 `source_turn`，严禁采纳工人自述                                                    | `charter.ts`                                         | `ORC-CHARTER-01`                            |
+| Cordon（2606.17573）语义事务                                                        | worktree 隔离 + `merge --no-ff --no-commit` 预演审批 + `rewind` 按轮回退                                                 | `git/merge.ts` / `lifecycle.ts` / `deviation.ts` | `GIT-03..06` `ORC-LOOP-07` `ORC-DEV-01` |
+| FGSE（2611.14326）/ WikiTrace（2611.14320）证据化记忆                               | `source_refs` 强指针 + `memory_op_log.before_json` 快照，负评价只能标记不能删                                            | 已在 `memory/` 落地                                  | 见 [test/memory.md](test/memory.md)            |
 
 **已明确不采用**（避免实现时被翻出来重议）：
 
-| 论文做法 | 不采用的理由 |
-| --- | --- |
-| Constitutional Classifiers++ 的两级级联 | 单人单机无需为高并发压算力；已定直接上最强模型审计 + 代码门禁兜底（见 references.md §二 对应行） |
-| Hindsight 的「正文保留演进叙述」 | 旧值已由 `superseded` 条目与 `before_json` 保留；写进正文会使长度随改口次数累加，撞 200 字上限后改口直接写入失败（memory.md §6.6 第 4 条） |
-| 命令白名单 | 命令类型无法穷举，挡不住参数层风险（§14.3-4） |
-| 任务级重试队列 / 单实例锁 / 限流 | 单人单机，出问题肉眼可见（`framework.md` §11） |
+| 论文做法                                | 不采用的理由                                                                                                                                    |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Constitutional Classifiers++ 的两级级联 | 单人单机无需为高并发压算力；已定直接上最强模型审计 + 代码门禁兜底（见 references.md §二 对应行）                                               |
+| Hindsight 的「正文保留演进叙述」        | 旧值已由 `superseded` 条目与 `before_json` 保留；写进正文会使长度随改口次数累加，撞 200 字上限后改口直接写入失败（memory.md §6.6 第 4 条） |
+| 命令白名单                              | 命令类型无法穷举，挡不住参数层风险（§14.3-4）                                                                                                  |
+| 任务级重试队列 / 单实例锁 / 限流        | 单人单机，出问题肉眼可见（`framework.md` §11）                                                                                               |
