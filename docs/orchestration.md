@@ -228,7 +228,7 @@ interface TranscriptPort {
 
 | client | mode | 承载 | `sessionKey` |
 | --- | --- | --- | --- |
-| `managers` | `empty` | `router` / `planner` / `memory` | `project:<pid>` / `review:<pid>/<tid>` / `memory:<pid>` |
+| `managers` | `empty` | `router` / `planner`（审计 + 章程提炼）/ `memory` | `project:<pid>` / `review:<pid>/<tid>` / `charter:<pid>/<tid>` / `memory:<pid>` |
 | `workers` | `coding-agent` | `worker` | `worker:<pid>/<tid>` |
 
 `router` 的职责只有三件：`sessionKey → sessionId` 查表、按角色取对应 client、把编译好的 `SessionSpec`（§6.2）交出去。不做业务判断。
@@ -251,7 +251,8 @@ interface TranscriptPort {
 | 角色 | sessionKey | client mode | client 复用 |
 | --- | --- | --- | --- |
 | router | `project:<pid>` | `empty` | 每项目一个 |
-| planner | `review:<pid>/<tid>` | `empty` | 每任务一个 |
+| planner（审计裁判） | `review:<pid>/<tid>` | `empty` | 每任务一个（只跑 `audit_worker` / `audit_restate`） |
+| planner（章程提炼 / `charter.md`） | `charter:<pid>/<tid>` | `empty` | 每任务一个（只跑 `update_charter`，与 `review:` 独立会话，避免审计串用 `update_charter` 的 `to_agent: null` 惯性） |
 | worker | `worker:<pid>/<tid>` | `coding-agent` | 每任务一个（重开会换 id） |
 | memory | `memory:<pid>` | `empty` | **每次调用一条新会话**（`ephemeral`，不缓存、不写注册表） |
 
@@ -490,7 +491,7 @@ interface TranscriptPort {
 执行序列：
 
 1. `abort` 在跑的轮次（同 `/stop` 第 1 步）。
-2. `restart('review:…')`、`restart('worker:…')` → 两个新 sessionId，写回 `active-tasks.worker_session_id`（flow 独占字段）。
+2. `restart('review:…')`、`restart('charter:…')`、`restart('worker:…')` → 三个新 sessionId，写回 `active-tasks.worker_session_id`（flow 独占字段）。
 3. `hard` / `all` 才动 worktree；`plain` 只提示：`worktree 有 N 个未提交改动，保留。如需丢弃用 /reset hard`。
 4. 首轮注入：`[重开上下文] 用户要求重开整个任务。任务章程如下；<deviation_patterns>。从入口角色 ${entryAgent} 重新开始。`（**不带**旧历史、不带旧的工人产出）
 5. 若 `deviation_patterns` 非空，**自动进入复述短轮**（§7.2），避免重开后立刻再偏。

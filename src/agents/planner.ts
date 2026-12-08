@@ -23,7 +23,6 @@ import { enumValue, objectSchema, optionalStr, str, strArray } from './schema.js
 
 export type PlannerMode =
   | 'audit_worker'
-  | 'update_charter'
   | 'locate_deviation'
   | 'audit_restate'
 
@@ -70,6 +69,46 @@ function parseCharter(value: unknown): CharterUpdate | undefined {
   return patch
 }
 
+/** 独立章程提炼 schema（`charter:<pid>/<tid>` 会话专用，不含审计字段） */
+export const CHARTER_UPDATE_SCHEMA: StructuredOutputSchema<CharterUpdate> = objectSchema<CharterUpdate>({
+  required: [],
+  properties: {
+    title: { type: ['string', 'null'], maxLength: TITLE_MAX_CHARS },
+    body: { type: ['string', 'null'], maxLength: ACTIVE_TASK_BODY_MAX_CHARS },
+    confirmed_facts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', maxLength: 16 },
+          text: { type: 'string', maxLength: 300 },
+          source_turn: { type: ['integer', 'null'] },
+          status: { type: 'string', enum: ['active', 'superseded'] },
+        },
+      },
+    },
+    non_goals: { type: 'array', items: { type: 'string' } },
+    next_step: { type: ['string', 'null'], maxLength: 120 },
+    deviation_patterns: { type: 'array', items: { type: 'string' } },
+  },
+  parse(value) {
+    // 兼容少量模型仍把结果包在 `{ charter: {...} }` 里的情况，优先读顶层字段
+    const inner =
+      value.charter &&
+      typeof value.charter === 'object' &&
+      !Array.isArray(value.charter) &&
+      value.title === undefined &&
+      value.body === undefined &&
+      value.confirmed_facts === undefined &&
+      value.non_goals === undefined &&
+      value.next_step === undefined &&
+      value.deviation_patterns === undefined
+        ? value.charter
+        : value
+    return parseCharter(inner) ?? {}
+  },
+})
+
 /** 任务决策 schema（`responseSchema` 的第一道防线，§6.1） */
 export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = objectSchema<TaskDecision>({
   required: ['verdict', 'action', 'to_agent', 'cited_fact_ids', 'reason'],
@@ -81,7 +120,6 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
     reason: { type: 'string', maxLength: 80 },
     deviation_pattern: { type: ['string', 'null'], maxLength: 60 },
     rewind_event_id: { type: ['string', 'null'] },
-    charter: { type: 'object' },
   },
   parse(value) {
     const verdict = enumValue(value.verdict, 'verdict', VERDICTS) as Verdict
@@ -94,7 +132,6 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
     const reason = str(value.reason, 'reason', { maxChars: 80 })
     const deviation = optionalStr(value.deviation_pattern, 'deviation_pattern', 60)
     const rewindEventId = optionalStr(value.rewind_event_id, 'rewind_event_id', 200)
-    const charter = parseCharter(value.charter)
 
     return {
       verdict,
@@ -104,7 +141,6 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
       reason,
       ...(deviation ? { deviation_pattern: deviation } : {}),
       ...(rewindEventId ? { rewind_event_id: rewindEventId } : {}),
-      ...(charter ? { charter } : {}),
     }
   },
 })
@@ -126,8 +162,61 @@ export interface PlannerCallResult {
   entryEventId?: string
 }
 
+export interface CharterCallInput {
+  /** 章程提炼交接包全文（flows 已拼好，角色块在末尾） */
+  prompt: string
+  projectId: string
+  taskId: string
+  tools?: readonly string[]
+  timeoutMs?: number
+}
+
+export interface CharterCallResult {
+  charter: CharterUpdate
+  raw: string
+  sessionId: string
+  entryEventId?: string
+}
+
 export function plannerSessionKey(projectId: string, taskId: string): string {
   return `review:${projectId}/${taskId}`
+}
+
+/** 独立章程提炼会话键：与 `review:` 彻底隔离，避免审计轮次受章程输出惯性污染 */
+export function charterSessionKey(projectId: string, taskId: string): string {
+  return `charter:${projectId}/${taskId}`
+}
+
+/**
+ * 调独立章程提炼会话一轮（共用 `planner` 档模型配置，但会话键与 schema 独立）。
+ */
+export async function callCharterUpdater(
+  runtime: AgentRuntimePort,
+  input: CharterCallInput,
+): Promise<CharterCallResult> {
+  const result = await runtime.run({
+    role: 'planner',
+    projectId: input.projectId,
+    sessionKey: charterSessionKey(input.projectId, input.taskId),
+    prompt: input.prompt,
+    responseSchema: CHARTER_UPDATE_SCHEMA,
+    ...(input.tools ? { tools: input.tools } : {}),
+    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+  })
+
+  let charter: CharterUpdate
+  try {
+    charter = CHARTER_UPDATE_SCHEMA.parse(JSON.parse(extractJsonCandidate(result.text)) as unknown)
+  } catch (error) {
+    throw decisionParseError(error instanceof Error ? error.message : String(error))
+  }
+
+  return {
+    charter,
+    raw: result.text,
+    sessionId: result.sessionId,
+    ...(result.entryEventId ? { entryEventId: result.entryEventId } : {}),
+  }
 }
 
 /**

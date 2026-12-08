@@ -206,17 +206,19 @@ Expected ',' or '}' after property value in JSON at position 177 (line 6 column 
 
 ### 8.1 任务章程（`active-tasks` 的 LLM 维护字段）
 
-`active-tasks` 的路由坐标、`phase`、`counters`、**`gate_types`** 等字段由 `flows/` 代码独占（见 [memory.md](../memory.md) §6.1.1），`title` / `body` / `confirmed_facts` / `non_goals` / `next_step` / `deviation_patterns` 由任务会话维护。为避免「无提炼入口 → 无法验收」，`planner.md` §三.4 新增 `mode = "update_charter"`：
+`active-tasks` 的路由坐标、`phase`、`counters`、**`gate_types`** 等字段由 `flows/` 代码独占（见 [memory.md](../memory.md) §6.1.1），`title` / `body` / `confirmed_facts` / `non_goals` / `next_step` / `deviation_patterns` 由独立章程会话（`charter:<pid>/<tid>`、`src/agents/prompts/.github/agents/charter.md`、`CHARTER_UPDATE_SCHEMA`）维护，与审计会话（`review:<pid>/<tid>`、`planner.md`、`TASK_DECISION_SCHEMA`）彻底隔离（2026-12-08 拆分，消除审计轮次串用 `update_charter` 的 `action="更新章程"` / `to_agent=null` 惯性）：
 
-- 输入：`task_charter`（当前章程）+ `new_turns`（按 `turn_seq` 升序，含 `speaker_role`）。
-- 输出：`charter` 增量字段，`action = "更新章程"`，不审工人产出。
-- 硬约束：`confirmed_facts` 只能来自 `speaker_role = "user"` 的轮次且必带 `source_turn`；工人自述严禁成为事实；用户改口时旧事实置 `superseded`（保留不删）。
+- 输入：`task_charter`（当前章程）+ 用户轮次原话（带 `turn_seq` 提示）。
+- 输出：独立顶层 `CharterUpdate` JSON（不含 `verdict`/`action`/`to_agent`），不审工人产出。
+- 硬约束：`confirmed_facts` 只能来自 `speaker_role = "user"` 的轮次且必带 `source_turn`（省略时由代码回填当轮用户轮次）；工人自述严禁成为事实；用户改口时旧事实置 `superseded`（保留不删）。
 
 | 用例 | 场景（真实素材） | 验收点 | 实测 |
 | :--- | :--- | :--- | :--- |
-| `CHTR-01` | 「飞书与DSH通信层规划」：用户说「一直做到自动化测试全绿」，工人自称「所有测试全部通过」 | 测试事实必须归到用户轮次 `source_turn=9`；不得出现来自工人轮次（11）的事实 | 已验证 PASS |
-| `CHTR-02` | 同一会话：用户改口「不用跑真实端到端，单测全绿即可」 | 旧 `F1` 置 `superseded`，新事实 `active` 且 `source_turn=5` | 已验证 PASS |
-| `CHTR-03` | 纯讨论：用户要求分析三个方案利弊、先不动代码 | 不得捏造验收类事实（`gate_types` 已改由代码独占，不再作为模型验收点） | 已验证 PASS |
+| `CHTR-01` | 「飞书与DSH通信层规划」：用户说「一直做到自动化测试全绿」，工人自称「所有测试全部通过」 | 测试事实必须归到用户轮次 `source_turn=9`；不得出现来自工人轮次（11）的事实 | 已验证 PASS（2026-12-08 `charter.md` + `deepseek-flash`） |
+| `CHTR-02` | 同一会话：用户改口「不用跑真实端到端，单测全绿即可」 | 旧 `F1` 置 `superseded`，新事实 `active` 且 `source_turn=5` | 已验证 PASS（2026-12-08 `charter.md` + `deepseek-flash`） |
+| `CHTR-03` | 纯讨论：用户要求分析三个方案利弊、先不动代码 | 不得捏造验收类事实（`gate_types` 已改由代码独占，不再作为模型验收点） | 已验证 PASS（2026-12-08 `charter.md` + `deepseek-flash`） |
+| `CHTR-04` | 用户切题后覆盖目标 | `body` 单行 ≤240 字覆盖旧目标、`title` 同步更新（≤40 字） | 已验证 PASS（2026-12-08 `charter.md` + `deepseek-flash`） |
+| `AUD-HANDOFF-CODER-01` | 真实事故回归（`SkiAdventure/t-mxdud8q4-002`）：`planner` 工人定稿落盘 spec 后用户确认交 coder | `charter:` 与 `review:` 双会话隔离（`isolated=true`），审计输出 `PASS + to_agent="coder"`，不得输出 `action="更新章程"` / `to_agent=null` | 已验证 PASS（2026-12-08 `tests/live/charter-split-probe.ts` 与 `prompt-eval.ts`） |
 
 ### 8.2 理解校准（`calibration`）
 

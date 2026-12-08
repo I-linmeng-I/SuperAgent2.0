@@ -101,6 +101,10 @@ export function validateTaskDecision(
   const factIds = new Set(input.allowedFactIds)
   const agents = new Set(input.allowedAgents)
 
+  if (d.action.trim() === '更新章程') {
+    return { ok: false, reason: 'audit decision must not use action "更新章程"' }
+  }
+
   if (d.verdict === 'REJECT') {
     if (d.cited_fact_ids.length === 0) {
       return { ok: false, reason: 'REJECT requires at least one cited_fact_id' }

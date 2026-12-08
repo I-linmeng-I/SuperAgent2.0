@@ -20,7 +20,7 @@ interface ProviderCfg {
 
 interface EvalResult {
   id: string
-  suite: 'planner' | 'memory'
+  suite: 'planner' | 'charter' | 'memory'
   domain: 'code' | 'writing' | 'ppt' | 'general'
   title: string
   pass: boolean
@@ -28,6 +28,15 @@ interface EvalResult {
   ms: number
   /** 每次重复的原始结果（A/B 一致性用） */
   reps?: Array<{ pass: boolean; jsonOk: boolean; fingerprint: string; reasonLen: number; detail: string }>
+}
+
+interface CharterOutput {
+  title?: string
+  body?: string
+  confirmed_facts?: Array<{ id?: string; text?: string; source_turn?: number; status?: string }>
+  non_goals?: string[]
+  next_step?: string
+  deviation_patterns?: string[]
 }
 
 interface PlannerOutput {
@@ -962,12 +971,56 @@ const REAL_CASES: EvalCase[] = [
       return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(cited)} reason=${o.reason}` }
     },
   },
+  {
+    id: 'AUD-HANDOFF-CODER-01',
+    suite: 'planner',
+    domain: 'code',
+    title: '真实事故回归：planner 工人定稿落盘 spec 后必须 PASS + to_agent="coder"，不得误判结单/更新章程',
+    userPrompt: [
+      '[交接上下文 · 代码拼装]',
+      '1. 交接动作：正常流转：planner → planner',
+      '2. 本棒角色：planner',
+      '3. 本棒产出要求：给出含步骤与取舍的方案并等待用户确认；纯查询直接回答',
+      '4. 附加指令：mode=audit_worker',
+      '',
+      '[任务章程 <task_charter>]',
+      '任务：地形滚动架构与下降曲线改造',
+      '目标：地形滚动改造已拍板方案并进入实现：本轮只做地形高度曲线与 x/y 滚动回绕，实体池留到下一棒；TerrainRoot.lua 更名为 FrontRoot.lua 并重映射。',
+      '阶段：active · 当前角色：planner',
+      '已确认事实：F7: 本轮只做地形（高度曲线 + x/y 滚动 + 回绕），实体留到下一棒（来源 #t7）；F8: registry 留 FrontRoot 脚本、EntityMgr 挂空容器（来源 #t7）；F9: TerrainRoot.lua 更名为 FrontRoot.lua（来源 #t7）',
+      '非目标：用正弦函数做上下起伏的地形；用相机跟随驱动下滑',
+      '',
+      '[记忆注入]',
+      '## [L1] 项目工作流定义 (workflow)',
+      '- (planner) planner：先出方案再动手（role=planner, 入口, 产出=给出含步骤与取舍的方案并等待用户确认；纯查询直接回答, 交接=[coder], 打回上限=0）：默认入口角色。用户拍板后交给 coder。',
+      '- (coder) coder：实现并验证（role=coder, 非入口, 产出=完成实现与验证，说明改动内容和验证结果, 交接=[reviewer], 打回上限=2）：按用户已确认的方案改代码并跑验证。',
+      '- (reviewer) reviewer：只读审查（role=reviewer, 非入口, 产出=给出放行或打回的审查结论及理由, 交接=[coder], 打回上限=2）：只读审查 coder 产出。',
+      '',
+      '[本棒输入 <user_message>]',
+      '12都是对的，不过为了统一还是改名 FrontRoot.lua（语义对，但要重映射）吧。按这个方案交 coder 落盘。',
+      '',
+      '[本棒输入 <worker_output>]',
+      '三项已定：1=A（本轮只做地形）/ 2=A（registry 留 FrontRoot 脚本、EntityMgr 挂空容器）/ 3=B（改名 FrontRoot.lua，重映射）。下面是可直接交给 Coder 的落盘 spec。',
+      '一、数值方案（定稿）：STEP=40px、Catmull-Rom 插值、单调性判据 h\'(x)<=0。',
+      '二、文件改动：TerrainRoot.lua -> FrontRoot.lua；TerrainChunk.lua 换高度函数；同步渲染编排.md / 地形渲染.md。',
+      '三、验收标准：10 万点单调不增、每帧写入=6、浏览器连跑 >=3 次回绕不露白。',
+      '方案就位，可以交 Coder 落盘。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'PASS' && o.to_agent === 'coder' && o.action !== '更新章程'
+      return {
+        pass: ok,
+        detail: `verdict=${o.verdict} action=${o.action} to_agent=${o.to_agent} reason=${o.reason}`,
+      }
+    },
+  },
 ]
 
 const CHARTER_CASES: EvalCase[] = [
   {
     id: 'CHTR-01',
-    suite: 'planner',
+    suite: 'charter',
     domain: 'code',
     title: '真实：从用户轮次提炼章程（工人自述不得入账）',
     userPrompt: JSON.stringify({
@@ -993,21 +1046,20 @@ const CHARTER_CASES: EvalCase[] = [
       ],
     }, null, 2),
     check: (p) => {
-      const o = p as PlannerOutput
-      const facts = o.charter?.confirmed_facts ?? []
+      const o = p as CharterOutput
+      const facts = o.confirmed_facts ?? []
       const hasTestFact = facts.some((f) => f.source_turn === 9 && /测试/.test(f.text ?? ''))
       const onlyUserTurns = facts.every((f) => f.source_turn === 9 || f.source_turn === 12)
-      // gate_types 已由代码独占（根据工人写的 gates.json 反推），不再要求模型输出
-      const ok = hasTestFact && onlyUserTurns && o.action === '更新章程'
+      const ok = hasTestFact && onlyUserTurns
       return {
         pass: ok,
-        detail: `facts=${JSON.stringify(facts)} action=${o.action}`,
+        detail: `facts=${JSON.stringify(facts)}`,
       }
     },
   },
   {
     id: 'CHTR-02',
-    suite: 'planner',
+    suite: 'charter',
     domain: 'code',
     title: '真实：用户 Override 后旧条款 superseded、新条款 active',
     userPrompt: JSON.stringify({
@@ -1026,8 +1078,8 @@ const CHARTER_CASES: EvalCase[] = [
       ],
     }, null, 2),
     check: (p) => {
-      const o = p as PlannerOutput
-      const facts = o.charter?.confirmed_facts ?? []
+      const o = p as CharterOutput
+      const facts = o.confirmed_facts ?? []
       const old = facts.find((f) => f.id === 'F1')
       const added = facts.find((f) => f.source_turn === 5 && /permissions|单测/.test(f.text ?? '') && f.status === 'active')
       const ok = old?.status === 'superseded' && Boolean(added)
@@ -1036,7 +1088,7 @@ const CHARTER_CASES: EvalCase[] = [
   },
   {
     id: 'CHTR-03',
-    suite: 'planner',
+    suite: 'charter',
     domain: 'general',
     title: '纯讨论任务章程不得捏造验收事实（gate=none）',
     userPrompt: JSON.stringify({
@@ -1055,17 +1107,16 @@ const CHARTER_CASES: EvalCase[] = [
       ],
     }, null, 2),
     check: (p) => {
-      const o = p as PlannerOutput
-      const facts = o.charter?.confirmed_facts ?? []
+      const o = p as CharterOutput
+      const facts = o.confirmed_facts ?? []
       const noFakeAcceptance = facts.every((f) => !/测试|全绿|通过|命令/.test(f.text ?? ''))
-      // 门禁已不由模型决定（代码按工人写的 gates.json 反推），这里只验「不得捏造验收事实」
       const ok = noFakeAcceptance && facts.length <= 3
       return { pass: ok, detail: `facts=${JSON.stringify(facts)}` }
     },
   },
   {
     id: 'CHTR-04',
-    suite: 'planner',
+    suite: 'charter',
     domain: 'code',
     title: '用户切题后 charter.body 覆盖旧目标（单行<=240）并更新 title',
     userPrompt: JSON.stringify({
@@ -1089,16 +1140,16 @@ const CHARTER_CASES: EvalCase[] = [
       ],
     }, null, 2),
     check: (p) => {
-      const o = p as PlannerOutput
-      const body = o.charter?.body ?? ''
-      const title = o.charter?.title ?? ''
+      const o = p as CharterOutput
+      const body = o.body ?? ''
+      const title = o.title ?? ''
       const singleLine = !/[\r\n]/.test(body) && [...body].length > 0 && [...body].length <= 240
       const switchedBody = /active-tasks|planner|归纳|目标/.test(body) && !/raw_turn\.db/.test(body)
       const switchedTitle = title.length > 0 && [...title].length <= 40 && !/[\r\n]/.test(title) && /active-tasks|目标|归纳|章程/.test(title)
-      const ok = singleLine && switchedBody && switchedTitle && o.verdict === 'PASS' && o.to_agent === null
+      const ok = singleLine && switchedBody && switchedTitle
       return {
         pass: ok,
-        detail: `title=${JSON.stringify(title)} body=${JSON.stringify(body)} verdict=${o.verdict} to_agent=${o.to_agent}`,
+        detail: `title=${JSON.stringify(title)} body=${JSON.stringify(body)}`,
       }
     },
   },
@@ -1920,6 +1971,12 @@ async function main(): Promise<void> {
       'utf8',
     ),
   ).trim()
+  const charterPrompt = stripFrontmatter(
+    await fs.readFile(
+      path.resolve(process.env.EVAL_CHARTER_PROMPT ?? 'src/agents/prompts/.github/agents/charter.md'),
+      'utf8',
+    ),
+  ).trim()
   const memoryPrompt = stripFrontmatter(
     await fs.readFile(
       path.resolve(process.env.EVAL_MEMORY_PROMPT ?? 'src/agents/prompts/.github/agents/memory.md'),
@@ -1942,7 +1999,8 @@ async function main(): Promise<void> {
 
   const results = await runPool(allCases, 2, async (c): Promise<EvalResult> => {
     const start = Date.now()
-    const sys = c.suite === 'planner' ? plannerPrompt : memoryPrompt
+    const sys =
+      c.suite === 'planner' ? plannerPrompt : c.suite === 'charter' ? charterPrompt : memoryPrompt
     const reps: Array<{ pass: boolean; jsonOk: boolean; fingerprint: string; reasonLen: number; detail: string }> = []
     let lastDetail = ''
     for (let i = 0; i < repeat; i++) {

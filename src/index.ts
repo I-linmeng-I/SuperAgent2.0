@@ -207,7 +207,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const gitRunner = createGitRunner()
 
   const roleBlocks = new Map<string, string>()
-  for (const agent of ['router', 'planner', 'worker']) {
+  for (const agent of ['router', 'planner', 'charter', 'worker']) {
     const markdown = await readPrompt(agent)
     if (markdown) roleBlocks.set(agent, buildRoleBlock(markdown, { name: agent }))
   }

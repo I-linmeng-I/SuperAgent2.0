@@ -5,6 +5,7 @@ import {
   type BotAddedEvent,
   type BotIdentity,
   type CardActionEvent,
+  type CardActionResponse,
   type LarkChannel,
   type NormalizedMessage,
   type SendOptions,
@@ -21,7 +22,13 @@ import type { AppSubscriptions } from './permissions.js'
 
 export interface LarkBotClientEvents {
   onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void
-  onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void
+  /**
+   * 卡片按钮回调。飞书要求 3 秒内回包，handler 的返回值会原样作为回执
+   * （toast / 卡片更新）发回飞书；返回 `undefined` 表示不回执。
+   */
+  onCardAction(
+    handler: (evt: CardActionEvent) => void | CardActionResponse | Promise<void | CardActionResponse>,
+  ): () => void
   /** bot 被拉进群（`im.chat.member.bot.added_v1`），用于项目↔群的一次性绑定 */
   onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void
   onReconnecting(handler: () => void): () => void
@@ -230,10 +237,10 @@ export class RealLarkBotClient implements LarkBotClient {
     return this.channel.on('message', handler)
   }
 
-  onCardAction(handler: (evt: CardActionEvent) => void | Promise<void>): () => void {
-    return this.channel.on('cardAction', async (evt) => {
-      await handler(evt)
-    })
+  onCardAction(
+    handler: (evt: CardActionEvent) => void | CardActionResponse | Promise<void | CardActionResponse>,
+  ): () => void {
+    return this.channel.on('cardAction', handler)
   }
 
   onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void {

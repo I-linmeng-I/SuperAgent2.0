@@ -917,22 +917,11 @@ export class LarkCommLayer implements LarkPort {
       }
     })
 
-    const unsubCard = rt.client.onCardAction(async (evt: CardActionEvent) => {
-      let inbound: InboundMessage | null | undefined
-      try {
-        this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
-        inbound = await rt.inbound.handleCardAction(evt, rt.client)
-        if (!inbound) return
-        await this.dispatchInbound(inbound)
-        rt.inbound.markProcessed(inbound)
-      } catch (error) {
-        this.reportInboundError(rt, 'card_action', error, {
-          messageId: evt.messageId,
-          chatId: evt.chatId,
-          ...(inbound?.taskId ? { taskId: inbound.taskId } : {}),
-          ...(inbound?.topicId ? { topicId: inbound.topicId } : {}),
-        })
-      }
+    // 飞书卡片回调必须 3 秒内回包，超时客户端就弹「回调失败」——即使按钮
+    // 事件已经照常处理。所以这里只回一个即时 toast，业务整条链路转后台跑。
+    const unsubCard = rt.client.onCardAction((evt: CardActionEvent) => {
+      void this.processCardAction(rt, evt)
+      return { toast: { type: 'info', content: '已收到' } }
     })
 
     const unsubBotAdded = rt.client.onBotAdded(async (evt) => {
@@ -986,6 +975,30 @@ export class LarkCommLayer implements LarkPort {
       unsubReconnected,
       unsubError,
     )
+  }
+
+  /**
+   * 卡片回调的业务处理，脱离飞书回调等待链在后台执行。
+   *
+   * 记账语义仍是「成功才记账」：卡片失败时用户要能再点一次重试按钮。
+   * 异常在这里吞掉并上报，逃出去只会变成未处理的 rejection。
+   */
+  private async processCardAction(rt: ProjectRuntime, evt: CardActionEvent): Promise<void> {
+    let inbound: InboundMessage | null | undefined
+    try {
+      this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
+      inbound = await rt.inbound.handleCardAction(evt, rt.client)
+      if (!inbound) return
+      await this.dispatchInbound(inbound)
+      rt.inbound.markProcessed(inbound)
+    } catch (error) {
+      this.reportInboundError(rt, 'card_action', error, {
+        messageId: evt.messageId,
+        chatId: evt.chatId,
+        ...(inbound?.taskId ? { taskId: inbound.taskId } : {}),
+        ...(inbound?.topicId ? { topicId: inbound.topicId } : {}),
+      })
+    }
   }
 
   /**

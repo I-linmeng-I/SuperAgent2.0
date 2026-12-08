@@ -37,22 +37,21 @@ const TURNS: RawTurnRecord[] = [
   },
 ]
 
-function fakeRuntime(charter: unknown): AgentRuntimePort {
+function fakeRuntime(
+  charter: unknown,
+  onRun?: (req: { sessionKey: string; role: string }) => void,
+): AgentRuntimePort {
   return {
-    run: async () => ({
-      text: JSON.stringify({
-        verdict: 'PASS',
-        action: '更新章程',
-        to_agent: null,
-        cited_fact_ids: [],
-        reason: '提炼完成',
-        ...(charter === undefined ? {} : { charter }),
-      }),
-      sessionId: 's-planner',
-      toolCalls: 0,
-      elapsedMs: 1,
-      timedOut: false,
-    }),
+    run: async (req: { sessionKey: string; role: string }) => {
+      onRun?.(req)
+      return {
+        text: JSON.stringify(charter === undefined ? {} : charter),
+        sessionId: 's-charter',
+        toolCalls: 0,
+        elapsedMs: 1,
+        timedOut: false,
+      }
+    },
   } as unknown as AgentRuntimePort
 }
 
@@ -129,7 +128,22 @@ describe('CHTR 章程提炼', () => {
     const prompt = buildCharterExtractPrompt({ ...request, userTurnSeq: 7 })
     expect(prompt).toContain('#t7')
     expect(prompt).toContain('source_turn 填 7')
-    expect(prompt).toContain('charter.body')
+    expect(prompt).toContain('本棒角色：charter')
+    expect(prompt).toContain('body，≤240字单行')
+  })
+
+  it('CHTR-10 使用独立会话键 charter:<pid>/<tid>，与 review: 审计会话隔离', async () => {
+    const calls: Array<{ sessionKey: string; role: string }> = []
+    await extractCharterUpdate(
+      {
+        runtime: fakeRuntime({ body: '测试隔离' }, (req) =>
+          calls.push({ sessionKey: req.sessionKey, role: req.role }),
+        ),
+        listTurns: () => TURNS,
+      },
+      request,
+    )
+    expect(calls).toEqual([{ sessionKey: 'charter:p1/t1', role: 'planner' }])
   })
 
   it('CHTR-09 模型省略 source_turn 时自动回填当轮用户轮次，并带出 title 与单行清洗后的 body', async () => {

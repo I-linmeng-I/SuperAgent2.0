@@ -93,4 +93,13 @@ describe('validateTaskDecision', () => {
       expect(result.decision.reason.endsWith('…')).toBe(true)
     }
   })
+
+  it('审计决策混入 action="更新章程" → 拒绝（防章程模式串台）', () => {
+    const result = validateTaskDecision({
+      decision: decision({ verdict: 'PASS', action: '更新章程', to_agent: null }),
+      ...ctx,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toContain('更新章程')
+  })
 })

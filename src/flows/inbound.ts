@@ -21,7 +21,7 @@ import type {
 } from '../domain/ports.js'
 import { DEFAULT_ORCHESTRATION_CONFIG } from '../config/defaults.js'
 import { decideProject } from '../agents/router.js'
-import { callPlanner, plannerSessionKey } from '../agents/planner.js'
+import { callPlanner, charterSessionKey, plannerSessionKey } from '../agents/planner.js'
 import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
 import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, entryAgentOf, parseWorkflow, toTaskTitle } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
@@ -884,7 +884,8 @@ async function handleCommand(
 
   if (command.cmd.name === 'reset') {
     const request = parseResetArgs(command.cmd.args)
-    await deps.runtime.restart(msg.projectId, `review:${msg.projectId}/${taskId}`)
+    await deps.runtime.restart(msg.projectId, plannerSessionKey(msg.projectId, taskId))
+    await deps.runtime.restart(msg.projectId, charterSessionKey(msg.projectId, taskId))
     await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
     const charter = await deps.memory.readCharter(msg.projectId, taskId)
     const lastTurn = deps.transcript.lastTurn(msg.projectId, taskId)
@@ -2076,7 +2077,7 @@ export async function continueTask(
           charterText: renderCharterText(snapshot),
           userMessage: payload,
           ...(userTurn && round === 1 ? { userTurnSeq: userTurn.turnSeq } : {}),
-          ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+          ...(deps.roleBlockFor('charter') ? { roleBlock: deps.roleBlockFor('charter') } : {}),
           ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
         })
         .catch(() => undefined)

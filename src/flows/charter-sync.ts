@@ -14,7 +14,7 @@
  * （防记忆投毒，见 memory.md §6.1.1）。
  */
 
-import { callPlanner } from '../agents/planner.js'
+import { callCharterUpdater } from '../agents/planner.js'
 import { HarnessError } from '../domain/errors.js'
 import {
   ACTIVE_TASK_BODY_MAX_CHARS,
@@ -76,13 +76,13 @@ export function buildCharterExtractPrompt(input: CharterExtractRequest): string 
       : `；本条用户消息是 #t${input.userTurnSeq} 轮，新增事实的 source_turn 填 ${input.userTurnSeq}（可省略，代码自动回填）`
   return buildHandoffPrompt({
     action: 'user',
-    toAgent: 'planner',
+    toAgent: 'charter',
     charterText: input.charterText,
     memoryText: '(无)',
     expectedOutput:
-      'mode=update_charter：结合本会话上下文独立归纳本轮确立的核心目标（charter.body，≤240字单行，若用户切换目标直接覆盖旧目标，不拼历史流水账；主题明显切换时可选更新 charter.title ≤40字），并提炼用户轮次里的已确认事实与非目标，不改写工人产出、不审质量' +
+      'mode=update_charter：结合本会话上下文独立归纳本轮确立的核心目标（body，≤240字单行，若用户切换目标直接覆盖旧目标，不拼历史流水账；主题明显切换时可选更新 title ≤40字），并提炼用户轮次里的已确认事实与非目标，不改写工人产出、不审质量' +
       turnHint +
-      '；existing_facts 已有的条款原样返回（被新目标推翻的改 status=superseded），不要因为本轮没提到就删掉',
+      '；已有条款原样返回（被新目标推翻的改 status=superseded），不要因为本轮没提到就删掉',
     userMessage: input.userMessage,
     instruction: 'mode=update_charter',
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
@@ -112,8 +112,7 @@ export async function extractCharterUpdate(
 ): Promise<CharterExtractResult | undefined> {
   const turns = deps.listTurns(request.projectId, request.taskId)
   const userTurnSeq = request.userTurnSeq ?? lastUserTurnSeq(turns)
-  const result = await callPlanner(deps.runtime, {
-    mode: 'update_charter',
+  const result = await callCharterUpdater(deps.runtime, {
     prompt: buildCharterExtractPrompt(
       userTurnSeq === undefined ? request : { ...request, userTurnSeq },
     ),
@@ -123,7 +122,7 @@ export async function extractCharterUpdate(
     ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
   })
 
-  const update = result.decision.charter
+  const update = result.charter
   if (!update) return undefined
 
   const extra: CharterExtractResult['extra'] = {}

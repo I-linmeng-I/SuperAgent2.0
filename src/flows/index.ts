@@ -305,6 +305,7 @@ export function createFlows(options: FlowsOptions): Flows {
     releaseSessions: async (projectId, taskId) => {
       await options.runtime.release(`worker:${projectId}/${taskId}`)
       await options.runtime.release(`review:${projectId}/${taskId}`)
+      await options.runtime.release(`charter:${projectId}/${taskId}`)
       /*
        * 会话断开杀不到工人用 shell 工具起的 dev server（detach 的孙进程），而它的
        * cwd 就是 worktree。按建单时写进章程的 `web_port` 杀掉监听者 —— 端口回收
