@@ -1,10 +1,34 @@
+import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import type { AnnounceDetail } from '../domain/gates.js'
 import type { HarnessKind } from '../harness/types.js'
+import {
+  isSoftwareSubscriptionProvider,
+  SOFTWARE_SUBSCRIPTION_PROVIDER,
+  SUBSCRIPTION_FALLBACK_MODEL,
+} from './defaults.js'
 
 export type { AnnounceDetail, HarnessKind }
+
+/** 项目四角色 */
+export type ProjectRoleName = 'router' | 'planner' | 'worker' | 'memory'
+
+export const PROJECT_ROLE_NAMES: readonly ProjectRoleName[] = [
+  'router',
+  'planner',
+  'worker',
+  'memory',
+]
+
+/** 某个角色指向的供应商已从 `data/config.json` 删除 */
+export interface ProviderDegradation {
+  projectId: string
+  role: ProjectRoleName
+  /** 被替换掉的旧供应商名 */
+  provider: string
+}
 
 export interface RoleConfig {
   provider: string
@@ -130,6 +154,69 @@ export function resolveRoleHarness(
   role: 'router' | 'planner' | 'worker' | 'memory',
 ): HarnessKind {
   return project.models[role]?.harness ?? project.harness ?? 'copilot'
+}
+
+/**
+ * 角色指向的供应商若已从 `data/config.json providers` 删除，就地退化为「软件订阅」。
+ *
+ * 不退化的话 `resolve.ts readProvider` 会在建会话前直接抛 `invalid-options`，
+ * 整个项目跑不起来 —— 用户删掉一个 BYOK 供应商时，期望的是回落到订阅而不是报废项目。
+ *
+ * 只改内存里传入的对象；写盘走 `persistProviderDegradation`。
+ */
+export function degradeInvalidProviders(
+  projects: ProjectConfig[],
+  providers: Record<string, unknown> | undefined,
+): ProviderDegradation[] {
+  const degraded: ProviderDegradation[] = []
+  for (const project of projects) {
+    for (const role of PROJECT_ROLE_NAMES) {
+      const roleConfig = project.models?.[role]
+      if (!roleConfig) continue
+      const provider = typeof roleConfig.provider === 'string' ? roleConfig.provider.trim() : ''
+      if (!provider || isSoftwareSubscriptionProvider(provider)) continue
+      if (providers && Object.prototype.hasOwnProperty.call(providers, provider)) continue
+      degraded.push({ projectId: project.id, role, provider })
+      roleConfig.provider = SOFTWARE_SUBSCRIPTION_PROVIDER
+      roleConfig.model = SUBSCRIPTION_FALLBACK_MODEL
+    }
+  }
+  return degraded
+}
+
+/**
+ * 把退化结果写回 `project.json`（只改 `models.<role>.provider` / `model`，其余字段原样保留）。
+ *
+ * 故意用非原子写里的「临时文件 + rename」：与 `panel/projects.ts` 一致，避免半截文件。
+ */
+export async function persistProviderDegradation(
+  projectId: string,
+  changes: readonly { role: ProjectRoleName; provider: string; model: string }[],
+  projectsDir: string = 'data/projects',
+): Promise<void> {
+  if (changes.length === 0) return
+  const configPath = path.join(projectsDir, projectId, 'project.json')
+  const raw = JSON.parse(
+    (await fs.readFile(configPath, 'utf8')).replace(/^\uFEFF/, ''),
+  ) as Record<string, unknown>
+  const models =
+    raw.models && typeof raw.models === 'object' && !Array.isArray(raw.models)
+      ? (raw.models as Record<string, unknown>)
+      : {}
+  for (const change of changes) {
+    const existing = models[change.role]
+    const entry =
+      existing && typeof existing === 'object' && !Array.isArray(existing)
+        ? (existing as Record<string, unknown>)
+        : {}
+    entry.provider = change.provider
+    entry.model = change.model
+    models[change.role] = entry
+  }
+  raw.models = models
+  const temp = `${configPath}.${randomBytes(4).toString('hex')}.tmp`
+  await fs.writeFile(temp, `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
+  await fs.rename(temp, configPath)
 }
 
 export async function loadProjectConfig(

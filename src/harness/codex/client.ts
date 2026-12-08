@@ -7,6 +7,7 @@
  * - 提供 `createSession` / `resumeSession` / `deleteSession` / `listMcpServers` / `releaseUnderDirectory` / `stop`。
  */
 
+import { execFile } from 'node:child_process'
 import { readdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
@@ -15,6 +16,7 @@ import { Codex, type CodexOptions, type ThreadOptions } from '@openai/codex-sdk'
 import {
   type HarnessClient,
   type HarnessClientOptions,
+  type HarnessModelInfo,
   type InferenceSpec,
   type McpServerInfo,
   type SessionHandle,
@@ -52,11 +54,62 @@ export interface CodexClientOptions extends HarnessClientOptions {
   baseEnv?: NodeJS.ProcessEnv
   /** 测试可注入自定义 SDK 工厂，替代真实 `new Codex(...)` */
   sdkFactory?: (options: CodexOptions) => CodexSdkLike
+  /** 测试可注入 `codex debug models` 执行器，避免真起进程 */
+  execModels?: (codexPath: string) => Promise<string>
 }
 
 interface TrackedSession {
   handle: SessionHandle
   workingDirectory?: string
+}
+
+/**
+ * 解析 `codex debug models` 的 JSON 输出为订阅模型清单。
+ *
+ * `visibility: "hide"` 是 Codex 内部模型，不对用户展示；`priority` 决定下拉顺序。
+ * 任何解析失败都返回空数组，不阻断面板。
+ */
+export function parseCodexDebugModels(raw: string): HarnessModelInfo[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  const list = (parsed as { models?: unknown } | null)?.models
+  if (!Array.isArray(list)) return []
+
+  const seen = new Set<string>()
+  const models: HarnessModelInfo[] = []
+  const visible = list
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .filter((item) => typeof item.slug === 'string' && item.visibility !== 'hide')
+    .sort((a, b) => Number(a.priority ?? 0) - Number(b.priority ?? 0))
+  for (const item of visible) {
+    const id = item.slug as string
+    if (seen.has(id)) continue
+    seen.add(id)
+    models.push({
+      id,
+      ...(typeof item.display_name === 'string' ? { name: item.display_name } : {}),
+    })
+  }
+  return models
+}
+
+/** 跑 `codex debug models`：输出可达数百 KB（含提示词模板），只取 stdout 交给解析。 */
+async function execDebugModels(codexPath: string): Promise<string> {
+  return new Promise((resolveOut, rejectOut) => {
+    execFile(
+      codexPath,
+      ['debug', 'models'],
+      { maxBuffer: 32 * 1024 * 1024, timeout: 30_000, windowsHide: true },
+      (error, stdout) => {
+        if (error) rejectOut(error)
+        else resolveOut(stdout)
+      },
+    )
+  })
 }
 
 async function removeMatchingRollouts(dir: string, sessionId: string): Promise<void> {
@@ -189,6 +242,16 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     async listMcpServers(): Promise<McpServerInfo[]> {
       // 隔离 CODEX_HOME 下不挂载用户 MCP server；返回空数组不阻断包工头启动
       return []
+    },
+
+    async listSubscriptionModels(): Promise<HarnessModelInfo[]> {
+      // SDK 无 listModels，只能问 CLI；未装 / 未登录 / 输出异形时给空清单，由面板提示
+      try {
+        const raw = await (options.execModels ?? execDebugModels)(resolveLaunch().codexPath)
+        return parseCodexDebugModels(raw)
+      } catch {
+        return []
+      }
     },
 
     async releaseUnderDirectory(directory: string): Promise<void> {

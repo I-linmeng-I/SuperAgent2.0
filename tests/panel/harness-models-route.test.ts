@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { startPanelServer, type PanelServer } from '../../src/panel/server.js'
 import type { PanelDataSource, PanelHarnessModel } from '../../src/panel/types.js'
+import type { HarnessKind } from '../../src/harness/types.js'
 
 let server: PanelServer | undefined
 
@@ -17,7 +18,7 @@ afterEach(async () => {
 })
 
 function sourceWith(
-  readHarnessModels?: (harness: 'copilot' | 'zcode') => Promise<PanelHarnessModel[]>,
+  readHarnessModels?: (harness: HarnessKind) => Promise<PanelHarnessModel[]>,
 ): PanelDataSource {
   return {
     listProjects: () => [],
@@ -48,6 +49,24 @@ describe('GET /api/harness-models', () => {
     expect(body.ok).toBe(true)
     expect(body.harness).toBe('copilot')
     expect(body.models.map((model) => model.id)).toEqual(['auto', 'gpt-5'])
+  })
+
+  it('codex 也走同一条路由（白名单一旦漏掉就被 400 拦死）', async () => {
+    server = await startPanelServer({
+      source: sourceWith(async (harness) =>
+        harness === 'codex' ? [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }] : [],
+      ),
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+    })
+
+    const res = await fetch(`${server.url}/api/harness-models?harness=codex`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { ok: boolean; harness: string; models: PanelHarnessModel[] }
+    expect(body.ok).toBe(true)
+    expect(body.harness).toBe('codex')
+    expect(body.models.map((model) => model.id)).toEqual(['gpt-6.2-sol'])
   })
 
   it('未注入数据源 → 501', async () => {

@@ -333,7 +333,7 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
     },
 
     listSubscriptionModels(): Promise<HarnessModelInfo[]> {
-      return Promise.resolve(listBuiltinSubscriptionModels(launch.builtinConfigPath))
+      return Promise.resolve(listBuiltinSubscriptionModels(getLaunch().builtinConfigPath))
     },
 
     async stop(): Promise<Error[]> {

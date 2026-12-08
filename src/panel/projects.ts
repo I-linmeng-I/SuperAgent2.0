@@ -702,8 +702,6 @@ async function readModelRegistry(
 
 export async function readProjectCreateDefaults(dataDir: string): Promise<ProjectCreateDefaults> {
   const registry = await readModelRegistry(dataDir)
-  const modelProviders: Record<string, string> = {}
-  for (const model of registry.models) modelProviders[model.id] = model.provider
   const all = [...new Set(registry.models.map((model) => model.id))]
   const zcode = [
     ...new Set(
@@ -726,7 +724,6 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
     ],
     availableModels: all,
     availableModelsByHarness: { copilot: all, zcode, codex },
-    modelProviders,
     modelEntries: registry.models.map((model) => ({
       id: model.id,
       provider: model.provider,

@@ -21,9 +21,19 @@ import {
 } from './config/global.js'
 import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from './config/scaffold.js'
 import { loadModuleConfigs } from './config/modules.js'
+import {
+  SOFTWARE_SUBSCRIPTION_PROVIDER,
+  SUBSCRIPTION_FALLBACK_MODEL,
+} from './config/defaults.js'
 import { HarnessError, markUserNotified } from './domain/errors.js'
 import { HarnessFailure } from './harness/failures.js'
-import { loadProjectConfig, resolveRoleHarness, type ProjectConfig } from './config/project.js'
+import {
+  degradeInvalidProviders,
+  loadProjectConfig,
+  persistProviderDegradation,
+  resolveRoleHarness,
+  type ProjectConfig,
+} from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
 import { buildInference } from './config/resolve.js'
 import { createFlows, type Flows } from './flows/index.js'
@@ -864,6 +874,28 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         if (!rt) return
         try {
           const reloaded = await loadProjectConfig(projectId, join(dataDir, 'projects'))
+          // 手改 project.json 指向已删供应商时同样退化，否则下一次任务在 resolve 阶段直接报错
+          const degraded = degradeInvalidProviders([reloaded], config.global.providers)
+          if (degraded.length > 0) {
+            await persistProviderDegradation(
+              projectId,
+              degraded.map((item) => ({
+                role: item.role,
+                provider: SOFTWARE_SUBSCRIPTION_PROVIDER,
+                model: SUBSCRIPTION_FALLBACK_MODEL,
+              })),
+              join(dataDir, 'projects'),
+            ).catch((error: unknown) => {
+              console.warn(
+                `[panel] 项目 ${projectId} 失效供应商退化未能写盘（内存已生效）：`,
+                error instanceof Error ? error.message : String(error),
+              )
+            })
+            console.warn(
+              `[panel] 项目 ${projectId} 的供应商已不存在，已退化为「${SOFTWARE_SUBSCRIPTION_PROVIDER}」：`,
+              degraded.map((item) => `${item.role}=${item.provider}`).join(', '),
+            )
+          }
           rt.project = reloaded
           await rt.runtime.dispose().catch(() => undefined)
         } catch (error) {

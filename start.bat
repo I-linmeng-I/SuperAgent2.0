@@ -15,19 +15,19 @@ if errorlevel 1 call :ensureNode
 if errorlevel 1 goto setupFailed
 where npm >nul 2>nul
 if errorlevel 1 (
-  echo 未找到 npm。请重新打开终端，或手动安装 Node.js LTS。
+  echo δ�ҵ� npm�������´��նˣ����ֶ���װ Node.js LTS��
   goto setupFailed
 )
 
 call npm ls --depth=0 >nul 2>nul
 if errorlevel 1 (
-  echo 项目依赖缺失或不完整。请在仓库目录执行 npm install 后重试。
+  echo ��Ŀ����ȱʧ�����������ڲֿ�Ŀ¼ִ�� npm install �����ԡ�
   goto setupFailed
 )
 
-rem === ZCode 路径配置 ===
-rem 优先以当前运行中的 ZCode 进程目录为准（防止误改环境变量）；未运行时才读取下方环境变量或默认目录。
-rem 如未运行且安装在自定义目录，可取消下方两行注释并改为实际路径：
+rem === ZCode ·������ ===
+rem �����Ե�ǰ�����е� ZCode ����Ŀ¼Ϊ׼����ֹ��Ļ�����������δ����ʱ�Ŷ�ȡ�·�����������Ĭ��Ŀ¼��
+rem ��δ�����Ұ�װ���Զ���Ŀ¼����ȡ���·�����ע�Ͳ���Ϊʵ��·����
 rem set "ZCODE_CLI_PATH=D:\ZCode\resources\glm\zcode.cjs"
 rem set "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=D:\ZCode\resources\config\provider\zcode-builtin.json"
 set "ZCODE_PROC_ROOT="
@@ -56,9 +56,9 @@ if not defined ZCODE_CLI_PATH (
   )
 )
 
-rem === Codex 路径配置 ===
-rem 优先以当前运行中的 Codex 进程目录为准；未运行时再探微软商店包或默认目录。
-rem 如安装在自定义目录，可取消下方注释并改为实际路径：
+rem === Codex ·������ ===
+rem �����Ե�ǰ�����е� Codex ����Ŀ¼Ϊ׼��δ����ʱ��̽΢���̵����Ĭ��Ŀ¼��
+rem �簲װ���Զ���Ŀ¼����ȡ���·�ע�Ͳ���Ϊʵ��·����
 rem set "CODEX_CLI_PATH=C:\Users\you\.codex\plugins\.plugin-appserver\codex.exe"
 set "CODEX_PROC_BIN="
 for /f "usebackq delims=" %%I in (`powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Name Codex,codex -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -First 1; if ($p) { $d = Split-Path -Parent $p; foreach ($c in @((Join-Path $d 'resources\codex.exe'), (Join-Path $d 'app\resources\codex.exe'), $p)) { if (Test-Path $c) { $c; break } } }" 2^>nul`) do (
@@ -78,12 +78,12 @@ if not defined CODEX_CLI_PATH (
   )
 )
 
-echo Harness 需自行安装并完成配置。
+echo Harness �����а�װ��������á�
 call npm start
 set "exitCode=%errorlevel%"
 if not "%exitCode%"=="0" (
   echo.
-  echo 启动失败。
+  echo ����ʧ�ܡ�
   pause
 )
 exit /b %exitCode%
@@ -91,10 +91,10 @@ exit /b %exitCode%
 :ensureGit
 where winget >nul 2>nul
 if errorlevel 1 (
-  echo 未找到 Git。请安装 Git，或先安装 Windows 应用程序安装程序 winget。
+  echo δ�ҵ� Git���밲װ Git�����Ȱ�װ Windows Ӧ�ó���װ���� winget��
   exit /b 1
 )
-choice /C YN /N /M "未找到 Git。是否通过 winget 安装？[Y/N] "
+choice /C YN /N /M "δ�ҵ� Git���Ƿ�ͨ�� winget ��װ��[Y/N] "
 if errorlevel 2 exit /b 1
 winget install --id Git.Git --exact --accept-package-agreements --accept-source-agreements
 if errorlevel 1 exit /b 1
@@ -102,7 +102,7 @@ if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH
 if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "PATH=%LocalAppData%\Programs\Git\cmd;%PATH%"
 where git >nul 2>nul
 if errorlevel 1 (
-  echo Git 已安装。请重新打开终端后再次启动。
+  echo Git �Ѱ�װ�������´��ն˺��ٴ�������
   exit /b 1
 )
 exit /b 0
@@ -110,10 +110,10 @@ exit /b 0
 :ensureNode
 where winget >nul 2>nul
 if errorlevel 1 (
-  echo 需要 Node.js 22.12+、24.x 或 26+。请安装 Windows 应用程序安装程序 winget，或手动安装 Node.js LTS。
+  echo ��Ҫ Node.js 22.12+��24.x �� 26+���밲װ Windows Ӧ�ó���װ���� winget�����ֶ���װ Node.js LTS��
   exit /b 1
 )
-choice /C YN /N /M "Node.js 版本不兼容或未安装。是否通过 winget 安装/更新 LTS？[Y/N] "
+choice /C YN /N /M "Node.js �汾�����ݻ�δ��װ���Ƿ�ͨ�� winget ��װ/���� LTS��[Y/N] "
 if errorlevel 2 exit /b 1
 winget upgrade --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
 if errorlevel 1 winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
@@ -121,17 +121,17 @@ if errorlevel 1 exit /b 1
 if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
 node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)" >nul 2>nul
 if errorlevel 1 (
-  echo Node.js 已安装或更新，但当前终端未识别兼容版本。请重新打开终端后再次启动。
+  echo Node.js �Ѱ�װ����£�����ǰ�ն�δʶ����ݰ汾�������´��ն˺��ٴ�������
   exit /b 1
 )
 where npm >nul 2>nul
 if errorlevel 1 (
-  echo 未找到 npm。请重新打开终端后再次启动。
+  echo δ�ҵ� npm�������´��ն˺��ٴ�������
   exit /b 1
 )
 exit /b 0
 
 :setupFailed
-echo 环境准备未完成。请检查提示并重试。
+echo ����׼��δ��ɡ�������ʾ�����ԡ�
 pause
 exit /b 1

@@ -610,11 +610,12 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       const harness = requestUrl.searchParams.get('harness')?.trim() ?? ''
-      if (harness !== 'copilot' && harness !== 'zcode') {
+      // 三元联合收窄后正好是 HarnessKind，别在这里再维护一份 harness 名单
+      if (harness !== 'copilot' && harness !== 'zcode' && harness !== 'codex') {
         sendJson(res, 400, {
           ok: false,
           error: 'invalid_harness',
-          message: 'harness 只能是 copilot 或 zcode',
+          message: 'harness 只能是 copilot、zcode 或 codex',
           models: [],
         })
         return

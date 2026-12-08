@@ -248,6 +248,13 @@ export const DEFAULT_BROWSER_OPEN_MODE: BrowserOpenMode = 'bootstrap'
  */
 export const SOFTWARE_SUBSCRIPTION_PROVIDER = '软件订阅'
 
+/**
+ * 角色指向的 BYOK 供应商被删除后退化用的模型。
+ *
+ * `auto` 是 Copilot 订阅的通用默认（`panel/assets.ts` 与 `panel/projects.ts` 同源）。
+ */
+export const SUBSCRIPTION_FALLBACK_MODEL = 'auto'
+
 export function isSoftwareSubscriptionProvider(name: unknown): boolean {
   return name === SOFTWARE_SUBSCRIPTION_PROVIDER
 }

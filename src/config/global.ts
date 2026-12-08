@@ -3,9 +3,17 @@ import path from 'node:path'
 import {
   normalizeBrowserOpenMode,
   normalizeWebPort,
+  SOFTWARE_SUBSCRIPTION_PROVIDER,
+  SUBSCRIPTION_FALLBACK_MODEL,
   type BrowserOpenMode,
 } from './defaults.js'
-import { loadAllProjectConfigs, type ProjectConfig } from './project.js'
+import {
+  degradeInvalidProviders,
+  loadAllProjectConfigs,
+  persistProviderDegradation,
+  type ProjectConfig,
+  type ProviderDegradation,
+} from './project.js'
 
 export interface GlobalConfig {
   web: { port: number; openBrowser?: BrowserOpenMode }
@@ -48,6 +56,8 @@ export interface LoadedWorkspaceConfig {
   global: GlobalConfig
   projects: ProjectConfig[]
   defaultProject: ProjectConfig
+  /** 本次加载中被自动退化为「软件订阅」的角色（已写回 `project.json`） */
+  degraded?: ProviderDegradation[]
 }
 
 export async function loadGlobalConfig(configPath: string = 'data/config.json'): Promise<GlobalConfig> {
@@ -135,5 +145,42 @@ export async function loadWorkspaceConfig(dataDir: string = 'data'): Promise<Loa
     )
   }
 
-  return { global, projects, defaultProject }
+  // 供应商被删掉后不再保留死值：就地退化为「软件订阅 / auto」并写回盘。
+  // 写盘失败只告警 —— 内存已退化，本次启动照常可用，下次启动会重试。
+  const degraded = degradeInvalidProviders(projects, global.providers)
+  for (const [projectId, changes] of groupByProject(degraded)) {
+    const detail = degraded
+      .filter((item) => item.projectId === projectId)
+      .map((item) => `${item.role}=${item.provider}`)
+      .join(', ')
+    try {
+      await persistProviderDegradation(projectId, changes, projectsDir)
+      console.warn(
+        `[config] 项目 ${projectId} 的供应商已不存在，已退化为「${SOFTWARE_SUBSCRIPTION_PROVIDER}」并写回：${detail}`,
+      )
+    } catch (error) {
+      console.warn(
+        `[config] 项目 ${projectId} 的失效供应商退化未能写盘（本次启动按「软件订阅」运行）：`,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+
+  return { global, projects, defaultProject, ...(degraded.length > 0 ? { degraded } : {}) }
+}
+
+function groupByProject(
+  degraded: readonly ProviderDegradation[],
+): Map<string, { role: ProviderDegradation['role']; provider: string; model: string }[]> {
+  const grouped = new Map<string, { role: ProviderDegradation['role']; provider: string; model: string }[]>()
+  for (const item of degraded) {
+    const list = grouped.get(item.projectId) ?? []
+    list.push({
+      role: item.role,
+      provider: SOFTWARE_SUBSCRIPTION_PROVIDER,
+      model: SUBSCRIPTION_FALLBACK_MODEL,
+    })
+    grouped.set(item.projectId, list)
+  }
+  return grouped
 }

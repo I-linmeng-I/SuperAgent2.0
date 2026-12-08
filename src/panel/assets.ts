@@ -1043,22 +1043,25 @@ async function projectHasActiveTasks(projectId) {
   }
 }
 
+/** 当前值不在可选供应商里（已从设置页删除）时返回它，否则返回空串。 */
+function unknownProvider(provider, availableProviders) {
+  if (!provider) return '';
+  const known = [SUBSCRIPTION_PROVIDER].concat(availableProviders || []);
+  return known.indexOf(provider) === -1 ? provider : '';
+}
+
 function providerSelectFor(current, availableProviders) {
   const sel = el('select');
   const names = [];
   for (const name of [SUBSCRIPTION_PROVIDER].concat(availableProviders || [])) {
     if (name && names.indexOf(name) === -1) names.push(name);
   }
+  // 供应商已被删除：不把死值补回下拉（否则保存时原样写回），退到「软件订阅」
+  const selected = unknownProvider(current, availableProviders) ? SUBSCRIPTION_PROVIDER : current;
   for (const name of names) {
     const opt = el('option', null, name);
     opt.value = name;
-    if (name === current) opt.selected = true;
-    sel.append(opt);
-  }
-  if (current && names.indexOf(current) === -1) {
-    const opt = el('option', null, current);
-    opt.value = current;
-    opt.selected = true;
+    if (name === selected) opt.selected = true;
     sel.append(opt);
   }
   return sel;
@@ -1113,6 +1116,25 @@ async function openProjectEditor(row) {
       el('div', 'sec-hint', '当前有活跃任务：供应商暂时锁定，完成任务或驳回后才能切换。'),
     );
   }
+  // 供应商被删掉的角色：提示已退化（列表里已改为「软件订阅」，直接保存即写回盘）
+  const missingProviders = {};
+  for (const role of PROJECT_ROLES) {
+    const cfg = view.models && view.models[role];
+    const unknown = unknownProvider(cfg && cfg.provider, view.availableProviders);
+    if (unknown) missingProviders[role] = unknown;
+  }
+  const missingRoles = Object.keys(missingProviders);
+  if (missingRoles.length > 0) {
+    const names = [...new Set(missingRoles.map((role) => missingProviders[role]))].join('、');
+    roleSection.append(
+      el(
+        'div',
+        'sec-hint bad',
+        '供应商「' + names + '」已从设置页删除，' + missingRoles.join('、') +
+          ' 已退化为「软件订阅」，直接保存即写回。',
+      ),
+    );
+  }
 
   const providerSelects = {};
   const harnessSelects = {};
@@ -1140,6 +1162,9 @@ async function openProjectEditor(row) {
 
     const providerSel = providerSelectFor(cfg.provider || SUBSCRIPTION_PROVIDER, view.availableProviders);
     providerSel.disabled = hasActive;
+    if (providerSel.dataset.invalidProvider) {
+      missingProviders[role] = providerSel.dataset.invalidProvider;
+    }
     if (hasActive) providerSel.title = '当前有活跃任务，完成后才能切换供应商';
 
     const modelInput = el('select');
