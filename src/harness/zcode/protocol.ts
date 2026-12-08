@@ -310,3 +310,23 @@ export const ZCODE_METHODS = {
   // Server -> Client 通知
   sessionEvent: 'session/event',
 } as const
+
+/**
+ * `session/requestRuntimePreferences` 的应答。
+ *
+ * 服务端按自身版本严格校验该应答，旧版本会以 `unrecognized_keys` 拒绝未知字段。
+ * 字段名在此单点声明，应答构造与「版本不匹配」识别共用。
+ */
+export const ZCODE_RUNTIME_PREFERENCES = {
+  nativeSearchEnhancementsEnabled: false,
+  toolSearchMode: 'off',
+  totalTokensReminderEnabled: false,
+  agentAlwaysBackgroundEnabled: false,
+  memoryEnabled: false,
+  askUserQuestionAutoResolutionEnabled: false,
+  modelContextBudgetStrategy: 'preflight-v1',
+} as const
+
+export const ZCODE_RUNTIME_PREFERENCE_KEYS: readonly string[] = Object.keys(
+  ZCODE_RUNTIME_PREFERENCES,
+)

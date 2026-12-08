@@ -33,6 +33,7 @@ import {
 } from './options.js'
 import {
   ZCODE_METHODS,
+  ZCODE_RUNTIME_PREFERENCES,
   type ZCodeMcpListResult,
   type ZCodeMcpServerSpec,
   type ZCodeSessionSnapshot,
@@ -60,15 +61,7 @@ export function createZCodeServerRequestHandler(
   return (method: string, params: unknown) => {
     switch (method) {
       case ZCODE_METHODS.requestRuntimePreferences:
-        return {
-          nativeSearchEnhancementsEnabled: false,
-          toolSearchMode: 'off',
-          totalTokensReminderEnabled: false,
-          agentAlwaysBackgroundEnabled: false,
-          memoryEnabled: false,
-          askUserQuestionAutoResolutionEnabled: false,
-          modelContextBudgetStrategy: 'preflight-v1',
-        }
+        return ZCODE_RUNTIME_PREFERENCES
       case ZCODE_METHODS.readReplyLanguage:
         return { language: null }
       case ZCODE_METHODS.requestPermission: {
@@ -310,11 +303,10 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
 
     async listMcpServers(listOptions?: { workingDirectory?: string }): Promise<McpServerInfo[]> {
       const active = await ensureTransport()
+      const dir = listOptions?.workingDirectory?.trim() || options.baseDirectory || process.cwd()
       try {
         const result = await active.request<ZCodeMcpListResult>(ZCODE_METHODS.mcpList, {
-          ...(listOptions?.workingDirectory
-            ? { workspace: buildWorkspace(listOptions.workingDirectory) }
-            : {}),
+          workspace: buildWorkspace(dir),
         })
         const items = result.servers ?? result.items ?? []
         return items.map((server) => {

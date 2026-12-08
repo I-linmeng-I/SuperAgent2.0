@@ -43,7 +43,7 @@ import { buildBotAddedMessage } from './flows/bootstrap.js'
 import { compileSessionSpec } from './flows/spec.js'
 import type { TaskSnapshot } from './flows/worker-report.js'
 import { createHarnessClientByKind } from './harness/factory.js'
-import { assertManagerMcpGuarded, disabledServersFor } from './harness/mcp.js'
+import { disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
 import type { HarnessClient, HarnessKind, McpServerInfo } from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
@@ -348,13 +348,13 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           ? join(dataDir, '..', '.worktrees', rtRef.project.id, taskId)
           : undefined
         const taskRoot = taskId ? join(dataDir, 'projects', rtRef.project.id, taskId) : undefined
-        // 清单拿不到时包工头的「全禁」退化为「只禁全局名单」—— 与其静默放行，
-        // 不如让这类角色直接拒绝开工。
-        assertManagerMcpGuarded({
-          role: req.role,
-          degraded: mcpCatalog.degraded,
-          ...(mcpCatalog.error ? { error: mcpCatalog.error } : {}),
-        })
+        // MCP 清单获取失败时降级放行（只叠加全局禁用名单），不阻断会话启动；
+        // ZCode 侧包工头仍由 toolAllowlist: [] 硬封零工具。
+        if (mcpCatalog.degraded) {
+          console.warn(
+            `[mcp] 清单处于降级状态（${mcpCatalog.error ?? '未知原因'}），role=${req.role} 将以默认/全局禁用名单继续启动`,
+          )
+        }
 
         // 包工头与记忆归纳全禁 MCP；工人按**本项目** project.json 的 workerMcpServers
         // （未设 = 只叠全局禁用）

@@ -64,6 +64,10 @@ rl.on('line', async (line) => {
     return;
   }
   if (method === 'mcp/list') {
+    if (!params || !params.workspace || typeof params.workspace !== 'object') {
+      send({ id, error: { code: -32602, message: 'Invalid params — workspace: expected object, received undefined' } });
+      return;
+    }
     const auth = await askClient('interaction/requestOfficialMcpAuthHeaders', {
       requestId: 'auth-1', workspace: params.workspace, pluginId: 'official', mcpKey: 'sites', targetOrigin: 'https://zcode.z.ai',
     });
@@ -178,6 +182,10 @@ describe('zcode transport + client + session（fake app-server 离线验证）',
 
     const servers = await client.listMcpServers({ workingDirectory: dir })
     expect(servers).toEqual([{ name: 'github', source: 'user', type: 'http', enabled: true }])
+
+    // 省略 workingDirectory 时也必须自动补齐 workspace，避免 ZCode 报 -32602
+    const serversDefault = await client.listMcpServers()
+    expect(serversDefault).toEqual([{ name: 'github', source: 'user', type: 'http', enabled: true }])
 
     const handle = await client.createSession(
       {
