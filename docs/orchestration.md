@@ -583,9 +583,9 @@ interface TranscriptPort {
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | 工人块（`full`）    | `**[{agent}]**` + 工人原文（保留换行与 Markdown，上限 `WORKER_BLOCK_MAX = 4000` 字）；用户要靠原文判断审计判得对不对 |
 | 工人行（`compact`） | `[{agent}] {summary}，交给 {nextAgent}。`；`summary` 以「我完成了：」开头，≤ 60 字，超长加 `…`                   |
-| 分隔线                | 卡片 `hr` 元素（正文里的 `---` 被切分吃掉后补回，见 `renderBodyElements`）                                             |
-| 审计行                | `[planner] 判定 {verdict} · 依据 {F*} · {去向} · {门禁摘要}`                                                        |
-| 整体                  | 一张飞书卡片（无 header），不分条发送                                                                                   |
+| 分隔线                | 卡片 `hr` 元素（`renderBodyElements` 补回；相邻折叠面板间、`## 任务进度` → `## 风险` 间、`planner 判定` 下方省略） |
+| 审计行                | `[planner] 判定 {verdict} · 依据 {F*} · {去向} · {门禁摘要}`（按结果以飞书颜色枚举着色）                         |
+| 整体                  | 一张飞书 CardKit 2.0 卡片（蓝底角色顶栏如 `[worker]`，`buttons: []`），可选在末尾内嵌「启动服务」区；不分条发送    |
 
 **必须走富文本发送**：整条经 `sendMergeCard` 以 CardKit 2.0 卡片投递（正文按 `SECTION_SEPARATOR` 切成 `markdown` / `hr` / `collapsible_panel` 元素）；其余通知类消息仍走 `sendToTask({ format: 'markdown' })` 或 `askUser({ format: 'markdown' })`，飞书侧编成 `post` + `md` 元素。用纯 `text` 会把 `**粗体**` / `### 标题` / 列表符号原样当成字符喷出来——2026-11-30 实测，用户无法阅读工人产出，也就无法判断 `PASS` 对不对。
 
@@ -711,7 +711,7 @@ interface TranscriptPort {
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
 11. `charter` + `handoff_logs` + `flow_effects` 单事务落盘。
-12. `notify` 发一张卡片（工人块 + `hr` + 审计行，`effectKey` 去重；CardKit 2.0，`elements` 多元素，无 header）。
+12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 三个折叠面板 + 可选内嵌启动服务区，`effectKey` 去重）。
 13. `maintenance` 异步触发，释放锁。
 
 ### 6.1 结构化输出（`responseSchema`）—— 已实测生效，作为第一道防线
@@ -1019,11 +1019,16 @@ flowchart LR
 
 **与 autopilot 的关系**：这是 autopilot 的手工等价物。**v0 不开 autopilot**（§10.2）。
 
-### 9.2.1 长轮进度播报（2026-12-06 加，用户「太折磨」反馈）
+### 9.2.1 实时流式思考过程卡与长轮进度降级（2026-12-09 升级）
 
-**问题**：真实任务一棒一小时起步，此前的**唯一**过程可见性是用户手发 `/status` 采样一次 —— 用户既不知道工人在干什么，又必须在 `stalled` 后手打「继续」，观感等同于坐牢。
+**实时流式思考卡（默认启用）**：当通信层实现 `openThinkingStream`（生产飞书 `LarkComm` 默认开启）时，不再等 10 分钟发静态文本，改为在工人产生首条思考块或工具调用时**懒创建**一张 CardKit 2.0 流式卡片（`src/lark/thinking-card.ts` + `src/flows/thinking-stream.ts`）：
 
-**动作**：`runWorkerRound` 期间起独立定时器，每 `worker.progressEveryMinutes`（默认 10 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
+- **运行中**：`streaming_mode: true`，`collapsible_panel` 默认展开（`expanded: true`），通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**实时流式刷出推理块与工具调用（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期，超 8000 字保留尾部防撞 30KB 卡片体积上限。
+- **结束后**：`finally` 保证收口，调 `cardElement.patch` 自动将折叠面板收起（`expanded: false`）并更新标题为 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`），随后调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
+- **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/stop` 撤回本轮时会一并撤掉。
+- **已验证（2026-12-09）**：真机飞书群 `tests/live/card-preview.test.ts -t "流式思考过程卡"` 一次通过（开卡 → 流式更新 → 自动折叠收起 → 关流式全链路 0 报错）；离线单测见 `tests/flows/thinking-stream.test.ts`（6 用例）。
+
+**降级兜底（定时进度文本播报）**：当通信层未提供 `openThinkingStream`（如离线单测或精简入口）时，自动回退到原 `startProgressReport` 定时器：每 `worker.progressEveryMinutes`（默认 10 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
 
 ```
 ⏳ 工人还在跑（已 12m40s，工具 38 次）

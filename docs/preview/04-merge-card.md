@@ -3,9 +3,9 @@
 > **何时出现**：审计放行后需要你点头合入基线时。
 > **谁产出**：正文由 `src/flows/render-card.ts` → `renderMergeCardBody` 拼，外层由
 > `src/lark/outbound.ts` → `buildMergeCard` 套，经 `Notifier.sendMergeCard` 发出。
-> **注意**：这是**真卡片**（`schema: '2.0'`），不是 markdown 消息 —— 卡片支持 `<font>`、`text_size`、
-> `hr`、按钮、`collapsible_panel`、header 配色。播报卡现在也是 CardKit 卡片（无 header），
-> 三处「本轮修改」都做成默认收起的折叠面板，长清单不再挤掉正文。
+> **注意**：这是**真卡片**（`schema: '2.0'`），不是 markdown 消息 —— 卡片支持 `<font color='枚举'>`、`text_size`、
+> `hr`、按钮、`collapsible_panel`、header 配色。播报卡现在也是 CardKit 卡片（蓝底角色顶栏），
+> 「本轮修改」「文件验证」「命令验证」三节统一做成独立折叠面板：修改默认收起，验证全过默认收起、报错自动展开。
 
 分层的原因：`lark/` 层不认识「本轮修改」这类业务概念，只负责套 header 和按钮；
 正文长什么样全在 `flows/` 里算好。所以调排版不用碰 `lark/`。
@@ -22,22 +22,18 @@
 │                                                  │
 │ ────────────────────────────────────────────────  │
 │                                                  │
-│ ## 本轮修改 · 2 个文件 +24 −0                    │  ← 折叠面板标题，默认收起
+│ # 本轮修改 · 2 个文件 +24 −0                     │  ← 折叠面板标题，默认收起
 │                                                  │
 │ - **average.ts** `src/util/` +24 −0              │  ← 展开后：+N 绿、−M 红
 │                                                  │
 │ > 新增 average()，对空数组返回 0…                  │  ← 简介（来自 changes.json）
 │                                                  │
-│ - **logo.png** `assets/` 二进制                   │  ← 二进制不着色行数
+│ - **logo.png** `assets/` 二进制                   │  ← 二进制着 orange
 │                                                  │
-│ ────────────────────────────────────────────────  │
+│ ## 文件验证 （1/1）                               │  ← 折叠面板，全过绿收起/失败展开
+│ - ✔ `src/util/average.ts`                        │
 │                                                  │
-│ ### 文件验证                                      │
-│ - [X] `src/util/average.ts`                      │
-│                                                  │
-│ ────────────────────────────────────────────────  │
-│                                                  │
-│ ### 命令验证                                      │
+│ ## 命令验证 （1/1）                               │  ← 折叠面板，全过绿收起/失败展开
 │                                                  │
 │ **验证指令：`node -e check-average`**             │
 │                                                  │
@@ -71,7 +67,7 @@
 │                                                  │
 │ ────────────────────────────────────────────────  │
 │                                                  │
-│ ## 本轮修改 · 2 个文件 +65 −0                    │  ← 折叠面板，默认收起
+│ # 本轮修改 · 2 个文件 +65 −0                     │  ← 折叠面板，默认收起
 │ …                                                │
 └──────────────────────────────────────────────────┘
 ```
@@ -92,8 +88,8 @@
 
 1. 首行：``任务 `T-…` 已完成，请审核合并。``
 2. 冲突块（有 `conflictFiles` 时）
-3. `## 本轮修改 · N 个文件 +X −Y`（有 `changedFiles` 时）→ 折叠面板
-4. `### 文件验证` / `### 命令验证`（有对应 gate 时）
+3. `# 本轮修改 · N 个文件 +X −Y`（有 `changedFiles` 时）→ 折叠面板（默认收起）
+4. `## 文件验证 （passed/total）` / `## 命令验证 （passed/total）`（有对应 gate 时）→ 各自独立折叠面板（全过默认收起、有失败自动展开；相邻折叠面板间不插 `hr`）
 5. `**摘要**：`（有 `summary` 时）
 
 **缺数据就整节不出现**，不留空壳标题。所以生产卡经常只有前 1、3、4 节 ——
@@ -111,7 +107,7 @@
 
 ```markdown
 **⚠️ 存在冲突（工人尚未处理冲突，需在 worktree 内解决）：**
-- **average.ts** `src/util/` <font color="#5fb862">+24</font> <font color="#f78381">−0</font>
+- **average.ts** `src/util/` <font color='green'>+24</font> <font color='red'>−0</font>
 - **assets.ts** `src/panel/`
 ```
 
@@ -121,35 +117,35 @@
 > 与 main 上的 `average()` 重名。保留了本分支的签名（空数组返回 0），把 main 上的 JSDoc 合并进来。
 ```
 
-**`## 本轮修改 · N 个文件 +X −Y`** —— 整节变成**默认收起**的折叠面板；标题行只放统计，
+**`# 本轮修改 · N 个文件 +X −Y`** —— 整节变成**默认收起**的折叠面板；标题行只放统计，
 展开后每个文件一行，行下缩进一个 blockquote 放简介：
 
 ```markdown
-## 本轮修改 · 2 个文件 +24 −0
+# 本轮修改 · 2 个文件 <font color='green'>+24</font> <font color='red'>−0</font>
 
-- **average.ts** `src/util/` <font color="#5fb862">+24</font> <font color="#f78381">−0</font>
+- **average.ts** `src/util/` <font color='green'>+24</font> <font color='red'>−0</font>
 
 > 新增 average()，对空数组返回 0，非数字元素直接抛 TypeError
 
-- **logo.png** `assets/` <font color="#be9e71">二进制</font>
+- **logo.png** `assets/` <font color='orange'>二进制</font>
 
 > 替换为透明底版本
 ```
 
 文件名 = 末段，目录 = 带尾斜杠的前缀（根目录的文件只出文件名）。
-`+N` 走 `#5fb862`、`−M` 走 `#f78381`、二进制走 `#be9e71` 写「二进制」（numstat 报 `-`，行数无意义）。
+配色统一用飞书 CardKit 2.0 颜色枚举（不支持 hex）：`+N` / 全通过走 `green`、`−M` / 失败走 `red`、二进制 / 部分通过走 `orange`。
 
-**`### 文件验证`**（`type: 'file_exists'` 的 gate）
+**`## 文件验证`**（`type: 'file_exists'` 的 gate；独立折叠面板，全过收起 / 有失败自动展开）
 
 ```markdown
-### 文件验证
-- [X] `src/util/average.ts`
+## 文件验证 <font color='green'>（1/1）</font>
+- <font color='green'>✔</font> `src/util/average.ts`
 ```
 
-**`### 命令验证`**（`type: 'command_pass'` 的 gate；一条 gate 一组「指令 → 输出 → 结论」）
+**`## 命令验证`**（`type: 'command_pass'` 的 gate；独立折叠面板，一条 gate 一组「指令 → 输出 → 结论」）
 
 ````markdown
-### 命令验证
+## 命令验证 <font color='red'>（0/1）</font>
 
 **验证指令：`npm run lint`**
 
@@ -196,9 +192,11 @@ src/util/average.ts
       { tag: 'markdown', content: '任务 `T-…` 已完成，请审核合并。' },
       { tag: 'hr' },
       { tag: 'collapsible_panel', expanded: false,      // ← 本轮修改节，默认收起
-        header: { title: { tag: 'markdown', content: '本轮修改 · 2 个文件 +24 −0' }, … },
+        header: { title: { tag: 'markdown', content: '**本轮修改** · 2 个文件 <font color=\'green\'>+24</font> <font color=\'red\'>−0</font>' }, … },
         elements: [ { tag: 'markdown', content: '<文件行…>' } ] },
-      { tag: 'markdown', content: '### 命令验证\n…' },
+      { tag: 'collapsible_panel', expanded: false,      // ← 命令验证节，全过收起 / 失败展开
+        header: { title: { tag: 'markdown', content: '**命令验证** <font color=\'green\'>（1/1）</font>' }, … },
+        elements: [ { tag: 'markdown', content: '<验证明细…>' } ] },
       { tag: 'hr' },
       { tag: 'column_set', flex_mode: 'none', horizontal_spacing: 'small',
         columns: [批准合并/primary, 打回返工/default, 直接驳回/danger] },
@@ -209,9 +207,9 @@ src/util/average.ts
 
 - `title` 由 `flows/` 决定，`lark/` 原样放到 header 和 `config.summary`，**不自己拼**。
 - 正文由 `flows/` 侧 `renderBodyElements` 按 `SECTION_SEPARATOR` 切成**多个**元素：
-  普通节是 `markdown`，节间补 `hr`（正文里的 `---` 被切分吃掉后补回），
-  `本轮修改` 那一节变 `collapsible_panel`。播报卡、基线清理卡走同一条路。
-- 只有 `elements`（无 `title`）时整卡不出 header、不出 `config.summary` —— 播报卡就是这样发的。
+  普通节是 `markdown`，节间补 `hr`（相邻折叠面板之间、`## 任务进度` → `## 风险` 之间、`planner 判定` 下方不插 `hr`），
+  `# 本轮修改`、`## 文件验证`、`## 命令验证` 各自转成 `collapsible_panel`（基线清理卡的 `# 会被覆盖的改动` 走同一条路）。
+- 播报卡同样有蓝底角色 `title`（如 `[worker]`），通过 `buttons: []` 省略底部审批按钮；若本棒声明了端口服务，则把启动服务区直接拼在 `elements` 末尾。
 - 按钮是 `column_set` 里的 `button`，`behaviors: [{ type: 'callback', value: { action, taskId, projectId } }]`。
 
 ## 每节的数据从哪来
@@ -248,7 +246,7 @@ src/util/average.ts
 
 ---
 
-## 本轮修改 · 1 个文件 +8 −2
+# 本轮修改 · 1 个文件 +8 −2
 
 - `AGENTS.md`  +8 −2
 

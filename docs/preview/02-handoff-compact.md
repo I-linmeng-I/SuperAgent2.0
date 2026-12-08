@@ -3,7 +3,7 @@
 > **何时出现**：任务级 `verbose = off` 时，每棒只发这两段（**仍每棒都发**）。
 > **谁产出**：`src/flows/notify.ts` → `formatHandoffMessage({ detail: 'compact' })`。
 > **结构**：工人行 + 分隔线 + 判定行。不做「本轮修改 / 验证 / 待办 / 风险」展开。
-> **载体**：CardKit 2.0 卡片（`sendMergeCard`，无 header）。两段各是一个 `markdown` 元素，中间是 `hr` 元素。
+> **载体**：CardKit 2.0 卡片（`sendMergeCard`，蓝底角色顶栏如 `[worker]`）。两段各是一个 `markdown` 元素，中间是 `hr` 元素。
 
 ---
 
