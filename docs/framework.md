@@ -238,13 +238,13 @@ SuperAgent2.0/
 
 #### 本地启动
 
-安装 Node.js 和 npm 后，在仓库目录执行一次 `npm install`。之后按系统启动：
+需要 Git、npm，以及 Node.js `^22.12.0 || ^24.0.0 || >=26.0.0`。启动脚本会检测 Git、Node.js 和项目依赖；缺少 Git 或 Node.js 版本不兼容时，会询问是否通过系统包管理器安装或更新。依赖缺失或不完整时会提示在仓库目录运行 `npm install`。
 
 - Windows：双击 `start.bat`。
 - macOS：双击 `start.command`；如提示权限不足，在终端执行 `chmod +x start.command`。
 - Linux：在终端执行 `sh start.sh`；如需直接运行或双击，先执行 `chmod +x start.sh`。
 
-启动脚本会切换到仓库目录并执行 `npm start`，不会自动安装或更新依赖。首次启动会按入口逻辑初始化数据目录并进入面板配置流程。
+Windows 自动安装需要 winget；macOS 需要 Homebrew；Linux 自动安装支持 apt、dnf 和 pacman。若系统包管理器提供的 Node.js 版本不兼容，请手动安装上述版本范围内的 Node.js。脚本不会安装 Harness；请自行安装并配置所选 Harness。首次启动会按入口逻辑初始化数据目录并进入面板配置流程。
 
 ### 4.2 domain（纯类型）
 
