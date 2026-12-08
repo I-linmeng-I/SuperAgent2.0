@@ -108,7 +108,7 @@ describe('WTN 目录提示句', () => {
       worktreePath: 'D:\\repo\\.worktrees\\p1\\t1',
     })
     expect(body).toContain('D:\\repo\\.worktrees\\p1\\t1')
-    expect(body).toContain('需在 worktree 内解决')
+    expect(body).toContain('需在 任务工作区 内解决')
   })
 
   it('WTN-08 没有冲突时卡片不出现路径（不制造噪音）', () => {

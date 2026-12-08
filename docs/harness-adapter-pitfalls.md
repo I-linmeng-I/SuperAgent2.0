@@ -1,0 +1,78 @@
+# 新 Harness 适配踩坑与检查清单
+
+本文档沉淀 SuperAgent 2.0 接入多 Harness（Copilot SDK、ZCode）时实际踩过的坑，供后续接入 Codex CLI、Claude Code 或其他 Agent Runtime 时逐项对照。
+
+---
+
+## 1. 进程定位与环境变量
+
+- **不要假设命令一定在 `PATH` 里**：桌面端自带的 CLI（如 ZCode）通常藏在安装目录的 `resources/` 下，普通用户的 `PATH` 里根本没有它，直接 `spawn('xxx')` 必然 `ENOENT`。
+- **优先反查正在运行的进程目录，并覆写环境变量**：小白容易配错或改坏环境变量。按「**运行中进程目录（最高优先，覆盖 env） → 显式环境变量 → 平台默认安装目录 → PATH 兜底**」解析；子进程启动时记得用最终结果覆盖对应 env，不要只在 env 为空时才写。
+- **延迟动态解析**：客户端不要在构造期把路径写死；transport 未启动时每次调用都重新探测，这样用户看到 `ENOENT` 提示后直接打开对应桌面端再点「重试」即可生效，无需重启 SuperAgent。
+- **跨平台启动脚本同步**：`start.bat`（Windows）与 `start.sh`（macOS / Linux，`start.command` 复用）都要同步加入进程探测与默认目录探测，并给出 `ENOENT` 可操作的错误提示。
+
+---
+
+## 2. 传输协议与冷启动
+
+- **校验真实线协议，不要想当然加标准字段**：ZCode 的 NDJSON RPC 用 strict schema，带了 `jsonrpc: "2.0"` 会被静默忽略或拒绝；接入新 Harness 前先跑最小 stdio 探针抓真实帧格式。
+- **识别冷启动耗时**：部分 Runtime 启动时会初始化 SQLite、插件与 Provider Registry（ZCode 冷启动实测约 24 秒）。首次探活超时要留足（如 60s），不要用普通请求的短超时。
+- **必答反向请求（Server → Client）**：Headless 模式下，服务端发来的权限审批、用户输入、运行偏好、语言、Header、官方 MCP 鉴权等反向请求**必须全部有默认应答**，漏掉任意一个都会让会话无限挂起。
+  - 权限请求：`permissionMode === 'allow-all'` 时返回 `allow`，否则 `deny`。
+  - 用户输入请求：headless 无法交互，一律 `decline` / 取消，避免卡死。
+  - 记忆 / 工具搜索 / 自动回答等内置增强：在运行时偏好里显式关闭，防止与 SuperAgent 自己的记忆与编排冲突。
+
+---
+
+## 3. 模型、Provider 与思考强度（Reasoning）
+
+- **Provider 协议分流**：不同 Harness 支持的协议子集不同（如 ZCode 仅支持 `openai-chat-completions` 与 `anthropic-messages`，不支持 `azure` / `google`）。
+  - 适配器层对不支持的协议必须立即报 `invalid-options`。
+  - 面板层按 `availableModelsByHarness` 过滤候选模型，避免用户选到不可用组合。
+- **思考强度（`reasoningEffort`）严格校验与规则覆盖顺序**：
+  - 面板统一提供 6 档（`未设` / `none` / `minimal` / `low` / `medium` / `high`），但不同 Harness / 不同模型接受的枚举完全不同（如 `["disabled","enabled"]`、`["disabled","low","high","max"]`、`["low","medium","high","xhigh"]`）。
+  - 某些模型**强制要求**提供思考档位（不传直接报错），因此「未设」在目标模型有枚举约束时必须落一个安全默认（如 `low`）。
+  - `minimal` 语义是「轻度开启思考」，映射到无 `minimal` 档的模型时必须偏向 `low`，绝不能因为等距而落到 `disabled`。
+  - 读取外部内置规则文件（如 `zcode-builtin.json`）时，注意其是否采用**顺序覆盖（overlay）**：兜底规则 `.*` 往往排在第 0 条，命中第一条就 `return` 会导致所有模型误用兜底枚举，必须遍历到底取**最后一条**匹配规则。
+- **临时 Provider 配置文件热重载**：依赖外部配置文件注入 BYOK 凭证的 Harness，当 `InferenceSpec` 变化时必须重写临时文件并重启 transport；`stop()` 时务必清理临时文件。
+
+---
+
+## 4. 工具面与 MCP 边界
+
+- **工具名映射与去重**：编排层统一使用领域工具名（如 `view` / `glob` / `grep` / `edit` / `bash`），适配器负责翻译为目标 Harness 的真实工具名（如 ZCode 的 `Read` / `Glob` / `Grep` / `Edit` / `Bash`）；MCP 工具名（如 `mcp__server__tool`）原样透传。
+- **Manager 角色强制零工具（fail-closed）**：`mode === 'empty'` 下必须显式传空允许集（如 `toolAllowlist: []`），不可省略字段（很多 Harness 省略代表全开）。
+- **自定义 MCP 信任作用域**：部分 Harness 对 `scope: 'workspace'` 的 MCP 默认标记 `untrusted` 需要人工点击信任；headless 注入自定义 MCP 时应显式设为 `scope: 'user'`。
+- **`listMcpServers()` 参数与降级策略**：
+  - 调用 `mcp/list` 时注意目标协议是否要求必填 `workspace`（省略 `workingDirectory` 时应回退到 `baseDirectory || process.cwd()`）。
+  - MCP 清单获取失败时，不应一刀切阻断包工头会话启动：打印告警并保留全局禁用名单降级放行（特别是具备 `toolAllowlist: []` 硬封零工具的 Harness，本身不依赖 MCP 清单来隔离包工头）。
+
+---
+
+## 5. 会话回退（Rewind）与工作区快照
+
+- **区分「包含式」与「排除式」回退**：
+  - `SessionHandle.rewind(eventId)` 的契约是**排除式**：回退到 `eventId` 这一轮**之前**（丢弃该轮及之后历史）。
+  - 许多 Harness 的 `fork(messageId)` 是**包含式**（保留该消息）。适配器必须先拉消息列表找到 `eventId` 的下标，取**前一条消息**作为 fork 边界；若 `eventId` 是第 0 条，则新建空会话。
+- **Fork 产生新 `sessionId` 的写回**：回退若通过 fork 生成新会话，`RewindResult.newSessionId` 必须回传给 `RuntimeRouter`，同步更新内存 `slot.sessionId` 与持久化 `SessionIdRegistry`，同时关闭旧会话、订阅新会话。
+- **文件回退走 git 快照，不依赖 Harness 自带还原**：各 Harness 的文件跟踪语义不一（甚至不支持）；SuperAgent 统一使用 `src/git/snapshot.ts` 在每棒开始前拍 git 快照，回退时还原快照并只删除快照之后新增的未跟踪文件。
+- **Windows 目录句柄释放**：删除 worktree 前，必须断开工人会话并调用 Harness 的目录释放接口（如 `session/releaseUnderDirectory`），否则残留子进程占着 cwd 会导致 `git worktree remove` 报 `Permission denied`。
+
+---
+
+## 6. 事件归一化、结构化输出与看门狗
+
+- **同一工具调用去重计数**：一次工具调用可能依次发出 `scheduled` / `started` / `progress` / `result` 多条事件，必须按 `toolCallId` 去重后再计入 `toolCallCount` 和看门狗的「同工具同参数原地重试」计数。
+- **结构化输出兜底**：并非所有 Harness / 模型都原生支持 JSON Schema 严格输出，适配器在 `responseSchema` 场景下应先做确定性围栏剥离（`tryParseStructuredText`），失败时通过 `attachRawStructuredText` 把原始文本挂在 `HarnessError` 上，交由 `RuntimeRouter` 的一次性 JSON 修复口兜底。
+- **上下文用量不估算**：只上报 Harness / Provider 返回的真实 token 数与上下文窗口上限；未上报时留空（`undefined`），绝不按字数估算。
+
+---
+
+## 7. 接入新 Harness 的最小验收清单
+
+1. **离线单测**：选项翻译、错误码分类、fake stdio 进程（建会话、反向请求、流式事件、结构化输出、看门狗中止、排除式回退、目录释放、`ENOENT` 提示、进程目录优先解析）。
+2. **连接层与面板**：`factory.ts` 注册、`RuntimeRouter` 按 `(role, harness)` 切换、`availableModelsByHarness` 过滤、无活跃任务热切换接口与 UI 下拉。
+3. **真实 Live 测试**：
+   - Manager 零工具多轮对话 + 用量上报 + 结构化输出；
+   - `rewind()` 排除式回退真实验证（被回退轮次的事实在后续对话中彻底消失）；
+   - Worker 工具名映射真实读文件 + `tool-call` 事件归一化 + `stop()` 资源清理。

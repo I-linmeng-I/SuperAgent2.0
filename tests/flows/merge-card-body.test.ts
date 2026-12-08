@@ -62,13 +62,17 @@ describe('CARD-BODY-02 冲突块：措辞分「已处理」与「尚未处理」
 
   it('有 conflictNotes → 已处理，需复核', () => {
     const body = renderMergeCardBody({ ...base, conflictNotes: '把两边的校验合并了' })
-    expect(body).toContain('**⚠️ 存在冲突（工人已处理冲突，需在 worktree 内复核）：**')
+    expect(body).toContain(
+      '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人已处理冲突，需在 任务工作区 内复核）：**',
+    )
     expect(body).not.toContain('工人尚未处理冲突')
   })
 
   it('没 conflictNotes → 尚未处理，需解决', () => {
     const body = renderMergeCardBody(base)
-    expect(body).toContain('**⚠️ 存在冲突（工人尚未处理冲突，需在 worktree 内解决）：**')
+    expect(body).toContain(
+      '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人尚未处理冲突，需在 任务工作区 内解决）：**',
+    )
     expect(body).not.toContain('工人已处理冲突')
   })
 
@@ -220,12 +224,12 @@ describe('CARD-BODY-08 基线工作区待处理卡正文', () => {
   it('列出被挡文件、两个选项，并说明「自己处理过也能点第一个」', () => {
     const body = renderBaselineCardBody({ files: ['README.md', 'src/a.ts'] })
 
-    expect(body).toContain('基线工作区有未提交改动')
+    expect(body).toContain('原仓库工作区有未提交改动')
     expect(body).toContain('不是代码冲突')
     expect(body).toContain('- `README.md`')
     expect(body).toContain('- `src/a.ts`')
-    expect(body).toContain('提交基线改动并合并')
-    expect(body).toContain('丢弃基线改动并合并')
+    expect(body).toContain('提交原仓库改动并合并')
+    expect(body).toContain('丢弃原仓库改动并合并')
     expect(body).toContain('工作区已经干净时会直接合并')
   })
 

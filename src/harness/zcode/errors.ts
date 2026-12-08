@@ -7,11 +7,15 @@
 
 import { HarnessError, type HarnessErrorCode } from '../types.js'
 import { classifyError, messageOf, type ErrorHint } from '../copilot/errors.js'
-import type { ZCodeErrorBody, ZCodeErrorPayload } from './protocol.js'
-
+import {
+  ZCODE_RUNTIME_PREFERENCE_KEYS,
+  type ZCodeErrorBody,
+  type ZCodeErrorPayload,
+} from './protocol.js'
 const ZCODE_ABORT_RE = /\b(cancelled|canceled|aborted|stopped)\b/i
 const ZCODE_PERMISSION_RE = /permission[\s_-]*denied|not allowed|forbidden tool/i
 const ZCODE_INVALID_PARAMS_CODE = -32602
+const ZCODE_UNRECOGNIZED_KEYS_RE = /unrecognized_keys/i
 
 export class ZCodeRpcError extends Error {
   readonly rpcCode: number
@@ -36,6 +40,24 @@ function extractStatusCode(payload: ZCodeErrorPayload): number | undefined {
     .join(' ')
   const match = /\b(401|403|404|429|500|502|503|504)\b/.exec(combined)
   return match ? Number(match[1]) : undefined
+}
+
+/**
+ * 服务端按自身 schema 校验客户端应答，旧版本用 `unrecognized_keys` 拒绝它不认识的
+ * 运行时偏好字段。命中即说明客户端与服务端版本不匹配，按「请更新」提示，不暴露原始校验文本。
+ */
+function unsupportedPreferenceKeys(error: ZCodeRpcError): string[] {
+  let dataText = ''
+  if (error.data !== undefined) {
+    try {
+      dataText = JSON.stringify(error.data)
+    } catch {
+      dataText = ''
+    }
+  }
+  const text = `${error.message} ${dataText}`
+  if (!ZCODE_UNRECOGNIZED_KEYS_RE.test(text)) return []
+  return ZCODE_RUNTIME_PREFERENCE_KEYS.filter((key) => text.includes(key))
 }
 
 export function zcodePayloadToHarnessError(payload: ZCodeErrorPayload): HarnessError {
@@ -73,6 +95,14 @@ export function zcodePayloadToHarnessError(payload: ZCodeErrorPayload): HarnessE
 export function toZCodeHarnessError(error: unknown): HarnessError {
   if (error instanceof HarnessError) return error
   if (error instanceof ZCodeRpcError) {
+    const unsupported = unsupportedPreferenceKeys(error)
+    if (unsupported.length > 0) {
+      return new HarnessError(
+        'invalid-options',
+        `ZCode 服务端版本过旧，不识别客户端参数：${unsupported.join('、')}。请更新 ZCode 到最新版本并重启后重试。`,
+        error,
+      )
+    }
     if (error.rpcCode === ZCODE_INVALID_PARAMS_CODE) {
       return new HarnessError('invalid-options', error.message, error)
     }

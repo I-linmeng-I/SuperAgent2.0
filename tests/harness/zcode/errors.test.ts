@@ -42,4 +42,42 @@ describe('zcode/errors 错误分类', () => {
     )
     expect(reasoning.code).toBe('invalid-options')
   })
+
+  it('服务端不识别运行时偏好字段时提示更新 ZCode', () => {
+    const detail = [
+      {
+        code: 'unrecognized_keys',
+        keys: ['totalTokensReminderEnabled', 'agentAlwaysBackgroundEnabled'],
+        path: [],
+        message:
+          'Unrecognized keys: "totalTokensReminderEnabled", "agentAlwaysBackgroundEnabled"',
+      },
+    ]
+    const inMessage = toZCodeHarnessError(
+      new ZCodeRpcError({ code: -32603, message: JSON.stringify(detail) }, 'session/create'),
+    )
+    expect(inMessage.code).toBe('invalid-options')
+    expect(inMessage.message).toContain('更新 ZCode')
+    expect(inMessage.message).toContain('totalTokensReminderEnabled')
+    expect(inMessage.message).not.toContain('-32603')
+
+    const inData = toZCodeHarnessError(
+      new ZCodeRpcError(
+        { code: -32603, message: 'Internal error', data: detail },
+        'session/create',
+      ),
+    )
+    expect(inData.message).toContain('agentAlwaysBackgroundEnabled')
+
+    const unrelated = toZCodeHarnessError(
+      new ZCodeRpcError(
+        {
+          code: -32603,
+          message: JSON.stringify([{ code: 'unrecognized_keys', keys: ['fooBar'] }]),
+        },
+        'session/create',
+      ),
+    )
+    expect(unrelated.code).toBe('runtime')
+  })
 })
