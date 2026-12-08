@@ -214,8 +214,9 @@ function previewView(projectId: string): ProjectEditView {
     // 其中一个项目已设白名单（演示「按项目不同」）
     ...(projectId === 'html-tools' ? { workerMcpServers: ['github', 'playwright'] } : {}),
     isDefault: projectId === 'default-assistant',
-    availableProviders: ['teamorouter'],
+    availableProviders: ['软件订阅', 'teamorouter'],
     availableModels: ['deepseek-flash', 'deepseek-pro'],
+    modelProviders: { 'deepseek-flash': 'teamorouter', 'deepseek-pro': 'teamorouter' },
     availableModelsByHarness: {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
@@ -238,6 +239,7 @@ function applyPreviewPatch(projectId: string, patch: ProjectEditPatch): ProjectE
   for (const role of ['router', 'planner', 'worker', 'memory'] as const) {
     const rolePatch = patch.models?.[role]
     if (!rolePatch) continue
+    if (rolePatch.provider !== undefined) view.models[role].provider = rolePatch.provider
     if (rolePatch.model !== undefined) view.models[role].model = rolePatch.model
     if (rolePatch.reasoning !== undefined) view.models[role].reasoning = rolePatch.reasoning || ''
   }

@@ -5,7 +5,8 @@
  * - 只碰 `project.json` 这一个文件；**删除只删配置目录**，不动 `repoPath` 指向的仓库。
  * - 写盘后需重启进程生效（与设置页一致），本模块不重建通道、不重建运行时。
  * - `appSecret` 打码回显；提交空串或打码串视为「不改」。
- * - `models.<role>.provider` 只读（用户已定），只允许改 `model` 与 `reasoning`。
+ * - `models.<role>.provider` 可改（`软件订阅` 或 `config.json providers` 里的键）；
+ *   切换只在无活跃任务时由面板层把关。
  * - `defaultProjectId` 指向的项目禁止删除（否则下次启动 `loadWorkspaceConfig` 直接失败）。
  */
 
@@ -16,6 +17,12 @@ import path from 'node:path'
 import { checkRepoReady, createGitRunner, type RepoCheckResult } from '../git/index.js'
 import type { HarnessKind } from '../harness/types.js'
 import { isProviderSupportedByZCode } from '../harness/zcode/options.js'
+import {
+  DEFAULT_BROWSER_OPEN_MODE,
+  DEFAULT_WEB_PORT,
+  SOFTWARE_SUBSCRIPTION_PROVIDER,
+  isSoftwareSubscriptionProvider,
+} from '../config/defaults.js'
 import { maskSecret } from './settings.js'
 
 /** 支持的 harness 白名单 */
@@ -70,7 +77,7 @@ export interface ProjectWriteOptions {
 }
 
 export interface ProjectRoleEditView {
-  /** 只读：不提供 patch 入口 */
+  /** 可选服务商；`软件订阅` 使用 harness 自带订阅，其余为 `config.json providers` 里的键 */
   provider: string
   model: string
   /** 该角色绑定的 harness（继承项目级默认，缺省 `'copilot'`） */
@@ -80,6 +87,8 @@ export interface ProjectRoleEditView {
 }
 
 export interface ProjectRolePatch {
+  /** 服务商；`软件订阅` 或 `config.json providers` 里的键 */
+  provider?: string
   model?: string
   harness?: HarnessKind
   /** 空串或 `null` = 删除该项 */
@@ -110,6 +119,8 @@ export interface ProjectEditView {
   availableProviders: string[]
   /** 可选模型 id（来自 `data/config.json` 的顶层 `models[]`） */
   availableModels: string[]
+  /** 模型 id → provider；未登记时缺省 */
+  modelProviders: Record<string, string>
   /** 按 harness 过滤后的可选模型 id */
   availableModelsByHarness: Record<HarnessKind, string[]>
 }
@@ -234,6 +245,7 @@ async function readGlobalContext(
   defaultProjectId?: string
   availableProviders: string[]
   availableModels: string[]
+  modelProviders: Record<string, string>
   availableModelsByHarness: Record<HarnessKind, string[]>
 }> {
   let root: Record<string, unknown> = {}
@@ -246,9 +258,14 @@ async function readGlobalContext(
   }
 
   const providersObj = isRecord(root.providers) ? root.providers : {}
-  const availableProviders = Object.keys(providersObj)
+  // 「软件订阅」是内建项，始终排在最前，且不要求写进 config.json
+  const availableProviders = [
+    SOFTWARE_SUBSCRIPTION_PROVIDER,
+    ...Object.keys(providersObj).filter(isProviderName),
+  ]
   const availableModels: string[] = []
   const zcodeModels: string[] = []
+  const modelProviders: Record<string, string> = {}
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
       if (isRecord(item) && typeof item.id === 'string' && item.id.trim()) {
@@ -258,6 +275,8 @@ async function readGlobalContext(
           typeof item.provider === 'string' && item.provider.trim()
             ? item.provider.trim()
             : (availableProviders[0] ?? '')
+        modelProviders[modelId] = providerName
+        if (isSoftwareSubscriptionProvider(providerName)) continue
         const providerRaw = providersObj[providerName]
         const providerType =
           isRecord(providerRaw) && typeof providerRaw.type === 'string'
@@ -279,11 +298,17 @@ async function readGlobalContext(
     ...(defaultProjectId ? { defaultProjectId } : {}),
     availableProviders,
     availableModels,
+    modelProviders,
     availableModelsByHarness: {
       copilot: [...availableModels],
       zcode: zcodeModels,
     },
   }
+}
+
+/** 服务商名去重小工具：保留内建的「软件订阅」只出现一次 */
+function isProviderName(name: string): boolean {
+  return name.trim() !== '' && !isSoftwareSubscriptionProvider(name)
 }
 
 /**
@@ -298,8 +323,13 @@ async function adoptAsDefaultWhenUnset(dataDir: string, id: string): Promise<voi
   let root: Record<string, unknown>
   try {
     root = await readJsonFile(configPath, 'config.json 不存在')
-  } catch {
-    // 没有全局配置时 `createProjectConfig` 早已因缺 models 失败，这里不该发生
+  } catch (error) {
+    if (!(error instanceof ProjectEditError) || error.code !== 'not_found') throw error
+    // 允许纯「软件订阅」从零起步：没有 config.json 时补最小骨架，否则重启仍进不了正常模式
+    await writeJsonAtomic(configPath, {
+      web: { port: DEFAULT_WEB_PORT, openBrowser: DEFAULT_BROWSER_OPEN_MODE },
+      defaultProjectId: id,
+    })
     return
   }
   const current = typeof root.defaultProjectId === 'string' ? root.defaultProjectId.trim() : ''
@@ -393,6 +423,7 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
     isDefault: context.defaultProjectId === id,
     availableProviders: context.availableProviders,
     availableModels: context.availableModels,
+    modelProviders: context.modelProviders,
     availableModelsByHarness: context.availableModelsByHarness,
   }
 }
@@ -496,6 +527,11 @@ export async function saveProjectEdit(
       throw new ProjectEditError('invalid', 'models 必须是对象')
     }
     const current = isRecord(raw.models) ? raw.models : {}
+    const needsProviderContext = PANEL_ROLES.some((role) => {
+      const rolePatch = (patch.models as Record<string, unknown>)[role]
+      return isRecord(rolePatch) && rolePatch.provider !== undefined
+    })
+    const providerContext = needsProviderContext ? await readGlobalContext(dataDir) : undefined
     for (const role of PANEL_ROLES) {
       const rolePatch = (patch.models as Record<string, unknown>)[role]
       if (rolePatch === undefined) continue
@@ -503,6 +539,18 @@ export async function saveProjectEdit(
         throw new ProjectEditError('invalid', `models.${role} 必须是对象`)
       }
       const entry = isRecord(current[role]) ? { ...current[role] } : {}
+
+      if (rolePatch.provider !== undefined) {
+        const provider = assertNonEmpty(rolePatch.provider, `models.${role}.provider`)
+        const unchanged = typeof entry.provider === 'string' && entry.provider === provider
+        if (!unchanged && !providerContext?.availableProviders.includes(provider)) {
+          throw new ProjectEditError(
+            'invalid',
+            `models.${role}.provider "${provider}" 不在可选服务商中（可先到设置页添加，或选「${SOFTWARE_SUBSCRIPTION_PROVIDER}」）`,
+          )
+        }
+        entry.provider = provider
+      }
 
       if (rolePatch.model !== undefined) {
         entry.model = assertNonEmpty(rolePatch.model, `models.${role}.model`)
@@ -538,7 +586,9 @@ export async function saveProjectEdit(
 // ---------------------------------------------------------------------------
 
 export interface ProjectRoleCreateInput {
-  /** 缺省时用 `data/config.json models[]` 的首个模型 */
+  /** 服务商：`软件订阅` 或已登记的 provider；缺省按模型登记表/软件订阅解析 */
+  provider?: string
+  /** 缺省时用表内对应 provider 的首个模型；软件订阅缺省 `auto` */
   model?: string
   /** 该角色使用的 harness；缺省继承项目级 harness（默认 `'copilot'`） */
   harness?: HarnessKind
@@ -623,7 +673,10 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
     .filter((model) => isProviderSupportedByZCode(model.providerType))
     .map((model) => model.id)
   return {
-    availableProviders: registry.providers,
+    availableProviders: [
+      SOFTWARE_SUBSCRIPTION_PROVIDER,
+      ...registry.providers.filter(isProviderName),
+    ],
     availableModels: all,
     availableModelsByHarness: { copilot: all, zcode },
     modelProviders,
@@ -664,34 +717,60 @@ export async function createProjectConfig(
   }
 
   const registry = await readModelRegistry(dataDir)
-  if (registry.providers.length === 0) {
-    throw new ProjectEditError(
-      'invalid',
-      'data/config.json 的 providers 未配置任何服务商，无法创建项目',
-    )
-  }
   const fallback = registry.models[0]
-  if (!fallback) {
-    throw new ProjectEditError(
-      'invalid',
-      'data/config.json 的 models[] 未登记任何模型，无法创建项目',
-    )
-  }
+  // 没有 BYOK 登记表也能建项目：默认走内建「软件订阅」
+  const fallbackProvider = fallback?.provider ?? SOFTWARE_SUBSCRIPTION_PROVIDER
+  const fallbackModel = fallback?.id ?? 'auto'
 
   const projectHarness = normalizeHarness(input.harness, 'copilot')
   const models: Record<string, unknown> = {}
   for (const role of PANEL_ROLES) {
     const desired = isRecord(input.models) ? (input.models as Record<string, unknown>)[role] : undefined
     const entry = isRecord(desired) ? desired : {}
-    const modelId =
-      typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : fallback.id
-    const provider = registry.models.find((model) => model.id === modelId)?.provider
-    if (!provider) {
-      throw new ProjectEditError(
-        'invalid',
-        `模型 "${modelId}" 未在 data/config.json 的 models[] 登记`,
-      )
+    const desiredProvider =
+      typeof entry.provider === 'string' && entry.provider.trim() ? entry.provider.trim() : undefined
+    const desiredModel =
+      typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : undefined
+
+    let provider: string
+    let modelId: string
+    if (desiredProvider !== undefined) {
+      provider = desiredProvider
+      if (isSoftwareSubscriptionProvider(provider)) {
+        modelId = desiredModel ?? 'auto'
+      } else {
+        if (!registry.providers.includes(provider)) {
+          throw new ProjectEditError(
+            'invalid',
+            `服务商 "${provider}" 未在 data/config.json 的 providers 登记`,
+          )
+        }
+        const registered = registry.models.find(
+          (model) => model.provider === provider && (desiredModel === undefined || model.id === desiredModel),
+        )
+        if (!registered) {
+          throw new ProjectEditError(
+            'invalid',
+            `模型 "${desiredModel ?? '（未指定）'}" 未在服务商 "${provider}" 的 models[] 登记`,
+          )
+        }
+        modelId = registered.id
+      }
+    } else if (desiredModel !== undefined) {
+      const registered = registry.models.find((model) => model.id === desiredModel)
+      if (!registered) {
+        throw new ProjectEditError(
+          'invalid',
+          `模型 "${desiredModel}" 未在 data/config.json 的 models[] 登记；若使用软件订阅，请同时选择「${SOFTWARE_SUBSCRIPTION_PROVIDER}」服务商`,
+        )
+      }
+      provider = registered.provider
+      modelId = registered.id
+    } else {
+      provider = fallbackProvider
+      modelId = fallbackModel
     }
+
     const roleHarness = normalizeHarness(entry.harness, projectHarness)
     const roleConfig: Record<string, unknown> = {
       provider,

@@ -8,6 +8,7 @@
 import { HarnessError } from '../domain/errors.js'
 import type { GlobalConfig } from './global.js'
 import type { ProjectConfig } from './project.js'
+import { isSoftwareSubscriptionProvider } from './defaults.js'
 import type { InferenceSpec, ModelSpec, ProviderSpec } from '../harness/types.js'
 import type { Role } from '../agents/runtime.js'
 
@@ -108,10 +109,21 @@ export function buildInference(
   const roleContextLength = new Map<string, number>()
   /** `${provider}/${model}` → 角色级思考强度（冲突时取先出现的） */
   const roleReasoning = new Map<string, string>()
+  /** 订阅供应商：不注入 BYOK，只记会话模型 */
+  let subscription: InferenceSpec['subscription']
 
   for (const role of roles) {
     const config = project.models[role]
     if (!config) continue
+
+    if (isSoftwareSubscriptionProvider(config.provider)) {
+      subscription ??= {
+        model: config.model,
+        ...(config.reasoning === undefined ? {} : { reasoningEffort: config.reasoning }),
+      }
+      continue
+    }
+
     const models = used.get(config.provider) ?? new Set<string>()
     models.add(config.model)
     used.set(config.provider, models)
@@ -129,7 +141,7 @@ export function buildInference(
     }
   }
 
-  if (used.size === 0) {
+  if (used.size === 0 && subscription === undefined) {
     throw new HarnessError('invalid-options', `project "${project.id}" uses no providers`)
   }
 
@@ -154,7 +166,8 @@ export function buildInference(
   return {
     providers: providerSpecs,
     models: modelSpecs,
-    defaultProvider: providerSpecs[0]!.name,
+    defaultProvider: providerSpecs[0]?.name ?? '',
+    ...(subscription === undefined ? {} : { subscription }),
   }
 }
 
@@ -172,6 +185,8 @@ export function listUnregisteredModels(global: GlobalConfig, project: ProjectCon
   for (const role of ROLES) {
     const config = project.models[role]
     if (!config) continue
+    // 订阅模型按 harness 动态拉取，不在 `models[]` 登记表里，不能误报未登记
+    if (isSoftwareSubscriptionProvider(config.provider)) continue
 
     if (declared.length > 0) {
       if (!declared.includes(config.model)) {

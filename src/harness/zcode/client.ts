@@ -17,6 +17,7 @@ import {
   HarnessError,
   type HarnessClient,
   type HarnessClientOptions,
+  type HarnessModelInfo,
   type InferenceSpec,
   type McpServerInfo,
   type PermissionMode,
@@ -30,6 +31,7 @@ import {
   buildWorkspace,
   buildZCodeCreateParams,
   buildZCodeResumeParams,
+  listBuiltinSubscriptionModels,
 } from './options.js'
 import {
   ZCODE_METHODS,
@@ -297,8 +299,7 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
       }
     },
 
-    async listMcpServers(listOptions?: { workingDirectory?: string }): Promise<McpServerInfo[]> {
-      const active = await ensureTransport()
+    async listMcpServers(listOptions?: { workingDirectory?: string }): Promise<McpServerInfo[]> {      const active = await ensureTransport()
       try {
         const result = await active.request<ZCodeMcpListResult>(ZCODE_METHODS.mcpList, {
           ...(listOptions?.workingDirectory
@@ -325,6 +326,10 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
       } catch (error) {
         throw toZCodeHarnessError(error)
       }
+    },
+
+    listSubscriptionModels(): Promise<HarnessModelInfo[]> {
+      return Promise.resolve(listBuiltinSubscriptionModels(launch.builtinConfigPath))
     },
 
     async stop(): Promise<Error[]> {

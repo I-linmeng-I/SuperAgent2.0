@@ -46,6 +46,10 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       return client.listMcpServers(options)
     },
 
+    listSubscriptionModels() {
+      return client.listSubscriptionModels()
+    },
+
     stop(): Promise<Error[]> {
       return client.stop()
     },

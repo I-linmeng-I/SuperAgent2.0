@@ -79,6 +79,25 @@ describe('OPT 选项构造', () => {
     expect(options.inference.models[0]?.provider).toBe('deepseek')
   })
 
+  it('软件订阅：保留 CAPI、不注入 BYOK，只选模型与思考强度', () => {
+    const options = buildSessionOptions(
+      { availableTools: [] },
+      {
+        providers: [],
+        models: [],
+        defaultProvider: '',
+        subscription: { model: 'auto', reasoningEffort: 'medium' },
+      },
+    )
+
+    expect(options.github).toBeUndefined()
+    expect(options.model).toBe('auto')
+    expect(options.inference.providers).toBeUndefined()
+    expect(options.inference.models).toBeUndefined()
+    expect(options.inference.defaultProvider).toBeUndefined()
+    expect(options.inference.reasoningEffort).toBe('medium')
+  })
+
   it('OPT-05b 模型的 contextLength 同值透传到 maxContextWindowTokens 与 maxPromptTokens', () => {
     const withLimit: InferenceSpec = {
       ...inference,

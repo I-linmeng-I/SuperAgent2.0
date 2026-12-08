@@ -70,8 +70,9 @@ describe('readSettings', () => {
 
   it('密钥打码回显，旧格式 models 派生为模型列表', async () => {
     const view = await readSettings(dataDir)
-    expect(view.providers).toHaveLength(1)
-    expect(view.providers[0]!.apiKey).toBe('sk-t…0d90')
+    expect(view.providers.map((provider) => provider.name)).toEqual(['软件订阅', 'teamorouter'])
+    expect(view.providers[0]!.builtIn).toBe(true)
+    expect(view.providers[1]!.apiKey).toBe('sk-t…0d90')
     expect(view.models).toEqual([
       { id: 'm1', displayName: 'm1', provider: 'teamorouter' },
       { id: 'm2', displayName: 'm2', provider: 'teamorouter' },
@@ -205,6 +206,20 @@ describe('saveSettings', () => {
     await saveSettings(dataDir, { providers: [{ ...baseProvider, apiKey: '' }] })
     const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
     expect(raw.providers.teamorouter.apiKey).toBe(REAL_KEY)
+  })
+
+  it('内建「软件订阅」不落盘，模型可以指向它', async () => {
+    await saveSettings(dataDir, {
+      providers: [
+        baseProvider,
+        { name: '软件订阅', originalName: '软件订阅', baseUrl: '', type: 'subscription', apiKey: '' },
+      ],
+      models: [{ id: 'auto', displayName: 'Auto', provider: '软件订阅' }],
+    })
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')) as Record<string, any>
+    expect(raw.providers['软件订阅']).toBeUndefined()
+    expect(raw.providers.teamorouter.apiKey).toBe(REAL_KEY)
+    expect(raw.models).toEqual([{ id: 'auto', displayName: 'Auto', provider: '软件订阅' }])
   })
 
   it('改服务商名字保留原密钥', async () => {

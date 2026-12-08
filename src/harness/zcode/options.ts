@@ -6,10 +6,12 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 import {
   HarnessError,
+  type HarnessModelInfo,
   type InferenceSpec,
   type ModelSpec,
   type ProviderSpec,
@@ -146,6 +148,116 @@ interface BuiltinModelRule {
 
 const builtinRulesCache = new Map<string, BuiltinModelRule[]>()
 
+interface BuiltinProviderRule {
+  providerId: string
+  modelIds: string[]
+  family: string
+}
+
+let builtinProviderCache: { path: string; rules: BuiltinProviderRule[] } | undefined
+
+/** ZCode 桌面端当前选择的厂商家族（如 `bigmodel` / `zai`）；读不到时返回 undefined。 */
+export function readZCodeProviderFamily(): string | undefined {
+  try {
+    const setting = JSON.parse(
+      readFileSync(join(homedir(), '.zcode', 'v2', 'setting.json'), 'utf8'),
+    ) as { providerFamilyDomain?: unknown }
+    const family = setting.providerFamilyDomain
+    return typeof family === 'string' && family.trim() ? family.trim().toLowerCase() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 解析 `zcode-builtin.json` 里由账号订阅（非 API Key）提供的 provider 及模型。 */
+function readBuiltinProviderRules(builtinConfigPath?: string): BuiltinProviderRule[] {
+  if (!builtinConfigPath || !existsSync(builtinConfigPath)) return []
+  if (builtinProviderCache?.path === builtinConfigPath) return builtinProviderCache.rules
+
+  const rules: BuiltinProviderRule[] = []
+  try {
+    const raw = JSON.parse(readFileSync(builtinConfigPath, 'utf8')) as {
+      config?: {
+        providerConfigRules?: {
+          providerRules?: Array<{
+            providerId?: unknown
+            config?: {
+              builtinModelIds?: unknown
+              access?: { type?: unknown }
+            }
+          }>
+        }
+      }
+    }
+    for (const entry of raw.config?.providerConfigRules?.providerRules ?? []) {
+      if (typeof entry.providerId !== 'string' || !entry.providerId.trim()) continue
+      // 只认账号订阅；API Key 型 provider 属于 BYOK，不在软件订阅清单里
+      if (entry.config?.access?.type === 'api-key') continue
+      const modelIds = Array.isArray(entry.config?.builtinModelIds)
+        ? entry.config.builtinModelIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim() !== '',
+          )
+        : []
+      if (modelIds.length === 0) continue
+      const family = entry.providerId.startsWith('account:')
+        ? entry.providerId.slice('account:'.length).split('-')[0]!.toLowerCase()
+        : ''
+      rules.push({ providerId: entry.providerId.trim(), modelIds, family })
+    }
+  } catch {
+    // 读不到 builtin 配置只是拿不到订阅清单，不阻塞启动；调用方自行退化
+    rules.length = 0
+  }
+  builtinProviderCache = { path: builtinConfigPath, rules }
+  return rules
+}
+
+/** 只保留当前厂商家族的 provider；没有家族信息时退化为全部账号 provider。 */
+function matchedProviderRules(builtinConfigPath?: string): BuiltinProviderRule[] {
+  const rules = readBuiltinProviderRules(builtinConfigPath)
+  const family = readZCodeProviderFamily()
+  if (!family) return rules
+  const matched = rules.filter(
+    (rule) => rule.family === family || rule.providerId.toLowerCase().includes(family),
+  )
+  return matched.length > 0 ? matched : rules
+}
+
+/** 列出 ZCode 软件订阅可用的模型（去重、保持 builtin 顺序）。 */
+export function listBuiltinSubscriptionModels(
+  builtinConfigPath?: string,
+): HarnessModelInfo[] {
+  const seen = new Set<string>()
+  const models: HarnessModelInfo[] = []
+  for (const rule of matchedProviderRules(builtinConfigPath)) {
+    for (const id of rule.modelIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      models.push({ id })
+    }
+  }
+  return models
+}
+
+/** 把订阅模型映射回 ZCode 的账号 provider（`providerId` 用于 `session/create`）。 */
+export function resolveSubscriptionProviderId(
+  modelId: string,
+  builtinConfigPath?: string,
+): string {
+  const rules = matchedProviderRules(builtinConfigPath)
+  if (rules.length === 0) {
+    throw new HarnessError(
+      'invalid-options',
+      'ZCode 内置订阅配置不可用，无法确定订阅 provider；请确认 ZCode 已安装并登录',
+    )
+  }
+  const exact = rules.find((rule) => rule.modelIds.includes(modelId))
+  if (exact) return exact.providerId
+  // 模型可能来自旧版目录：仍交给当前家族的首个 provider，由 ZCode 自己校验
+  return rules[0]!.providerId
+}
+
+
 /** 从 `zcode-builtin.json` 读取模型对应的 `reasoningLevel.values` 规则（按路径缓存）。 */
 export function lookupBuiltinReasoningValues(
   modelId: string,
@@ -233,6 +345,17 @@ export interface ZCodePersonalProviderConfig {
 export function buildPersonalProviderConfig(inference: InferenceSpec): ZCodePersonalProviderConfig {
   validateInference(inference)
 
+  if (inference.subscription !== undefined && inference.providers.length === 0) {
+    // 订阅模式：不给 ZCode 注入任何 personal provider，直接用软件自己登录的订阅
+    return {
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: { providerRules: [] },
+        modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
+      },
+    }
+  }
+
   const modelsByProvider = new Map<string, ModelSpec[]>()
   for (const model of inference.models) {
     const list = modelsByProvider.get(model.provider) ?? []
@@ -319,6 +442,24 @@ function resolveModelAndThought(
   inference: InferenceSpec,
   builtinConfigPath?: string,
 ): { model: ZCodeModelSelection; thoughtLevel?: string } {
+  if (inference.subscription !== undefined) {
+    const modelId = spec.model ?? inference.subscription.model
+    if (!modelId || modelId.trim() === '') {
+      throw new HarnessError('invalid-options', 'inference.subscription.model 不能为空')
+    }
+    const providerId = resolveSubscriptionProviderId(modelId, builtinConfigPath)
+    const allowedReasoning = lookupBuiltinReasoningValues(modelId, builtinConfigPath)
+    const thoughtLevel = mapReasoningLevel(inference.subscription.reasoningEffort, allowedReasoning)
+    return {
+      model: {
+        providerId,
+        modelId,
+        ...(thoughtLevel !== undefined ? { options: { reasoningLevel: thoughtLevel } } : {}),
+      },
+      ...(thoughtLevel !== undefined ? { thoughtLevel } : {}),
+    }
+  }
+
   const modelId = spec.model ?? inference.models[0]?.id
   if (!modelId) {
     throw new HarnessError('invalid-options', 'inference.models 至少需要一个模型')

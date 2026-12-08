@@ -435,18 +435,20 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 
 顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
 
-**「添加仓库」先过服务商/模型这道闸**：观察面加载时向 `GET /api/project-defaults` 问一次 `providers` / `models` 登记情况，任一为空就把添加卡片渲染成琥珀色的「先设置服务商与模型，再添加仓库」，点击直达 `/settings?tab=providers`（设置页按该参数直接打开「服务商」分组）；直接打开创建弹层也会被同一判定换成引导按钮。后端同样拦：`createProjectConfig` 在 `config.json` 的 `providers` 或 `models[]` 为空时返回 `invalid`，不写 `project.json`。
+**内建「软件订阅」让添加仓库不再依赖 BYOK 登记**：服务商列表恒带内建项「软件订阅」（使用 Copilot / ZCode 自己登录的订阅，不落 `config.json`），模型下拉在展开时现问对应 harness 的订阅清单（Copilot 恒含 `auto`）。因此 `providers` / `models[]` 为空也能创建项目；只有用户选择 BYOK 服务商时才要求该服务商与模型已登记（后端 `createProjectConfig` 返回 `invalid` 并说明原因）。
 
 设置页布局：左列竖排分组（全局 / 服务商 / 记忆 / 编排熔断 / 飞书通信 / 执行层），右列行式条目（标签 · 控件 · 默认值与单位）。项目级设置不进设置页，留在观察面的项目卡片上。
 
 「服务商」分组下是两段表格：
 
-- **服务商**：名称 · 接口地址 · 协议类型 · API Key（一行四栏，名称可改）。
-- **模型**：模型 ID · 显示名称 · 供应商 · 上下文窗口（供应商下拉取自上面的服务商）。
+- **服务商**：名称 · 接口地址 · 协议类型 · API Key（一行四栏，名称可改）。首行「软件订阅」是内建项，接口地址与密钥由 harness 登录态决定，不可编辑、不可删除、不落盘。
+- **模型**：模型 ID · 显示名称 · 供应商 · 上下文窗口（供应商下拉取自上面的服务商，默认选「软件订阅」）。
 
 `上下文窗口`（配置键 `contextLength`）= prompt + 输出的总容量上限，映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（同值）。留空表示不声明、用服务商默认值。**单轮输出上限不在此设置**，全由服务商决定。
 
 改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
+
+项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目有活跃任务时下拉锁定，后端也会拒绝真正发生变化的 provider 切换。模型输入框展开时按 `provider + harness` 现问 `/api/harness-models`，订阅模式返回该 harness 的订阅清单，BYOK 模式退回 `models[]` 登记表。
 
 写入规则：
 
@@ -545,7 +547,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 | `memory.json` · `orchestration.json` · `lark.json` · `harness.json` | 各模块运行参数 | 面板设置页、手改 |
 | `projects/<id>/project.json` | 项目选型与凭据 | 手工 |
 
-以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户在面板里按「服务商 → 模型 → 新建项目」顺序配完（**首个项目会自动成为默认项目**，不需要再去设置页选；只在要换默认时才去改）后，点面板右上「↻ 重启」即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
+以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户可直接用「软件订阅」新建项目（**首个项目会自动成为默认项目**；纯订阅时会补最小 `config.json`），也可按「服务商 → 模型 → 新建项目」顺序配 BYOK；配好后点面板右上「↻ 重启」即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
 
 ```jsonc
 // data/config.json —— 全局：端口 / 打开面板策略 / 默认项目 / 服务商 / 模型登记
@@ -567,6 +569,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
+- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels` 并补 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型），因此订阅模型不必登记进顶层 `models[]`。
 - `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
   - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
   - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：

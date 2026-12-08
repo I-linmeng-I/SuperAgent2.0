@@ -45,7 +45,7 @@ import type { TaskSnapshot } from './flows/worker-report.js'
 import { createHarnessClientByKind } from './harness/factory.js'
 import { assertManagerMcpGuarded, disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
-import type { HarnessClient, HarnessKind, McpServerInfo } from './harness/types.js'
+import type { HarnessClient, HarnessKind, HarnessModelInfo, McpServerInfo } from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { killPortOwner } from './flows/port-alloc.js'
@@ -432,6 +432,12 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const primary = runtimes.get(config.defaultProject.id) ?? [...runtimes.values()][0]
   if (!primary) throw new Error('no project configured')
 
+  /** harness 订阅模型清单缓存（面板模型下拉用；成功才缓存） */
+  const subscriptionModelCache = new Map<
+    HarnessKind,
+    { at: number; models: HarnessModelInfo[] }
+  >()
+
   // 启动即问一次 MCP 清单：包工头的 MCP 全禁依赖它。失败只告警（不阻塞启动）。
   await refreshMcpCatalog(primary.worker).catch(() => undefined)
 
@@ -780,6 +786,24 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       restartService,
       // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
       readMcpServers: () => refreshMcpCatalog(primary.worker),
+      // 模型下拉：现问该 harness 的软件订阅，成功结果缓存 60 秒（避免每次展开都冷启运行时）
+      readHarnessModels: async (harness) => {
+        const cached = subscriptionModelCache.get(harness)
+        if (cached && Date.now() - cached.at < 60_000) return cached.models
+        const client = createHarnessClientByKind(harness, {
+          baseDirectory: COPILOT_HOME,
+          mode: 'empty',
+        })
+        try {
+          const models = client.listSubscriptionModels
+            ? await client.listSubscriptionModels()
+            : []
+          subscriptionModelCache.set(harness, { at: Date.now(), models })
+          return models
+        } finally {
+          await client.stop().catch(() => [])
+        }
+      },
       listActiveTasks: flows.listActiveTasks,
       settleTask: flows.settleTask,
       // 「Active 任务」里的路径链接：拉起系统文件管理器（只本机回环、只开已存在的目录）

@@ -26,6 +26,13 @@ const CONTROL_CHAR = /[\u0000-\u001F\u007F]/
 
 /** 校验 BYOK 推理配置。不合法直接抛 `HarnessError`。 */
 export function validateInference(spec: InferenceSpec): void {
+  if (spec.subscription !== undefined) {
+    if (!spec.subscription.model || spec.subscription.model.trim() === '') {
+      throw new HarnessError('invalid-options', 'inference.subscription.model 不能为空')
+    }
+    // 订阅模式不注入 BYOK；额外附带的 providers/models 也允许（由适配器忽略）
+    if (spec.providers.length === 0 && spec.models.length === 0) return
+  }
   if (spec.providers.length === 0) {
     throw new HarnessError('invalid-options', 'inference.providers 不能为空')
   }
@@ -130,14 +137,19 @@ export function buildSessionOptions(
 
   if (spec.name !== undefined) validateSessionName(spec.name)
 
+  const subscription = inference.subscription
   // 关闭 CAPI 后运行时要求显式选模型：缺省取 `inference.models` 首个模型。
-  const model = spec.model ?? inference.models[0]?.id
-  if (model === undefined) {
-    throw new HarnessError('invalid-options', 'inference.models 至少需要一个模型')
+  // 订阅模式下由订阅清单决定，缺省取订阅声明里的模型。
+  const model = spec.model ?? (subscription !== undefined ? subscription.model : inference.models[0]?.id)
+  if (model === undefined || model.trim() === '') {
+    throw new HarnessError('invalid-options', 'inference 至少需要一个模型')
   }
 
   // 思考强度是**会话级**字段，取所选模型声明的值（`config/resolve.ts` 按角色写入）。
-  const reasoningEffort = inference.models.find((entry) => entry.id === model)?.reasoningEffort
+  const reasoningEffort =
+    subscription !== undefined
+      ? subscription.reasoningEffort
+      : inference.models.find((entry) => entry.id === model)?.reasoningEffort
 
   // 两个字段共用 SDK 的 `filesystem` 块，必须合并写，否则后写的会覆盖前写的。
   const filesystem =
@@ -167,8 +179,8 @@ export function buildSessionOptions(
   const options: CreateSessionOptions = {
     // BYOK 会话必须显式关闭 CAPI：SDK 硬约束，`inference.defaultProvider`
     // 要求有效的 `github.capi.enabled: false`（types.d.ts:3101、rpc.d.ts:33320）。
-    // 本项目按 BYOK 环境变量模式运行，无 GitHub 订阅，故恒为关闭。
-    github: { capi: { enabled: false } },
+    // 订阅模式反过来必须保留 CAPI（默认开启），否则用的是 BYOK 而不是软件订阅。
+    ...(subscription !== undefined ? {} : { github: { capi: { enabled: false } } }),
     model,
     ...(spec.enableConfigDiscovery === undefined
       ? {}
@@ -177,35 +189,41 @@ export function buildSessionOptions(
       ? {}
       : { mcp: { disabledServers: [...spec.disabledMcpServers] } }),
     ...(tools === undefined ? {} : { tools }),
-    inference: {
-      providers: inference.providers.map((provider) => ({
-        name: provider.name,
-        baseUrl: provider.baseUrl,
-        ...(provider.type === undefined ? {} : { type: provider.type }),
-        ...(provider.apiKey === undefined ? {} : { apiKey: provider.apiKey }),
-        ...(provider.headers === undefined ? {} : { headers: provider.headers }),
-      })),
-      models: inference.models.map((entry) => ({
-        id: entry.id,
-        provider: entry.provider,
-        ...(entry.name === undefined ? {} : { name: entry.name }),
-        ...(entry.wireModel === undefined ? {} : { wireModel: entry.wireModel }),
-        // 上下文窗口同值写两个字段：CLI 的压缩阈值优先取 maxPromptTokens，
-        // 只写 maxContextWindowTokens 的话压缩仍按默认 128K 触发。单轮输出上限不声明，全交 provider。
-        ...(entry.contextLength === undefined
-          ? {}
-          : {
-              maxContextWindowTokens: entry.contextLength,
-              maxPromptTokens: entry.contextLength,
-            }),
-        // BYOK 模型默认不支持推理力度：不声明的话 SDK 会把这个值当无效丢掉。
-        ...(entry.reasoningEffort === undefined
-          ? {}
-          : { capabilities: { supports: { reasoningEffort: true } } }),
-      })),
-      defaultProvider: inference.defaultProvider,
-      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-    },
+    ...(subscription !== undefined
+      ? reasoningEffort === undefined
+        ? {}
+        : { inference: { reasoningEffort } }
+      : {
+          inference: {
+            providers: inference.providers.map((provider) => ({
+              name: provider.name,
+              baseUrl: provider.baseUrl,
+              ...(provider.type === undefined ? {} : { type: provider.type }),
+              ...(provider.apiKey === undefined ? {} : { apiKey: provider.apiKey }),
+              ...(provider.headers === undefined ? {} : { headers: provider.headers }),
+            })),
+            models: inference.models.map((entry) => ({
+              id: entry.id,
+              provider: entry.provider,
+              ...(entry.name === undefined ? {} : { name: entry.name }),
+              ...(entry.wireModel === undefined ? {} : { wireModel: entry.wireModel }),
+              // 上下文窗口同值写两个字段：CLI 的压缩阈值优先取 maxPromptTokens，
+              // 只写 maxContextWindowTokens 的话压缩仍按默认 128K 触发。单轮输出上限不声明，全交 provider。
+              ...(entry.contextLength === undefined
+                ? {}
+                : {
+                    maxContextWindowTokens: entry.contextLength,
+                    maxPromptTokens: entry.contextLength,
+                  }),
+              // BYOK 模型默认不支持推理力度：不声明的话 SDK 会把这个值当无效丢掉。
+              ...(entry.reasoningEffort === undefined
+                ? {}
+                : { capabilities: { supports: { reasoningEffort: true } } }),
+            })),
+            defaultProvider: inference.defaultProvider,
+            ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+          },
+        }),
     instructions: {
       skipCustomInstructions: spec.skipCustomInstructions ?? true,
     },

@@ -22,6 +22,8 @@ import {
   DEFAULT_ORCHESTRATION_CONFIG,
   DEFAULT_WEB_PORT,
   MODULE_CONFIG_FILES,
+  SOFTWARE_SUBSCRIPTION_PROVIDER,
+  isSoftwareSubscriptionProvider,
   type ModuleConfigName,
 } from '../config/defaults.js'
 import {
@@ -387,6 +389,8 @@ export interface SettingsProviderView {
   type: string
   /** 打码后的 key */
   apiKey: string
+  /** 内建项（「软件订阅」）：不落盘、不可删除、不填接口地址与密钥 */
+  builtIn?: boolean
 }
 
 /** 模型条目：`config.json` 顶层 `models[]` */
@@ -517,9 +521,19 @@ export async function readProviderModels(dataDir: string): Promise<ProviderModel
   const root = await readJsonIfExists(fileFor(dataDir, 'config'))
   const rawProviders = isRecord(root.providers) ? root.providers : {}
 
-  const providers: SettingsProviderView[] = []
+  const providers: SettingsProviderView[] = [
+    {
+      name: SOFTWARE_SUBSCRIPTION_PROVIDER,
+      baseUrl: '',
+      type: 'subscription',
+      apiKey: '',
+      builtIn: true,
+    },
+  ]
   for (const [name, entry] of Object.entries(rawProviders)) {
     if (!isRecord(entry)) continue
+    // 内建项不允许被 config.json 覆盖，避免出现两个「软件订阅」
+    if (isSoftwareSubscriptionProvider(name)) continue
     providers.push({
       name,
       baseUrl: typeof entry.baseUrl === 'string' ? entry.baseUrl : '',
@@ -756,8 +770,11 @@ export async function saveSettings(dataDir = 'data', patch: SettingsPatch): Prom
 
     if (patch.providers) {
       const nextProviders: Record<string, unknown> = {}
-      for (const entry of patch.providers) {        const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+      for (const entry of patch.providers) {
+        const name = typeof entry.name === 'string' ? entry.name.trim() : ''
         if (!name) throw new Error('服务商名称不能为空')
+        // 内建「软件订阅」不落盘；前端即使把它带回来也直接跳过
+        if (isSoftwareSubscriptionProvider(name)) continue
         if (Object.prototype.hasOwnProperty.call(nextProviders, name)) {
           throw new Error(`服务商名称重复：${name}`)
         }
@@ -795,6 +812,8 @@ export async function saveSettings(dataDir = 'data', patch: SettingsPatch): Prom
     if (patch.models) {
       const providers = isRecord(merged.providers) ? merged.providers : rawProviders
       const providerNames = new Set(Object.keys(providers))
+      // 内建订阅不算 config.json 里的真实服务商，但模型可以指向它
+      providerNames.add(SOFTWARE_SUBSCRIPTION_PROVIDER)
       const nextModels: Array<Record<string, unknown>> = []
       const seen = new Set<string>()
 

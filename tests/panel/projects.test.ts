@@ -123,8 +123,9 @@ describe('readProjectEditView', () => {
     expect(view.isDefault).toBe(true)
     expect(view.models.worker.model).toBe('deepseek-flash')
     expect(view.models.memory.reasoning).toBe('minimal')
-    expect(view.availableProviders).toEqual(['teamorouter'])
+    expect(view.availableProviders).toEqual(['软件订阅', 'teamorouter'])
     expect(view.availableModels).toEqual(['deepseek-flash', 'deepseek-pro'])
+    expect(view.modelProviders['deepseek-pro']).toBe('teamorouter')
   })
 
   it('项目不存在时报 not_found', async () => {
@@ -169,6 +170,29 @@ describe('saveProjectEdit', () => {
 
     await saveProjectEdit(dataDir, 'p2', { appSecret: 'new-secret-value' })
     expect((await readRaw('p2')).appSecret).toBe('new-secret-value')
+  })
+
+  it('把某个 agent 切到「软件订阅」并保存', async () => {
+    const view = await saveProjectEdit(dataDir, 'p2', {
+      models: { worker: { provider: '软件订阅', model: 'auto' } },
+    })
+    expect(view.models.worker.provider).toBe('软件订阅')
+    expect(view.models.worker.model).toBe('auto')
+    const raw = await readRaw('p2')
+    expect((raw.models as Record<string, Record<string, unknown>>).worker).toMatchObject({
+      provider: '软件订阅',
+      model: 'auto',
+    })
+  })
+
+  it('切到不存在的服务商整体拒绝且不写盘', async () => {
+    await expect(
+      saveProjectEdit(dataDir, 'p2', {
+        name: '改了名',
+        models: { worker: { provider: '不存在', model: 'x' } },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    expect((await readRaw('p2')).name).toBe('项目 p2')
   })
 
   it('reasoning 空串表示删除该项', async () => {
@@ -305,10 +329,19 @@ describe('createProjectConfig', () => {
     await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
   })
 
-  it('未配置服务商时拒绝创建，且不落配置', async () => {
+  it('未配置 BYOK 服务商时仍可用「软件订阅」创建', async () => {
     await patchConfig({ providers: {} })
-    await expect(createProjectConfig(dataDir, baseInput)).rejects.toMatchObject({ code: 'invalid' })
-    await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
+    const view = await createProjectConfig(dataDir, {
+      ...baseInput,
+      models: {
+        router: { provider: '软件订阅', model: 'auto' },
+        planner: { provider: '软件订阅', model: 'auto' },
+        worker: { provider: '软件订阅', model: 'auto' },
+        memory: { provider: '软件订阅', model: 'auto' },
+      },
+    })
+    expect(view.models.worker.provider).toBe('软件订阅')
+    expect(view.models.worker.model).toBe('auto')
   })
 
   it('必填为空 / id 非法 / 模型未登记报 invalid', async () => {
@@ -324,11 +357,17 @@ describe('createProjectConfig', () => {
         models: { router: { model: 'not-registered' } },
       }),
     ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      createProjectConfig(dataDir, {
+        ...baseInput,
+        models: { router: { provider: '不存在的服务商', model: 'x' } },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid' })
   })
 
   it('readProjectCreateDefaults 返回 provider 与模型映射', async () => {
     const defaults = await readProjectCreateDefaults(dataDir)
-    expect(defaults.availableProviders).toEqual(['teamorouter'])
+    expect(defaults.availableProviders).toEqual(['软件订阅', 'teamorouter'])
     expect(defaults.availableModels).toEqual(['deepseek-flash', 'deepseek-pro'])
     expect(defaults.modelProviders['deepseek-pro']).toBe('teamorouter')
   })

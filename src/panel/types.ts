@@ -112,6 +112,8 @@ export interface PanelDataSource {
   deleteProject?(projectId: string): Promise<void>
   /** 新建项目表单需要的前置上下文（可选 provider / 模型） */
   readProjectDefaults?(): Promise<ProjectCreateDefaults>
+  /** 读取某个 harness 的软件订阅可用模型（模型下拉用） */
+  readHarnessModels?(harness: HarnessKind): Promise<PanelHarnessModel[]>
   /** 新建项目配置（只写 `project.json`，需重启生效；不动仓库） */
   createProject?(input: ProjectCreateInput): Promise<ProjectEditView>
   /** 无活跃任务时切换项目绑定的 harness（写盘并热切换生效） */
@@ -143,6 +145,13 @@ export interface PanelMcpServer {
   type?: string
   /** harness 侧的启用状态 */
   enabled?: boolean
+}
+
+/** 某个 harness 订阅可用的模型（模型下拉的一项） */
+export interface PanelHarnessModel {
+  id: string
+  /** 显示名；缺省显示 id */
+  name?: string
 }
 
 /** 面板服务需要的通信层最小子集（结构化类型，`LarkPort` 天然满足） */

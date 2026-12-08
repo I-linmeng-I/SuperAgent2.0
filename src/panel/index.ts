@@ -30,6 +30,7 @@ import type {
   OpenDirResult,
   PanelChannelSource,
   PanelDataSource,
+  PanelHarnessModel,
   PanelMcpServer,
   PanelProjectInfo,
 } from './types.js'
@@ -66,6 +67,7 @@ export type {
   PanelChannelSource,
   PanelChannelView,
   PanelDataSource,
+  PanelHarnessModel,
   PanelMcpServer,
   PanelProjectInfo,
   PanelSnapshot,
@@ -97,6 +99,8 @@ export function createPanelDataSource(
   options: {
     dataDir?: string
     readMcpServers?: () => Promise<PanelMcpServer[]>
+    /** 某个 harness 的软件订阅模型（模型下拉现问） */
+    readHarnessModels?: (harness: HarnessKind) => Promise<PanelHarnessModel[]>
     listActiveTasks?: (projectId: string) => Promise<FlowTask[]>
     settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
     /**
@@ -141,6 +145,29 @@ export function createPanelDataSource(
     // 项目编辑/删除：只写 project.json，需重启生效；内存清单同步更新，避免面板留着已删的行。
     readProject: (projectId: string) => readProjectEditView(dataDir, projectId),
     saveProject: async (projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView> => {
+      // 切供应商只在无活跃任务时允许：先比对这个项目当前配置，真有变化才拦
+      if (options.listActiveTasks && patch.models) {
+        const requested = Object.values(patch.models).some(
+          (entry) => entry && typeof entry.provider === 'string',
+        )
+        if (requested) {
+          const current = await readProjectEditView(dataDir, projectId)
+          const changed = Object.entries(patch.models).some(([role, entry]) => {
+            if (!entry || typeof entry.provider !== 'string') return false
+            const roleKey = role as keyof typeof current.models
+            return entry.provider !== current.models[roleKey]?.provider
+          })
+          if (changed) {
+            const active = await options.listActiveTasks(projectId)
+            if (active.length > 0) {
+              throw new ProjectEditError(
+                'conflict',
+                `项目 "${projectId}" 当前有 ${active.length} 个活跃任务，请先完成或驳回后再切换供应商`,
+              )
+            }
+          }
+        }
+      }
       const view = await saveProjectEdit(dataDir, projectId, patch)
       const existing = infos.find((info) => info.id === projectId)
       if (existing) {
@@ -203,6 +230,7 @@ export function createPanelDataSource(
     ...(options.restartService ? { restartService: options.restartService } : {}),
     // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
+    ...(options.readHarnessModels ? { readHarnessModels: options.readHarnessModels } : {}),
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
     ...(options.settleTask ? { settleTask: options.settleTask } : {}),
     ...(options.openPath ? { openPath: options.openPath } : {}),

@@ -387,6 +387,7 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 export const PANEL_JS = `
 const HEALTH_TEXT = { ok: '正常', degraded: '降级', down: '中断', unknown: '未上报' };
 const PROJECT_ROLES = ['router', 'planner', 'worker', 'memory'];
+const SUBSCRIPTION_PROVIDER = '软件订阅';
 const HARNESS_OPTIONS = [
   ['copilot', 'Copilot'],
   ['zcode', 'ZCode'],
@@ -903,6 +904,131 @@ function projectControls(row) {
   return wrap;
 }
 
+const subscriptionModelsCache = new Map();
+
+async function loadSubscriptionModels(harness) {
+  if (subscriptionModelsCache.has(harness)) return subscriptionModelsCache.get(harness);
+  const res = await fetch('/api/harness-models?harness=' + encodeURIComponent(harness), {
+    cache: 'no-store',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.message || data.error || ('HTTP ' + res.status));
+  }
+  const models = Array.isArray(data.models) ? data.models : [];
+  subscriptionModelsCache.set(harness, models);
+  return models;
+}
+
+function fillModelOptions(datalist, ids) {
+  datalist.replaceChildren();
+  for (const id of ids) {
+    const opt = el('option');
+    opt.value = id;
+    datalist.append(opt);
+  }
+}
+
+/** 按「供应商 + harness」刷新模型下拉候选，并在订阅拉取失败时如实提示。 */
+function wireModelPicker(options) {
+  const { input, datalist, providerSelect, harnessSelect, view, note } = options;
+  let loading = false;
+
+  const registryModels = () => {
+    const provider = providerSelect.value;
+    const all = view.availableModels || [];
+    const providers = view.modelProviders || {};
+    const byProvider = all.filter((id) => {
+      const owner = providers[id];
+      return owner === undefined || owner === provider;
+    });
+    if (byProvider.length > 0) return byProvider;
+    const byHarness = (view.availableModelsByHarness || {})[harnessSelect.value] || [];
+    return byHarness;
+  };
+
+  const refresh = async () => {
+    if (loading) return;
+    if (providerSelect.value !== SUBSCRIPTION_PROVIDER) {
+      fillModelOptions(datalist, registryModels());
+      if (note) note.textContent = '';
+      return;
+    }
+    loading = true;
+    input.placeholder = '加载订阅模型…';
+    try {
+      const models = await loadSubscriptionModels(harnessSelect.value);
+      fillModelOptions(
+        datalist,
+        models.map((model) => model.id),
+      );
+      // Copilot 有 auto；ZCode 没有，默认值回落到订阅清单第一个模型
+      if (
+        models.length > 0 &&
+        models.every((model) => model.id !== input.value.trim()) &&
+        input.value.trim() === 'auto'
+      ) {
+        input.value = models[0].id;
+      }
+      input.placeholder = models.length > 0 ? '选择或输入订阅模型' : '订阅未返回模型，可手动输入';
+      if (note) {
+        note.textContent = models.length > 0 ? '' : '该 harness 当前没有返回订阅模型';
+        note.className = 'harness-note';
+      }
+    } catch (err) {
+      fillModelOptions(datalist, []);
+      input.placeholder = '订阅模型读取失败，可手动输入';
+      if (note) {
+        note.textContent = '订阅模型读取失败：' + (err.message || String(err));
+        note.className = 'harness-note err';
+      }
+    } finally {
+      loading = false;
+    }
+  };
+
+  input.addEventListener('focus', () => void refresh());
+  input.addEventListener('click', () => void refresh());
+  providerSelect.addEventListener('change', () => void refresh());
+  harnessSelect.addEventListener('change', () => void refresh());
+  return refresh;
+}
+
+async function projectHasActiveTasks(projectId) {
+  if (!capabilities.manageTasks) return false;
+  try {
+    const res = await fetch('/api/tasks?projectId=' + encodeURIComponent(projectId), {
+      cache: 'no-store',
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => ({}));
+    return Array.isArray(data.tasks) && data.tasks.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function providerSelectFor(current, availableProviders) {
+  const sel = el('select');
+  const names = [];
+  for (const name of [SUBSCRIPTION_PROVIDER].concat(availableProviders || [])) {
+    if (name && names.indexOf(name) === -1) names.push(name);
+  }
+  for (const name of names) {
+    const opt = el('option', null, name);
+    opt.value = name;
+    if (name === current) opt.selected = true;
+    sel.append(opt);
+  }
+  if (current && names.indexOf(current) === -1) {
+    const opt = el('option', null, current);
+    opt.value = current;
+    opt.selected = true;
+    sel.append(opt);
+  }
+  return sel;
+}
+
 async function openProjectEditor(row) {
   const handle = openModal('编辑项目', row.id);
   const holder = el('div');
@@ -916,6 +1042,8 @@ async function openProjectEditor(row) {
     holder.replaceChildren(el('div', 'modal-error', '读取失败：' + err.message));
     return;
   }
+
+  const hasActive = await projectHasActiveTasks(row.id);
 
   const nameInput = textInput(view.name, '项目名称');
   const repo = repoSection({ repoPath: view.repoPath, baseBranch: view.baseBranch });
@@ -940,32 +1068,29 @@ async function openProjectEditor(row) {
   roleHead.append(
     el('span', 'role-name', 'agent'),
     el('span', null, 'harness'),
-    el('span', null, 'provider（只读）'),
+    el('span', null, 'provider'),
     el('span', null, '模型'),
     el('span', null, '思考强度'),
   );
   roleSection.append(roleHead);
-
-  const modelsByHarness = view.availableModelsByHarness || {
-    copilot: view.availableModels || [],
-    zcode: view.availableModels || [],
-  };
-  for (const kind of ['copilot', 'zcode']) {
-    const dl = el('datalist');
-    dl.id = 'edit-model-options-' + kind;
-    for (const modelId of modelsByHarness[kind] || []) {
-      const opt = el('option');
-      opt.value = modelId;
-      dl.append(opt);
-    }
-    roleSection.append(dl);
+  if (hasActive) {
+    roleSection.append(
+      el('div', 'sec-hint', '当前有活跃任务：供应商暂时锁定，完成任务或驳回后才能切换。'),
+    );
   }
 
+  const providerSelects = {};
   const harnessSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
+  const roleNote = el('div', 'sec-hint', '');
   for (const role of PROJECT_ROLES) {
-    const cfg = (view.models && view.models[role]) || { provider: '', model: '', harness: view.harness || 'copilot', reasoning: '' };
+    const cfg = (view.models && view.models[role]) || {
+      provider: SUBSCRIPTION_PROVIDER,
+      model: 'auto',
+      harness: view.harness || 'copilot',
+      reasoning: '',
+    };
     const roleHarness = cfg.harness || view.harness || 'copilot';
     const roleRow = el('div', 'role-row');
     roleRow.append(el('span', 'role-name', role));
@@ -978,10 +1103,21 @@ async function openProjectEditor(row) {
       hSel.append(opt);
     }
 
-    const modelInput = textInput(cfg.model, 'model id');
-    modelInput.setAttribute('list', 'edit-model-options-' + roleHarness);
-    hSel.addEventListener('change', () => {
-      modelInput.setAttribute('list', 'edit-model-options-' + hSel.value);
+    const providerSel = providerSelectFor(cfg.provider || SUBSCRIPTION_PROVIDER, view.availableProviders);
+    providerSel.disabled = hasActive;
+    if (hasActive) providerSel.title = '当前有活跃任务，完成后才能切换供应商';
+
+    const dl = el('datalist');
+    dl.id = 'edit-model-options-' + role;
+    const modelInput = textInput(cfg.model || 'auto', 'model id');
+    modelInput.setAttribute('list', dl.id);
+    wireModelPicker({
+      input: modelInput,
+      datalist: dl,
+      providerSelect: providerSel,
+      harnessSelect: hSel,
+      view,
+      note: roleNote,
     });
 
     const sel = el('select');
@@ -992,12 +1128,14 @@ async function openProjectEditor(row) {
       sel.append(opt);
     }
 
+    providerSelects[role] = providerSel;
     harnessSelects[role] = hSel;
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
-    roleRow.append(hSel, el('span', 'role-provider', cfg.provider || '—'), modelInput, sel);
-    roleSection.append(roleRow);
+    roleRow.append(hSel, providerSel, modelInput, sel);
+    roleSection.append(dl, roleRow);
   }
+  roleSection.append(roleNote);
   form.append(roleSection);
 
   // 工人 MCP 工具：按项目配置（unity 项目不需要 blender，C++ 项目可能全都不要）
@@ -1054,6 +1192,7 @@ async function openProjectEditor(row) {
     for (const role of PROJECT_ROLES) {
       patch.models[role] = {
         harness: harnessSelects[role].value,
+        provider: providerSelects[role].value,
         model: modelInputs[role].value,
         reasoning: reasoningSelects[role].value,
       };
@@ -1483,7 +1622,8 @@ function renderCard(row) {
 }
 
 function modelRegistryReady() {
-  return !modelRegistry || (modelRegistry.providers > 0 && modelRegistry.models > 0);
+  // 「软件订阅」是内建供应商，模型按 harness 动态拉取，不要求先登记 models[]
+  return !modelRegistry || modelRegistry.providers > 0;
 }
 
 async function loadModelRegistry() {
@@ -1541,11 +1681,11 @@ async function openProjectCreator() {
   }
 
   const modelProviders = defaults.modelProviders || {};
-  const firstModel = (defaults.availableModels && defaults.availableModels[0]) || '';
-  if (!(defaults.availableProviders || []).length || !(defaults.availableModels || []).length) {
+  const firstModel = 'auto';
+  if (!(defaults.availableProviders || []).length) {
     const go = el('button', 'btn primary', '去设置服务商与模型');
     go.addEventListener('click', () => { location.href = SETTINGS_PROVIDERS; });
-    const note = el('div', 'modal-note', '还没有配置服务商或模型。请先在设置页完成「服务商」与「模型」两步，再回来添加仓库。');
+    const note = el('div', 'modal-note', '还没有可用的服务商。请先在设置页添加，或直接使用「软件订阅」。');
     holder.replaceChildren(note, go);
     return;
   }
@@ -1572,33 +1712,28 @@ async function openProjectCreator() {
   roleHead.append(
     el('span', 'role-name', 'agent'),
     el('span', null, 'harness'),
-    el('span', null, 'provider（按模型解析）'),
+    el('span', null, 'provider'),
     el('span', null, '模型'),
     el('span', null, '思考强度'),
   );
   roleSection.append(roleHead);
 
-  const modelsByHarness = defaults.availableModelsByHarness || {
-    copilot: defaults.availableModels || [],
-    zcode: defaults.availableModels || [],
+  const pickerView = {
+    availableModels: defaults.availableModels || [],
+    modelProviders,
+    availableModelsByHarness: defaults.availableModelsByHarness || {
+      copilot: defaults.availableModels || [],
+      zcode: defaults.availableModels || [],
+    },
   };
-  for (const kind of ['copilot', 'zcode']) {
-    const dl = el('datalist');
-    dl.id = 'create-model-options-' + kind;
-    for (const modelId of modelsByHarness[kind] || []) {
-      const opt = el('option');
-      opt.value = modelId;
-      dl.append(opt);
-    }
-    roleSection.append(dl);
-  }
 
+  const providerSelects = {};
   const harnessSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
+  const roleNote = el('div', 'sec-hint', '');
   for (const role of PROJECT_ROLES) {
     const roleRow = el('div', 'role-row');
-    const providerSpan = el('span', 'role-provider', modelProviders[firstModel] || '—');
     roleRow.append(el('span', 'role-name', role));
 
     const hSel = el('select');
@@ -1609,13 +1744,18 @@ async function openProjectCreator() {
       hSel.append(opt);
     }
 
+    const providerSel = providerSelectFor(SUBSCRIPTION_PROVIDER, defaults.availableProviders);
+    const dl = el('datalist');
+    dl.id = 'create-model-options-' + role;
     const modelInput = textInput(firstModel, 'model id');
-    modelInput.setAttribute('list', 'create-model-options-copilot');
-    modelInput.addEventListener('input', () => {
-      providerSpan.textContent = modelProviders[modelInput.value.trim()] || '—';
-    });
-    hSel.addEventListener('change', () => {
-      modelInput.setAttribute('list', 'create-model-options-' + hSel.value);
+    modelInput.setAttribute('list', dl.id);
+    wireModelPicker({
+      input: modelInput,
+      datalist: dl,
+      providerSelect: providerSel,
+      harnessSelect: hSel,
+      view: pickerView,
+      note: roleNote,
     });
 
     const sel = el('select');
@@ -1626,12 +1766,14 @@ async function openProjectCreator() {
       sel.append(opt);
     }
 
+    providerSelects[role] = providerSel;
     harnessSelects[role] = hSel;
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
-    roleRow.append(hSel, providerSpan, modelInput, sel);
-    roleSection.append(roleRow);
+    roleRow.append(hSel, providerSel, modelInput, sel);
+    roleSection.append(dl, roleRow);
   }
+  roleSection.append(roleNote);
   form.append(roleSection);
 
   // 工人 MCP 工具：按项目配置，新建时默认「全部」（= 不限制）
@@ -1680,6 +1822,7 @@ async function openProjectCreator() {
     for (const role of PROJECT_ROLES) {
       payload.models[role] = {
         harness: harnessSelects[role].value,
+        provider: providerSelects[role].value,
         model: modelInputs[role].value.trim(),
         reasoning: reasoningSelects[role].value,
       };
@@ -2052,6 +2195,7 @@ function bootSettings() {
       baseUrl: p.baseUrl,
       type: p.type,
       apiKey: p.apiKey,
+      builtIn: !!p.builtIn,
     }));
     modelDraft = (view.models || []).map((m) => ({
       id: m.id,
@@ -2157,7 +2301,9 @@ function bootSettings() {
     });
 
     const typeSel = el('select');
-    for (const opt of ['openai', 'azure', 'anthropic', 'google']) {
+    const types = ['openai', 'azure', 'anthropic', 'google'];
+    if (draft.type && types.indexOf(draft.type) === -1) types.unshift(draft.type);
+    for (const opt of types) {
       const o = el('option', null, opt);
       o.value = opt;
       if (opt === draft.type) o.selected = true;
@@ -2180,13 +2326,28 @@ function bootSettings() {
     });
 
     const actions = el('div', 'col-actions');
-    const del = el('button', 'btn danger', '删除');
-    del.addEventListener('click', () => {
-      providerDraft.splice(index, 1);
-      entityTouched = true;
-      render();
-    });
-    actions.append(del);
+    if (draft.builtIn) {
+      // 内建「软件订阅」不落盘：接口地址/密钥由 harness 自己的登录态决定
+      nameInput.readOnly = true;
+      urlInput.disabled = true;
+      urlInput.value = '';
+      urlInput.placeholder = '内建：使用 harness 自己登录的订阅';
+      typeSel.disabled = true;
+      typeSel.replaceChildren(el('option', null, 'subscription'));
+      keyInput.disabled = true;
+      keyInput.value = '';
+      keyInput.placeholder = '无需填写';
+      row.classList.add('builtin');
+      actions.append(el('span', 'role-provider', '内建'));
+    } else {
+      const del = el('button', 'btn danger', '删除');
+      del.addEventListener('click', () => {
+        providerDraft.splice(index, 1);
+        entityTouched = true;
+        render();
+      });
+      actions.append(del);
+    }
 
     row.append(nameInput, urlInput, typeSel, keyInput, actions);
     return row;
