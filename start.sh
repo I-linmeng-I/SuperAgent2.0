@@ -79,5 +79,86 @@ if ! npm ls --depth=0 >/dev/null 2>&1; then
   exit 1
 fi
 
+# === ZCode 路径配置（macOS / Linux，start.command 复用本脚本） ===
+# 优先以当前运行中的 ZCode 进程目录为准（防止误改环境变量）；未运行时才读取下方环境变量或默认目录。
+# 如未运行且安装在自定义目录，可取消下方两行注释并改为实际路径：
+# export ZCODE_CLI_PATH="/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs"
+# export ZCODE_BUILTIN_PROVIDER_CONFIG_FILE="/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json"
+detect_zcode_env() {
+  zcode_res=""
+
+  # 1. 优先从正在运行的 ZCode 进程探测目录（覆盖环境变量）
+  if command -v ps >/dev/null 2>&1; then
+    zcode_res="$(ps -ax -o args= 2>/dev/null | node -e '
+const fs = require("fs");
+const path = require("path");
+const lines = fs.readFileSync(0, "utf8").split(/\r?\n/);
+function findRes(raw) {
+  const cleaned = raw.trim().replace(/^["\x27]|["\x27]$/g, "");
+  if (!cleaned) return "";
+  if (/\/glm\/zcode\.cjs$/i.test(cleaned)) {
+    const r = path.dirname(path.dirname(cleaned));
+    if (fs.existsSync(path.join(r, "glm", "zcode.cjs"))) return r;
+  }
+  const mac = /^(.+?\.app)\/Contents\//i.exec(cleaned);
+  if (mac && mac[1]) {
+    const r = path.join(mac[1], "Contents", "Resources");
+    if (fs.existsSync(path.join(r, "glm", "zcode.cjs"))) return r;
+  }
+  let dir = path.dirname(cleaned);
+  for (let i = 0; i < 4; i++) {
+    const nested = path.join(dir, "resources");
+    if (fs.existsSync(path.join(nested, "glm", "zcode.cjs"))) return nested;
+    if (fs.existsSync(path.join(dir, "glm", "zcode.cjs"))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return "";
+}
+for (const line of lines) {
+  const t = line.trim();
+  if (!t) continue;
+  const cjs = /([^\s"\x27]+?\/glm\/zcode\.cjs)/i.exec(t);
+  const app = /(\/[^\s"\x27]+?ZCode\.app\/Contents\/MacOS\/[^\s"\x27]+)/i.exec(t);
+  const candidate = (cjs && cjs[1]) || (app && app[1]) || (/zcode/i.test(t) ? t.split(/\s+/)[0] : "");
+  if (!candidate || !candidate.includes("/")) continue;
+  const res = findRes(candidate);
+  if (res) { process.stdout.write(res); break; }
+}
+' 2>/dev/null)"
+  fi
+
+  if [ -n "$zcode_res" ] && [ -f "$zcode_res/glm/zcode.cjs" ]; then
+    export ZCODE_CLI_PATH="$zcode_res/glm/zcode.cjs"
+    if [ -f "$zcode_res/config/provider/zcode-builtin.json" ]; then
+      export ZCODE_BUILTIN_PROVIDER_CONFIG_FILE="$zcode_res/config/provider/zcode-builtin.json"
+    fi
+    return 0
+  fi
+
+  # 2. 未运行时若未手动设置，则探测 macOS / Linux 常见安装目录
+  if [ -z "${ZCODE_CLI_PATH:-}" ]; then
+    for dir in \
+      "/Applications/ZCode.app/Contents/Resources" \
+      "$HOME/Applications/ZCode.app/Contents/Resources" \
+      "/opt/ZCode/resources" \
+      "/usr/lib/zcode/resources" \
+      "/usr/local/lib/zcode/resources" \
+      "$HOME/.local/share/zcode/resources"
+    do
+      if [ -f "$dir/glm/zcode.cjs" ]; then
+        export ZCODE_CLI_PATH="$dir/glm/zcode.cjs"
+        if [ -z "${ZCODE_BUILTIN_PROVIDER_CONFIG_FILE:-}" ] && [ -f "$dir/config/provider/zcode-builtin.json" ]; then
+          export ZCODE_BUILTIN_PROVIDER_CONFIG_FILE="$dir/config/provider/zcode-builtin.json"
+        fi
+        break
+      fi
+    done
+  fi
+}
+
+detect_zcode_env
+
 printf 'Harness 需自行安装并完成配置。\n'
 exec npm start

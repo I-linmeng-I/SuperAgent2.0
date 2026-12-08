@@ -23,6 +23,13 @@ export {
   zcodeProviderId,
 } from './options.js'
 export { normalizeZCodeEvent, wrapZCodeSession } from './session.js'
-export { ZCodeTransport, resolveZCodeLaunch, type ZCodeLaunchSpec } from './transport.js'
+export {
+  ZCodeTransport,
+  deriveZCodeResourcesDirFromProcessPath,
+  detectRunningZCodeProcessPaths,
+  resolveZCodeLaunch,
+  type ResolveZCodeLaunchOptions,
+  type ZCodeLaunchSpec,
+} from './transport.js'
 export { ZCodeRpcError, toZCodeHarnessError, zcodePayloadToHarnessError } from './errors.js'
 export { ZCODE_METHODS } from './protocol.js'

@@ -109,8 +109,17 @@ export function createZCodeServerRequestHandler(
 
 export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
   const mode: SessionMode = options.mode ?? 'empty'
-  const launch = options.launch ?? resolveZCodeLaunch()
   const sessionPermissions = new Map<string, PermissionMode>()
+
+  let resolvedLaunch: ZCodeLaunchSpec | undefined = options.launch
+  const getLaunch = (): ZCodeLaunchSpec => {
+    if (options.launch) return options.launch
+    // 若尚未启动过 transport，每次动态解析，方便用户打开 ZCode 桌面端后直接重试生效
+    if (!transport || !transport.isRunning) {
+      resolvedLaunch = resolveZCodeLaunch()
+    }
+    return resolvedLaunch ?? resolveZCodeLaunch()
+  }
 
   let transport: ZCodeTransport | undefined
   let providerConfigPath: string | undefined
@@ -167,7 +176,7 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
           )))
 
     const nextTransport = new ZCodeTransport({
-      launch,
+      launch: getLaunch(),
       env: {
         ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: file,
       },
@@ -187,6 +196,7 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
 
   return {
     async createSession(spec: SessionSpec, inference: InferenceSpec): Promise<SessionHandle> {
+      const launch = getLaunch()
       const params = buildZCodeCreateParams(spec, inference, {
         mode,
         ...(launch.builtinConfigPath ? { builtinConfigPath: launch.builtinConfigPath } : {}),
@@ -234,6 +244,7 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
       spec: SessionSpec,
       inference: InferenceSpec,
     ): Promise<SessionHandle> {
+      const launch = getLaunch()
       const params = buildZCodeResumeParams(sessionId, spec, inference, {
         mode,
         ...(launch.builtinConfigPath ? { builtinConfigPath: launch.builtinConfigPath } : {}),

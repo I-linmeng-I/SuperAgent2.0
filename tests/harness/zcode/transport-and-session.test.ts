@@ -10,6 +10,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createZCodeClient } from '../../../src/harness/zcode/client.js'
+import {
+  deriveZCodeResourcesDirFromProcessPath,
+  resolveZCodeLaunch,
+} from '../../../src/harness/zcode/transport.js'
 import { readRawStructuredText } from '../../../src/harness/json-repair.js'
 import type { HarnessEvent, StructuredOutputSchema } from '../../../src/harness/types.js'
 import { expectHarnessErrorAsync, inference } from '../helpers.js'
@@ -240,5 +244,71 @@ describe('zcode transport + client + session（fake app-server 离线验证）',
     const errors = await client.stop()
     expect(errors).toEqual([])
     expect(existsSync(dir)).toBe(true)
+  })
+
+  it('找不到可执行文件（ENOENT）时明确提示设置 ZCODE_CLI_PATH 与 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'fake-zcode-enoent-'))
+    tempDirs.push(dir)
+    const client = createZCodeClient({
+      baseDirectory: dir,
+      mode: 'empty',
+      launch: { command: 'definitely-non-existent-zcode-bin-xyz', args: ['app-server', '--stdio'] },
+    })
+
+    const err = await expectHarnessErrorAsync(
+      () =>
+        client.createSession(
+          { workingDirectory: dir, availableTools: [], permissionMode: 'allow-all' },
+          inference,
+        ),
+      'connection',
+    )
+    expect(err.message).toContain('ENOENT')
+    expect(err.message).toContain('ZCODE_CLI_PATH')
+    expect(err.message).toContain('ZCODE_BUILTIN_PROVIDER_CONFIG_FILE')
+    await client.stop()
+  })
+
+  it('resolveZCodeLaunch 优先以运行中的 ZCode 进程目录为准，覆盖误配环境变量', () => {
+    const existing = new Set([
+      join('D:\\MyApps\\ZCode', 'resources', 'glm', 'zcode.cjs'),
+      join('D:\\MyApps\\ZCode', 'resources', 'config', 'provider', 'zcode-builtin.json'),
+    ])
+    const launch = resolveZCodeLaunch({
+      platform: 'win32',
+      env: {
+        ZCODE_CLI_PATH: 'X:\\Wrong\\zcode.cjs',
+        ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: 'X:\\Wrong\\zcode-builtin.json',
+      },
+      detectRunningProcessPaths: () => ['D:\\MyApps\\ZCode\\ZCode.exe'],
+      pathExists: (p) => existing.has(p),
+    })
+
+    expect(launch.command).toBe(process.execPath)
+    expect(launch.args).toEqual([
+      join('D:\\MyApps\\ZCode', 'resources', 'glm', 'zcode.cjs'),
+      'app-server',
+      '--stdio',
+    ])
+    expect(launch.builtinConfigPath).toBe(
+      join('D:\\MyApps\\ZCode', 'resources', 'config', 'provider', 'zcode-builtin.json'),
+    )
+  })
+
+  it('deriveZCodeResourcesDirFromProcessPath 支持 macOS .app 与 Linux 路径推导', () => {
+    const macRes = join('/Applications/ZCode.app', 'Contents', 'Resources')
+    const macCjs = join(macRes, 'glm', 'zcode.cjs')
+    expect(
+      deriveZCodeResourcesDirFromProcessPath(
+        '/Applications/ZCode.app/Contents/MacOS/ZCode',
+        (p) => p === macCjs,
+      ),
+    ).toBe(macRes)
+
+    const linuxRes = join('/opt/ZCode', 'resources')
+    const linuxCjs = join(linuxRes, 'glm', 'zcode.cjs')
+    expect(
+      deriveZCodeResourcesDirFromProcessPath('/opt/ZCode/zcode', (p) => p === linuxCjs),
+    ).toBe(linuxRes)
   })
 })

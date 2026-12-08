@@ -9,8 +9,9 @@
  * - notification 分发与 stderr 尾部收集。
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface, type Interface } from 'node:readline'
 
@@ -46,21 +47,187 @@ export interface ZCodeTransportOptions {
   requestTimeoutMs?: number
 }
 
-const DEFAULT_WINDOWS_ZCODE_CJS = 'C:\\Program Files\\ZCode\\resources\\glm\\zcode.cjs'
-const DEFAULT_WINDOWS_BUILTIN_CFG =
-  'C:\\Program Files\\ZCode\\resources\\config\\provider\\zcode-builtin.json'
 const STDERR_TAIL_MAX = 8_192
 
-/** 定位本地 ZCode CLI 启动方式与 builtin provider 配置文件路径。 */
-export function resolveZCodeLaunch(env: NodeJS.ProcessEnv = process.env): ZCodeLaunchSpec {
-  const explicitBuiltin = env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim()
-  const explicitCli = env.ZCODE_CLI_PATH?.trim() || env.ZCODE_BIN?.trim()
+export interface ResolveZCodeLaunchOptions {
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  /** 测试可注入进程路径探测结果，避免真查系统进程 */
+  detectRunningProcessPaths?: () => string[]
+  /** 测试可注入文件存在判定 */
+  pathExists?: (target: string) => boolean
+}
 
+function defaultResourcesDirs(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string[] {
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir()
+  if (platform === 'win32') {
+    const roots = [
+      env.ProgramFiles ? join(env.ProgramFiles, 'ZCode') : undefined,
+      'C:\\Program Files\\ZCode',
+      env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Programs', 'ZCode') : undefined,
+      env['ProgramFiles(x86)'] ? join(env['ProgramFiles(x86)'], 'ZCode') : undefined,
+    ].filter((item): item is string => Boolean(item))
+    return [...new Set(roots.map((root) => join(root, 'resources')))]
+  }
+  if (platform === 'darwin') {
+    return [
+      '/Applications/ZCode.app/Contents/Resources',
+      join(home, 'Applications', 'ZCode.app', 'Contents', 'Resources'),
+    ]
+  }
+  return [
+    '/opt/ZCode/resources',
+    '/usr/lib/zcode/resources',
+    '/usr/local/lib/zcode/resources',
+    join(home, '.local', 'share', 'zcode', 'resources'),
+  ]
+}
+
+/** 根据某条正在运行的 ZCode 进程路径（或命令行里的路径）推导其 `resources` 目录。 */
+export function deriveZCodeResourcesDirFromProcessPath(
+  rawPath: string,
+  pathExists: (target: string) => boolean = existsSync,
+): string | undefined {
+  const cleaned = rawPath.trim().replace(/^["']|["']$/g, '')
+  if (!cleaned) return undefined
+
+  // 1. 直接命中 .../glm/zcode.cjs
+  if (/[\\/]glm[\\/]zcode\.cjs$/i.test(cleaned)) {
+    const resDir = dirname(dirname(cleaned))
+    if (pathExists(join(resDir, 'glm', 'zcode.cjs'))) return resDir
+  }
+
+  // 2. macOS .app 包：.../ZCode.app/Contents/MacOS/ZCode -> .../ZCode.app/Contents/Resources
+  const macMatch = /^(.+?\.app)[\\/]Contents[\\/]/i.exec(cleaned)
+  if (macMatch?.[1]) {
+    const resDir = join(macMatch[1], 'Contents', 'Resources')
+    if (pathExists(join(resDir, 'glm', 'zcode.cjs'))) return resDir
+  }
+
+  // 3. Windows / Linux：从可执行文件所在目录向上最多 4 层找 `resources/glm/zcode.cjs` 或 `glm/zcode.cjs`
+  let dir = dirname(cleaned)
+  for (let depth = 0; depth < 4; depth += 1) {
+    const nested = join(dir, 'resources')
+    if (pathExists(join(nested, 'glm', 'zcode.cjs'))) return nested
+    if (pathExists(join(dir, 'glm', 'zcode.cjs'))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+/** 探测当前正在运行的 ZCode 进程路径（跨平台，失败静默返回空数组）。 */
+export function detectRunningZCodeProcessPaths(
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  try {
+    if (platform === 'win32') {
+      const out = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Get-Process -Name ZCode -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -Unique',
+        ],
+        { encoding: 'utf8', timeout: 3_000, windowsHide: true },
+      )
+      return out
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+    }
+
+    const out = execFileSync('ps', ['-ax', '-o', 'args='], {
+      encoding: 'utf8',
+      timeout: 2_000,
+    })
+    const results: string[] = []
+    for (const line of out.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const cjsMatch = /([^\s"']+?[\\/]glm[\\/]zcode\.cjs)/i.exec(trimmed)
+      if (cjsMatch?.[1]) {
+        results.push(cjsMatch[1])
+        continue
+      }
+      const appMatch = /(\/[^\s"']+?ZCode\.app\/Contents\/MacOS\/[^\s"']+)/i.exec(trimmed)
+      if (appMatch?.[1]) {
+        results.push(appMatch[1])
+        continue
+      }
+      if (/zcode/i.test(trimmed)) {
+        const firstToken = trimmed.split(/\s+/)[0]
+        if (firstToken && firstToken.includes('/')) results.push(firstToken)
+      }
+    }
+    return [...new Set(results)]
+  } catch {
+    return []
+  }
+}
+
+function buildLaunchFromResourcesDir(
+  resourcesDir: string,
+  pathExists: (target: string) => boolean,
+  explicitBuiltin?: string,
+): ZCodeLaunchSpec | undefined {
+  const cjsPath = join(resourcesDir, 'glm', 'zcode.cjs')
+  if (!pathExists(cjsPath)) return undefined
+  const builtinCandidate = join(resourcesDir, 'config', 'provider', 'zcode-builtin.json')
+  const builtinConfigPath = pathExists(builtinCandidate) ? builtinCandidate : explicitBuiltin
+  return {
+    command: process.execPath,
+    args: [cjsPath, 'app-server', '--stdio'],
+    ...(builtinConfigPath ? { builtinConfigPath } : {}),
+  }
+}
+
+/**
+ * 定位本地 ZCode CLI 启动方式与 builtin provider 配置文件路径。
+ *
+ * 优先级：
+ * 1. 当前正在运行的 ZCode 进程目录（最高优先级，以进程实际路径为准，防止乱改环境变量）；
+ * 2. 显式环境变量 `ZCODE_CLI_PATH` / `ZCODE_BIN`（及 `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`）；
+ * 3. 各平台常见默认安装目录；
+ * 4. 兜底 `PATH` 中的 `zcode`。
+ */
+export function resolveZCodeLaunch(
+  envOrOptions: NodeJS.ProcessEnv | ResolveZCodeLaunchOptions = process.env,
+): ZCodeLaunchSpec {
+  const isOptions =
+    'detectRunningProcessPaths' in envOrOptions ||
+    'pathExists' in envOrOptions ||
+    'platform' in envOrOptions ||
+    'env' in envOrOptions
+  const opts: ResolveZCodeLaunchOptions = isOptions
+    ? (envOrOptions as ResolveZCodeLaunchOptions)
+    : { env: envOrOptions as NodeJS.ProcessEnv }
+
+  const env = opts.env ?? process.env
+  const platform = opts.platform ?? process.platform
+  const pathExists = opts.pathExists ?? existsSync
+  const detectPaths =
+    opts.detectRunningProcessPaths ?? (() => detectRunningZCodeProcessPaths(platform))
+
+  const explicitBuiltin = env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim()
+
+  // 1. 优先以当前正在运行的 ZCode 进程目录为准（覆盖环境变量，避免误配）
+  for (const procPath of detectPaths()) {
+    const resDir = deriveZCodeResourcesDirFromProcessPath(procPath, pathExists)
+    if (!resDir) continue
+    const fromProcess = buildLaunchFromResourcesDir(resDir, pathExists)
+    if (fromProcess) return fromProcess
+  }
+
+  // 2. 显式环境变量
+  const explicitCli = env.ZCODE_CLI_PATH?.trim() || env.ZCODE_BIN?.trim()
   if (explicitCli) {
     const isJs = /\.(?:cjs|mjs|js)$/i.test(explicitCli)
     const siblingBuiltin = join(dirname(explicitCli), '..', 'config', 'provider', 'zcode-builtin.json')
     const builtinConfigPath =
-      explicitBuiltin || (existsSync(siblingBuiltin) ? siblingBuiltin : undefined)
+      explicitBuiltin || (pathExists(siblingBuiltin) ? siblingBuiltin : undefined)
     return {
       command: isJs ? process.execPath : explicitCli,
       args: isJs ? [explicitCli, 'app-server', '--stdio'] : ['app-server', '--stdio'],
@@ -68,17 +235,13 @@ export function resolveZCodeLaunch(env: NodeJS.ProcessEnv = process.env): ZCodeL
     }
   }
 
-  if (process.platform === 'win32' && existsSync(DEFAULT_WINDOWS_ZCODE_CJS)) {
-    const builtinConfigPath =
-      explicitBuiltin ||
-      (existsSync(DEFAULT_WINDOWS_BUILTIN_CFG) ? DEFAULT_WINDOWS_BUILTIN_CFG : undefined)
-    return {
-      command: process.execPath,
-      args: [DEFAULT_WINDOWS_ZCODE_CJS, 'app-server', '--stdio'],
-      ...(builtinConfigPath ? { builtinConfigPath } : {}),
-    }
+  // 3. 各平台常见默认安装目录
+  for (const resDir of defaultResourcesDirs(platform, env)) {
+    const fromDefault = buildLaunchFromResourcesDir(resDir, pathExists, explicitBuiltin)
+    if (fromDefault) return fromDefault
   }
 
+  // 4. 兜底 PATH 中的 zcode
   return {
     command: 'zcode',
     args: ['app-server', '--stdio'],
@@ -155,7 +318,7 @@ export class ZCodeTransport {
 
   private async doStart(): Promise<void> {
     const env: NodeJS.ProcessEnv = { ...process.env }
-    if (this.launch.builtinConfigPath && !env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE) {
+    if (this.launch.builtinConfigPath) {
       env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE = this.launch.builtinConfigPath
     }
     for (const [k, v] of Object.entries(this.extraEnv)) {
@@ -180,10 +343,15 @@ export class ZCodeTransport {
     rl.on('line', (line) => this.handleLine(line))
 
     child.on('error', (err) => {
+      const code = (err as NodeJS.ErrnoException).code
+      const hint =
+        code === 'ENOENT'
+          ? '。未找到 ZCode 可执行文件：最简单的方法是先打开 ZCode 桌面端（会自动识别其运行目录）；或在启动脚本（start.bat / start.sh）与系统环境变量中设置 ZCODE_CLI_PATH（指向 zcode.cjs 或 zcode 可执行文件），如配置文件不在同级目录还需设置 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE（指向 zcode-builtin.json）。'
+          : ''
       this.failAllPending(
         new HarnessError(
           'connection',
-          `ZCode 进程启动失败: ${err.message}${this.stderrSuffix()}`,
+          `ZCode 进程启动失败: ${err.message}${hint}${this.stderrSuffix()}`,
           err,
         ),
       )

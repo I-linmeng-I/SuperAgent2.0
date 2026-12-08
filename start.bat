@@ -25,6 +25,37 @@ if errorlevel 1 (
   goto setupFailed
 )
 
+rem === ZCode 路径配置 ===
+rem 优先以当前运行中的 ZCode 进程目录为准（防止误改环境变量）；未运行时才读取下方环境变量或默认目录。
+rem 如未运行且安装在自定义目录，可取消下方两行注释并改为实际路径：
+rem set "ZCODE_CLI_PATH=D:\ZCode\resources\glm\zcode.cjs"
+rem set "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=D:\ZCode\resources\config\provider\zcode-builtin.json"
+set "ZCODE_PROC_ROOT="
+for /f "usebackq delims=" %%I in (`powershell -NoProfile -NonInteractive -Command "$p = Get-Process -Name ZCode -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ } | Select-Object -First 1; if ($p) { Split-Path -Parent $p }" 2^>nul`) do (
+  if not defined ZCODE_PROC_ROOT set "ZCODE_PROC_ROOT=%%I"
+)
+if defined ZCODE_PROC_ROOT (
+  if exist "%ZCODE_PROC_ROOT%\resources\glm\zcode.cjs" (
+    set "ZCODE_CLI_PATH=%ZCODE_PROC_ROOT%\resources\glm\zcode.cjs"
+    if exist "%ZCODE_PROC_ROOT%\resources\config\provider\zcode-builtin.json" (
+      set "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=%ZCODE_PROC_ROOT%\resources\config\provider\zcode-builtin.json"
+    )
+  )
+)
+if not defined ZCODE_CLI_PATH (
+  if exist "%ProgramFiles%\ZCode\resources\glm\zcode.cjs" (
+    set "ZCODE_CLI_PATH=%ProgramFiles%\ZCode\resources\glm\zcode.cjs"
+    if not defined ZCODE_BUILTIN_PROVIDER_CONFIG_FILE if exist "%ProgramFiles%\ZCode\resources\config\provider\zcode-builtin.json" (
+      set "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=%ProgramFiles%\ZCode\resources\config\provider\zcode-builtin.json"
+    )
+  ) else if exist "%LocalAppData%\Programs\ZCode\resources\glm\zcode.cjs" (
+    set "ZCODE_CLI_PATH=%LocalAppData%\Programs\ZCode\resources\glm\zcode.cjs"
+    if not defined ZCODE_BUILTIN_PROVIDER_CONFIG_FILE if exist "%LocalAppData%\Programs\ZCode\resources\config\provider\zcode-builtin.json" (
+      set "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=%LocalAppData%\Programs\ZCode\resources\config\provider\zcode-builtin.json"
+    )
+  )
+)
+
 echo Harness 需自行安装并完成配置。
 call npm start
 set "exitCode=%errorlevel%"
