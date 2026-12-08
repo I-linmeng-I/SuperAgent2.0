@@ -12,8 +12,12 @@
 | SUB-04 | ZCode 订阅只列账号套餐模型、解析回 `account:*` provider、personal provider 配置为空 | `tests/harness/zcode/options.test.ts`：`软件订阅：只列账号套餐模型…` |
 | SUB-05 | 项目视图/创建默认值恒带「软件订阅」；保存可把某个 agent 切到订阅；切到不存在的 BYOK provider 整体拒绝 | `tests/panel/projects.test.ts`：`把某个 agent 切到「软件订阅」并保存`、`切到不存在的服务商整体拒绝且不写盘`、`readProjectCreateDefaults…` |
 | SUB-06 | 没有 BYOK 服务商/模型时仍可用「软件订阅」创建项目 | `tests/panel/projects.test.ts`：`未配置 BYOK 服务商时仍可用「软件订阅」创建` |
-| SUB-07 | 设置页恒展示内建「软件订阅」且不落盘；模型可指向它 | `tests/panel/settings.test.ts`：`内建「软件订阅」不落盘，模型可以指向它` |
-| SUB-08 | `/api/harness-models` 按 harness 返回模型；未注入 501、非法 harness 400、失败 502 | `tests/panel/harness-models-route.test.ts`（5 例） |
+| SUB-07 | 设置页恒展示内建「软件订阅」且不落盘 | `tests/panel/settings.test.ts`：`内建「软件订阅」不落盘` |
+| SUB-08 | 模型不能登记到「软件订阅」 | `tests/panel/settings.test.ts`：`模型不能登记到「软件订阅」` |
+| SUB-09 | 同一模型 ID 可挂不同服务商、各带显示名；同一服务商下重复仍拒绝 | `tests/panel/settings.test.ts`：`同一模型 ID 可挂在两个服务商下…`、`同一服务商下模型 ID 重复被拒绝` |
+| SUB-10 | 供应商/模型改动无活跃任务时热生效（触发运行时同步），有活跃任务时切换供应商 409 拒绝 | `tests/panel/harness-switch.test.ts`：`面板供应商/模型改动热生效`（3 例） |
+| SUB-11 | 「供应商 + 模型」组合键判定登记表，同名模型跨供应商不误报未登记 | `tests/config/resolve.test.ts`：`同名模型挂在两个供应商下…` |
+| SUB-12 | `/api/harness-models` 按 harness 返回模型；未注入 501、非法 harness 400、失败 502 | `tests/panel/harness-models-route.test.ts`（5 例） |
 
 ## 命令与结果
 
@@ -23,18 +27,20 @@ EXIT=0
 
 npx vitest run tests/config/resolve.test.ts tests/panel/projects.test.ts tests/panel/settings.test.ts tests/panel/harness-models-route.test.ts tests/harness/options.test.ts tests/harness/zcode/options.test.ts
 Test Files  6 passed (6)
-     Tests  112 passed (112)
+     Tests  113 passed (113)
 ```
 
-前端冒烟（`npx tsx src/panel/dev-preview.ts`，`PANEL_PORT=4401`，地址 `http://127.0.0.1:4401`）：
+前端冒烟（`npx tsx src/panel/dev-preview.ts`，`PORT=4401`，地址 `http://127.0.0.1:4401`）：
 
 - 设置页「服务商」首行显示内建「软件订阅」，接口地址/密钥/类型只读且无删除按钮。
-- 点「添加模型」后，供应商下拉默认选中「软件订阅」。
-- 观察面编辑弹层四个 agent 都有 provider 下拉，默认保留原值；选项含「软件订阅」。
+- 同时有 teamrouter 时点「添加模型」，供应商下拉只列 teamrouter；模型表头与输入框左边缘逐列对齐，上下文窗口提示在表头上方。
+- 只有「软件订阅」时「添加模型」禁用，并提示先添加一个非订阅服务商。
+- 项目弹层四个 agent 的 provider 可切到「软件订阅」；模型变成真正的下拉，Copilot 显示 `Auto`，切到 ZCode 后变为 `GLM-5.4` / `GLM-5.3`。
 - 无活跃任务时下拉可操作；有活跃任务时前端禁用，后端保存时再次校验。
 
 ## 说明
 
-- Copilot 订阅清单来自 SDK `listModels()`，未登录时返回 502 并在下拉处提示原因；本机当前未登录 Copilot，未做真实账号清单验证（**未验证**）。
+- Copilot 订阅清单来自 SDK `listModels()`；拉取失败（未登录 / 未订阅）时仍返回 `auto`，保证下拉里始终能选。本机当前未登录 Copilot，真实账号清单未验证（**未验证**）。
 - ZCode 订阅清单读取已安装的 `zcode-builtin.json` 里账号套餐的 `builtinModelIds`，按 `~/.zcode/v2/setting.json` 的 `providerFamilyDomain` 过滤厂商家族；未做真实登录账号的端到端会话验证（**未验证**）。
+- 本地预览验证（浏览器截图）会在仓库根生成 `.playwright-mcp/` 临时日志，属**未被允许的改动范围**；每轮验证结束必须删除该目录，否则 `git_diff` 门禁会以「改动超出允许范围」失败。
 - 全量 `npx vitest run` 中 `tests/live/*`（需真实飞书/Copilot/ZCode 凭据）与 `tests/flows/merge-card-body.test.ts`、`tests/flows/worktree-notice.test.ts` 的既有文案断言失败，与本次改动无关，未修改。

@@ -179,7 +179,7 @@ export function buildInference(
  */
 export function listUnregisteredModels(global: GlobalConfig, project: ProjectConfig): string[] {
   const providers = (global.providers ?? {}) as Record<string, unknown>
-  const declared = topLevelModelIds(global)
+  const declared = topLevelModelKeys(global)
   const missing: string[] = []
 
   for (const role of ROLES) {
@@ -189,7 +189,8 @@ export function listUnregisteredModels(global: GlobalConfig, project: ProjectCon
     if (isSoftwareSubscriptionProvider(config.provider)) continue
 
     if (declared.length > 0) {
-      if (!declared.includes(config.model)) {
+      // 同一个模型 id 可以在不同供应商各登记一行，所以按 `供应商/模型` 判定
+      if (!declared.includes(`${config.provider}/${config.model}`)) {
         missing.push(`${role}:${config.provider}/${config.model}`)
       }
       continue
@@ -204,15 +205,22 @@ export function listUnregisteredModels(global: GlobalConfig, project: ProjectCon
   return missing
 }
 
-/** 顶层 `models[]` 里的模型 id（格式非法时静默跳过，登记表不是安全边界） */
-function topLevelModelIds(global: GlobalConfig): string[] {
+/**
+ * 顶层 `models[]` 的 `供应商/模型` 键（格式非法时静默跳过，登记表不是安全边界）。
+ *
+ * 用组合键而不是裸 id：同名模型可以挂在多个供应商下，各带自己的显示名。
+ */
+function topLevelModelKeys(global: GlobalConfig): string[] {
   const list = global.models
   if (!Array.isArray(list)) return []
-  const ids: string[] = []
+  const keys: string[] = []
   for (const item of list) {
     if (!item || typeof item !== 'object') continue
-    const id = (item as { id?: unknown }).id
-    if (typeof id === 'string' && id.trim()) ids.push(id.trim())
+    const entry = item as { id?: unknown; provider?: unknown }
+    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+    const provider = typeof entry.provider === 'string' ? entry.provider.trim() : ''
+    if (!id || !provider) continue
+    keys.push(`${provider}/${id}`)
   }
-  return ids
+  return keys
 }

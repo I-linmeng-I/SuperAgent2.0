@@ -268,16 +268,18 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 
 .entity-head, .entity-row {
   display: grid; gap: 10px; align-items: center;
-  grid-template-columns: 1.1fr 2fr 1fr 1.8fr auto;
+  grid-template-columns: 1.1fr 2fr 1fr 1.8fr 64px;
 }
 .entity-head { padding: 2px 0 6px; color: var(--text-dim); font-size: 11px; }
 .entity-row { padding: 7px 0; border-top: 1px dashed rgba(48,54,61,.55); }
 .entity-row input, .entity-row select { min-width: 0; }
 .entity-row .col-actions { display: flex; justify-content: flex-end; }
-.model-row { grid-template-columns: 1.6fr 1.6fr 1.1fr 1fr auto; }
+.model-row { grid-template-columns: 1.6fr 1.6fr 1.1fr 1fr 64px; }
+.entity-head.model-row { grid-template-columns: 1.6fr 1.6fr 1.1fr 1fr 64px; }
 .btn.danger { color: var(--down); background: rgba(248,81,73,.1); border-color: rgba(248,81,73,.45); }
 .btn.danger:hover:not(:disabled) { background: rgba(248,81,73,.2); }
 .empty-small { color: var(--text-dim); font-size: 12px; padding: 10px 0; }
+.empty-small.bad { color: #ffa198; }
 
 /* MCP 多选清单 */
 .mcp-picker { display: flex; flex-direction: column; gap: 8px; }
@@ -298,6 +300,8 @@ textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
 .mcp-section { margin-top: 18px; }
 .mcp-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
 .mcp-section .sec-hint { color: var(--text-dim); font-size: 11px; margin-bottom: 8px; }
+.role-section .sec-hint { color: var(--text-dim); font-size: 11px; margin-top: 8px; }
+.sec-hint.bad { color: #ffa198; }
 .btn.tiny { padding: 2px 9px; font-size: 11px; }
 .provider-add { display: flex; gap: 8px; margin-top: 6px; }
 .provider-add input { flex: 1; }
@@ -905,92 +909,109 @@ function projectControls(row) {
 }
 
 const subscriptionModelsCache = new Map();
+const subscriptionModelsPending = new Map();
 
 async function loadSubscriptionModels(harness) {
   if (subscriptionModelsCache.has(harness)) return subscriptionModelsCache.get(harness);
-  const res = await fetch('/api/harness-models?harness=' + encodeURIComponent(harness), {
-    cache: 'no-store',
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.message || data.error || ('HTTP ' + res.status));
-  }
-  const models = Array.isArray(data.models) ? data.models : [];
-  subscriptionModelsCache.set(harness, models);
-  return models;
+  if (subscriptionModelsPending.has(harness)) return subscriptionModelsPending.get(harness);
+  const pending = (async () => {
+    const res = await fetch('/api/harness-models?harness=' + encodeURIComponent(harness), {
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.message || data.error || ('HTTP ' + res.status));
+    }
+    const models = Array.isArray(data.models) ? data.models : [];
+    subscriptionModelsCache.set(harness, models);
+    return models;
+  })().finally(() => subscriptionModelsPending.delete(harness));
+  subscriptionModelsPending.set(harness, pending);
+  return pending;
 }
 
-function fillModelOptions(datalist, ids) {
-  datalist.replaceChildren();
-  for (const id of ids) {
-    const opt = el('option');
-    opt.value = id;
-    datalist.append(opt);
+function fillModelSelect(select, models, current, keepMissing) {
+  const list = [...models];
+  if (keepMissing && current && !list.some((model) => model.id === current)) {
+    list.unshift({ id: current, name: current });
   }
+  select.replaceChildren();
+  if (list.length === 0) {
+    const opt = el('option', null, '（无可用模型）');
+    opt.value = '';
+    select.append(opt);
+    return;
+  }
+  for (const model of list) {
+    const caseOnly = model.name && model.name.toLowerCase() === model.id.toLowerCase();
+    const label = !model.name || caseOnly
+      ? (model.name || model.id)
+      : model.name + ' · ' + model.id;
+    const opt = el('option', null, label);
+    opt.value = model.id;
+    select.append(opt);
+  }
+  select.value = list.some((model) => model.id === current) ? current : list[0].id;
 }
 
-/** 按「供应商 + harness」刷新模型下拉候选，并在订阅拉取失败时如实提示。 */
+/** 按「供应商 + harness」刷新模型下拉，并在订阅拉取失败时如实提示。 */
 function wireModelPicker(options) {
-  const { input, datalist, providerSelect, harnessSelect, view, note } = options;
+  const { select, providerSelect, harnessSelect, view, note } = options;
   let loading = false;
 
   const registryModels = () => {
     const provider = providerSelect.value;
-    const all = view.availableModels || [];
-    const providers = view.modelProviders || {};
-    const byProvider = all.filter((id) => {
-      const owner = providers[id];
-      return owner === undefined || owner === provider;
-    });
-    if (byProvider.length > 0) return byProvider;
-    const byHarness = (view.availableModelsByHarness || {})[harnessSelect.value] || [];
-    return byHarness;
+    const entries = view.modelEntries || [];
+    const mine = entries.filter((entry) => entry.provider === provider);
+    if (mine.length > 0) {
+      return mine.map((entry) => ({ id: entry.id, name: entry.displayName || entry.id }));
+    }
+    // 该供应商没登记模型时退回「本 harness 的登记表」，避免下拉空白
+    const fallback = (view.availableModelsByHarness || {})[harnessSelect.value] || [];
+    return fallback.map((id) => ({ id }));
   };
 
-  const refresh = async () => {
+  const refresh = async (keepMissing = true) => {
     if (loading) return;
+    const current = select.value;
     if (providerSelect.value !== SUBSCRIPTION_PROVIDER) {
-      fillModelOptions(datalist, registryModels());
-      if (note) note.textContent = '';
+      fillModelSelect(select, registryModels(), current, keepMissing);
+      if (note) {
+        note.textContent = '';
+        note.className = 'sec-hint';
+      }
       return;
     }
     loading = true;
-    input.placeholder = '加载订阅模型…';
+    select.disabled = true;
+    if (note) {
+      note.textContent = '正在读取订阅模型…';
+      note.className = 'sec-hint';
+    }
     try {
       const models = await loadSubscriptionModels(harnessSelect.value);
-      fillModelOptions(
-        datalist,
-        models.map((model) => model.id),
-      );
-      // Copilot 有 auto；ZCode 没有，默认值回落到订阅清单第一个模型
-      if (
-        models.length > 0 &&
-        models.every((model) => model.id !== input.value.trim()) &&
-        input.value.trim() === 'auto'
-      ) {
-        input.value = models[0].id;
-      }
-      input.placeholder = models.length > 0 ? '选择或输入订阅模型' : '订阅未返回模型，可手动输入';
+      fillModelSelect(select, models, current, keepMissing);
       if (note) {
         note.textContent = models.length > 0 ? '' : '该 harness 当前没有返回订阅模型';
-        note.className = 'harness-note';
+        note.className = 'sec-hint';
       }
     } catch (err) {
-      fillModelOptions(datalist, []);
-      input.placeholder = '订阅模型读取失败，可手动输入';
+      fillModelSelect(select, [], current, true);
       if (note) {
         note.textContent = '订阅模型读取失败：' + (err.message || String(err));
-        note.className = 'harness-note err';
+        note.className = 'sec-hint bad';
       }
     } finally {
+      select.disabled = false;
       loading = false;
     }
   };
 
-  input.addEventListener('focus', () => void refresh());
-  input.addEventListener('click', () => void refresh());
-  providerSelect.addEventListener('change', () => void refresh());
-  harnessSelect.addEventListener('change', () => void refresh());
+  select.addEventListener('focus', () => void refresh(true));
+  select.addEventListener('mousedown', () => void refresh(true));
+  providerSelect.addEventListener('change', () => void refresh(false));
+  harnessSelect.addEventListener('change', () => void refresh(false));
+  void refresh(true);
   return refresh;
 }
 
@@ -1107,13 +1128,9 @@ async function openProjectEditor(row) {
     providerSel.disabled = hasActive;
     if (hasActive) providerSel.title = '当前有活跃任务，完成后才能切换供应商';
 
-    const dl = el('datalist');
-    dl.id = 'edit-model-options-' + role;
-    const modelInput = textInput(cfg.model || 'auto', 'model id');
-    modelInput.setAttribute('list', dl.id);
+    const modelInput = el('select');
     wireModelPicker({
-      input: modelInput,
-      datalist: dl,
+      select: modelInput,
       providerSelect: providerSel,
       harnessSelect: hSel,
       view,
@@ -1133,7 +1150,7 @@ async function openProjectEditor(row) {
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
     roleRow.append(hSel, providerSel, modelInput, sel);
-    roleSection.append(dl, roleRow);
+    roleSection.append(roleRow);
   }
   roleSection.append(roleNote);
   form.append(roleSection);
@@ -1160,7 +1177,7 @@ async function openProjectEditor(row) {
     el(
       'div',
       'modal-warn',
-      '保存后需重启进程才会生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
+      '供应商/模型（含每个 agent 的 harness）在无活跃任务时保存即生效；名称、仓库、appId 等改动需重启进程生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
     ),
   );
 
@@ -1211,7 +1228,7 @@ async function openProjectEditor(row) {
         throw failure;
       }
       note.className = 'modal-note ok';
-      note.textContent = '已保存 · 需重启进程生效';
+      note.textContent = '已保存 · 供应商/模型已生效，其余字段需重启进程';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
@@ -1680,8 +1697,6 @@ async function openProjectCreator() {
     return;
   }
 
-  const modelProviders = defaults.modelProviders || {};
-  const firstModel = 'auto';
   if (!(defaults.availableProviders || []).length) {
     const go = el('button', 'btn primary', '去设置服务商与模型');
     go.addEventListener('click', () => { location.href = SETTINGS_PROVIDERS; });
@@ -1720,7 +1735,7 @@ async function openProjectCreator() {
 
   const pickerView = {
     availableModels: defaults.availableModels || [],
-    modelProviders,
+    modelEntries: defaults.modelEntries || [],
     availableModelsByHarness: defaults.availableModelsByHarness || {
       copilot: defaults.availableModels || [],
       zcode: defaults.availableModels || [],
@@ -1745,13 +1760,9 @@ async function openProjectCreator() {
     }
 
     const providerSel = providerSelectFor(SUBSCRIPTION_PROVIDER, defaults.availableProviders);
-    const dl = el('datalist');
-    dl.id = 'create-model-options-' + role;
-    const modelInput = textInput(firstModel, 'model id');
-    modelInput.setAttribute('list', dl.id);
+    const modelInput = el('select');
     wireModelPicker({
-      input: modelInput,
-      datalist: dl,
+      select: modelInput,
       providerSelect: providerSel,
       harnessSelect: hSel,
       view: pickerView,
@@ -1771,7 +1782,7 @@ async function openProjectCreator() {
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
     roleRow.append(hSel, providerSel, modelInput, sel);
-    roleSection.append(dl, roleRow);
+    roleSection.append(roleRow);
   }
   roleSection.append(roleNote);
   form.append(roleSection);
@@ -2378,10 +2389,14 @@ function bootSettings() {
     });
 
     const providerSel = el('select');
-    const names = providerDraft.map((p) => p.name.trim()).filter(Boolean);
-    if (draft.provider && names.indexOf(draft.provider) === -1) names.unshift(draft.provider);
+    const names = providerDraft
+      .map((p) => p.name.trim())
+      .filter((name) => name && name !== SUBSCRIPTION_PROVIDER);
+    if (draft.provider && draft.provider !== SUBSCRIPTION_PROVIDER && names.indexOf(draft.provider) === -1) {
+      names.unshift(draft.provider);
+    }
     if (names.length === 0) {
-      const o = el('option', null, '（无服务商）');
+      const o = el('option', null, '（请先添加非订阅服务商）');
       o.value = '';
       providerSel.append(o);
     }
@@ -2447,14 +2462,21 @@ function bootSettings() {
     const panel = el('section', 'settings-panel');
     const head = el('div', 'panel-head');
     head.append(el('h2', null, '模型'), el('span', 'file', 'data/config.json · models'));
+    const nonSubProviders = providerDraft
+      .map((p) => p.name.trim())
+      .filter((name) => name && name !== SUBSCRIPTION_PROVIDER);
     const addWrap = el('span', 'reset');
     const addBtn = el('button', 'btn', '添加模型');
+    addBtn.disabled = nonSubProviders.length === 0;
+    if (addBtn.disabled) {
+      addBtn.title = '只有「软件订阅」时不能添加模型：订阅模型在项目弹层直接选，请先添加一个非订阅服务商';
+    }
     addBtn.addEventListener('click', () => {
-      const first = providerDraft.find((p) => p.name.trim());
+      if (nonSubProviders.length === 0) return;
       modelDraft.push({
         id: '',
         displayName: '',
-        provider: first ? first.name.trim() : '',
+        provider: nonSubProviders[0],
         contextLength: '',
       });
       entityTouched = true;
@@ -2463,14 +2485,23 @@ function bootSettings() {
     addWrap.append(addBtn);
     head.append(addWrap);
     panel.append(head);
-    panel.append(entityHead(['模型 ID', '显示名称', '供应商', '上下文窗口'], 'model-row'));
     panel.append(
       el(
         'div',
         'empty-small',
-        '上下文窗口 = contextLength（prompt + 输出总容量），留空则不声明、用服务商默认值。单轮输出上限不在此设置，全由服务商决定。保存后重启进程生效。',
+        '上下文窗口 = contextLength（prompt + 输出总容量），留空则不声明、用服务商默认值。单轮输出上限不在此设置，全由服务商决定。同一个模型 ID 可以在不同服务商各登记一行（各自的显示名），同一个服务商下不能重复。保存后重启进程生效。',
       ),
     );
+    if (nonSubProviders.length === 0) {
+      panel.append(
+        el(
+          'div',
+          'empty-small bad',
+          '当前只有内建「软件订阅」。订阅模型在项目弹层里直接读取选择，不在这张模型登记表里；要在这里添加模型，请先添加一个非订阅服务商（如 teamrouter）。',
+        ),
+      );
+    }
+    panel.append(entityHead(['模型 ID', '显示名称', '供应商', '上下文窗口'], 'model-row'));
     if (modelDraft.length === 0) {
       panel.append(el('div', 'empty-small', '尚未配置模型。'));
     }

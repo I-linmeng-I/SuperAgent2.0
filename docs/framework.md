@@ -442,13 +442,15 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 「服务商」分组下是两段表格：
 
 - **服务商**：名称 · 接口地址 · 协议类型 · API Key（一行四栏，名称可改）。首行「软件订阅」是内建项，接口地址与密钥由 harness 登录态决定，不可编辑、不可删除、不落盘。
-- **模型**：模型 ID · 显示名称 · 供应商 · 上下文窗口（供应商下拉取自上面的服务商，默认选「软件订阅」）。
+- **模型**：模型 ID · 显示名称 · 供应商 · 上下文窗口（供应商下拉只列非订阅服务商；模型不能登记到「软件订阅」）。**唯一键是「供应商 + 模型 ID」**：同名模型可以在不同供应商各登记一行、各写自己的显示名（例如 teamrouter 与便宜中转商都叫 `deepseek-flash`，显示名分别写「DeepSeek（贵）/（便宜）」）。只有内建「软件订阅」时不能添加模型，页面会提示先添加一个非订阅服务商（如 teamrouter）。
 
 `上下文窗口`（配置键 `contextLength`）= prompt + 输出的总容量上限，映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（同值）。留空表示不声明、用服务商默认值。**单轮输出上限不在此设置**，全由服务商决定。
 
 改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
 
-项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目有活跃任务时下拉锁定，后端也会拒绝真正发生变化的 provider 切换。模型输入框展开时按 `provider + harness` 现问 `/api/harness-models`，订阅模式返回该 harness 的订阅清单，BYOK 模式退回 `models[]` 登记表。
+项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目有活跃任务时下拉锁定，后端也会拒绝真正发生变化的 provider 切换。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
+
+**供应商/模型改动热生效（无需重启）**：保存项目且模型配置确有变化、又无活跃任务时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄；切换 harness 走同一条路。名称、仓库路径、appId 等其它字段仍要重启进程生效。
 
 写入规则：
 
@@ -457,7 +459,7 @@ orchestration.md）负责的事。测试：`tests/lark/dedup-retry.test.ts`。
 3. **密钥打码**：`GET /api/settings` 返回首尾各 4 位的打码值；提交值等于打码串时视为未修改，不覆盖真实密钥。
 4. **原子写**：`<file>.<rand>.tmp` + `rename`，不留残文件。
 5. **`null` 删除键**：设置页的「恢复默认」与清空输入框都发 `null`，即从文件里删掉该键、回到代码默认。
-6. **不热重载**：配置只在进程启动时读一次，保存后页面提示「需重启进程生效」。
+6. **设置页写入不热重载**：设置页配置只在进程启动时读一次，保存后页面提示「需重启进程生效」。（项目弹层里的供应商/模型是例外，见 §4.6：无活跃任务时保存即生效。）
 
 默认值单一来源是 `config/defaults.ts`：`memory/types.ts`、`flows/circuit.ts`、`agents/worker.ts`、`lark/*` 等处的 `export const` 都从它派生，`tests/config/modules.test.ts` 断言两者一致。
 
@@ -569,7 +571,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
-- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels` 并补 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型），因此订阅模型不必登记进顶层 `models[]`。
+- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
 - `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
   - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
   - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：

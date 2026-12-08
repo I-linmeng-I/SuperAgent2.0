@@ -81,8 +81,7 @@ describe('panel harness 切换与模型分流', () => {
     expect(view.availableModelsByHarness.zcode).toEqual(['m-openai', 'm-claude'])
   })
 
-  it('POST /api/projects/:id/harness：无活跃任务时切换成功并热同步，有活跃任务时 409 拒绝', async () => {
-    let activeTasks: FlowTask[] = []
+  it('POST /api/projects/:id/harness：无活跃任务时切换成功并热同步，有活跃任务时 409 拒绝', async () => {    let activeTasks: FlowTask[] = []
     const onHarnessSwitched = vi.fn(async () => {})
 
     const source = createPanelDataSource(
@@ -141,5 +140,102 @@ describe('panel harness 切换与模型分流', () => {
       body: JSON.stringify({ harness: 'invalid' }),
     })
     expect(badRes.status).toBe(400)
+  })
+})
+
+describe('面板供应商/模型改动热生效', () => {
+  const patchBody = (provider: string, model: string): string =>
+    JSON.stringify({
+      models: {
+        router: { provider, model },
+        planner: { provider, model },
+        worker: { provider, model },
+        memory: { provider, model },
+      },
+    })
+
+  function sourceWith(onModelsChanged: () => Promise<void>, activeTasks: () => FlowTask[]) {
+    return createPanelDataSource(
+      { getChannelStates: () => [], onChannelStateChange: () => () => {} },
+      [{ id: 'p1', name: 'Project 1', repoPath: '/repo', baseBranch: 'main', harness: 'copilot' }],
+      { dataDir, listActiveTasks: async () => activeTasks(), onModelsChanged },
+    )
+  }
+
+  it('无活跃任务时换供应商/模型 → 保存成功并触发运行时热同步', async () => {
+    const onModelsChanged = vi.fn(async () => {})
+    server = await startPanelServer({ source: sourceWith(onModelsChanged, () => []), port: 0, dataDir })
+
+    const res = await fetch(`${server.url}/api/projects/p1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: patchBody('anthropicP', 'm-claude'),
+    })
+    expect(res.status).toBe(200)
+    const json = (await res.json()) as { ok: boolean; project: { models: { worker: { provider: string; model: string } } } }
+    expect(json.project.models.worker.provider).toBe('anthropicP')
+    expect(json.project.models.worker.model).toBe('m-claude')
+    expect(onModelsChanged).toHaveBeenCalledWith('p1')
+
+    const persisted = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { models: Record<string, { provider: string; model: string }> }
+    expect(persisted.models.worker!.provider).toBe('anthropicP')
+  })
+
+  it('有活跃任务时换供应商 → 409 拒绝且不触发热同步', async () => {
+    const onModelsChanged = vi.fn(async () => {})
+    const activeTasks: FlowTask[] = [
+      {
+        projectId: 'p1',
+        taskId: 't-1',
+        title: 'active',
+        phase: 'active',
+        currentAgent: 'worker',
+        worktreePath: '/wt',
+        branch: 'task/t-1',
+      },
+    ]
+    server = await startPanelServer({
+      source: sourceWith(onModelsChanged, () => activeTasks),
+      port: 0,
+      dataDir,
+    })
+
+    const res = await fetch(`${server.url}/api/projects/p1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: patchBody('anthropicP', 'm-claude'),
+    })
+    expect(res.status).toBe(409)
+    expect(onModelsChanged).not.toHaveBeenCalled()
+  })
+
+  it('有活跃任务时只换模型（供应商不变）→ 允许保存，但不热同步', async () => {
+    const onModelsChanged = vi.fn(async () => {})
+    const activeTasks: FlowTask[] = [
+      {
+        projectId: 'p1',
+        taskId: 't-1',
+        title: 'active',
+        phase: 'active',
+        currentAgent: 'worker',
+        worktreePath: '/wt',
+        branch: 'task/t-1',
+      },
+    ]
+    server = await startPanelServer({
+      source: sourceWith(onModelsChanged, () => activeTasks),
+      port: 0,
+      dataDir,
+    })
+
+    const res = await fetch(`${server.url}/api/projects/p1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: patchBody('openaiP', 'm-azure'),
+    })
+    expect(res.status).toBe(200)
+    expect(onModelsChanged).not.toHaveBeenCalled()
   })
 })

@@ -548,6 +548,8 @@ export async function readProviderModels(dataDir: string): Promise<ProviderModel
       if (!isRecord(item)) continue
       if (typeof item.id !== 'string' || !item.id.trim()) continue
       const provider = typeof item.provider === 'string' ? item.provider : ''
+      // 订阅模型由 harness 现拉、直接选择，不进入「模型登记表」
+      if (isSoftwareSubscriptionProvider(provider)) continue
       const displayName =
         typeof item.displayName === 'string' && item.displayName.trim() ? item.displayName : item.id
       const model: SettingsModelView = { id: item.id, displayName, provider }
@@ -820,13 +822,19 @@ export async function saveSettings(dataDir = 'data', patch: SettingsPatch): Prom
       for (const entry of patch.models) {
         const id = typeof entry.id === 'string' ? entry.id.trim() : ''
         if (!id) throw new Error('模型 ID 不能为空')
-        if (seen.has(id)) throw new Error(`模型 ID 重复：${id}`)
-        seen.add(id)
-
         const provider = typeof entry.provider === 'string' ? entry.provider.trim() : ''
         if (!provider || !providerNames.has(provider)) {
           throw new Error(`模型 ${id} 指向不存在的服务商：${provider || '（空）'}`)
         }
+        if (isSoftwareSubscriptionProvider(provider)) {
+          throw new Error(
+            `模型 ${id} 不能登记到「${SOFTWARE_SUBSCRIPTION_PROVIDER}」：订阅模型由 harness 直接读取，请选择非订阅服务商`,
+          )
+        }
+        // 唯一键是「供应商 + 模型 id」：同名模型可以在不同供应商各登记一行（各自的显示名）
+        const key = `${provider}\u0000${id}`
+        if (seen.has(key)) throw new Error(`同一供应商下的模型 ID 重复：${provider} / ${id}`)
+        seen.add(key)
 
         const displayName =
           typeof entry.displayName === 'string' && entry.displayName.trim()

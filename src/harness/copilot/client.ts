@@ -171,8 +171,9 @@ export function createClient(options: HarnessClientOptions): CopilotClientHandle
       let models: Awaited<ReturnType<CopilotClient['listModels']>>
       try {
         models = await raw.listModels()
-      } catch (error) {
-        throw toHarnessError(error)
+      } catch {
+        // 未登录 / 未订阅时仍让用户能选 Auto（Copilot 的自动选模不需要额外凭据清单）
+        return [{ id: 'auto', name: 'Auto' }]
       }
       const list: HarnessModelInfo[] = models.map((model) => ({
         id: model.id,

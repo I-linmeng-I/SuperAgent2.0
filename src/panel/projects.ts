@@ -117,10 +117,10 @@ export interface ProjectEditView {
   isDefault: boolean
   /** 可选 provider（来自 `data/config.json` 的 `providers` 键） */
   availableProviders: string[]
-  /** 可选模型 id（来自 `data/config.json` 的顶层 `models[]`） */
+  /** 可选模型 id（来自 `data/config.json` 的顶层 `models[]`，已去重） */
   availableModels: string[]
-  /** 模型 id → provider；未登记时缺省 */
-  modelProviders: Record<string, string>
+  /** 已登记模型明细（按供应商区分，含各自显示名与上下文窗口） */
+  modelEntries: PanelModelEntry[]
   /** 按 harness 过滤后的可选模型 id */
   availableModelsByHarness: Record<HarnessKind, string[]>
 }
@@ -245,7 +245,7 @@ async function readGlobalContext(
   defaultProjectId?: string
   availableProviders: string[]
   availableModels: string[]
-  modelProviders: Record<string, string>
+  modelEntries: PanelModelEntry[]
   availableModelsByHarness: Record<HarnessKind, string[]>
 }> {
   let root: Record<string, unknown> = {}
@@ -263,31 +263,41 @@ async function readGlobalContext(
     SOFTWARE_SUBSCRIPTION_PROVIDER,
     ...Object.keys(providersObj).filter(isProviderName),
   ]
-  const availableModels: string[] = []
-  const zcodeModels: string[] = []
-  const modelProviders: Record<string, string> = {}
+  const modelEntries: PanelModelEntry[] = []
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
-      if (isRecord(item) && typeof item.id === 'string' && item.id.trim()) {
-        const modelId = item.id.trim()
-        availableModels.push(modelId)
-        const providerName =
-          typeof item.provider === 'string' && item.provider.trim()
-            ? item.provider.trim()
-            : (availableProviders[0] ?? '')
-        modelProviders[modelId] = providerName
-        if (isSoftwareSubscriptionProvider(providerName)) continue
-        const providerRaw = providersObj[providerName]
+      if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue
+      const id = item.id.trim()
+      const provider =
+        typeof item.provider === 'string' && item.provider.trim()
+          ? item.provider.trim()
+          : (availableProviders[0] ?? '')
+      const entry: PanelModelEntry = {
+        id,
+        provider,
+        ...(typeof item.displayName === 'string' && item.displayName.trim()
+          ? { displayName: item.displayName.trim() }
+          : {}),
+        ...(typeof item.contextLength === 'number' ? { contextLength: item.contextLength } : {}),
+      }
+      modelEntries.push(entry)
+    }
+  }
+
+  const availableModels = [...new Set(modelEntries.map((entry) => entry.id))]
+  const zcodeModels = [...new Set(
+    modelEntries
+      .filter((entry) => {
+        if (isSoftwareSubscriptionProvider(entry.provider)) return false
+        const providerRaw = providersObj[entry.provider]
         const providerType =
           isRecord(providerRaw) && typeof providerRaw.type === 'string'
             ? providerRaw.type
             : undefined
-        if (isProviderSupportedByZCode(providerType)) {
-          zcodeModels.push(modelId)
-        }
-      }
-    }
-  }
+        return isProviderSupportedByZCode(providerType)
+      })
+      .map((entry) => entry.id),
+  )]
 
   const defaultProjectId =
     typeof root.defaultProjectId === 'string' && root.defaultProjectId.trim()
@@ -298,7 +308,7 @@ async function readGlobalContext(
     ...(defaultProjectId ? { defaultProjectId } : {}),
     availableProviders,
     availableModels,
-    modelProviders,
+    modelEntries,
     availableModelsByHarness: {
       copilot: [...availableModels],
       zcode: zcodeModels,
@@ -306,9 +316,18 @@ async function readGlobalContext(
   }
 }
 
-/** 服务商名去重小工具：保留内建的「软件订阅」只出现一次 */
+/** 可选服务商名去重小工具：保留内建的「软件订阅」只出现一次 */
 function isProviderName(name: string): boolean {
   return name.trim() !== '' && !isSoftwareSubscriptionProvider(name)
+}
+
+/** 一条已登记的模型：同一个 id 可以在不同供应商各有一行（各自的显示名与上下文窗口） */
+export interface PanelModelEntry {
+  id: string
+  provider: string
+  /** 该供应商下的显示名；缺省显示 id */
+  displayName?: string
+  contextLength?: number
 }
 
 /**
@@ -423,7 +442,7 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
     isDefault: context.defaultProjectId === id,
     availableProviders: context.availableProviders,
     availableModels: context.availableModels,
-    modelProviders: context.modelProviders,
+    modelEntries: context.modelEntries,
     availableModelsByHarness: context.availableModelsByHarness,
   }
 }
@@ -619,18 +638,19 @@ export interface ProjectCreateInput {
 /** 新建项目表单需要的前置上下文（来自 `data/config.json`） */
 export interface ProjectCreateDefaults {
   availableProviders: string[]
+  /** 已登记模型 id（已去重） */
   availableModels: string[]
   /** 按 harness 过滤后的可选模型 id */
   availableModelsByHarness: Record<HarnessKind, string[]>
-  /** 模型 id → provider；未登记时缺省 */
-  modelProviders: Record<string, string>
+  /** 已登记模型明细（按供应商区分，含各自显示名与上下文窗口） */
+  modelEntries: PanelModelEntry[]
 }
 
 async function readModelRegistry(
   dataDir: string,
 ): Promise<{
   providers: string[]
-  models: Array<{ id: string; provider: string; providerType?: string }>
+  models: Array<{ id: string; provider: string; providerType?: string; displayName?: string }>
 }> {
   let root: Record<string, unknown> = {}
   try {
@@ -641,7 +661,7 @@ async function readModelRegistry(
 
   const providersObj = isRecord(root.providers) ? root.providers : {}
   const providers = Object.keys(providersObj)
-  const models: Array<{ id: string; provider: string; providerType?: string }> = []
+  const models: Array<{ id: string; provider: string; providerType?: string; displayName?: string }> = []
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
       if (!isRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue
@@ -658,6 +678,9 @@ async function readModelRegistry(
         id: item.id.trim(),
         provider,
         ...(providerType ? { providerType } : {}),
+        ...(typeof item.displayName === 'string' && item.displayName.trim()
+          ? { displayName: item.displayName.trim() }
+          : {}),
       })
     }
   }
@@ -666,12 +689,14 @@ async function readModelRegistry(
 
 export async function readProjectCreateDefaults(dataDir: string): Promise<ProjectCreateDefaults> {
   const registry = await readModelRegistry(dataDir)
-  const modelProviders: Record<string, string> = {}
-  for (const model of registry.models) modelProviders[model.id] = model.provider
-  const all = registry.models.map((model) => model.id)
-  const zcode = registry.models
-    .filter((model) => isProviderSupportedByZCode(model.providerType))
-    .map((model) => model.id)
+  const all = [...new Set(registry.models.map((model) => model.id))]
+  const zcode = [
+    ...new Set(
+      registry.models
+        .filter((model) => isProviderSupportedByZCode(model.providerType))
+        .map((model) => model.id),
+    ),
+  ]
   return {
     availableProviders: [
       SOFTWARE_SUBSCRIPTION_PROVIDER,
@@ -679,7 +704,11 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
     ],
     availableModels: all,
     availableModelsByHarness: { copilot: all, zcode },
-    modelProviders,
+    modelEntries: registry.models.map((model) => ({
+      id: model.id,
+      provider: model.provider,
+      ...(model.displayName ? { displayName: model.displayName } : {}),
+    })),
   }
 }
 

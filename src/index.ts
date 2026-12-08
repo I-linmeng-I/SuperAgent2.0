@@ -23,7 +23,7 @@ import { ensureDataScaffold, readBootstrapWebOptions, type ScaffoldResult } from
 import { loadModuleConfigs } from './config/modules.js'
 import { HarnessError, markUserNotified } from './domain/errors.js'
 import { HarnessFailure } from './harness/failures.js'
-import { resolveRoleHarness, type ProjectConfig } from './config/project.js'
+import { loadProjectConfig, resolveRoleHarness, type ProjectConfig } from './config/project.js'
 import { readTaskVerbose, writeTaskVerbose } from './config/task-verbose.js'
 import { buildInference } from './config/resolve.js'
 import { createFlows, type Flows } from './flows/index.js'
@@ -826,6 +826,21 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           },
         }
         await rt.runtime.dispose().catch(() => undefined)
+      },
+      // 无活跃任务时供应商/模型改动热生效：按落盘后的 project.json 重载该项目配置并释放旧会话
+      onModelsChanged: async (projectId) => {
+        const rt = runtimes.get(projectId)
+        if (!rt) return
+        try {
+          const reloaded = await loadProjectConfig(projectId, join(dataDir, 'projects'))
+          rt.project = reloaded
+          await rt.runtime.dispose().catch(() => undefined)
+        } catch (error) {
+          console.warn(
+            `[panel] 项目 ${projectId} 配置热生效失败（已保存，下次重启生效）：`,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
       },
     }),
     port: config.global.web.port,

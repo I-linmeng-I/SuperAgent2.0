@@ -125,7 +125,10 @@ describe('readProjectEditView', () => {
     expect(view.models.memory.reasoning).toBe('minimal')
     expect(view.availableProviders).toEqual(['软件订阅', 'teamorouter'])
     expect(view.availableModels).toEqual(['deepseek-flash', 'deepseek-pro'])
-    expect(view.modelProviders['deepseek-pro']).toBe('teamorouter')
+    expect(view.modelEntries).toEqual([
+      { id: 'deepseek-flash', provider: 'teamorouter', displayName: 'Flash' },
+      { id: 'deepseek-pro', provider: 'teamorouter', displayName: 'Pro' },
+    ])
   })
 
   it('项目不存在时报 not_found', async () => {
@@ -365,11 +368,38 @@ describe('createProjectConfig', () => {
     ).rejects.toMatchObject({ code: 'invalid' })
   })
 
-  it('readProjectCreateDefaults 返回 provider 与模型映射', async () => {
+  it('readProjectCreateDefaults 返回 provider 与模型明细', async () => {
     const defaults = await readProjectCreateDefaults(dataDir)
     expect(defaults.availableProviders).toEqual(['软件订阅', 'teamorouter'])
     expect(defaults.availableModels).toEqual(['deepseek-flash', 'deepseek-pro'])
-    expect(defaults.modelProviders['deepseek-pro']).toBe('teamorouter')
+    expect(defaults.modelEntries).toEqual([
+      { id: 'deepseek-flash', provider: 'teamorouter', displayName: 'Flash' },
+      { id: 'deepseek-pro', provider: 'teamorouter', displayName: 'Pro' },
+    ])
+  })
+
+  it('同一模型 id 挂在两个供应商下时，项目选型按「供应商 + 模型」定位', async () => {
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'config.json'), 'utf8'))
+    raw.providers.cheap = { baseUrl: 'https://cheap/v1', type: 'openai', apiKey: 'sk-cheap' }
+    raw.models.push({ id: 'deepseek-flash', displayName: 'DeepSeek（便宜）', provider: 'cheap' })
+    await fs.writeFile(path.join(dataDir, 'config.json'), JSON.stringify(raw, null, 2), 'utf8')
+
+    const view = await createProjectConfig(dataDir, {
+      ...baseInput,
+      models: {
+        router: { provider: 'cheap', model: 'deepseek-flash' },
+        planner: { provider: 'cheap', model: 'deepseek-flash' },
+        worker: { provider: 'cheap', model: 'deepseek-flash' },
+        memory: { provider: 'cheap', model: 'deepseek-flash' },
+      },
+    })
+    expect(view.models.worker.provider).toBe('cheap')
+    expect(view.models.worker.model).toBe('deepseek-flash')
+    // 同名 id 的两个供应商都留在候选里，各自带自己的显示名
+    expect(view.modelEntries.filter((entry) => entry.id === 'deepseek-flash')).toEqual([
+      { id: 'deepseek-flash', provider: 'teamorouter', displayName: 'Flash' },
+      { id: 'deepseek-flash', provider: 'cheap', displayName: 'DeepSeek（便宜）' },
+    ])
   })
 
   it('不是 git 仓库就拒绝创建，并给出 git init 修复命令', async () => {
