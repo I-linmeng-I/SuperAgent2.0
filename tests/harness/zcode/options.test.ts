@@ -1,9 +1,14 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import {
   buildPersonalProviderConfig,
   buildZCodeCreateParams,
   isProviderSupportedByZCode,
+  lookupBuiltinReasoningValues,
   mapProviderApiType,
   mapReasoningLevel,
   mapToolList,
@@ -75,6 +80,59 @@ describe('zcode/options 翻译与校验', () => {
 
     expect(mapReasoningLevel('none', ['low', 'high', 'max'])).toBe('low')
     expect(mapReasoningLevel('high', ['disabled', 'enabled'])).toBe('enabled')
+  })
+
+  it('lookupBuiltinReasoningValues 按顺序 overlay：后匹配的精确规则覆盖前面的 .* 兜底规则', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zcode-builtin-test-'))
+    const file = join(dir, 'zcode-builtin.json')
+    try {
+      writeFileSync(
+        file,
+        JSON.stringify({
+          config: {
+            modelConfigRules: {
+              modelRules: [
+                {
+                  modelMatch: '.*',
+                  config: { optionSpecs: { reasoningLevel: { values: ['disabled', 'enabled'] } } },
+                },
+                {
+                  modelMatch: '.*deepseek-flash.*',
+                  config: {
+                    optionSpecs: { reasoningLevel: { values: ['disabled', 'low', 'high', 'max'] } },
+                  },
+                },
+              ],
+            },
+          },
+        }),
+        'utf8',
+      )
+
+      expect(lookupBuiltinReasoningValues('deepseek-flash', file, 'openai-chat-completions')).toEqual([
+        'disabled',
+        'low',
+        'high',
+        'max',
+      ])
+      expect(lookupBuiltinReasoningValues('unknown-model', file, 'openai-chat-completions')).toEqual([
+        'disabled',
+        'enabled',
+      ])
+
+      const params = buildZCodeCreateParams(
+        { workingDirectory: dir, availableTools: [], permissionMode: 'allow-all' },
+        {
+          ...inference,
+          models: [{ id: 'deepseek-flash', provider: 'deepseek', reasoningEffort: 'high' }],
+        },
+        { mode: 'empty', builtinConfigPath: file },
+      )
+      expect(params.thoughtLevel).toBe('high')
+      expect(params.model?.options?.reasoningLevel).toBe('high')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('buildPersonalProviderConfig 生成合法的 standard-personal 配置', () => {

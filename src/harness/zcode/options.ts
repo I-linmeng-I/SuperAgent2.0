@@ -141,15 +141,22 @@ export function mapReasoningLevel(
 
 interface BuiltinModelRule {
   pattern: RegExp
+  apiTypeMatch?: string
   reasoningValues?: string[]
 }
 
 const builtinRulesCache = new Map<string, BuiltinModelRule[]>()
 
-/** 从 `zcode-builtin.json` 读取模型对应的 `reasoningLevel.values` 规则（按路径缓存）。 */
+/**
+ * 从 `zcode-builtin.json` 读取模型对应的 `reasoningLevel.values` 规则（按路径缓存）。
+ *
+ * ZCode 规则按 `modelRules` → `modelApiRules` 顺序依次 overlay（后匹配的规则覆盖先匹配的，
+ * `modelRules[0]` 是全局兜底 `.*`），因此必须取**最后一条**匹配的规则，而不是第一条。
+ */
 export function lookupBuiltinReasoningValues(
   modelId: string,
   builtinConfigPath?: string,
+  apiType?: ZCodeApiType,
 ): readonly string[] | undefined {
   if (!builtinConfigPath || !existsSync(builtinConfigPath)) return undefined
   let rules = builtinRulesCache.get(builtinConfigPath)
@@ -163,31 +170,53 @@ export function lookupBuiltinReasoningValues(
               modelMatch?: string
               config?: { optionSpecs?: { reasoningLevel?: { values?: unknown } } }
             }>
+            modelApiRules?: Array<{
+              modelMatch?: string
+              apiTypeMatch?: string
+              config?: { optionSpecs?: { reasoningLevel?: { values?: unknown } } }
+            }>
           }
         }
       }
-      for (const entry of raw.config?.modelConfigRules?.modelRules ?? []) {
-        if (typeof entry.modelMatch !== 'string') continue
-        const values = entry.config?.optionSpecs?.reasoningLevel?.values
-        if (!Array.isArray(values)) continue
-        const clean = values.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
-        if (clean.length === 0) continue
-        try {
-          rules.push({ pattern: new RegExp(`^(?:${entry.modelMatch})$`, 'i'), reasoningValues: clean })
-        } catch {
-          continue
+      const appendRules = (
+        entries: Array<{
+          modelMatch?: string
+          apiTypeMatch?: string
+          config?: { optionSpecs?: { reasoningLevel?: { values?: unknown } } }
+        }>,
+      ): void => {
+        for (const entry of entries) {
+          if (typeof entry.modelMatch !== 'string') continue
+          const values = entry.config?.optionSpecs?.reasoningLevel?.values
+          if (!Array.isArray(values)) continue
+          const clean = values.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+          if (clean.length === 0) continue
+          try {
+            rules!.push({
+              pattern: new RegExp(`^(?:${entry.modelMatch})$`, 'i'),
+              ...(typeof entry.apiTypeMatch === 'string' ? { apiTypeMatch: entry.apiTypeMatch } : {}),
+              reasoningValues: clean,
+            })
+          } catch {
+            continue
+          }
         }
       }
+      appendRules(raw.config?.modelConfigRules?.modelRules ?? [])
+      appendRules(raw.config?.modelConfigRules?.modelApiRules ?? [])
     } catch {
       rules = []
     }
     builtinRulesCache.set(builtinConfigPath, rules)
   }
 
+  let matched: readonly string[] | undefined
   for (const rule of rules) {
-    if (rule.pattern.test(modelId)) return rule.reasoningValues
+    if (rule.apiTypeMatch && apiType && rule.apiTypeMatch !== apiType) continue
+    if (rule.apiTypeMatch && !apiType) continue
+    if (rule.pattern.test(modelId)) matched = rule.reasoningValues
   }
-  return undefined
+  return matched
 }
 
 export interface ZCodePersonalProviderConfig {
@@ -328,10 +357,10 @@ function resolveModelAndThought(
   if (!provider) {
     throw new HarnessError('invalid-options', `model "${modelId}" 的 provider "${entry.provider}" 不存在`)
   }
-  mapProviderApiType(provider)
+  const apiType = mapProviderApiType(provider)
 
   const wireModel = entry.wireModel ?? entry.id
-  const allowedReasoning = lookupBuiltinReasoningValues(wireModel, builtinConfigPath)
+  const allowedReasoning = lookupBuiltinReasoningValues(wireModel, builtinConfigPath, apiType)
   const thoughtLevel = mapReasoningLevel(entry.reasoningEffort, allowedReasoning)
   const model: ZCodeModelSelection = {
     providerId: zcodeProviderId(provider.name),
