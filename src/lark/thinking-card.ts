@@ -16,9 +16,6 @@ export const THINKING_PANEL_ID = 'think_panel'
 /** 单卡体积上限 30KB；单段正文只保留最近 2400 字，防单段撑爆 */
 export const THINKING_SEGMENT_TEXT_MAX_CHARS = 2_400
 
-/** 折叠段标题里的摘要字数上限 */
-const SUMMARY_MAX = 60
-
 /**
  * 子段的元素 id（全局唯一、字母开头、≤20 字符）。
  *
@@ -57,30 +54,37 @@ export function formatThinkingHeader(input: {
   return `🧠 **${who}${verb}${suffix}**`
 }
 
-/** 取正文首个非空行作为折叠段摘要（去掉标题井号与强调符） */
-export function firstLineSummary(text: string, max = SUMMARY_MAX): string {
-  const line =
-    text
-      .replace(/\r\n/g, '\n')
-      .split('\n')
-      .map((raw) => raw.trim())
-      .find((raw) => raw !== '') ?? ''
-  const flat = line.replace(/^#+\s*/, '').replace(/\*\*/g, '').trim()
-  if (flat === '') return ''
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1)}…`
-}
-
-/** 推理段标题：运行中「思考中…」、结束后用首行摘要 */
-export function formatReasoningSegmentTitle(input: { done: boolean; summary?: string }): string {
-  if (!input.done) return '💭 思考中…'
-  const summary = input.summary?.trim() ?? ''
-  return summary === '' ? '💭 思考' : `💭 ${summary}`
+/** 推理段标题：运行中「思考中…」、结束后固定「思考」（对齐真实 Copilot 的 Finished thinking） */
+export function formatReasoningSegmentTitle(input: { done: boolean }): string {
+  return input.done ? '💭 思考' : '💭 思考中…'
 }
 
 /** 工具段标题：运行中「调用工具中…」、结束后用次数 */
 export function formatToolSegmentTitle(input: { done: boolean; count: number }): string {
   if (!input.done) return '🔧 调用工具中…'
   return `🔧 ${input.count} 次工具调用`
+}
+
+/**
+ * 工具调用行：`- **工具名** \`目标\`[, lines A to B]`。
+ *
+ * 目标（路径 / 命令 / 模式）与目标名相同时省略；没有行范围就只写目标。
+ */
+export function formatToolLine(input: {
+  name: string
+  target?: string
+  lineFrom?: number
+  lineTo?: number
+}): string {
+  const target = input.target?.trim() ?? ''
+  const targetPart = target === '' || target === input.name ? '' : ` \`${target}\``
+  const linesPart =
+    input.lineFrom === undefined
+      ? ''
+      : input.lineTo !== undefined && input.lineTo !== input.lineFrom
+        ? `, lines ${input.lineFrom} to ${input.lineTo}`
+        : `, line ${input.lineFrom}`
+  return `- **${input.name}**${targetPart}${linesPart}`
 }
 
 /** 构造初始流式思考卡片（CardKit 2.0，`streaming_mode: true`，外层总面板默认展开、内层为空） */

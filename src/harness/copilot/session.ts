@@ -117,6 +117,29 @@ function toolCallDetail(args: unknown): string | undefined {
 }
 
 /**
+ * 工具参数里的行范围（如 Copilot `view` 的 `view_range: [120, 200]`）。
+ *
+ * 只认语义明确的形式：`[起始, 结束]` 数组与 `startLine` / `endLine`。
+ * 不做 `offset` / `limit` 猜测 —— 猜错会显示错误的行号，宁可不显示。
+ */
+function toolCallLineRange(args: unknown): { from: number; to?: number } | undefined {
+  if (args === null || typeof args !== 'object') return undefined
+  const record = args as Record<string, unknown>
+  for (const key of ['view_range', 'line_range', 'range'] as const) {
+    const value = record[key]
+    if (!Array.isArray(value)) continue
+    const [from, to] = value
+    if (typeof from !== 'number' || !Number.isFinite(from)) continue
+    if (typeof to === 'number' && Number.isFinite(to)) return { from, to }
+    return { from }
+  }
+  const start = record.startLine ?? record.start_line
+  if (typeof start !== 'number' || !Number.isFinite(start)) return undefined
+  const end = record.endLine ?? record.end_line
+  return typeof end === 'number' && Number.isFinite(end) ? { from: start, to: end } : { from: start }
+}
+
+/**
  * 把 SDK 会话事件归一化成语义事件。
  *
  * 命中黑名单返回 `undefined`（调用方应跳过）。
@@ -133,10 +156,13 @@ export function normalizeEvent(event: SessionEvent): HarnessEvent | undefined {
       return { type: 'reasoning', text: event.data.content }
     case 'tool.execution_start': {
       const detail = toolCallDetail(event.data.arguments)
+      const lines = toolCallLineRange(event.data.arguments)
       return {
         type: 'tool-call',
         name: event.data.toolName,
         ...(detail === undefined ? {} : { detail }),
+        ...(lines === undefined ? {} : { lineFrom: lines.from }),
+        ...(lines?.to === undefined ? {} : { lineTo: lines.to }),
       }
     }
     case 'assistant.idle':

@@ -7,7 +7,7 @@ import {
   buildThinkingCard,
   buildThinkingSegment,
   clipThinkingContent,
-  firstLineSummary,
+  formatToolLine,
   thinkingSegmentIds,
 } from '../../src/lark/thinking-card.js'
 import type {
@@ -55,9 +55,15 @@ describe('THINKING-CARD 卡片结构', () => {
     expect(patch.header.title.content).toContain('已思考（5s · 2 次工具调用）')
   })
 
-  it('摘要取首个非空行', () => {
-    expect(firstLineSummary('\n\n## 先看目录\n第二行')).toBe('先看目录')
-    expect(firstLineSummary('**加粗首行**')).toBe('加粗首行')
+  it('工具行按「**工具名** 目标, lines A to B」排版', () => {
+    expect(formatToolLine({ name: 'view', target: 'ports.ts', lineFrom: 120, lineTo: 200 })).toBe(
+      '- **view** `ports.ts`, lines 120 to 200',
+    )
+    expect(formatToolLine({ name: 'view', target: 'ports.ts', lineFrom: 42 })).toBe(
+      '- **view** `ports.ts`, line 42',
+    )
+    expect(formatToolLine({ name: 'glob', target: '**/x.ts' })).toBe('- **glob** `**/x.ts`')
+    expect(formatToolLine({ name: 'powershell' })).toBe('- **powershell**')
   })
 
   it('超长段落文本截断并保留尾部', () => {
@@ -127,8 +133,8 @@ describe('THINKING-STREAM 控制器', () => {
     })
 
     ctrl.onActivity({ kind: 'reasoning', text: '先看目录结构' })
-    ctrl.onActivity({ kind: 'tool', text: 'read_file · src/index.ts' })
-    ctrl.onActivity({ kind: 'tool', text: 'grep · renderBodyElements' })
+    ctrl.onActivity({ kind: 'tool', text: 'src/index.ts', toolName: 'view', lineFrom: 120, lineTo: 200 })
+    ctrl.onActivity({ kind: 'tool', text: 'renderBodyElements', toolName: 'grep' })
     ctrl.onActivity({ kind: 'reasoning', text: '确认了顺序问题' })
 
     clock = 4_200
@@ -137,13 +143,13 @@ describe('THINKING-STREAM 控制器', () => {
     expect(open).toHaveBeenCalledTimes(1)
     expect(segments).toHaveLength(3)
     expect(segments.map((s) => s.kind)).toEqual(['reasoning', 'tool', 'reasoning'])
-    // 连续工具调用合并进同一段
-    expect(segments[1]?.updates.at(-1)).toContain('read_file · src/index.ts')
-    expect(segments[1]?.updates.at(-1)).toContain('grep · renderBodyElements')
-    // 旧段在下一段出现时收起，标题用摘要 / 次数
-    expect(segments[0]?.closedTitle).toBe('💭 先看目录结构')
+    // 连续工具调用合并进同一段，并按「**工具名** 目标, lines A to B」排版
+    expect(segments[1]?.updates.at(-1)).toContain('- **view** `src/index.ts`, lines 120 to 200')
+    expect(segments[1]?.updates.at(-1)).toContain('- **grep** `renderBodyElements`')
+    // 旧段在下一段出现时收起，标题用固定短标签 / 次数
+    expect(segments[0]?.closedTitle).toBe('💭 思考')
     expect(segments[1]?.closedTitle).toBe('🔧 2 次工具调用')
-    expect(segments[2]?.closedTitle).toBe('💭 确认了顺序问题')
+    expect(segments[2]?.closedTitle).toBe('💭 思考')
     // 外层总面板标题 = 耗时 + 工具次数
     expect(summaries[0]).toBe('🧠 **[worker] 已思考（3s · 2 次工具调用）**')
   })

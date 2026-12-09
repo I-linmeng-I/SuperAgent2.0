@@ -425,17 +425,26 @@ describe('播报卡真机预览', () => {
       const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
       ctrl.onActivity({ kind: 'reasoning', text: '正在检查仓库里的飞书卡片渲染代码与单测覆盖情况…' })
       await sleep(900)
-      ctrl.onActivity({ kind: 'tool', text: 'read_file · src/flows/render-card.ts' })
+      ctrl.onActivity({
+        kind: 'tool',
+        text: 'src/flows/render-card.ts',
+        toolName: 'view',
+        lineFrom: 1,
+        lineTo: 60,
+      })
       await sleep(700)
-      ctrl.onActivity({ kind: 'tool', text: 'grep · renderBodyElements' })
+      ctrl.onActivity({ kind: 'tool', text: 'renderBodyElements', toolName: 'grep' })
       await sleep(700)
       ctrl.onActivity({
         kind: 'reasoning',
         text: '确认折叠面板、颜色枚举和流式更新接口全部对齐，准备执行类型检查与单元测试。',
       })
       await sleep(900)
-      ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck → exit 0' })
-      await sleep(700)
+      ctrl.onActivity({ kind: 'tool', text: 'npx tsc --noEmit', toolName: 'powershell' })
+      // 留一段时间给用户看「最新一段展开、前面几段已收起」的在跑状态
+      // eslint-disable-next-line no-console
+      console.log('[thinking-preview] 保持展开中 15s，请查看「最新段展开、旧段收起」')
+      await sleep(15_000)
 
       await ctrl.finish()
     },

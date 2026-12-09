@@ -12,9 +12,9 @@
 
 import {
   clipThinkingContent,
-  firstLineSummary,
   formatReasoningSegmentTitle,
   formatThinkingHeader,
+  formatToolLine,
   formatToolSegmentTitle,
 } from '../lark/thinking-card.js'
 import type {
@@ -26,6 +26,12 @@ import type {
 export interface ThinkingActivityEvent {
   kind: 'tool' | 'reasoning'
   text: string
+  /** 仅工具事件：工具名（排版成 `**工具名**`） */
+  toolName?: string
+  /** 仅工具事件：读取类工具的起始行 */
+  lineFrom?: number
+  /** 仅工具事件：读取类工具的结束行 */
+  lineTo?: number
 }
 
 export interface ThinkingStreamController {
@@ -46,7 +52,8 @@ export interface ThinkingStreamControllerOptions {
 
 const DEFAULT_THROTTLE_MS = 400
 const REASONING_BLOCK_MAX = 2_400
-const TOOL_LINE_MAX = 160
+const TOOL_NAME_MAX = 40
+const TOOL_TARGET_MAX = 160
 /** 段数上限：超过后并入最后一段，防卡片组件数超 200 */
 const MAX_SEGMENTS = 40
 /** 卡片正文总字数预算：超预算先淘汰最早的已收起段，防卡片 JSON 超 30KB */
@@ -69,6 +76,19 @@ function cleanOneLine(text: string, max: number): string {
 function cleanReasoningBlock(text: string, max: number): string {
   const trimmed = text.replace(/\r\n/g, '\n').trim()
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1)}…`
+}
+
+/** 把工具事件排成 `- **工具名** \`目标\`[, lines A to B]`；没有工具名时退回纯文本 */
+function formatToolActivity(event: ThinkingActivityEvent): string {
+  const name = event.toolName === undefined ? '' : cleanOneLine(event.toolName, TOOL_NAME_MAX)
+  if (name === '') return cleanOneLine(event.text, TOOL_TARGET_MAX)
+  const target = cleanOneLine(event.text, TOOL_TARGET_MAX)
+  return formatToolLine({
+    name,
+    ...(target === '' || target === name ? {} : { target }),
+    ...(event.lineFrom === undefined ? {} : { lineFrom: event.lineFrom }),
+    ...(event.lineTo === undefined ? {} : { lineTo: event.lineTo }),
+  })
 }
 
 export function createThinkingStreamController(
@@ -108,7 +128,7 @@ export function createThinkingStreamController(
   const closedTitle = (rec: SegmentRec): string =>
     rec.kind === 'tool'
       ? formatToolSegmentTitle({ done: true, count: rec.toolCount })
-      : formatReasoningSegmentTitle({ done: true, summary: firstLineSummary(rec.text) })
+      : formatReasoningSegmentTitle({ done: true })
 
   const scheduleFlush = (): void => {
     if (finished || timer !== undefined) return
@@ -204,20 +224,20 @@ export function createThinkingStreamController(
     onActivity(event: ThinkingActivityEvent): void {
       if (finished) return
       if (event.kind === 'tool') {
-        const line = cleanOneLine(event.text, TOOL_LINE_MAX)
-        if (!line) return
+        const line = formatToolActivity(event)
+        if (line === '') return
         toolCalls += 1
         const last = segments[segments.length - 1]
         if (last && last.kind === 'tool' && !last.closed) {
-          last.text = last.text ? `${last.text}\n- ${line}` : `- ${line}`
+          last.text = last.text ? `${last.text}\n${line}` : line
           last.toolCount += 1
-          totalChars += line.length + 3
+          totalChars += line.length + 1
           last.dirty = true
           scheduleFlush()
           evictIfNeeded()
           return
         }
-        pushSegment('tool', `- ${line}`)
+        pushSegment('tool', line)
         return
       }
 

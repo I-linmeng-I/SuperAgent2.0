@@ -68,8 +68,18 @@ export interface RuntimeRunRequest {
   timeoutMs?: number
   /** 慢轮看门狗（§9.2）；不传则不中止 */
   watchdog?: TurnWatchdog
-  /** 运行中实时活动回调（思考块 / 工具调用）；旁路能力 */
-  onActivity?: (event: { kind: 'tool' | 'reasoning'; text: string }) => void
+  /**
+   * 运行中实时活动回调（思考块 / 工具调用）；旁路能力。
+   *
+   * 工具事件额外带上 `toolName` 与行范围，供思考卡按 `- **工具名** \`目标\`[, lines A to B]` 排版。
+   */
+  onActivity?: (event: {
+    kind: 'tool' | 'reasoning'
+    text: string
+    toolName?: string
+    lineFrom?: number
+    lineTo?: number
+  }) => void
 }
 
 export interface RuntimeRunResult {
@@ -178,7 +188,10 @@ export class RuntimeRouter {
         try {
           req.onActivity?.({
             kind: 'tool',
-            text: event.detail === undefined ? event.name : `${event.name} · ${event.detail}`,
+            text: event.detail ?? event.name,
+            toolName: event.name,
+            ...(event.lineFrom === undefined ? {} : { lineFrom: event.lineFrom }),
+            ...(event.lineTo === undefined ? {} : { lineTo: event.lineTo }),
           })
         } catch {
           // 旁路回调绝不能影响主流程

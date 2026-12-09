@@ -1024,7 +1024,8 @@ flowchart LR
 **实时流式思考卡（默认启用）**：当通信层实现 `openThinkingStream`（生产飞书 `LarkComm` 默认开启）时，不再等 10 分钟发静态文本，改为在工人产生首条思考块或工具调用时**懒创建**一张 CardKit 2.0 流式卡片（`src/lark/thinking-card.ts` + `src/flows/thinking-stream.ts`）。排版对齐 DSH 的**分段**方式：
 
 - **外层总折叠面板** `think_panel` 的标题即卡片标题：运行中 `🧠 **[worker] 思考中…**`，结束后 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`）。
-- **内层按事件顺序动态追加子折叠段**（`cardkit.v1.cardElement.create` 的 `append`，目标为外层总面板）：**一段推理 = 一段**、**连续工具调用合并成一段**；各段标题收起时改用摘要（推理取首行、工具取次数）。新段出现即收起旧段（最新段展开、旧段自动收起）。
+- **内层按事件顺序动态追加子折叠段**（`cardkit.v1.cardElement.create` 的 `append`，目标为外层总面板）：**一段推理 = 一段**、**连续工具调用合并成一段**；段标题收起后是固定短标签 —— 推理段 `💭 思考`（对齐真实 Copilot 的 Finished thinking，不再用首行摘要）、工具段 `🔧 N 次工具调用`。新段出现即收起旧段（最新段展开、旧段自动收起）。
+- **工具段正文**逐行 `- **工具名** \`目标\`[, lines A to B]`（如 `- **view** \`ports.ts\`, lines 120 to 200`）：工具名加粗、目标用行内代码；目标与行范围缺一即省略。行范围只认 `view_range: [A, B]` / `startLine`+`endLine` 这类语义明确的参数（copilot 适配器提取），不做 offset 猜测。
 - **运行中**：`streaming_mode: true`，通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**流式刷出各段正文（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期。
 - **体积与组件数上限**：单段正文只保留最近 2400 字；段数上限 40（超出并入最后一段，防卡片组件数超 200）；正文总字数超 12000 时按 `cardElement.delete` 淘汰最早的已收起段（防卡片 JSON 超 30KB）。
 - **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，随后调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。

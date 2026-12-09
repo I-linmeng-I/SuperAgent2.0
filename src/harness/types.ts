@@ -245,6 +245,10 @@ export type HarnessEvent =
       name: string
       /** 参数线索（路径 / 命令摘要），供进度播报说「最近在动什么」。可能缺失。 */
       detail?: string
+      /** 读取类工具的起始行（如 `view_range` 起点）。无行信息时缺失。 */
+      lineFrom?: number
+      /** 读取类工具的结束行。 */
+      lineTo?: number
     }
   | { type: 'idle'; aborted: boolean }
   | {
