@@ -9,7 +9,14 @@ import type { InboundMessage } from '../domain/message.js'
 import type { MergeAction, ReplyTarget } from '../domain/ports.js'
 
 import { createMaintenanceScheduler, type MaintenanceScheduler } from './maintenance.js'
-import { handleInbound, retryPermissionCreate, type InboundDeps, type InboundOutcome } from './inbound.js'
+import {
+  handleInbound,
+  handleRecalledUserMessage,
+  retryPermissionCreate,
+  type InboundDeps,
+  type InboundOutcome,
+  type RecalledUserMessageInput,
+} from './inbound.js'
 import {
   handleMergeDecision,
   type MergeDecisionInput,
@@ -184,6 +191,10 @@ export interface Flows {
     value: unknown
     operatorId?: string
   }): Promise<ServiceCardOutcome>
+  /** 用户撤回了话题内最后一条用户消息 = 回滚（与 `/stop` 同一条流水线） */
+  handleRecalledUserMessage(input: RecalledUserMessageInput): Promise<void>
+  /** 任务的话题根消息被撤回 = 用户彻底不要了，直接驳回结单 */
+  abandonTask(input: { projectId: string; taskId: string }): Promise<void>
 }
 
 let taskCounter = 0
@@ -385,6 +396,23 @@ export function createFlows(options: FlowsOptions): Flows {
   const settleTask = createSettleTask({ ...deps, decide: directDecision })
   deps.settleTask = settleTask
 
+  /**
+   * 话题根消息没了 = 用户彻底抛弃这个任务：直接驳回结单（同「驳回合并」）。
+   *
+   * 只处理还活着的任务 —— 撤回事件与发送失败兜底（230011）可能同时到，
+   * 先到的那个结完单，后到的这里就查不到了。
+   */
+  const abandonTask = async (input: { projectId: string; taskId: string }): Promise<void> => {
+    const active = await options.memory.listActive('L1', input.projectId, 'active-tasks')
+    if (!active.some((entry) => entry.entryKey === input.taskId)) return
+    await directDecision({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      action: 'reject',
+      sourceId: `anchor-gone:${input.taskId}`,
+    })
+  }
+
   return {
     director,
     settleTask,
@@ -398,6 +426,8 @@ export function createFlows(options: FlowsOptions): Flows {
         input,
       ),
     handleInbound: (msg) => handleInbound(deps, msg),
+    handleRecalledUserMessage: (input) => handleRecalledUserMessage(deps, input),
+    abandonTask,
     retryPermissionCreate: (input) => retryPermissionCreate(deps, input),
     compactBucket: (p) => options.memory.compactBucket(p),
     listActiveTasks: async (projectId) => {

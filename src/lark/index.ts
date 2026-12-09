@@ -31,7 +31,13 @@ import type {
   WorkerReportInput,
 } from '../domain/ports.js'
 import { AttachmentService, BurstAttachmentBuffer } from './attachments.js'
-import { RealLarkBotClient, type LarkBotClient } from './client.js'
+import {
+  isReplyAnchorGone,
+  RealLarkBotClient,
+  type LarkBotClient,
+  type MessageRecalledEvent,
+} from './client.js'
+import { RecallIndex, type RecalledUserMessage } from './recall-index.js'
 import { DEFAULT_LARK_CONFIG } from '../config/defaults.js'
 import { Dedup } from './dedup.js'
 import { InboundHandler } from './inbound.js'
@@ -99,6 +105,32 @@ export interface BotAddedContext {
 
 export type BotAddedHandler = (context: BotAddedContext) => void | Promise<void>
 
+/**
+ * 「用户撤回了话题内最后一条用户消息」的回调。
+ *
+ * lark/ 只负责判定与定位任务，回滚本身由编排层做（它才知道 worktree、
+ * 轮次与记忆）。任务还没建好时不会调到这里 —— 那种情况下什么都不该发生。
+ */
+export type RecalledUserMessageHandler = (input: {
+  projectId: string
+  taskId: string
+  messageId: string
+  userId?: string
+  senderName?: string
+}) => void | Promise<void>
+
+/**
+ * 「任务的话题根消息没了」的回调 —— 用户彻底不要这个任务了，业务侧直接驳回作废。
+ *
+ * 两个入口都会走到这里：撤回事件（`im.message.recalled_v1`）先到就提前废弃；
+ * 事件没到（后台未订阅 / 进程重启丢了索引）则等发送时吃到 `230011` 再废弃。
+ * 同一任务只会触发一次。
+ */
+export type ReplyAnchorGoneHandler = (input: {
+  projectId: string
+  taskId: string
+}) => void | Promise<void>
+
 export interface LarkCommLayerOptions {
   projects: ProjectConfig[]
   defaultProjectId: string
@@ -135,6 +167,8 @@ export interface LarkCommLayerOptions {
    * 开场消息与初始化任务由业务侧实现；未注册时降级为一条固定开场提示。
    */
   onBotAdded?: BotAddedHandler
+  /** 话题根被撤回 / 回复锚点已失效时废弃任务（业务侧驳回）。缺省只丢弃播报。 */
+  onReplyAnchorGone?: ReplyAnchorGoneHandler
 }
 
 interface ProjectRuntime {
@@ -222,6 +256,16 @@ export class LarkCommLayer implements LarkPort {
   private readonly router: Router
   private readonly outbound: OutboundHandler
   private readonly sentLog: SentMessageLog
+  /** 「用户消息 → 撤回语义」的进程内索引（撤回事件不带话题，只能入站时登记） */
+  private readonly recallIndex = new RecallIndex()
+  /**
+   * 话题根已作废的任务（`projectId|taskId`）。
+   *
+   * 一旦进来就永不删除：飞书对已撤回的锚点只会一直回 230011，留着才能让这个任务
+   * 队列里残留的播报全部静默出队，而不是每条都打一趟 API 再报一次错。
+   * `taskId` 全局唯一不复用，所以不存在「旧 key 误伤新任务」。
+   */
+  private readonly anchorGoneTasks = new Set<string>()
   private readonly runtimes = new Map<string, ProjectRuntime>()
   private readonly failFastOnConnect: boolean
   private readonly onPermissionAlert?: (result: PermissionCheckResult) => void
@@ -235,6 +279,8 @@ export class LarkCommLayer implements LarkPort {
   private readonly onDiagnostic?: (event: LarkDiagnosticEvent) => void
   private messageHandler?: (message: InboundMessage) => Promise<void>
   private botAddedHandler?: BotAddedHandler
+  private recalledMessageHandler?: RecalledUserMessageHandler
+  private replyAnchorGoneHandler?: ReplyAnchorGoneHandler
   private started = false
 
   constructor(opts: LarkCommLayerOptions) {
@@ -300,7 +346,38 @@ export class LarkCommLayer implements LarkPort {
           if (!rt) {
             throw new Error(`Unknown projectId "${project.id}"`)
           }
-          const sent = await rt.client.sendMessage(msg)
+          // 这个任务的话题根已经没了：剩下的播报一律丢弃，不再打 API
+          if (msg.taskId && this.anchorGoneTasks.has(`${project.id}|${msg.taskId}`)) {
+            return
+          }
+          // 回复锚点已被撤回：飞书必然拒收（230011）。用户撤回就是不要了，静默丢弃，
+          // 不降级改发顶层、不重试 —— 免得把一条没人要的消息变成一串打扰。
+          if (msg.replyToMessageId && this.recallIndex.isRecalled(msg.replyToMessageId)) {
+            console.warn(
+              `[lark] 回复锚点已撤回，丢弃出站消息 project=${project.id} task=${
+                msg.taskId ?? '-'
+              } source=${msg.sourceId ?? '-'}`,
+            )
+            return
+          }
+          let sent: { messageId: string } | undefined
+          try {
+            sent = await rt.client.sendMessage(msg)
+          } catch (error) {
+            /*
+             * 撤回事件可能压根没到（后台未订阅 / 进程重启丢了索引），那就只能等发送
+             * 时飞书回 230011 才知道锚点没了。这一条连同该任务后续所有播报都丢弃，
+             * 交回业务侧把任务驳回作废 —— 对 outbox 而言算成功，正常出队。
+             */
+            if (!isReplyAnchorGone(error)) throw error
+            console.warn(
+              `[lark] 回复锚点已撤回（230011），丢弃出站消息并作废任务 project=${
+                project.id
+              } task=${msg.taskId ?? '-'} source=${msg.sourceId ?? '-'}`,
+            )
+            if (msg.taskId) void this.abandonTask(project.id, msg.taskId)
+            return
+          }
           if (sent?.messageId) {
             rt.inbound.recordSentMessageId(sent.messageId)
             // 卡片原地更新沿用同一个 messageId，重复记会让撤回把同一条数两次
@@ -379,11 +456,17 @@ export class LarkCommLayer implements LarkPort {
 
   async start(
     handler: (message: InboundMessage) => Promise<void>,
-    options: { onBotAdded?: BotAddedHandler } = {},
+    options: {
+      onBotAdded?: BotAddedHandler
+      onMessageRecalled?: RecalledUserMessageHandler
+      onReplyAnchorGone?: ReplyAnchorGoneHandler
+    } = {},
   ): Promise<void> {
     if (this.started) return
     this.messageHandler = handler
     if (options.onBotAdded) this.botAddedHandler = options.onBotAdded
+    if (options.onMessageRecalled) this.recalledMessageHandler = options.onMessageRecalled
+    if (options.onReplyAnchorGone) this.replyAnchorGoneHandler = options.onReplyAnchorGone
     this.started = true
 
     // 先把已见事件表载入内存，再去连 WS：否则重连后首批事件会重复处理。
@@ -1018,12 +1101,26 @@ export class LarkCommLayer implements LarkPort {
     if (rt.unsubscribers.length > 0) return
 
     const unsubMsg = rt.client.onMessage(async (msg: NormalizedMessage) => {
+      // 撤回转发的消息还没轮到这里处理：用户已不要，不建话题、不建任务
+      if (this.recallIndex.isRecalled(msg.messageId)) return
       // 提在 try 外：失败提示要靠它回到「哪句话、哪个话题」
       let inbound: InboundMessage | null | undefined
       try {
         this.statusHub.updateStatus(rt.project.id, { lastInboundAt: Date.now() })
         inbound = await rt.inbound.handleMessage(msg, rt.client)
         if (!inbound) return
+        // 先登记再派发：处理期间用户就撤回也能被撤回事件反查到
+        if (inbound.kind === 'message') {
+          this.recallIndex.note({
+            messageId: inbound.messageId,
+            projectId: inbound.projectId,
+            chatId: inbound.chatId,
+            ...(inbound.topicId ? { topicId: inbound.topicId } : {}),
+            userId: inbound.userId,
+            ...(inbound.senderName ? { senderName: inbound.senderName } : {}),
+            at: Date.now(),
+          })
+        }
         this.clearConsumedBurstAttachments(inbound)
         await this.dispatchInbound(inbound)
         // 处理成功才记账：dispatchInbound 抛错时不记账，飞书重投才能被重新处理
@@ -1091,6 +1188,11 @@ export class LarkCommLayer implements LarkPort {
       this.applyWsSnapshot(rt)
     })
 
+    // 撤回是 raw event，SDK 不过 dedup，重投与人为连点都靠 RecallIndex 自己幂等
+    const unsubRecalled = rt.client.onMessageRecalled?.((evt) => {
+      void this.handleMessageRecalled(rt, evt)
+    })
+
     rt.unsubscribers.push(
       unsubMsg,
       unsubCard,
@@ -1098,7 +1200,85 @@ export class LarkCommLayer implements LarkPort {
       unsubReconnecting,
       unsubReconnected,
       unsubError,
+      ...(unsubRecalled ? [unsubRecalled] : []),
     )
+  }
+
+  /**
+   * 处理一次撤回。
+   *
+   * 撤回的是**话题根消息** → 整个任务作废（业务侧驳回结单），该任务后续播报全丢弃；
+   * 撤回的是**话题内最后一条用户消息** → 等同 `/stop` 回滚；
+   * 撤回中间消息 → 什么都不做。
+   */
+  private async handleMessageRecalled(
+    rt: ProjectRuntime,
+    evt: MessageRecalledEvent,
+  ): Promise<void> {
+    const consumed = this.recallIndex.consume(evt.messageId)
+    if (!consumed) return
+    const { record } = consumed
+    try {
+      const binding = await this.bindingForRecalled(record)
+      if (!binding) return
+      // 撤回的是话题根：用户要的是彻底抛弃这个任务，不是回滚一棒
+      if (binding.rootMessageId === record.messageId) {
+        this.recallIndex.clearThread(record)
+        await this.abandonTask(record.projectId, binding.taskId)
+        return
+      }
+      if (!consumed.wasLast) return
+      const handler = this.recalledMessageHandler
+      if (!handler) return
+      this.recallIndex.clearThread(record)
+      await handler({
+        projectId: record.projectId,
+        taskId: binding.taskId,
+        messageId: record.messageId,
+        ...(record.userId ? { userId: record.userId } : {}),
+        ...(record.senderName ? { senderName: record.senderName } : {}),
+      })
+    } catch (error) {
+      console.warn(
+        `[lark] 撤回处理失败 project=${rt.project.id} message=${evt.messageId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+  }
+
+  /**
+   * 任务的话题根没了 → 通知业务侧驳回作废。同一任务只触发一次。
+   *
+   * 撤回事件与发送失败兜底（230011）可能同时命中，靠 `anchorGoneTasks` 去重。
+   */
+  private async abandonTask(projectId: string, taskId: string): Promise<void> {
+    const key = `${projectId}|${taskId}`
+    if (this.anchorGoneTasks.has(key)) return
+    this.anchorGoneTasks.add(key)
+    const handler = this.replyAnchorGoneHandler
+    if (!handler) return
+    try {
+      await handler({ projectId, taskId })
+    } catch (error) {
+      console.warn(
+        `[lark] 作废任务失败 project=${projectId} task=${taskId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
+  }
+
+  /**
+   * 被撤回的用户消息属于哪个任务。
+   *
+   * 话题内的消息靠 `topicId` 直接查；触发消息（即话题根）入站时还没有 `topicId`，
+   * 只能反扫绑定里的 `rootMessageId` —— 这也是「任务建好了」的唯一迹象。
+   */
+  private async bindingForRecalled(record: RecalledUserMessage): Promise<TopicBinding | undefined> {
+    if (record.topicId) return this.topicBindings.getBinding(record.topicId)
+    const bindings = await this.topicBindings.listBindings(record.projectId)
+    return bindings.find((b) => b.rootMessageId === record.messageId)
   }
 
   /**

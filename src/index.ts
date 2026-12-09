@@ -1198,6 +1198,21 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           console.error('[botAdded] 回执发送失败', error)
         }
       },
+      /**
+       * 用户撤回话题内最后一条用户消息 = 回滚。中间消息与「任务还没建好」由
+       * lark 层过滤，来到这里就一定会走一遍 `/stop` 同款的中止-回退。
+       */
+      onMessageRecalled: async (input) => {
+        await flows.handleRecalledUserMessage(input)
+      },
+      /**
+       * 话题根消息被撤回 = 用户彻底不要这个任务：驳回结单、后续播报全丢弃。
+       *
+       * 撤回事件没到时，lark 层发送吃到 230011 也会走到这里。
+       */
+      onReplyAnchorGone: async ({ projectId, taskId }) => {
+        await flows.abandonTask({ projectId, taskId })
+      },
     },
   )
 

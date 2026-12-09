@@ -20,6 +20,24 @@ import type { DownloadedAttachmentData } from './attachments.js'
 import type { InboundClientCapabilities } from './inbound.js'
 import type { AppSubscriptions } from './permissions.js'
 
+/**
+ * 从 raw event payload 里取出撤回信息。
+ *
+ * `onRawEvent` 交出来的就是飞书原始事件体（`{ schema, event: {...} }`），不同版本
+ * 偶尔会少一层 `event`，所以两种形状都试一遍。取不到 `message_id` 就当没发生。
+ */
+function extractRecalled(payload: unknown): MessageRecalledEvent | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const outer = payload as Record<string, unknown>
+  const inner = outer['event']
+  const raw = inner && typeof inner === 'object' ? (inner as Record<string, unknown>) : outer
+  const messageId = typeof raw['message_id'] === 'string' ? raw['message_id'] : undefined
+  if (!messageId) return undefined
+  const chatId = typeof raw['chat_id'] === 'string' ? raw['chat_id'] : ''
+  const recallType = typeof raw['recall_type'] === 'string' ? raw['recall_type'] : undefined
+  return { messageId, chatId, ...(recallType ? { recallType } : {}) }
+}
+
 export interface LarkBotClientEvents {
   onMessage(handler: (msg: NormalizedMessage) => void | Promise<void>): () => void
   /**
@@ -31,6 +49,12 @@ export interface LarkBotClientEvents {
   ): () => void
   /** bot 被拉进群（`im.chat.member.bot.added_v1`），用于项目↔群的一次性绑定 */
   onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void
+  /**
+   * 用户撤回消息（`im.message.recalled_v1`）。SDK 未封装此事件，靠 raw event 通道订阅。
+   * 只保证把「哪条消息被撤回」交出来，业务语义（回滚 / 忽略）由调用方决定。
+   * Fake 客户端可不实现。
+   */
+  onMessageRecalled?(handler: (evt: MessageRecalledEvent) => void | Promise<void>): () => void
   onReconnecting(handler: () => void): () => void
   onReconnected(handler: () => void): () => void
   onError(handler: (err: Error) => void): () => void
@@ -42,10 +66,43 @@ export interface ReplyInThreadResult {
   rootId?: string
 }
 
+/** 撤回事件里我们真正用得上的字段（payload 本身不带话题、不带操作者） */
+export interface MessageRecalledEvent {
+  messageId: string
+  chatId: string
+  /** `message_owner` / `group_owner` / …，仅用于日志 */
+  recallType?: string
+}
+
 /** 单条消息撤回结果。`ok` 含「已被撤回」—— 对本次操作而言目标已达成。 */
 export type RecallMessageResult =
   | { ok: true }
   | { ok: false; code?: number; message: string }
+
+/**
+ * 这条发送失败是否因为「回复的那条消息已被撤回」。
+ *
+ * 飞书对此回 400 + `{code: 230011, msg: 'The message was withdrawn.'}`。SDK 的
+ * `inferCode` 只把 230020/230017 认成 `target_revoked`，230011 落到 `format_error`，
+ * 上层拿不到可用的语义，只能自己从响应体里认。
+ *
+ * 命中即代表这个任务的话题根已不存在 —— 再发一万次都是同一个 400。
+ */
+export function isReplyAnchorGone(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const data = (err as { response?: { data?: unknown } }).response?.data
+  if (data && typeof data === 'object' && (data as { code?: unknown }).code === 230011) {
+    return true
+  }
+  let body = ''
+  try {
+    body = typeof data === 'string' ? data : JSON.stringify(data ?? '')
+  } catch {
+    body = ''
+  }
+  const text = `${(err as { message?: unknown }).message ?? ''} ${body}`
+  return /230011|message was withdrawn/i.test(text)
+}
 
 /**
  * 单项目 Bot 的通道客户端抽象（真实环境为 RealLarkBotClient，单测时换 Fake）。
@@ -269,6 +326,14 @@ export class RealLarkBotClient implements LarkBotClient {
   onBotAdded(handler: (evt: BotAddedEvent) => void | Promise<void>): () => void {
     return this.channel.on('botAdded', async (evt) => {
       await handler(evt)
+    })
+  }
+
+  onMessageRecalled(handler: (evt: MessageRecalledEvent) => void | Promise<void>): () => void {
+    return this.channel.onRawEvent('im.message.recalled_v1', (payload) => {
+      const evt = extractRecalled(payload)
+      if (!evt) return
+      return handler(evt)
     })
   }
 
