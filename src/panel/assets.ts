@@ -265,6 +265,11 @@ input[type="text"], input[type="number"], select, textarea {
 }
 input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 textarea { min-height: 60px; resize: vertical; font-family: var(--mono); }
+/* 数字输入去掉浏览器自带的上下步进按钮：它按系统浅色控件绘制，会在深色输入框右侧露出一个白底小方块，风格不统一。
+   去掉后数字框与文本框外观一致（键盘 ↑/↓ 仍可增减）。 */
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
 
 .entity-head, .entity-row {
   display: grid; gap: 10px; align-items: center;
