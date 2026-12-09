@@ -437,24 +437,17 @@ export function translateVerdictsToOps(input: {
         continue
       }
 
-      // 协作习惯（project-memory/habit）、用户画像（user-preferences）与审计自省（auditor-identity）
-      // 只能由用户亲口轮次产出；项目事实（project-memory/fact）与工作流（workflow）可由工人发言提炼。
+      // 工人轮次仅作上下文参照：只允许在初始化/工作流场景产出 `workflow` 或 `project-position`；
+      // 其他所有条目（普通 fact、habit、user-preferences、auditor-identity）只能由用户亲口轮次产出，
+      // 防止把工人汇报的功能实现总结直接抄成长期记忆。
       if (candidate.role !== 'user') {
-        const slotTarget = activeBySlot.get(`${op.bucket}::${op.entry_key}`)
-        const opKind =
-          typeof op.extra?.kind === 'string'
-            ? op.extra.kind
-            : typeof slotTarget?.extra?.kind === 'string'
-              ? slotTarget.extra.kind
-              : undefined
-        const isUserOnlyOp =
-          op.bucket === 'user-preferences' ||
-          op.bucket === 'auditor-identity' ||
-          (op.bucket === 'project-memory' && opKind === 'habit')
-        if (isUserOnlyOp) {
+        const isAllowedWorkerOp =
+          op.bucket === 'workflow' ||
+          (op.bucket === 'project-memory' && op.entry_key === PROJECT_POSITION_ENTRY_KEY)
+        if (!isAllowedWorkerOp) {
           dropped.push({
             factId: fact.fact_id,
-            reason: `context (worker) turn cannot emit user-only op (${op.bucket}${opKind ? `/${opKind}` : ''})`,
+            reason: `context (worker) turn cannot emit op (${op.bucket}/${op.entry_key})`,
           })
           continue
         }

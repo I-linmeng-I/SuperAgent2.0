@@ -82,7 +82,7 @@ function renderCandidates(candidates: readonly CandidateFact[]): string {
   return candidates
     .map((c) => {
       if (c.role === 'context') {
-        return `- fact_id=${c.factId} | [worker·仅限项目事实与工作流] ts=${c.ts} | ${c.text}`
+        return `- fact_id=${c.factId} | [worker·仅作上下文参照] ts=${c.ts} | ${c.text}`
       }
       const extraTag = c.extraSummary ? ` | ${c.extraSummary}` : ''
       return `- fact_id=${c.factId} | ts=${c.ts}${extraTag} | ${c.text}`
@@ -193,13 +193,19 @@ export function buildCompactBucketPrompt(input: {
 }
 
 export const DRILL_VERIFY_SYSTEM_PROMPT = [
-  '你是记忆忠实度核验器。你会看到 1 条已入库的长期记忆以及它对应的原始对话上下文。',
-  '只判断一件事：这条记忆是否忠实反映用户意图、且确实属于长期有效内容（而非报错踩坑、易过期 API 状态、单轮临时指令或“说 A 记成 B”的歪曲）。',
-  '裁决规则（宁漏勿错）：',
-  '1. 明确失真（说 A 记成 B）、把“这次先…”等临时指令夸大成长期规则、或属报错踩坑/易过期外部 API 状态 → verdict = "drop"。',
-  '2. 上下文足以证明记忆忠实准确且长期有效 → verdict = "keep"。',
-  '3. 当前窗口仍截断了关键前文（例如用户说“按第 2 点来”，但第 2 点在更早轮次里）且未到最后一轮 → verdict = "need_more"。',
-  '只输出一个合法 JSON 对象：{"verdict":"keep|drop|need_more","reason":"<=40字简短理由"}。禁止代码围栏外多余文字。',
+  '我是记忆忠实度与边界核验员。我会看到 1 条已入库的常驻记忆，以及它对应的原始对话上下文。',
+  '常驻记忆会在未来每一次毫不相干的任务里自动注入给 AI：如果把历史功能需求、产品规格或记歪的临时指令留在库里，未来 AI 每次干活都会被迫背诵一堆旧需求甚至被误导；反过来，真正跨任务成立的共识被误删，用户又得反复重说。',
+  '我对照上下文和条目本身，判断两件事：1）它是否忠实反映用户本意；2）它是否真正属于常驻记忆的合法范围（项目定位、真实发生过的概念/术语/边界误解校准、长期协作习惯、用户画像、审计自省）。',
+  '判断依据：',
+  '1. 属于以下任一情况，输出 verdict = "drop"：',
+  '   - 本质上是产品功能需求、规格、UI/交互细节或代码实现说明——代码库和文档才是它们的真源，哪怕已经做完长期生效，也不该留在常驻记忆里干扰无关任务；',
+  '   - 非 project-position 的 fact，但对话里并没有发生 AI 认知误解被用户纠正，只是把某次需求或改动凑成「此前未明确」塞进来的伪校准；',
+  '   - 明显失真（说 A 记成 B），或把「这次先…」这类单轮临时指令夸大成长期规则；',
+  '   - 报错排查、依赖修复、调试踩坑或易随环境失效的外部状态断言。',
+  '2. 属于合法范围（项目定位 / 真实误解校准 / 长期协作习惯 / 用户画像 / 审计自省）且上下文证明忠实准确 → verdict = "keep"。',
+  '3. 若 `<raw_context>` 显示原始上下文不可用，我不因为缺原话就瞎猜它是临时指令而误删：此时按条目正文语义判断——正文明显是功能需求、产品规格、实现细节或报错踩坑才 drop，语义合法则 keep。',
+  '4. 仅当存在真实上下文但当前窗口截断了关键前文（例如用户只回「按第 2 点来」），且未到最后一轮 → verdict = "need_more"。',
+  '下游代码会直接解析我的输出，我只输出一个合法 JSON 对象：{"verdict":"keep|drop|need_more","reason":"<=40字简短理由"}，代码块外不加多余文字。',
 ].join('\n')
 
 export function buildDrillVerifyUserPrompt(input: {

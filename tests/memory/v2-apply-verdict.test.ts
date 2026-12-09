@@ -305,6 +305,14 @@ describe('verdict.ts 翻译与整桶整理校验', () => {
               body: '不该入库',
               extra: { kind: 'habit', severity: 'soft' },
             },
+            {
+              bucket: 'project-memory',
+              action: 'add',
+              entry_key: 'worker-feature-spec',
+              title: '工人汇报的功能规格',
+              body: '按钮点击后先杀旧进程再重启。',
+              extra: { kind: 'fact', wrong: '此前未明确', right: '按钮先杀旧进程' },
+            },
           ],
         },
         {
@@ -362,7 +370,8 @@ describe('verdict.ts 翻译与整桶整理校验', () => {
       expect(op.body).toBe('函数注释用中文，行内注释用英文。')
       expect(op.extra_source_refs).toHaveLength(1)
     }
-    expect(translated.dropped.some((d) => d.factId === 'F0')).toBe(true)
+    const f0Dropped = translated.dropped.filter((d) => d.factId === 'F0')
+    expect(f0Dropped).toHaveLength(2)
   })
 
   it('workflow 桶豁免近似标识符误杀，允许把占位 worker 替换为 writer -> reviewer', () => {
