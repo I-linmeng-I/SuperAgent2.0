@@ -46,7 +46,21 @@ export class FakeLarkBotClient implements LarkBotClient {
   readonly rawMessages = new Map<string, ApiMessageItem[]>()
   readonly messageThreads = new Map<string, string>()
 
+  /** 建过的流式卡（按创建顺序），`cardId` / `messageId` 一一对应 */
+  readonly streamingCards: Array<{ cardId: string; messageId: string }> = []
+  /** 写进卡片的流式正文，按调用顺序 */
+  readonly streamedContent: Array<{ cardId: string; elementId: string; content: string }> = []
+  /** 追加到卡片上的组件（`addCardElements`），按调用顺序 */
+  readonly addedElements: Array<{ cardId: string; targetElementId: string | undefined; elements: readonly object[] }> = []
+  /** 卡片设置更新（`updateCardSettings`），按调用顺序 */
+  readonly cardSettings: Array<{ cardId: string; settings: object }> = []
+  /** 删除过的卡片组件（`deleteCardElement`） */
+  readonly deletedElements: Array<{ cardId: string; elementId: string }> = []
+  /** 置入其中的 cardId 一旦被推送正文 / 改设置，即抛飞书 300309（流式模式已关闭） */
+  readonly closedCards = new Set<string>()
+
   private sendAttempts = 0
+  private cardSeq = 0
   private msgHandlers = new Set<(msg: NormalizedMessage) => void | Promise<void>>()
   private cardHandlers = new Set<(evt: CardActionEvent) => void | Promise<void>>()
   private botAddedHandlers = new Set<(evt: BotAddedEvent) => void | Promise<void>>()
@@ -206,6 +220,79 @@ export class FakeLarkBotClient implements LarkBotClient {
 
   async lookupMessageThreadId(messageId: string): Promise<string | undefined> {
     return this.messageThreads.get(messageId)
+  }
+
+  // ---- CardKit 2.0 流式卡片 ----
+
+  private assertStreamingOpen(cardId: string): void {
+    if (this.closedCards.has(cardId)) {
+      throw new Error(
+        'cardElement.content failed: code=300309 msg=ErrMsg: streaming mode is closed; ',
+      )
+    }
+  }
+
+  async createAndSendStreamingCard(params: {
+    chatId: string
+    replyToMessageId?: string
+    replyInThread?: boolean
+    card: object
+  }): Promise<{ cardId: string; messageId: string }> {
+    if (!this.connected) {
+      throw new Error('Bot disconnected')
+    }
+    this.cardSeq += 1
+    const created = { cardId: `card_${this.cardSeq}`, messageId: `om_card_${this.cardSeq}` }
+    this.streamingCards.push(created)
+    this.sentMessages.push({
+      projectId: this.appId,
+      chatId: params.chatId,
+      topicId: params.replyToMessageId ?? '',
+      replyToMessageId: params.replyToMessageId ?? '',
+      replyInThread: params.replyInThread ?? false,
+      format: 'card',
+      content: JSON.stringify(params.card),
+    })
+    return created
+  }
+
+  async streamCardElementContent(
+    cardId: string,
+    elementId: string,
+    content: string,
+    _sequence: number,
+  ): Promise<void> {
+    this.assertStreamingOpen(cardId)
+    this.streamedContent.push({ cardId, elementId, content })
+  }
+
+  async patchCardElement(
+    cardId: string,
+    _elementId: string,
+    _partialElement: object,
+    _sequence: number,
+  ): Promise<void> {
+    this.assertStreamingOpen(cardId)
+  }
+
+  async updateCardSettings(cardId: string, settings: object, _sequence: number): Promise<void> {
+    this.assertStreamingOpen(cardId)
+    this.cardSettings.push({ cardId, settings })
+  }
+
+  async addCardElements(
+    cardId: string,
+    targetElementId: string | undefined,
+    elements: readonly object[],
+    _sequence: number,
+  ): Promise<void> {
+    this.assertStreamingOpen(cardId)
+    this.addedElements.push({ cardId, targetElementId, elements })
+  }
+
+  async deleteCardElement(cardId: string, elementId: string, _sequence: number): Promise<void> {
+    this.assertStreamingOpen(cardId)
+    this.deletedElements.push({ cardId, elementId })
   }
 
   // ---- 测试注入辅助方法 ----

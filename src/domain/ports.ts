@@ -156,6 +156,8 @@ export interface ThinkingStreamHandle {
    * 追加失败返回 `undefined`（旁路，不阻断）。
    */
   appendSegment(kind: ThinkingSegmentKind, titleMarkdown: string): Promise<ThinkingSegmentHandle | undefined>
+  /** 只改外层总面板标题、不动展开状态（运行中每 5 s 刷一次耗时与工具次数） */
+  retitle(titleMarkdown: string): Promise<void>
   /** 结束流式：折叠外层总面板并把标题改为摘要 → 关闭 `streaming_mode` */
   finish(summaryMarkdown: string): Promise<void>
 }

@@ -1023,7 +1023,7 @@ flowchart LR
 
 **实时流式思考卡（默认启用）**：当通信层实现 `openThinkingStream`（生产飞书 `LarkComm` 默认开启）时，不再等 10 分钟发静态文本，改为在工人产生首条思考块或工具调用时**懒创建**一张 CardKit 2.0 流式卡片（`src/lark/thinking-card.ts` + `src/flows/thinking-stream.ts`）。排版对齐 DSH 的**分段**方式：
 
-- **外层总折叠面板** `think_panel` 的标题即卡片标题：运行中 `🧠 **[worker] 思考中…**`，结束后 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`）。
+- **外层总折叠面板** `think_panel` 的标题即卡片标题：运行中 `🧠 **[worker] 思考中（Xs · N 次工具调用）**`（每 5 s 由控制器心跳刷新，开卡瞬间无数字时退回 `思考中…`），结束后 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`）。
 - **内层按事件顺序动态追加子折叠段**（`cardkit.v1.cardElement.create` 的 `append`，目标为外层总面板）：**一段推理 = 一段**、**连续工具调用合并成一段**；段标题收起后是固定短标签 —— 推理段 `💭 思考`（对齐真实 Copilot 的 Finished thinking，不再用首行摘要）、工具段 `🔧 N 次工具调用`。新段出现即收起旧段（最新段展开、旧段自动收起）。
 - **非终端工具段正文**逐行 `- **工具名** \`目标\`[, lines A to B]`（如 `- **view** \`ports.ts\`, lines 120 to 200`）：工具名加粗、目标用行内代码；目标与行范围缺一即省略。行范围只认 `view_range: [A, B]` / `startLine`+`endLine` 这类语义明确的参数（copilot 适配器提取），不做 offset 猜测。
 - **终端（shell）命令各自成段**（不与其它工具合并）：标题就是命令本身 —— `▶ **Terminal** \`npm run typecheck\``，运行时报告该次工具执行失败时把 `▶` 换成 `❌`（飞书图标库无稳定终端图标，退回向右指的三角 `▶`）；**不显示退出码**。正文只保留命令输出**末尾 10 行**（前面的完全不显示，不是折叠）并用代码块包裹。执行层只在 `shellToolInfo` 存在时判定为终端工具并上抛 `tool-result`（输出 + 成败）。**成败只信运行时给的 `success`**：命令自身的退出码不稳定（外层 PowerShell 进程退出码恒为 0，CLI 在结果尾部合成的退出码行标识名随命令变化，实测 `exit1` / `exit_literal` / `EXITCODE`），故不解析 —— 于是「命令跑了但返回非 0」判定不出来，会一直显示 `▶`。展示前由 `stripShellMarkers` 剥掉尾部合成标记行（会话行 + 退出码行），`tests/harness/session.test.ts` 覆盖 3 例。

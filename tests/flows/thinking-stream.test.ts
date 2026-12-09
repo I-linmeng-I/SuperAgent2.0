@@ -108,9 +108,11 @@ describe('THINKING-STREAM 控制器', () => {
     handle: ThinkingStreamHandle
     segments: FakeSegment[]
     summaries: string[]
+    headerTitles: string[]
   } {
     const segments: FakeSegment[] = []
     const summaries: string[] = []
+    const headerTitles: string[] = []
     const handle: ThinkingStreamHandle = {
       async appendSegment(kind, title): Promise<ThinkingSegmentHandle | undefined> {
         const rec: FakeSegment = { kind, title, updates: [], retitles: [], removed: false }
@@ -130,11 +132,14 @@ describe('THINKING-STREAM 控制器', () => {
           },
         }
       },
+      async retitle(title: string): Promise<void> {
+        headerTitles.push(title)
+      },
       async finish(summary: string): Promise<void> {
         summaries.push(summary)
       },
     }
-    return { handle, segments, summaries }
+    return { handle, segments, summaries, headerTitles }
   }
 
   it('无活动事件时不发空过程卡', async () => {
@@ -212,11 +217,48 @@ describe('THINKING-STREAM 控制器', () => {
     expect(summaries[0]).toBe('🧠 **[worker] 已思考（3s · 1 次工具调用）**')
   })
 
+  it('运行中每 5 s 刷新外层标题（带耗时与工具次数）', async () => {
+    const { handle, headerTitles } = fakeHandle()
+    let clock = 1_000
+    vi.useFakeTimers()
+    try {
+      const ctrl = createThinkingStreamController({
+        agent: 'worker',
+        open: async () => handle,
+        throttleMs: 10_000,
+        now: () => clock,
+      })
+      ctrl.onActivity({ kind: 'tool', text: 'npm test', toolName: 'powershell', shell: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(headerTitles).toHaveLength(0)
+
+      clock = 6_000
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(headerTitles.at(-1)).toBe('🧠 **[worker] 思考中（5s · 1 次工具调用）**')
+
+      clock = 11_000
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(headerTitles.at(-1)).toBe('🧠 **[worker] 思考中（10s · 1 次工具调用）**')
+
+      clock = 12_000
+      await ctrl.finish()
+      // 收口后心跳停掉，不再轴标题
+      const count = headerTitles.length
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(headerTitles).toHaveLength(count)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('开卡或推送抛错不影响主流程，异常收口标题标「已中断」', async () => {
     const summaries: string[] = []
     const handle: ThinkingStreamHandle = {
       async appendSegment(): Promise<ThinkingSegmentHandle | undefined> {
         throw new Error('network blip')
+      },
+      async retitle(): Promise<void> {
+        // 补充：外层 retitle 在端口上是必选，本用例不关心
       },
       async finish(summary: string): Promise<void> {
         summaries.push(summary)

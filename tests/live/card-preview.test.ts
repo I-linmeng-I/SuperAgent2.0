@@ -407,6 +407,14 @@ describe('播报卡真机预览', () => {
                 },
               }
             },
+            retitle: async (titleMarkdown) => {
+              await client!.patchCardElement(
+                cardId,
+                THINKING_PANEL_ID,
+                buildTitleThinkingPatch(titleMarkdown),
+                seq++,
+              )
+            },
             finish: async (summaryMarkdown) => {
               await client!.patchCardElement(
                 cardId,

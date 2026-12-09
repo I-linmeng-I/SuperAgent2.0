@@ -63,6 +63,23 @@ import type {
   ThinkingStreamHandle,
 } from '../domain/ports.js'
 
+/**
+ * 思考卡段落快照。
+ *
+ * 飞书流式模式一旦关闭就不可恢复（`300309 streaming mode is closed`），只能换一张新卡。
+ * 这里记下每段的标题与正文，重建时据此把已经显示过的思考链搬过去。
+ */
+interface ThinkingSegmentSnapshot {
+  seq: number
+  kind: ThinkingSegmentKind
+  /** 最新标题（`close` / `retitle` 会覆盖） */
+  title: string
+  /** 最新正文 */
+  content: string
+  closed: boolean
+  removed: boolean
+}
+
 export interface ReconnectPolicy {
   /** 是否开启自动重连，默认 true */
   enabled?: boolean
@@ -911,34 +928,115 @@ export class LarkCommLayer implements LarkPort {
       )
     }
 
-    rt.inbound.recordSentMessageId(messageId)
-    await this.sentLog
-      .record(input.projectId, {
-        messageId,
-        at: Date.now(),
-        taskId: input.taskId,
-        ...(binding.topicId ? { topicId: binding.topicId } : {}),
-        sourceId: 'thinking-stream',
-        format: 'card',
-      })
-      .catch(() => undefined)
+    const chatId = binding.chatId
+    const rootMessageId = binding.rootMessageId
+    const topicId = binding.topicId
+    const recordCard = (mid: string): Promise<void> =>
+      this.sentLog
+        .record(input.projectId, {
+          messageId: mid,
+          at: Date.now(),
+          taskId: input.taskId,
+          ...(topicId ? { topicId } : {}),
+          sourceId: 'thinking-stream',
+          format: 'card',
+        })
+        .catch(() => undefined)
 
-    // 飞书流式模式 10 分钟后自动关闭，第 9 分钟自动续期一次
-    const RENEW_INTERVAL_MS = 9 * 60_000
+    rt.inbound.recordSentMessageId(messageId)
+    await recordCard(messageId)
+
+    // 飞书流式模式静默约 10 分钟后自动置为 closed，且**关闭后不可恢复** —— 两道保险：
+    //   1) 主动心跳每 4 分钟续期一次。惰性续期（等下一次推送才检查）会被绕过：
+    //      工人长时间思考、或整轮只跑几条命令时，9 分钟线可能根本没人去看，卡片直接过期；
+    //   2) 仍收到 300309 时撤回旧卡、重建一张新卡，并把已写段落搬过去，思考链不断档。
+    const RENEW_INTERVAL_MS = 4 * 60_000
     let sequence = 1
-    let lastStreamingRenewAt = Date.now()
     let segmentSeq = 0
+    /** 重建也失败：本轮彻底不显示思考链，避免反复撤卡建卡刷屏 */
+    let dead = false
+    const segments = new Map<number, ThinkingSegmentSnapshot>()
     const streamContent = rt.client.streamCardElementContent.bind(rt.client)
     const patchElement = rt.client.patchCardElement.bind(rt.client)
     const updateSettings = rt.client.updateCardSettings.bind(rt.client)
     const addElements = rt.client.addCardElements.bind(rt.client)
     const deleteElement = rt.client.deleteCardElement.bind(rt.client)
+    const recallMessage = rt.client.recallMessage.bind(rt.client)
+    const createCard = rt.client.createAndSendStreamingCard.bind(rt.client)
 
-    const renewIfNeeded = async (): Promise<void> => {
-      if (Date.now() - lastStreamingRenewAt < RENEW_INTERVAL_MS) return
-      await updateSettings(cardId, { config: { streaming_mode: true } }, sequence++)
-      lastStreamingRenewAt = Date.now()
+    /** 300309 —— 流式模式已关闭，这一类错误只能换卡，重试同一个 cardId 永远失败 */
+    const isExpired = (error: unknown): boolean => {
+      const message = error instanceof Error ? error.message : String(error)
+      return /300309|streaming mode is closed/i.test(message)
     }
+
+    /** 撤回旧卡 → 建新卡 → 按快照搬回已写段落；失败置 `dead` 并只告警一次 */
+    const reopenCard = async (): Promise<boolean> => {
+      if (dead) return false
+      try {
+        await recallMessage(messageId).catch(() => undefined)
+        const created = await createCard({
+          chatId,
+          replyToMessageId: rootMessageId,
+          replyInThread: true,
+          card: buildThinkingCard({ ...(input.agent ? { agent: input.agent } : {}) }),
+        })
+        cardId = created.cardId
+        messageId = created.messageId
+        sequence = 1
+        rt.inbound.recordSentMessageId(messageId)
+        void recordCard(messageId)
+        const restored = [...segments.values()].sort((a, b) => a.seq - b.seq)
+        for (const seg of restored) {
+          if (seg.removed) continue
+          await addElements(
+            cardId,
+            THINKING_PANEL_ID,
+            [
+              buildThinkingSegment({
+                seq: seg.seq,
+                kind: seg.kind,
+                titleMarkdown: seg.title,
+                expanded: !seg.closed,
+              }),
+            ],
+            sequence++,
+          )
+          if (seg.content !== '') {
+            const { body } = thinkingSegmentIds(seg.seq)
+            await streamContent(cardId, body, seg.content, sequence++)
+          }
+        }
+        console.warn(
+          `[thinking-stream] 思考卡流式模式已关闭，已撤回并重建新卡（搬回 ${restored.length} 段） task=${input.taskId}`,
+        )
+        return true
+      } catch (error) {
+        dead = true
+        warn('思考卡重建失败（本轮不再显示思考链）', error)
+        return false
+      }
+    }
+
+    /** 打包一次卡片调用：撞上 300309 就换卡后重试一次 */
+    const call = async <T>(op: () => Promise<T>): Promise<T> => {
+      if (dead) throw new Error('thinking card unavailable')
+      try {
+        return await op()
+      } catch (error) {
+        if (!isExpired(error)) throw error
+        if (!(await reopenCard())) throw error
+        return await op()
+      }
+    }
+
+    const renewTimer = setInterval(() => {
+      if (dead) return
+      void call(() =>
+        updateSettings(cardId, { config: { streaming_mode: true } }, sequence++),
+      ).catch(() => undefined)
+    }, RENEW_INTERVAL_MS)
+    renewTimer.unref?.()
 
     return {
       async appendSegment(
@@ -947,44 +1045,67 @@ export class LarkCommLayer implements LarkPort {
       ): Promise<ThinkingSegmentHandle | undefined> {
         const seq = ++segmentSeq
         const { panel, body } = thinkingSegmentIds(seq)
+        const snap: ThinkingSegmentSnapshot = {
+          seq,
+          kind,
+          title: titleMarkdown,
+          content: '',
+          closed: false,
+          removed: false,
+        }
+        segments.set(seq, snap)
         try {
-          await renewIfNeeded()
-          await addElements(
-            cardId,
-            THINKING_PANEL_ID,
-            [buildThinkingSegment({ seq, kind, titleMarkdown, expanded: true })],
-            sequence++,
+          await call(() =>
+            addElements(
+              cardId,
+              THINKING_PANEL_ID,
+              [buildThinkingSegment({ seq, kind, titleMarkdown, expanded: true })],
+              sequence++,
+            ),
           )
         } catch (error) {
           warn('追加段落失败', error)
+          segments.delete(seq)
           return undefined
         }
         return {
           async update(content: string): Promise<void> {
+            snap.content = content
+            if (dead) return
             try {
-              await renewIfNeeded()
-              await streamContent(cardId, body, content, sequence++)
+              await call(() => streamContent(cardId, body, content, sequence++))
             } catch (error) {
               warn('流式推送失败', error)
             }
           },
           async close(titleMd: string): Promise<void> {
+            snap.closed = true
+            snap.title = titleMd
+            if (dead) return
             try {
-              await patchElement(cardId, panel, buildCollapseThinkingPatch(titleMd), sequence++)
+              await call(() =>
+                patchElement(cardId, panel, buildCollapseThinkingPatch(titleMd), sequence++),
+              )
             } catch (error) {
               warn('段落收口失败', error)
             }
           },
           async retitle(titleMd: string): Promise<void> {
+            snap.title = titleMd
+            if (dead) return
             try {
-              await patchElement(cardId, panel, buildTitleThinkingPatch(titleMd), sequence++)
+              await call(() =>
+                patchElement(cardId, panel, buildTitleThinkingPatch(titleMd), sequence++),
+              )
             } catch (error) {
               warn('段落改标题失败', error)
             }
           },
           async remove(): Promise<void> {
+            snap.removed = true
+            if (dead) return
             try {
-              await deleteElement(cardId, panel, sequence++)
+              await call(() => deleteElement(cardId, panel, sequence++))
             } catch (error) {
               warn('段落移除失败', error)
             }
@@ -992,23 +1113,45 @@ export class LarkCommLayer implements LarkPort {
         }
       },
 
-      async finish(summaryMarkdown: string): Promise<void> {
+      async retitle(titleMarkdown: string): Promise<void> {
+        if (dead) return
         try {
-          await patchElement(
-            cardId,
-            THINKING_PANEL_ID,
-            buildCollapseThinkingPatch(summaryMarkdown),
-            sequence++,
+          await call(() =>
+            patchElement(
+              cardId,
+              THINKING_PANEL_ID,
+              buildTitleThinkingPatch(titleMarkdown),
+              sequence++,
+            ),
           )
-          await updateSettings(
-            cardId,
-            {
-              config: {
-                streaming_mode: false,
-                summary: { content: summaryMarkdown.replace(/\*\*/g, '') },
+        } catch (error) {
+          warn('外层标题刷新失败', error)
+        }
+      },
+
+      async finish(summaryMarkdown: string): Promise<void> {
+        clearInterval(renewTimer)
+        if (dead) return
+        try {
+          await call(() =>
+            patchElement(
+              cardId,
+              THINKING_PANEL_ID,
+              buildCollapseThinkingPatch(summaryMarkdown),
+              sequence++,
+            ),
+          )
+          await call(() =>
+            updateSettings(
+              cardId,
+              {
+                config: {
+                  streaming_mode: false,
+                  summary: { content: summaryMarkdown.replace(/\*\*/g, '') },
+                },
               },
-            },
-            sequence++,
+              sequence++,
+            ),
           )
         } catch (error) {
           warn('收口折叠失败', error)

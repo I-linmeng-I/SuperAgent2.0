@@ -34,7 +34,12 @@ export function formatThinkingDuration(elapsedMs: number): string {
   return rem > 0 ? `${min}m${rem}s` : `${min}m`
 }
 
-/** 构造外层总折叠面板标题（也是卡片的标题行） */
+/**
+ * 构造外层总折叠面板标题（也是卡片的标题行）。
+ *
+ * 运行中也带耗时与工具次数（由控制器每 5 s 刷一次），让用户不用等收口就知道跑了多久；
+ * 还没有数字时退回 `思考中…`（开卡瞬间只有一个空标题）。
+ */
 export function formatThinkingHeader(input: {
   agent?: string
   done: boolean
@@ -43,11 +48,13 @@ export function formatThinkingHeader(input: {
   failed?: boolean
 }): string {
   const who = input.agent ? `[${input.agent}] ` : ''
-  if (!input.done) return `🧠 **${who}思考中…**`
   const parts: string[] = []
   if (input.elapsedMs !== undefined) parts.push(formatThinkingDuration(input.elapsedMs))
   if (input.toolCalls !== undefined && input.toolCalls > 0) {
     parts.push(`${input.toolCalls} 次工具调用`)
+  }
+  if (!input.done) {
+    return parts.length > 0 ? `🧠 **${who}思考中（${parts.join(' · ')}）**` : `🧠 **${who}思考中…**`
   }
   const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : ''
   const verb = input.failed ? '已中断' : '已思考'

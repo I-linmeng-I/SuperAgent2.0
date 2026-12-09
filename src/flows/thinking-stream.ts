@@ -62,6 +62,8 @@ export interface ThinkingStreamControllerOptions {
 }
 
 const DEFAULT_THROTTLE_MS = 400
+/** 外层标题的刷新节律：纯长命令跑着时秒数也要走，所以不挂在活动事件上 */
+const HEADER_HEARTBEAT_MS = 5_000
 const REASONING_BLOCK_MAX = 2_400
 const TOOL_NAME_MAX = 40
 const TOOL_TARGET_MAX = 160
@@ -118,6 +120,7 @@ export function createThinkingStreamController(
   let handle: ThinkingStreamHandle | undefined
   let opening: Promise<void> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let heartbeat: ReturnType<typeof setInterval> | undefined
   let queue: Promise<void> = Promise.resolve()
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
@@ -125,11 +128,34 @@ export function createThinkingStreamController(
     return queue
   }
 
+  /** 运行中每 5 s 刷新外层标题，卡没开成或已收口时不动 */
+  const refreshHeader = (): void => {
+    const current = handle
+    if (finished || !current) return
+    const title = formatThinkingHeader({
+      ...(options.agent ? { agent: options.agent } : {}),
+      done: false,
+      elapsedMs: Math.max(0, now() - startedAt),
+      toolCalls,
+    })
+    enqueue(async () => {
+      await current.retitle(title)
+    })
+  }
+
+  const startHeartbeat = (): void => {
+    if (heartbeat !== undefined) return
+    heartbeat = setInterval(refreshHeader, HEADER_HEARTBEAT_MS)
+    heartbeat.unref?.()
+  }
+
   const ensureOpen = (): void => {
     if (handle || opening || finished) return
     opening = enqueue(async () => {
       const opened = await options.open()
-      if (opened) handle = opened
+      if (!opened) return
+      handle = opened
+      startHeartbeat()
     })
   }
 
@@ -326,6 +352,10 @@ export function createThinkingStreamController(
       if (timer !== undefined) {
         clearTimeout(timer)
         timer = undefined
+      }
+      if (heartbeat !== undefined) {
+        clearInterval(heartbeat)
+        heartbeat = undefined
       }
       // 等待可能正在进行的开卡和前序更新落地
       await opening?.catch(() => undefined)
