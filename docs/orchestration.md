@@ -711,7 +711,7 @@ interface TranscriptPort {
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
 11. `charter` + `handoff_logs` + `flow_effects` 单事务落盘。
-12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 三个折叠面板 + 可选内嵌启动服务区，`effectKey` 去重）。
+12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 三个折叠面板（`## 命令验证` 内两条以上命令时每条再套子折叠面板）+ 可选内嵌启动服务区，`effectKey` 去重）。
 13. `maintenance` 异步触发，释放锁。
 
 ### 6.1 结构化输出（`responseSchema`）—— 已实测生效，作为第一道防线
