@@ -2226,7 +2226,9 @@ export async function continueTask(
           // 只拿到标题的情况下自作主张。审计侧与续跑侧一致走同一渲染函数。
           charterText: renderCharterText(snapshot),
           expectedOutput,
-          ...(deps.roleBlockFor(current) ? { roleBlock: deps.roleBlockFor(current) } : {}),
+          // 工人轮次恒注入 `worker` 角色块：项目自定义工作流里常有叫 `planner` / `router` / `charter`
+          // 的逻辑角色，若按 `current` 查 `roleBlocks` 会串台拿到系统审计员提示词、彻底丢失五个控制文件协议。
+          ...(deps.roleBlockFor('worker') ? { roleBlock: deps.roleBlockFor('worker') } : {}),
           ...(deps.toolsFor(msg.projectId, 'worker') ? { tools: deps.toolsFor(msg.projectId, 'worker') } : {}),
           ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
           ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
@@ -2660,7 +2662,8 @@ export async function continueTask(
             memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
             charterText: renderCharterText(snapshot),
             expectedOutput: '只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行',
-            ...(deps.roleBlockFor(entry) ? { roleBlock: deps.roleBlockFor(entry) } : {}),
+            // 复述短轮同样是工人会话，恒取 `worker` 角色块，避免工作流入口叫 `planner` 时串台
+            ...(deps.roleBlockFor('worker') ? { roleBlock: deps.roleBlockFor('worker') } : {}),
             ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
             ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
             ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
@@ -2711,6 +2714,10 @@ export async function continueTask(
               ? {}
               : { contextUsage: restateRun.contextUsage }),
             detail,
+            ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+            ...(deps.toolsFor(msg.projectId, 'planner')
+              ? { tools: deps.toolsFor(msg.projectId, 'planner') }
+              : {}),
           },
         )
 

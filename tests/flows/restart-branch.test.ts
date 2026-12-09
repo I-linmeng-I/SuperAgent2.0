@@ -181,4 +181,49 @@ describe('RESTART 分支的复述短轮', () => {
       .some((text) => text.includes('没能把工作区回退到本棒开始前'))
     expect(warned).toBe(true)
   })
+
+  it('WORKFLOW-ROLE-COLLISION 工作流入口角色叫 planner 时，工人正常轮与复述轮均注入 worker 角色块而非审计员 planner', async () => {
+    const h = makeInboundHarness({
+      workflow: [
+        {
+          role: 'planner',
+          isEntry: true,
+          expectedOutput: '给出含步骤与取舍的方案并等待用户确认',
+          handsOffTo: ['coder'],
+          maxRejectRounds: 0,
+        },
+        {
+          role: 'coder',
+          isEntry: false,
+          expectedOutput: '完成实现',
+          handsOffTo: [],
+          maxRejectRounds: 2,
+        },
+      ],
+      charter: { current_agent: 'planner' },
+      decisions: [
+        decisionFixture({ verdict: 'RESTART', to_agent: 'planner', deviation_pattern: '偏离了目标' }),
+        decisionFixture({ verdict: 'PASS', to_agent: null }),
+      ],
+      workerReplies: ['第一棒产出', '复述：本轮目标X', '第二棒产出'],
+    })
+    h.deps.roleBlockFor = (agent) =>
+      agent === 'planner'
+        ? '【系统审计员 planner.md · 不读代码】'
+        : agent === 'worker'
+          ? '【工人 worker.md · 五个控制文件】'
+          : undefined
+
+    await continueTask(h.deps, msg(), TASK, '帮我出方案')
+
+    expect(h.workerPrompts).toHaveLength(3)
+    for (const prompt of h.workerPrompts) {
+      expect(prompt).toContain('【工人 worker.md · 五个控制文件】')
+      expect(prompt).not.toContain('【系统审计员 planner.md · 不读代码】')
+    }
+    expect(h.plannerPrompts.length).toBeGreaterThan(0)
+    for (const prompt of h.plannerPrompts) {
+      expect(prompt).toContain('【系统审计员 planner.md · 不读代码】')
+    }
+  })
 })

@@ -11,6 +11,7 @@ import {
   ROLE_BLOCK_MARKER,
   ROLE_BLOCK_TAG,
   buildRoleBlock,
+  executorRoleBlock,
   injectRoleBlock,
   roleBlockNonce,
   stripFrontmatter,
@@ -117,5 +118,28 @@ describe('ROLE nonce 包裹', () => {
   it('roleBlockNonce 进程内稳定且为 8 位 hex', () => {
     expect(roleBlockNonce()).toBe(roleBlockNonce())
     expect(roleBlockNonce()).toMatch(/^[0-9a-f]{8}$/)
+  })
+})
+
+describe('ROLE 执行角色取块（ROLE-05）', () => {
+  const blocks = new Map<string, string>([
+    ['router', 'ROUTER'],
+    ['planner', 'PLANNER'],
+    ['charter', 'CHARTER'],
+    ['worker', 'WORKER'],
+    ['coder', 'CODER'],
+  ])
+
+  it('工作流角色撞上管理角色名 → 退回 worker 提示词，不戴审计员帽子', () => {
+    // 真实事故：入口角色被命名为 planner，执行轮一直「只出方案等确认」
+    expect(executorRoleBlock(blocks, 'planner')).toBe('WORKER')
+    expect(executorRoleBlock(blocks, 'router')).toBe('WORKER')
+    expect(executorRoleBlock(blocks, 'charter')).toBe('WORKER')
+  })
+
+  it('普通工作流角色取自己的块；没有则退回 worker', () => {
+    expect(executorRoleBlock(blocks, 'coder')).toBe('CODER')
+    expect(executorRoleBlock(blocks, 'reviewer')).toBe('WORKER')
+    expect(executorRoleBlock(blocks, 'worker')).toBe('WORKER')
   })
 })

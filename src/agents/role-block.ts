@@ -122,6 +122,34 @@ export function buildRoleBlock(markdown: string, options: RoleBlockOptions = {})
 }
 
 /**
+ * 编排层内部管理角色的提示词名（`router` / `planner` / `charter` / `memory`）。
+ *
+ * 这些角色块只服务于包工头、章程维护与记忆归纳会话；工作流里的执行角色即使
+ * 撞名（例如初始化时把入口角色命名成 `planner`），也绝不能把审计员提示词
+ * 戴到工人头上——否则执行轮会变成「只出方案、等确认」，交接链永远走不到下游。
+ */
+export const MANAGER_PROMPT_NAMES: ReadonlySet<string> = new Set([
+  'router',
+  'planner',
+  'charter',
+  'memory',
+])
+
+/**
+ * 取执行角色（工人会话）该注入的角色块。
+ *
+ * 名字是查找键：工作流角色名撞上管理角色时，退回通用 `worker` 提示词，
+ * 保证执行轮始终是「亲手把活干完」的角色，而不是审计员。
+ */
+export function executorRoleBlock(
+  blocks: ReadonlyMap<string, string>,
+  agent: string,
+): string | undefined {
+  const own = MANAGER_PROMPT_NAMES.has(agent) ? undefined : blocks.get(agent)
+  return own ?? blocks.get('worker')
+}
+
+/**
  * 把角色块追加到当轮 prompt 末尾。
  *
  * 位置固定为末尾：缓存命中依赖「角色块在当轮 user 末尾」这一位置。

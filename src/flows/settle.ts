@@ -144,7 +144,8 @@ async function runRepairRound(
   const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
   const toAgent = repairRole(snapshot)
   const role = snapshot.workflow.find((item) => item.role === toAgent)
-  const roleBlock = deps.roleBlockFor(toAgent)
+  // 冲突修复轮同样是工人会话，恒取 `worker` 角色块，避免自定义角色与系统角色重名串台
+  const roleBlock = deps.roleBlockFor('worker')
   const tools = deps.toolsFor(input.projectId, 'worker')
   // 冲突修复轮同样可能跑很久，进度播报一并接上（§9.2.1）
   const progressReport = progressReportFromLimits(deps.limits, deps.notify)
