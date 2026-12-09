@@ -622,7 +622,7 @@ interface TranscriptPort {
 
 建单开场走 `replyInThread` 的纯文本消息，路径**不加反引号**（会原样露出来）；其余走 markdown。**不另发独立消息**，避免每棒刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
 
-面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。
+面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
 
 **播报卡的「本轮修改」只算本棒增量**（2026-12-08）：基准是本棒**开工前**的工作区快照树（`src/git/snapshot.ts` 的 `treeOid`），由 `diffNumstatSince` 用临时 index 把当前工作区写成树后两棵树比（`git diff --numstat <快照树> <当前树>`），新文件、删除、开工前未跟踪文件的增量都能算准。前几棒的改动不再重复列出 —— 用户回看之前的卡片即可；本棒没改文件则整节不出现。编排中间文件（`gates.json` / `status.json` / `changes.json` / `artifacts.json`）不算改动。**合并卡与门禁证据仍是任务累计口径（相对 HEAD）**，审批时看到的是全量。
 

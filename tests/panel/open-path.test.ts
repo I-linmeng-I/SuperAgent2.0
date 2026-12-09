@@ -8,9 +8,32 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openDirSpec, openDirectoryInSystem, type OpenDirRunner } from '../../src/panel/open-path.js'
+
+/**
+ * 默认执行器会调 `node:child_process` 的 `execFile`；换掉它才好断言「传了什么选项」。
+ * 盯住的回归：**不能**给 `explorer.exe` 传 `windowsHide: true` —— 那会把文件夹窗口
+ * 建成隐藏窗口，接口回 200 但用户什么都看不到（实测窗口 `Visible = False`）。
+ */
+const spawned = vi.hoisted(() => ({
+  calls: [] as Array<{ command: string; args: string[]; options: unknown }>,
+}))
+
+vi.mock('node:child_process', () => ({
+  execFile: (
+    command: string,
+    args: string[],
+    optionsOrCallback: unknown,
+    maybeCallback?: (error: unknown, stdout: string, stderr: string) => void,
+  ) => {
+    const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback
+    const options = typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback
+    spawned.calls.push({ command, args, options })
+    callback?.(null, '', '')
+  },
+}))
 
 const tempDirs: string[] = []
 
@@ -94,5 +117,19 @@ describe('OPEN 系统打开文件夹', () => {
       run: async () => ({ code: 4, stderr: 'no method available' }),
     })
     expect(linux).toEqual({ ok: false, reason: 'no method available' })
+  })
+
+  it('OPEN-05 默认执行器不隐藏窗口（windowsHide 会把 explorer 的文件夹窗口建成隐藏窗口）', async () => {
+    const dir = await makeDir()
+    spawned.calls.length = 0
+
+    const result = await openDirectoryInSystem(dir, { platform: 'win32' })
+
+    expect(result).toEqual({ ok: true })
+    expect(spawned.calls).toHaveLength(1)
+    const call = spawned.calls[0]!
+    expect(call.command).toBe('explorer.exe')
+    expect(call.args).toEqual([dir])
+    expect((call.options as { windowsHide?: boolean } | undefined)?.windowsHide).not.toBe(true)
   })
 })

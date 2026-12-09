@@ -136,6 +136,8 @@ interface SessionSlot {
 interface ProgressTracker {
   startedAt: number
   toolCalls: number
+  /** 该轮所属项目（面板据此判断「这个项目此刻有没有轮次在跑」） */
+  projectId: string
   /** 最近一次工具调用的人读摘要 */
   lastTool?: string
   /** 最近一个推理块末尾 */
@@ -174,7 +176,11 @@ export class RuntimeRouter {
    */
   async run(req: RuntimeRunRequest): Promise<RuntimeRunResult> {
     const { handle, sessionId } = await this.acquire(req)
-    const tracker: ProgressTracker = { startedAt: this.now(), toolCalls: 0 }
+    const tracker: ProgressTracker = {
+      startedAt: this.now(),
+      toolCalls: 0,
+      projectId: req.projectId,
+    }
     // 一次性会话不参与 `progress()`：同名 key 并发时会把彼此的进度串起来
     if (!req.ephemeral) this.running.set(req.sessionKey, tracker)
     const off = handle.on((event) => {
@@ -455,6 +461,19 @@ export class RuntimeRouter {
       ...(tracker.reasoningTail === undefined ? {} : { reasoningTail: tracker.reasoningTail }),
       ...(tracker.textTail === undefined ? {} : { textTail: tracker.textTail }),
     }
+  }
+
+  /**
+   * 该项目此刻有没有轮次在跑（只认 `run()` 期间的登记，`ephemeral` 短轮不计）。
+   *
+   * 面板用它决定「能不能换供应商/模型」：等用户回话的空闲任务不该拦人；真有轮次
+   * 在跑时换配置会释放运行时、把正在跑的那一棒打断，必须拦住。
+   */
+  hasRunning(projectId: string): boolean {
+    for (const tracker of this.running.values()) {
+      if (tracker.projectId === projectId) return true
+    }
+    return false
   }
 
   /** 当前生效的 sessionId（未建过返回 undefined）；不需要建会话的能力面查询用 */

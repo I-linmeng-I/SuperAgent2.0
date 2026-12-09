@@ -270,8 +270,15 @@ describe('PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / �
       dir,
     )
     expect(await probePort(port)).toBe(true)
-    // 分配器应跳过这个被占的 TCP 端口
-    expect(await allocateWebPort({ start: port, end: port + 2 })).toBe(port + 1)
+    // 分配器要跳过被占的端口，落到窗口里第一个能绑的端口上。
+    // 不能假设紧邻的下一个就可用：`port` 是 OS 顺连分配的临时端口，而 Windows 会保留
+    // 大段 UDP 排除端口（本机 53042–53441 连着好几百个，整段 bind 都 EACCES、探测读作
+    // 已占用），紧邻窗口整段落进去时分配器只能返回 undefined。窗口开 1000 格，保证跨过最长那段。
+    const end = Math.min(65535, port + 1000)
+    const allocated = await allocateWebPort({ start: port, end })
+    expect(allocated).toBeGreaterThan(port)
+    expect(allocated).toBeLessThanOrEqual(end)
+    expect(await probePort(allocated!)).toBe(false)
 
     const killed = await killPortOwner(port)
     expect(killed).toContain(child.pid)
@@ -290,7 +297,12 @@ describe('PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / �
       dir,
     )
     expect(await probePort(port)).toBe(true)
-    expect(await allocateWebPort({ start: port, end: port + 2 })).toBe(port + 1)
+    // 同对抗 1：窗口开 1000 格，别假设紧邻的下一个端口一定可绑
+    const end = Math.min(65535, port + 1000)
+    const allocated = await allocateWebPort({ start: port, end })
+    expect(allocated).toBeGreaterThan(port)
+    expect(allocated).toBeLessThanOrEqual(end)
+    expect(await probePort(allocated!)).toBe(false)
 
     const killed = await killPortOwner(port)
     expect(killed).toContain(child.pid)

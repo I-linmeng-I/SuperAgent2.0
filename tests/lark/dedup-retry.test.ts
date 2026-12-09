@@ -84,12 +84,20 @@ describe('① 入站去重', () => {
   })
 
   it('DEDUP-05 过期条目视为未见过', async () => {
-    const dedup = new Dedup(1, { filePath: tmpFile() })
-    await dedup.init()
-    dedup.markSeen('evt_4')
-    expect(dedup.isSeen('evt_4')).toBe(true)
+    const filePath = tmpFile()
 
+    // 未过期：TTL 给足，别用 1ms —— 那种「刚写进去、下一次读就可能已经过期」的时序
+    // 在并行/满载时会随机把这条正例判失败。
+    const fresh = new Dedup(60_000, { filePath })
+    await fresh.init()
+    fresh.markSeen('evt_5')
+    expect(fresh.isSeen('evt_5')).toBe(true)
+
+    // 过期：TTL=1ms，等 10ms 必然过期
+    const stale = new Dedup(1, { filePath })
+    await stale.init()
+    stale.markSeen('evt_4')
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(dedup.isSeen('evt_4')).toBe(false)
+    expect(stale.isSeen('evt_4')).toBe(false)
   })
 })

@@ -135,4 +135,54 @@ describe('harness factory & RuntimeRouter 多 harness 路由', () => {
     })
     expect(rSwitched.text).toBe('cop-mgr:after-switch')
   })
+
+  it('hasRunning：轮次跑着为 true、跑完为 false，且只认本项目', async () => {
+    const store = new Map<string, string>()
+    const registry: SessionIdRegistry = {
+      find: (p, k) => store.get(`${p}:${k}`),
+      save: (p, k, id) => store.set(`${p}:${k}`, id),
+    }
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const blocking = fakeHandle('sess-block', 'h')
+    blocking.send = async () => {
+      await gate
+      return { text: 'done', timedOut: false, elapsedMs: 1, toolCallCount: 0 }
+    }
+    const client: HarnessClient = {
+      ...fakeClient('blk'),
+      createSession: vi.fn(async () => blocking),
+      resumeSession: vi.fn(async () => blocking),
+    }
+
+    const router = new RuntimeRouter({
+      managers: client,
+      workers: client,
+      registry,
+      inferenceFor: (): InferenceSpec => inference,
+      compileSpec: (_req, sessionId) => ({
+        ...(sessionId ? { sessionId } : {}),
+        workingDirectory: process.cwd(),
+        availableTools: [],
+      }),
+    })
+
+    const pending = router.run({
+      role: 'worker',
+      projectId: 'p1',
+      sessionKey: 'worker:p1/t1',
+      prompt: 'go',
+    })
+    // running 的登记发生在 acquire 之后，等一个宏任务让 run() 走到 send
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(router.hasRunning('p1')).toBe(true)
+    expect(router.hasRunning('p2')).toBe(false)
+
+    release()
+    await pending
+    expect(router.hasRunning('p1')).toBe(false)
+  })
 })

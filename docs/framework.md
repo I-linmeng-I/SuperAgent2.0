@@ -346,9 +346,9 @@ SuperAgent2.0/
 
 改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
 
-项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目有活跃任务时下拉锁定，后端也会拒绝真正发生变化的 provider 切换。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
+项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目**有轮次正在执行**时下拉锁定，后端也会拒绝真正发生变化的 provider 切换 —— 判据是「有没有轮次在跑」（`FlowTask.running`，来自 `RuntimeRouter.hasRunning`），停在 `waiting_user` / 空闲等用户回话的任务不算在跑、不拦人（2026-12-09 放宽：中转商挂掉时正是靠换供应商把任务救回来）。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
 
-**供应商/模型改动热生效（无需重启）**：保存项目且模型配置确有变化、又无活跃任务时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄；切换 harness 走同一条路。名称、仓库路径、appId 等其它字段仍要重启进程生效。
+**供应商/模型改动热生效（无需重启）**：保存项目且模型配置确有变化、又**没有轮次在跑**时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄；切换 harness 走同一条路。名称、仓库路径、appId 等其它字段仍要重启进程生效。
 
 写入规则：
 
@@ -357,7 +357,7 @@ SuperAgent2.0/
 3. **密钥打码**：`GET /api/settings` 返回首尾各 4 位的打码值；提交值等于打码串时视为未修改，不覆盖真实密钥。
 4. **原子写**：`<file>.<rand>.tmp` + `rename`，不留残文件。
 5. **`null` 删除键**：设置页的「恢复默认」与清空输入框都发 `null`，即从文件里删掉该键、回到代码默认。
-6. **设置页写入不热重载**：设置页配置只在进程启动时读一次，保存后页面提示「需重启进程生效」。（项目弹层里的供应商/模型是例外，见 §4.6：无活跃任务时保存即生效。）
+6. **设置页写入不热重载**：设置页配置只在进程启动时读一次，保存后页面提示「需重启进程生效」。（项目弹层里的供应商/模型是例外，见 §4.6：没有轮次在跑时保存即生效。）
 
 默认值单一来源是 `config/defaults.ts`：`memory/types.ts`、`flows/circuit.ts`、`agents/worker.ts`、`lark/*` 等处的 `export const` 都从它派生，`tests/config/modules.test.ts` 断言两者一致。
 

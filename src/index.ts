@@ -843,7 +843,12 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           await client.stop().catch(() => [])
         }
       },
-      listActiveTasks: flows.listActiveTasks,
+      // 面板要能区分「任务在跑」和「任务在等用户」：只有前者才该拦住换供应商/模型
+      listActiveTasks: async (projectId) => {
+        const tasks = await flows.listActiveTasks(projectId)
+        const running = runtimes.get(projectId)?.runtime.hasRunning(projectId) ?? false
+        return tasks.map((task) => ({ ...task, running }))
+      },
       settleTask: flows.settleTask,
       // 面板手动刷新时顺手扫一遍死 worktree（单飞，不阻塞响应）
       sweepDeadWorktrees: () => worktreeSweeper.schedule(),
