@@ -243,6 +243,40 @@ describe('CARD renderBodyElements', () => {
       'collapsible_panel',
     ])
   })
+
+  it('命令验证≥2 条时，每条命令折成嵌套面板：失败展开、通过收起、外层展开', () => {
+    const verify = renderVerify([
+      gate({ command: 'npm test', ok: false, exitCode: 1, outputTail: 'boom' }),
+      gate({ command: 'npx tsc', ok: true, exitCode: 0 }),
+    ])!
+    const elements = renderBodyElements(`工人正文\n\n---\n\n${verify}`)
+    expect(elements.map((el) => el.tag)).toEqual(['markdown', 'hr', 'collapsible_panel'])
+
+    const outer = elements[2] as Record<string, unknown>
+    expect(outer.expanded).toBe(true)
+    const inner = outer.elements as Record<string, unknown>[]
+    expect(inner.map((el) => el.tag)).toEqual(['collapsible_panel', 'collapsible_panel'])
+
+    const failed = inner[0] as Record<string, unknown>
+    expect((failed.header as Record<string, any>).title.content).toBe(
+      `<font color='${CARD_COLORS.removed}'>✘</font> **\`npm test\`**`,
+    )
+    expect(failed.expanded).toBe(true)
+    expect((failed.elements as Record<string, unknown>[])[0].content).toContain('boom')
+
+    const passed = inner[1] as Record<string, unknown>
+    expect((passed.header as Record<string, any>).title.content).toBe(
+      `<font color='${CARD_COLORS.added}'>✔</font> **\`npx tsc\`**`,
+    )
+    expect(passed.expanded).toBe(false)
+  })
+
+  it('只有一条命令时面板内仍是单个 markdown，不套嵌套面板', () => {
+    const verify = renderVerify([gate({ command: 'npm test' })])!
+    const elements = renderBodyElements(`工人正文\n\n---\n\n${verify}`)
+    const panel = elements.find((el) => el.tag === 'collapsible_panel') as Record<string, unknown>
+    expect((panel.elements as Record<string, unknown>[]).map((el) => el.tag)).toEqual(['markdown'])
+  })
 })
 
 describe('CARD renderVerify', () => {
@@ -307,6 +341,23 @@ describe('CARD renderVerify', () => {
     const out = renderVerify([gate({ type: 'file_exists', path: 'a.ts' }), gate()])
     expect(out!.indexOf('## 文件验证')).toBeLessThan(out!.indexOf('## 命令验证'))
     expect(out).toContain('\n\n---\n\n')
+  })
+
+  it('≥2 条命令时每条折成嵌套子面板（图标 + 指令作标题，不再重复「验证指令」行）', () => {
+    const out = renderVerify([
+      gate({ command: 'npm test', ok: true, exitCode: 0 }),
+      gate({ command: 'npx tsc --noEmit', ok: false, exitCode: 2, outputTail: 'error TS2322' }),
+    ])
+    expect(out).toContain(`### <font color='${CARD_COLORS.added}'>✔</font> **\`npm test\`**`)
+    expect(out).toContain(`### <font color='${CARD_COLORS.removed}'>✘</font> **\`npx tsc --noEmit\`**`)
+    expect(out).not.toContain('**验证指令：')
+    expect(out).toContain('error TS2322')
+  })
+
+  it('只有一条命令时保留平铺的「验证指令」行，不套子面板', () => {
+    const out = renderVerify([gate({ command: 'npm test' })])
+    expect(out).toContain('**验证指令：`npm test`**')
+    expect(out).not.toContain('### ')
   })
 })
 

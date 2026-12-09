@@ -5,7 +5,8 @@
 > `src/lark/outbound.ts` → `buildMergeCard` 套，经 `Notifier.sendMergeCard` 发出。
 > **注意**：这是**真卡片**（`schema: '2.0'`），不是 markdown 消息 —— 卡片支持 `<font color='枚举'>`、`text_size`、
 > `hr`、按钮、`collapsible_panel`、header 配色。播报卡现在也是 CardKit 卡片（蓝底角色顶栏），
-> 「本轮修改」「文件验证」「命令验证」三节统一做成独立折叠面板：修改默认收起，验证全过默认收起、报错自动展开。
+> 「本轮修改」「文件验证」「命令验证」三节统一做成独立折叠面板：修改默认收起，验证全过默认收起、报错自动展开；
+> `## 命令验证` 里**两条以上命令**时，每条命令再套一个**子折叠面板**（标题即指令，失败的那条默认展开）。
 
 分层的原因：`lark/` 层不认识「本轮修改」这类业务概念，只负责套 header 和按钮；
 正文长什么样全在 `flows/` 里算好。所以调排版不用碰 `lark/`。
@@ -89,7 +90,7 @@
 1. 首行：``任务 `T-…` 已完成，请审核合并。``
 2. 冲突块（有 `conflictFiles` 时）
 3. `# 本轮修改 · N 个文件 +X −Y`（有 `changedFiles` 时）→ 折叠面板（默认收起）
-4. `## 文件验证 （passed/total）` / `## 命令验证 （passed/total）`（有对应 gate 时）→ 各自独立折叠面板（全过默认收起、有失败自动展开；相邻折叠面板间不插 `hr`）
+4. `## 文件验证 （passed/total）` / `## 命令验证 （passed/total）`（有对应 gate 时）→ 各自独立折叠面板（全过默认收起、有失败自动展开；相邻折叠面板间不插 `hr`）；命令验证 ≥2 条时每条命令再套一层子折叠面板
 5. `**摘要**：`（有 `summary` 时）
 
 **缺数据就整节不出现**，不留空壳标题。所以生产卡经常只有前 1、3、4 节 ——
@@ -167,6 +168,26 @@ src/util/average.ts
 
 输出为空（例如 `tsc` 通过时一句话不说）就**不生成空代码块**，直接给结论。
 
+**两条以上命令**时，每条命令再折成一个**嵌套子折叠面板**（`renderBodyElements` 把明细里 `### ` 起头的标题拆成子面板；标题即指令、带 ✔/✘ 图标）：
+
+````markdown
+## 命令验证 <font color='orange'>（1/2）</font>
+
+### <font color='green'>✔</font> **`npm test`**
+
+```cmd
+ Test Files  91 passed (91)
+```
+
+- <font color='green'>✔ 通过（exit 0）</font>
+
+### <font color='red'>✘</font> **`npm run lint`**
+
+- <font color='red'>✘ 失败（exit 2）</font>
+````
+
+**失败的子面板默认展开**、通过的子面板默认收起；只有一条命令时退回平铺的「验证指令：`…`」行、不套子面板。
+
 两节之间也是 `---` 分隔；**不套 `## 验证` 总标题** —— 多一层标题在飞书里看不出层级，
 只多一条分隔线和一次视觉跳级。哪类 gate 没有就不出哪一节的标题。
 
@@ -209,6 +230,7 @@ src/util/average.ts
 - 正文由 `flows/` 侧 `renderBodyElements` 按 `SECTION_SEPARATOR` 切成**多个**元素：
   普通节是 `markdown`，节间补 `hr`（相邻折叠面板之间、`## 任务进度` → `## 风险` 之间、`planner 判定` 下方不插 `hr`），
   `# 本轮修改`、`## 文件验证`、`## 命令验证` 各自转成 `collapsible_panel`（基线清理卡的 `# 会被覆盖的改动` 走同一条路）。
+  `## 命令验证` 里两条以上命令时，该面板的 `elements` 再按 `### ` 标题拆成**嵌套** `collapsible_panel`（失败子面板 `expanded: true`）。
 - 播报卡同样有蓝底角色 `title`（如 `[worker]`），通过 `buttons: []` 省略底部审批按钮；若本棒声明了端口服务，则把启动服务区直接拼在 `elements` 末尾。
 - 按钮是 `column_set` 里的 `button`，`behaviors: [{ type: 'callback', value: { action, taskId, projectId } }]`。
 

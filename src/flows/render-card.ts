@@ -47,6 +47,9 @@ export const VERDICT_CN: Record<Verdict, string> = {
 /** 命令验证只保留最后这么多行输出 */
 export const COMMAND_OUTPUT_MAX_LINES = 25
 
+/** 命令条数达到这个数才「每条命令一个子面板」；只有一条时再套一层纯属多一次点击 */
+export const COMMAND_PANEL_MIN = 2
+
 const FENCE = '```'
 const SECTION_SEPARATOR = '\n\n---\n\n'
 /** 代码自有的几节要插在这些小节**之前**，保证「正文 → 修改 → 验证 → 进度/风险」顺序 */
@@ -266,12 +269,63 @@ function shouldExpandPanel(headingLine: string): boolean {
 }
 
 /**
+ * 命令验证里每条命令的子面板：明细中以 `### <图标> **\`命令\`**` 起头的一节。
+ *
+ * 只有「命令验证」这一节会产出三级标题（由 `renderVerify` 生成），其余折叠小节的
+ * 明细里没有；所以这里扫到 `### ` 一定是命令子面板。
+ */
+const SUB_PANEL_HEADING = /^###\s+/
+
+/** 失败子面板默认展开：用户打开「命令验证」就是要找没通过的那条，其余收起免得翻半天 */
+function isFailedSubPanel(heading: string): boolean {
+  return heading.startsWith(paint(CARD_COLORS.removed, '✘')) || heading.startsWith('✘')
+}
+
+/** 把一节明细按 `### ` 标题拆成嵌套折叠面板；没有三级标题则返回 `undefined`（保持原样渲染） */
+function buildSubPanels(detail: string): Record<string, unknown>[] | undefined {
+  const lines = detail.split('\n')
+  const starts: number[] = []
+  for (let index = 0; index < lines.length; index += 1) {
+    if (SUB_PANEL_HEADING.test(lines[index] ?? '')) starts.push(index)
+  }
+  if (starts.length === 0) return undefined
+
+  const elements: Record<string, unknown>[] = []
+  const lead = lines.slice(0, starts[0]).join('\n').trim()
+  if (lead) elements.push({ tag: 'markdown', content: lead })
+  for (let index = 0; index < starts.length; index += 1) {
+    const start = starts[index]!
+    const end = index + 1 < starts.length ? starts[index + 1]! : lines.length
+    const heading = (lines[start] ?? '').replace(SUB_PANEL_HEADING, '').trim()
+    const body = lines.slice(start + 1, end).join('\n').trim()
+    elements.push({
+      tag: 'collapsible_panel',
+      expanded: isFailedSubPanel(heading),
+      header: {
+        title: { tag: 'markdown', content: heading },
+        vertical_align: 'center',
+        icon: COLLAPSIBLE_ICON,
+        icon_position: 'right',
+        icon_expanded_angle: -180,
+      },
+      border: { color: 'grey', corner_radius: '5px' },
+      vertical_spacing: '4px',
+      padding: '6px 8px 6px 8px',
+      elements: [{ tag: 'markdown', content: body }],
+    })
+  }
+  return elements
+}
+
+/**
  * 正文 → 卡片元素数组。命中小节标题的节折成折叠面板，其余原样。
  *
  * 默认折叠「本轮修改」「文件验证」「命令验证」三节：
  * - 「本轮修改」始终默认收起；
  * - 验证节全通过默认收起，只要有失败项（`passed < total`）自动展开；
- * - 相邻两个折叠面板之间不插 `hr`（面板自带边框，连排更紧凑）。
+ * - 相邻两个折叠面板之间不插 `hr`（面板自带边框，连排更紧凑）；
+ * - 「命令验证」里有两条以上命令时，明细再按 `### ` 标题拆成**嵌套折叠面板**，
+ *   每条命令一个子面板、失败的那条默认展开（见 `buildSubPanels`）。
  */
 export function renderBodyElements(
   body: string,
@@ -323,7 +377,7 @@ export function renderBodyElements(
       border: { color: 'grey', corner_radius: '5px' },
       vertical_spacing: '8px',
       padding: '8px 8px 8px 8px',
-      elements: [{ tag: 'markdown', content: detail }],
+      elements: buildSubPanels(detail) ?? [{ tag: 'markdown', content: detail }],
     })
     prevWasCollapsible = true
   }
@@ -352,9 +406,22 @@ function renderOutcomeConclusion(outcome: GateOutcome, color = true): string {
   return `- ${paintOr(color, CARD_COLORS.removed, `✘ 失败（exit ${code}）`)}`
 }
 
-function renderCommandOutcome(outcome: GateOutcome, color = true): string {
+/** 命令子面板的标题：`<font color='green'>✔</font> **\`npm test\`**`（图标着色 + 指令代码） */
+function renderCommandPanelTitle(outcome: GateOutcome, color: boolean): string {
+  const icon = outcome.ok ? '✔' : '✘'
+  const iconColor = outcome.ok ? CARD_COLORS.added : CARD_COLORS.removed
+  const command = outcome.command ? `\`${outcome.command}\`` : '（未指定指令）'
+  return `${paintOr(color, iconColor, icon)} **${command}**`
+}
+
+function renderCommandOutcome(outcome: GateOutcome, color = true, asPanel = false): string {
   const parts: string[] = []
-  if (outcome.command) parts.push(`**验证指令：\`${outcome.command}\`**`)
+  // 多条命令时每条单独成一个子面板（标题即指令）；只有一条时保留原来的「验证指令」行
+  if (asPanel) {
+    parts.push(`### ${renderCommandPanelTitle(outcome, color)}`)
+  } else if (outcome.command) {
+    parts.push(`**验证指令：\`${outcome.command}\`**`)
+  }
   // 无输出的 gate（例如 tsc 通过时一句话不说）不生成空代码块
   const tail = outcome.outputTail ? tailLines(outcome.outputTail) : []
   if (tail.length > 0) {
@@ -370,6 +437,9 @@ function renderCommandOutcome(outcome: GateOutcome, color = true): string {
  *
  * 标题带通过比例（`（passed/total）`）与三色状态，折成独立折叠面板后一眼可知
  * 全过/部分过/全没过；有失败项时由 `renderBodyElements` 自动展开。
+ *
+ * 「命令验证」里有两条以上命令时，每条命令再折成一个**嵌套子面板**（标题即指令，
+ * 失败的那条默认展开）—— 命令一多，用户不必展开整节再逐行翻找报错的那条。
  */
 export function renderVerify(outcomes: readonly GateOutcome[], color = true): string | undefined {
   const files = outcomes.filter((outcome) => outcome.type === 'file_exists')
@@ -390,10 +460,11 @@ export function renderVerify(outcomes: readonly GateOutcome[], color = true): st
   }
   if (commands.length > 0) {
     const passed = commands.filter((outcome) => outcome.ok).length
+    const asPanel = commands.length >= COMMAND_PANEL_MIN
     parts.push(
       [
         `## 命令验证 ${verifyRatioBadge(passed, commands.length, color)}`,
-        ...commands.map((outcome) => renderCommandOutcome(outcome, color)),
+        ...commands.map((outcome) => renderCommandOutcome(outcome, color, asPanel)),
       ].join('\n\n'),
     )
   }
