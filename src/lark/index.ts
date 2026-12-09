@@ -47,6 +47,7 @@ import {
   buildCollapseThinkingPatch,
   buildThinkingCard,
   buildThinkingSegment,
+  buildTitleThinkingPatch,
   thinkingSegmentIds,
 } from './thinking-card.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
@@ -889,6 +890,13 @@ export class LarkCommLayer implements LarkPort {
               await patchElement(cardId, panel, buildCollapseThinkingPatch(titleMd), sequence++)
             } catch (error) {
               warn('段落收口失败', error)
+            }
+          },
+          async retitle(titleMd: string): Promise<void> {
+            try {
+              await patchElement(cardId, panel, buildTitleThinkingPatch(titleMd), sequence++)
+            } catch (error) {
+              warn('段落改标题失败', error)
             }
           },
           async remove(): Promise<void> {

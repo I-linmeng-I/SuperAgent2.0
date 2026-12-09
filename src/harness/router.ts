@@ -23,6 +23,7 @@ import {
   type JsonRepairCompletion,
 } from './json-repair.js'
 import type {
+  ActivityEvent,
   ContextUsage,
   HarnessClient,
   HarnessKind,
@@ -69,17 +70,12 @@ export interface RuntimeRunRequest {
   /** 慢轮看门狗（§9.2）；不传则不中止 */
   watchdog?: TurnWatchdog
   /**
-   * 运行中实时活动回调（思考块 / 工具调用）；旁路能力。
+   * 运行中实时活动回调（思考块 / 工具调用 / 终端输出）；旁路能力。
    *
-   * 工具事件额外带上 `toolName` 与行范围，供思考卡按 `- **工具名** \`目标\`[, lines A to B]` 排版。
+   * 工具事件额外带上 `toolName` 与行范围，终端结果带上输出与退出码，
+   * 供思考卡按 `- **工具名** \`目标\`[, lines A to B]` 与终端块排版。
    */
-  onActivity?: (event: {
-    kind: 'tool' | 'reasoning'
-    text: string
-    toolName?: string
-    lineFrom?: number
-    lineTo?: number
-  }) => void
+  onActivity?: (event: ActivityEvent) => void
 }
 
 export interface RuntimeRunResult {
@@ -192,6 +188,21 @@ export class RuntimeRouter {
             toolName: event.name,
             ...(event.lineFrom === undefined ? {} : { lineFrom: event.lineFrom }),
             ...(event.lineTo === undefined ? {} : { lineTo: event.lineTo }),
+            ...(event.shell === undefined ? {} : { shell: event.shell }),
+          })
+        } catch {
+          // 旁路回调绝不能影响主流程
+        }
+      } else if (event.type === 'tool-result') {
+        try {
+          req.onActivity?.({
+            kind: 'tool-result',
+            text: event.command ?? event.name,
+            toolName: event.name,
+            ok: event.ok,
+            ...(event.command === undefined ? {} : { command: event.command }),
+            ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
+            ...(event.output === undefined ? {} : { output: event.output }),
           })
         } catch {
           // 旁路回调绝不能影响主流程

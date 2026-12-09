@@ -7,6 +7,8 @@ import {
   buildThinkingCard,
   buildThinkingSegment,
   clipThinkingContent,
+  formatTerminalOutput,
+  formatTerminalTitle,
   formatToolLine,
   thinkingSegmentIds,
 } from '../../src/lark/thinking-card.js'
@@ -66,6 +68,25 @@ describe('THINKING-CARD 卡片结构', () => {
     expect(formatToolLine({ name: 'powershell' })).toBe('- **powershell**')
   })
 
+  it('终端标题：成功用 ▶、失败用 ❌ 并带 exit N', () => {
+    expect(formatTerminalTitle({ command: 'npm run typecheck' })).toBe(
+      '▶ **Terminal** `npm run typecheck`',
+    )
+    expect(formatTerminalTitle({ command: 'npm t', failed: true, exitCode: 1 })).toBe(
+      '❌ **Terminal** `npm t` -> exit 1',
+    )
+  })
+
+  it('终端输出只保留末尾 10 行，前面的完全不显示', () => {
+    const output = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join('\n')
+    const block = formatTerminalOutput(output)
+    expect(block.startsWith('```\nline 16')).toBe(true)
+    expect(block).toContain('line 25')
+    expect(block).not.toContain('line 15')
+    expect(block.endsWith('\n```')).toBe(true)
+    expect(formatTerminalOutput('   \n\n')).toBe('')
+  })
+
   it('超长段落文本截断并保留尾部', () => {
     const text = 'A'.repeat(200) + 'TAIL'
     const clipped = clipThinkingContent(text, 60)
@@ -81,6 +102,7 @@ describe('THINKING-STREAM 控制器', () => {
     title: string
     updates: string[]
     closedTitle?: string
+    retitles: string[]
     removed: boolean
   }
 
@@ -93,7 +115,7 @@ describe('THINKING-STREAM 控制器', () => {
     const summaries: string[] = []
     const handle: ThinkingStreamHandle = {
       async appendSegment(kind, title): Promise<ThinkingSegmentHandle | undefined> {
-        const rec: FakeSegment = { kind, title, updates: [], removed: false }
+        const rec: FakeSegment = { kind, title, updates: [], retitles: [], removed: false }
         segments.push(rec)
         return {
           async update(content: string): Promise<void> {
@@ -101,6 +123,9 @@ describe('THINKING-STREAM 控制器', () => {
           },
           async close(titleMd: string): Promise<void> {
             rec.closedTitle = titleMd
+          },
+          async retitle(titleMd: string): Promise<void> {
+            rec.retitles.push(titleMd)
           },
           async remove(): Promise<void> {
             rec.removed = true
@@ -152,6 +177,42 @@ describe('THINKING-STREAM 控制器', () => {
     expect(segments[2]?.closedTitle).toBe('💭 思考')
     // 外层总面板标题 = 耗时 + 工具次数
     expect(summaries[0]).toBe('🧠 **[worker] 已思考（3s · 2 次工具调用）**')
+  })
+
+  it('终端命令各自成段：标题是命令，正文是输出尾行，失败时即时改红叉并带 exit', async () => {
+    const { handle, segments, summaries } = fakeHandle()
+    const open = vi.fn(async () => handle)
+    let clock = 1_000
+    const ctrl = createThinkingStreamController({
+      agent: 'worker',
+      open,
+      throttleMs: 10_000,
+      now: () => clock,
+    })
+
+    ctrl.onActivity({ kind: 'reasoning', text: '先跑一下类型检查' })
+    ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck', toolName: 'powershell', shell: true })
+    ctrl.onActivity({
+      kind: 'tool-result',
+      text: 'npm run typecheck',
+      toolName: 'powershell',
+      command: 'npm run typecheck',
+      ok: false,
+      exitCode: 1,
+      output: 'src/a.ts(1,2): error TS1',
+    })
+
+    clock = 4_200
+    await ctrl.finish()
+
+    expect(segments).toHaveLength(2)
+    expect(segments[1]?.title).toBe('▶ **Terminal** `npm run typecheck`')
+    // 失败不等收口，立即改标题
+    expect(segments[1]?.retitles.at(-1)).toBe('❌ **Terminal** `npm run typecheck` -> exit 1')
+    // 正文只放纯输出
+    expect(segments[1]?.updates.at(-1)).toBe('```\nsrc/a.ts(1,2): error TS1\n```')
+    expect(segments[1]?.closedTitle).toBe('❌ **Terminal** `npm run typecheck` -> exit 1')
+    expect(summaries[0]).toBe('🧠 **[worker] 已思考（3s · 1 次工具调用）**')
   })
 
   it('开卡或推送抛错不影响主流程，异常收口标题标「已中断」', async () => {

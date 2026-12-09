@@ -141,6 +141,8 @@ export interface ThinkingSegmentHandle {
   update(content: string): Promise<void>
   /** 本段结束：更新标题为摘要并收起面板 */
   close(titleMarkdown: string): Promise<void>
+  /** 只改标题、不动展开状态（终端段拿到退出码后即时改标题用） */
+  retitle(titleMarkdown: string): Promise<void>
   /** 从卡片移除本段（超出体积预算时淘汰最早段落用） */
   remove(): Promise<void>
 }

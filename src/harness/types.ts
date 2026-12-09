@@ -249,6 +249,21 @@ export type HarnessEvent =
       lineFrom?: number
       /** 读取类工具的结束行。 */
       lineTo?: number
+      /** 终端 / shell 类工具（copilot 的 `powershell` 等，由 `shellToolInfo` 判定）。 */
+      shell?: true
+    }
+  /** 终端 / shell 工具结束：带输出与退出码（仅 shell 工具发，其余工具不发以免刷屏）。 */
+  | {
+      type: 'tool-result'
+      name: string
+      /** 命令原文（与 `tool-call` 的 `detail` 配对，供思考卡定位终端段）。 */
+      command?: string
+      /** 命令是否失败（退出码非 0 或执行失败）。 */
+      ok: boolean
+      /** 退出码；未知时缺失（不猜测）。 */
+      exitCode?: number
+      /** 命令输出原文（含 CLI 合成标记；显示层负责剥标记并只取尾部若干行）。 */
+      output?: string
     }
   | { type: 'idle'; aborted: boolean }
   | {
@@ -268,6 +283,34 @@ export type HarnessEvent =
 
 /** 事件处理函数。 */
 export type HarnessEventHandler = (event: HarnessEvent) => void
+
+/**
+ * 运行中活动事件（思考块 / 工具调用 / 终端输出），供思考过程卡实时渲染。
+ *
+ * 定义在 harness 层是因为它同时是执行层上抛给编排层的形状；
+ * `agents/runtime.ts` 直接复用本类型作为 `AgentActivityEvent`。
+ */
+export interface ActivityEvent {
+  kind: 'tool' | 'reasoning' | 'tool-result'
+  /** 工具：参数线索（路径 / 命令）；推理：思考正文；终端结果：忽略 */
+  text: string
+  /** 工具名（供思考卡按「**工具名** 目标」排版） */
+  toolName?: string
+  /** 读取类工具的起始行 */
+  lineFrom?: number
+  /** 读取类工具的结束行 */
+  lineTo?: number
+  /** 终端 / shell 类工具 */
+  shell?: boolean
+  /** 仅终端结果：命令是否失败 */
+  ok?: boolean
+  /** 仅终端结果：退出码 */
+  exitCode?: number
+  /** 仅终端结果：命令输出原文 */
+  output?: string
+  /** 仅终端结果：命令原文 */
+  command?: string
+}
 
 /** 会话级选项（与角色无关）。 */
 export interface SessionSpec {

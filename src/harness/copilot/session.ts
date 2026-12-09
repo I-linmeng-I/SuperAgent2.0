@@ -139,6 +139,49 @@ function toolCallLineRange(args: unknown): { from: number; to?: number } | undef
   return typeof end === 'number' && Number.isFinite(end) ? { from: start, to: end } : { from: start }
 }
 
+/** CLI 在 shell 结果末尾追加的会话行（如 `<shellId: 1 completed with exit code 0>`） */
+const SHELL_SESSION_MARKER = /^<shellId:.*>$/
+/** CLI 在 shell 结果末尾追加的退出码行；标识名随命令变化（实测 `exit1` / `exit_literal` / `EXITCODE`） */
+const SHELL_EXIT_MARKER = /^[A-Za-z_][A-Za-z0-9_]*=(-?\d+)$/
+
+/**
+ * 从 CLI shell 结果里剥出「命令真实退出码」与纯命令输出。
+ *
+ * CLI 会在结果尾部合成两类标记：`<shellId: N ... exit code M>`（会话退出码，恒 0）与
+ * 一行 `<标识>=<退出码>`（**命令自身**的退出码，标识名随命令变化）。后者比
+ * `shellExecution.exitCode`（外层 PowerShell 进程的退出码，实测恒 0）可靠，故优先取它。
+ * 两者都拿不到时退回 `shellExecution.exitCode`，再退回 `success`；绝不猜测。
+ */
+export function readShellResult(
+  raw: string,
+  reportedExitCode: number | undefined,
+  success: boolean,
+): { output: string; exitCode?: number; ok: boolean } {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  while (lines.length > 0 && (lines[lines.length - 1] ?? '').trim() === '') lines.pop()
+  let exitCode: number | undefined
+  for (let guard = 0; guard < 3 && lines.length > 0; guard += 1) {
+    const last = (lines[lines.length - 1] ?? '').trim()
+    if (SHELL_SESSION_MARKER.test(last)) {
+      lines.pop()
+      continue
+    }
+    const marker = SHELL_EXIT_MARKER.exec(last)
+    if (marker?.[1] !== undefined) {
+      exitCode ??= Number(marker[1])
+      lines.pop()
+      continue
+    }
+    break
+  }
+  const resolved = exitCode ?? reportedExitCode
+  return {
+    output: lines.join('\n'),
+    ...(resolved === undefined ? {} : { exitCode: resolved }),
+    ok: resolved === undefined ? success : resolved === 0,
+  }
+}
+
 /**
  * 把 SDK 会话事件归一化成语义事件。
  *
@@ -163,6 +206,8 @@ export function normalizeEvent(event: SessionEvent): HarnessEvent | undefined {
         ...(detail === undefined ? {} : { detail }),
         ...(lines === undefined ? {} : { lineFrom: lines.from }),
         ...(lines?.to === undefined ? {} : { lineTo: lines.to }),
+        // `shellToolInfo` 只在终端 / shell 类工具上出现，是「是不是终端」的权威判据
+        ...(event.data.shellToolInfo === undefined ? {} : { shell: true as const }),
       }
     }
     case 'assistant.idle':
@@ -406,7 +451,50 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
     },
 
     on(handler: HarnessEventHandler): () => void {
+      // shell 工具的开始信息（命令 + 名称）按 `toolCallId` 暂存，供完成事件拼出「命令 + 输出」
+      const shellCalls = new Map<string, { name: string; command?: string }>()
       return raw.on((event: SessionEvent) => {
+        if (event.type === 'tool.execution_start') {
+          if (event.data.shellToolInfo !== undefined) {
+            const args: unknown = event.data.arguments
+            const rawCommand =
+              args !== null && typeof args === 'object'
+                ? (args as { command?: unknown }).command
+                : undefined
+            const command =
+              event.data.shellToolInfo.displayCommand ??
+              (typeof rawCommand === 'string' && rawCommand.trim() !== ''
+                ? rawCommand.trim().replace(/\s+/g, ' ')
+                : undefined)
+            shellCalls.set(event.data.toolCallId, {
+              name: event.data.toolName,
+              ...(command === undefined ? {} : { command }),
+            })
+          }
+          const normalized = normalizeEvent(event)
+          if (normalized !== undefined) handler(normalized)
+          return
+        }
+        if (event.type === 'tool.execution_complete') {
+          const info = shellCalls.get(event.data.toolCallId)
+          if (info === undefined) return
+          shellCalls.delete(event.data.toolCallId)
+          const raw = event.data.result?.detailedContent ?? event.data.result?.content ?? ''
+          const summary = readShellResult(
+            raw,
+            event.data.shellExecution?.exitCode,
+            event.data.success === true,
+          )
+          handler({
+            type: 'tool-result',
+            name: info.name,
+            ...(info.command === undefined ? {} : { command: info.command }),
+            ok: summary.ok,
+            ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
+            ...(summary.output === '' ? {} : { output: summary.output }),
+          })
+          return
+        }
         const normalized = normalizeEvent(event)
         if (normalized !== undefined) handler(normalized)
       })

@@ -8,6 +8,7 @@
  */
 
 import type {
+  ActivityEvent,
   ContextUsage,
   RewindMode,
   RewindPoints,
@@ -30,18 +31,8 @@ export interface AgentModelRef {
   reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high'
 }
 
-/** 工人运行中的轻量活动事件（供流式思考过程卡实时消费） */
-export interface AgentActivityEvent {
-  kind: 'tool' | 'reasoning'
-  /** 工具：参数线索（路径 / 命令）；推理：思考正文 */
-  text: string
-  /** 仅工具事件：工具名（供思考卡按「**工具名** 目标」排版） */
-  toolName?: string
-  /** 仅工具事件：读取类工具的起始行 */
-  lineFrom?: number
-  /** 仅工具事件：读取类工具的结束行 */
-  lineTo?: number
-}
+/** 工人运行中的轻量活动事件（供流式思考过程卡实时消费）；形状与执行层上抛的 `ActivityEvent` 一致 */
+export type AgentActivityEvent = ActivityEvent
 
 export interface AgentRunRequest {
   role: Role

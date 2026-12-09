@@ -4,7 +4,8 @@
  * 职责：
  * 1. 懒开卡：收到第一条思考或工具事件才向通信层申请流式卡片，纯文本秒回不发空卡；
  * 2. 分段：按 DSH 方式切段 —— 一段推理 = 一段，连续工具调用合并成一段；新段出现时
- *    收起旧段（最新段展开、旧段自动收起），保持卡片可读；
+ *    收起旧段（最新段展开、旧段自动收起），保持卡片可读；**终端（shell）命令各自成段**，
+ *    标题是命令本身（`▶ **Terminal** cmd`），正文只留输出末尾若干行；
  * 3. 节流合并：工具段高频追加按 `throttleMs`（默认 400ms）合并推送；
  * 4. 容错收口：所有推送异常静默吞掉（绝不拖垮工人主流程）；`finish` 刷完活动段、
  *    收起所有段并把外层总面板标题改为耗时与工具次数。
@@ -13,6 +14,8 @@
 import {
   clipThinkingContent,
   formatReasoningSegmentTitle,
+  formatTerminalOutput,
+  formatTerminalTitle,
   formatThinkingHeader,
   formatToolLine,
   formatToolSegmentTitle,
@@ -24,7 +27,7 @@ import type {
 } from '../domain/ports.js'
 
 export interface ThinkingActivityEvent {
-  kind: 'tool' | 'reasoning'
+  kind: 'tool' | 'reasoning' | 'tool-result'
   text: string
   /** 仅工具事件：工具名（排版成 `**工具名**`） */
   toolName?: string
@@ -32,6 +35,16 @@ export interface ThinkingActivityEvent {
   lineFrom?: number
   /** 仅工具事件：读取类工具的结束行 */
   lineTo?: number
+  /** 仅工具事件：终端 / shell 类工具（各自成段） */
+  shell?: boolean
+  /** 仅终端结果：命令是否失败 */
+  ok?: boolean
+  /** 仅终端结果：退出码 */
+  exitCode?: number
+  /** 仅终端结果：命令输出原文 */
+  output?: string
+  /** 仅终端结果：命令原文 */
+  command?: string
 }
 
 export interface ThinkingStreamController {
@@ -66,6 +79,8 @@ interface SegmentRec {
   toolCount: number
   dirty: boolean
   closed: boolean
+  /** 终端段（shell 命令）：命令 + 结束状态；正文是输出末尾若干行 */
+  terminal?: { command: string; ok?: boolean; exitCode?: number }
 }
 
 function cleanOneLine(text: string, max: number): string {
@@ -120,15 +135,19 @@ export function createThinkingStreamController(
     })
   }
 
-  const runningTitle = (rec: SegmentRec): string =>
-    rec.kind === 'tool'
-      ? formatToolSegmentTitle({ done: false, count: rec.toolCount })
-      : formatReasoningSegmentTitle({ done: false })
-
-  const closedTitle = (rec: SegmentRec): string =>
-    rec.kind === 'tool'
-      ? formatToolSegmentTitle({ done: true, count: rec.toolCount })
-      : formatReasoningSegmentTitle({ done: true })
+  /** 段标题：终端段用命令本身，工具段用次数，推理段用固定短标签 */
+  const segmentTitle = (rec: SegmentRec, done: boolean): string => {
+    if (rec.terminal !== undefined) {
+      return formatTerminalTitle({
+        command: rec.terminal.command,
+        ...(rec.terminal.ok === false ? { failed: true } : {}),
+        ...(rec.terminal.exitCode === undefined ? {} : { exitCode: rec.terminal.exitCode }),
+      })
+    }
+    return rec.kind === 'tool'
+      ? formatToolSegmentTitle({ done, count: rec.toolCount })
+      : formatReasoningSegmentTitle({ done })
+  }
 
   const scheduleFlush = (): void => {
     if (finished || timer !== undefined) return
@@ -153,8 +172,20 @@ export function createThinkingStreamController(
     if (rec.closed) return
     rec.closed = true
     enqueue(async () => {
-      await rec.handle?.close(closedTitle(rec))
+      await rec.handle?.close(segmentTitle(rec, true))
     })
+  }
+
+  /** 刷出并收起当前活动段（新段出现前调用） */
+  const sealActive = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    const last = segments[segments.length - 1]
+    if (!last) return
+    flushActive()
+    closeSegment(last)
   }
 
   /** 超预算时淘汰最早的已收起段（活动段永不淘汰） */
@@ -172,38 +203,36 @@ export function createThinkingStreamController(
   }
 
   /** 开一个新段：先刷出并收起活动段，再追加（新段展开、旧段收起） */
-  const pushSegment = (kind: ThinkingSegmentKind, initialText: string): void => {
+  const pushSegment = (
+    kind: ThinkingSegmentKind,
+    initialText: string,
+    terminal?: { command: string },
+  ): void => {
     const last = segments[segments.length - 1]
     if (segments.length >= MAX_SEGMENTS && last) {
-      mergeIntoLast(kind, initialText)
+      mergeIntoLast(kind, terminal === undefined ? initialText : `- **Terminal** \`${terminal.command}\``)
       return
     }
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      timer = undefined
-    }
-    if (last) {
-      flushActive()
-      closeSegment(last)
-    }
+    sealActive()
 
     const rec: SegmentRec = {
       kind,
       text: initialText,
-      toolCount: kind === 'tool' ? 1 : 0,
+      toolCount: kind === 'tool' && terminal === undefined ? 1 : 0,
       dirty: false,
       closed: false,
+      ...(terminal === undefined ? {} : { terminal }),
     }
     segments.push(rec)
     totalChars += initialText.length
-    const title = runningTitle(rec)
+    const title = segmentTitle(rec, false)
     ensureOpen()
     enqueue(async () => {
       if (!handle) return
       const opened = await handle.appendSegment(kind, title)
       if (!opened) return
       rec.handle = opened
-      await opened.update(clipThinkingContent(rec.text))
+      if (rec.text !== '') await opened.update(clipThinkingContent(rec.text))
     })
     evictIfNeeded()
   }
@@ -220,15 +249,64 @@ export function createThinkingStreamController(
     evictIfNeeded()
   }
 
+  /** 终端段收到命令结果：写入输出尾行；失败时立即把标题改成红叉（不等收口） */
+  const applyToolResult = (event: ThinkingActivityEvent): void => {
+    const command = event.command
+    let found: SegmentRec | undefined
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const rec = segments[i]
+      if (rec === undefined || rec.terminal === undefined || rec.terminal.ok !== undefined) continue
+      if (command === undefined || rec.terminal.command === command) {
+        found = rec
+        break
+      }
+      // 命令对不上时兜底：用最近一个尚未结束的终端段
+      if (found === undefined) found = rec
+    }
+    if (found === undefined) return
+    const rec = found
+    rec.terminal!.ok = event.ok === true
+    if (event.exitCode !== undefined) rec.terminal!.exitCode = event.exitCode
+
+    const body = event.output === undefined ? '' : formatTerminalOutput(event.output)
+    if (body !== '') {
+      rec.text = body
+      totalChars += body.length
+      rec.dirty = false
+      const content = clipThinkingContent(body)
+      enqueue(async () => {
+        await rec.handle?.update(content)
+      })
+    }
+    if (event.ok !== true) {
+      const title = segmentTitle(rec, true)
+      enqueue(async () => {
+        await rec.handle?.retitle(title)
+      })
+    }
+    evictIfNeeded()
+  }
+
   return {
     onActivity(event: ThinkingActivityEvent): void {
       if (finished) return
+      if (event.kind === 'tool-result') {
+        applyToolResult(event)
+        return
+      }
       if (event.kind === 'tool') {
+        toolCalls += 1
+        if (event.shell === true) {
+          const command = cleanOneLine(event.text, TOOL_TARGET_MAX)
+          if (command === '') return
+          // 终端命令各自成段：标题是命令本身，正文稍后填输出尾行
+          pushSegment('tool', '', { command })
+          return
+        }
         const line = formatToolActivity(event)
         if (line === '') return
-        toolCalls += 1
         const last = segments[segments.length - 1]
-        if (last && last.kind === 'tool' && !last.closed) {
+        if (last && last.kind === 'tool' && last.terminal === undefined && !last.closed) {
           last.text = last.text ? `${last.text}\n${line}` : line
           last.toolCount += 1
           totalChars += line.length + 1

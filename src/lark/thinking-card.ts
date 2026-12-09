@@ -66,6 +66,40 @@ export function formatToolSegmentTitle(input: { done: boolean; count: number }):
 }
 
 /**
+ * 终端（shell 命令）段标题：`▶ **Terminal** \`cmd\``；失败时 `❌ **Terminal** \`cmd\` -> exit N`。
+ *
+ * 飞书图标库没有稳定的「终端」图标，退回向右指的启动三角 `▶`。命令里的反引号会
+ * 破坏行内代码，替换成单引号。
+ */
+export function formatTerminalTitle(input: {
+  command: string
+  failed?: boolean
+  exitCode?: number
+}): string {
+  const command = input.command.replace(/`/g, "'").trim() || '…'
+  const head = input.failed === true ? '❌' : '▶'
+  const tail =
+    input.failed === true && input.exitCode !== undefined ? ` -> exit ${input.exitCode}` : ''
+  return `${head} **Terminal** \`${command}\`${tail}`
+}
+
+/** 终端段正文保留的输出行数（前面的完全不显示，不是折叠） */
+export const TERMINAL_OUTPUT_LINES = 10
+
+/** 终端段正文：只留输出末尾 `maxLines` 行，包成代码块；空输出返回空串 */
+export function formatTerminalOutput(
+  output: string,
+  maxLines: number = TERMINAL_OUTPUT_LINES,
+): string {
+  const lines = output.replace(/\r\n/g, '\n').split('\n')
+  while (lines.length > 0 && (lines[lines.length - 1] ?? '').trim() === '') lines.pop()
+  if (lines.length === 0) return ''
+  // 输出里出现 ``` 会提前闭合代码块，插一个零宽空格拆开
+  const tail = lines.slice(-maxLines).map((line) => line.replace(/```/g, '`\u200b``'))
+  return `\`\`\`\n${tail.join('\n')}\n\`\`\``
+}
+
+/**
  * 工具调用行：`- **工具名** \`目标\`[, lines A to B]`。
  *
  * 目标（路径 / 命令 / 模式）与目标名相同时省略；没有行范围就只写目标。
@@ -169,6 +203,15 @@ export function buildCollapseThinkingPatch(headerMarkdown: string): Record<strin
     expanded: false,
     header: {
       title: { tag: 'markdown', content: headerMarkdown },
+    },
+  }
+}
+
+/** 只改标题、不动展开状态的 `partial_element`（终端段拿到退出码后即时改标题用） */
+export function buildTitleThinkingPatch(titleMarkdown: string): Record<string, unknown> {
+  return {
+    header: {
+      title: { tag: 'markdown', content: titleMarkdown },
     },
   }
 }

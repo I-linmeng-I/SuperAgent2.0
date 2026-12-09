@@ -31,6 +31,7 @@ import {
   buildCollapseThinkingPatch,
   buildThinkingCard,
   buildThinkingSegment,
+  buildTitleThinkingPatch,
   thinkingSegmentIds,
 } from '../../src/lark/thinking-card.js'
 import { createThinkingStreamController } from '../../src/flows/thinking-stream.js'
@@ -396,6 +397,14 @@ describe('播报卡真机预览', () => {
                 remove: async () => {
                   await client!.deleteCardElement(cardId, panel, seq++)
                 },
+                retitle: async (titleMd) => {
+                  await client!.patchCardElement(
+                    cardId,
+                    panel,
+                    buildTitleThinkingPatch(titleMd),
+                    seq++,
+                  )
+                },
               }
             },
             finish: async (summaryMarkdown) => {
@@ -423,8 +432,29 @@ describe('播报卡真机预览', () => {
       })
 
       const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-      ctrl.onActivity({ kind: 'reasoning', text: '正在检查仓库里的飞书卡片渲染代码与单测覆盖情况…' })
-      await sleep(900)
+      ctrl.onActivity({ kind: 'reasoning', text: '先跑一下类型检查，再翻一下渲染层的代码。' })
+      await sleep(800)
+      // 终端失败：标题红叉 + exit 1，正文只留输出末尾 10 行
+      ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck', toolName: 'powershell', shell: true })
+      await sleep(600)
+      ctrl.onActivity({
+        kind: 'tool-result',
+        text: 'npm run typecheck',
+        toolName: 'powershell',
+        command: 'npm run typecheck',
+        ok: false,
+        exitCode: 1,
+        output: [
+          '> superagent@0.0.1 typecheck',
+          '> tsc --noEmit',
+          '',
+          "src/flows/thinking-stream.ts(214,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.",
+          "src/lark/thinking-card.ts(88,3): error TS2532: Object is possibly 'undefined'.",
+          '',
+          'Found 2 errors in 2 files.',
+        ].join('\n'),
+      })
+      await sleep(700)
       ctrl.onActivity({
         kind: 'tool',
         text: 'src/flows/render-card.ts',
@@ -432,15 +462,26 @@ describe('播报卡真机预览', () => {
         lineFrom: 1,
         lineTo: 60,
       })
-      await sleep(700)
+      await sleep(600)
       ctrl.onActivity({ kind: 'tool', text: 'renderBodyElements', toolName: 'grep' })
-      await sleep(700)
+      await sleep(600)
       ctrl.onActivity({
         kind: 'reasoning',
         text: '确认折叠面板、颜色枚举和流式更新接口全部对齐，准备执行类型检查与单元测试。',
       })
-      await sleep(900)
-      ctrl.onActivity({ kind: 'tool', text: 'npx tsc --noEmit', toolName: 'powershell' })
+      await sleep(800)
+      // 终端成功：▶ + 命令，正文是输出尾行
+      ctrl.onActivity({ kind: 'tool', text: 'npx vitest run tests/flows', toolName: 'powershell', shell: true })
+      await sleep(600)
+      ctrl.onActivity({
+        kind: 'tool-result',
+        text: 'npx vitest run tests/flows',
+        toolName: 'powershell',
+        command: 'npx vitest run tests/flows',
+        ok: true,
+        exitCode: 0,
+        output: Array.from({ length: 14 }, (_, i) => `tests/flows/case-${i + 1}.test.ts passed`).join('\n'),
+      })
       // 留一段时间给用户看「最新一段展开、前面几段已收起」的在跑状态
       // eslint-disable-next-line no-console
       console.log('[thinking-preview] 保持展开中 15s，请查看「最新段展开、旧段收起」')
