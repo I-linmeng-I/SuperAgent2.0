@@ -176,7 +176,10 @@ export class RuntimeRouter {
         tracker.toolCalls += 1
         tracker.lastTool = event.detail ?? event.name
         try {
-          req.onActivity?.({ kind: 'tool', text: event.detail ?? event.name })
+          req.onActivity?.({
+            kind: 'tool',
+            text: event.detail === undefined ? event.name : `${event.name} · ${event.detail}`,
+          })
         } catch {
           // 旁路回调绝不能影响主流程
         }

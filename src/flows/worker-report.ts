@@ -294,12 +294,11 @@ export async function runWorkerRound(
   const thinkingStream = useThinkingStream
     ? createThinkingStreamController({
         agent: input.toAgent,
-        open: (initialContent) =>
+        open: () =>
           notify!.openThinkingStream({
             projectId: input.projectId,
             taskId: input.taskId,
             agent: input.toAgent,
-            initialContent,
           }),
       })
     : undefined

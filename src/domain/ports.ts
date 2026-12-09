@@ -127,12 +127,35 @@ export interface MergeCardInput {
   sourceId?: string
 }
 
-/** 飞书 CardKit 2.0 流式思考卡片句柄（通信层创建，编排层驱动更新与收起） */
-export interface ThinkingStreamHandle {
-  /** 流式刷入全量思考文本（飞书自动按前缀差分做打字机渲染） */
+/** 思考过程卡的段落类型：一段推理 或 一组连续工具调用（对应 DSH 的一个 reasoning / tool 行） */
+export type ThinkingSegmentKind = 'reasoning' | 'tool'
+
+/**
+ * 流式思考卡里的一个折叠段。
+ *
+ * 通信层把它渲染成外层总折叠面板内的一个子折叠面板；编排层只管往里写文本、
+ * 改标题、收起。所有方法都是旁路：失败由通信层吞掉，绝不阻断工人执行。
+ */
+export interface ThinkingSegmentHandle {
+  /** 流式写入本段正文（markdown，飞书按前缀差分做打字机） */
   update(content: string): Promise<void>
-  /** 结束流式：可选推最后一次内容 → 自动折叠面板并改标题 → 关闭 `streaming_mode` */
-  finish(headerMarkdown: string, finalContent?: string): Promise<void>
+  /** 本段结束：更新标题为摘要并收起面板 */
+  close(titleMarkdown: string): Promise<void>
+  /** 从卡片移除本段（超出体积预算时淘汰最早段落用） */
+  remove(): Promise<void>
+}
+
+/** 飞书 CardKit 2.0 流式思考卡片句柄（通信层创建，编排层驱动分段与收口） */
+export interface ThinkingStreamHandle {
+  /**
+   * 在外层总折叠面板内追加一个新的折叠段，返回它的句柄。
+   *
+   * 新段默认展开；旧段的收起由编排层负责（最新块展开、旧块自动收起）。
+   * 追加失败返回 `undefined`（旁路，不阻断）。
+   */
+  appendSegment(kind: ThinkingSegmentKind, titleMarkdown: string): Promise<ThinkingSegmentHandle | undefined>
+  /** 结束流式：折叠外层总面板并把标题改为摘要 → 关闭 `streaming_mode` */
+  finish(summaryMarkdown: string): Promise<void>
 }
 
 /** 开新任务并在原消息下建话题的输入 */

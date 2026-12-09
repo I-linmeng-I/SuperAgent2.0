@@ -1021,12 +1021,16 @@ flowchart LR
 
 ### 9.2.1 实时流式思考过程卡与长轮进度降级（2026-12-09 升级）
 
-**实时流式思考卡（默认启用）**：当通信层实现 `openThinkingStream`（生产飞书 `LarkComm` 默认开启）时，不再等 10 分钟发静态文本，改为在工人产生首条思考块或工具调用时**懒创建**一张 CardKit 2.0 流式卡片（`src/lark/thinking-card.ts` + `src/flows/thinking-stream.ts`）：
+**实时流式思考卡（默认启用）**：当通信层实现 `openThinkingStream`（生产飞书 `LarkComm` 默认开启）时，不再等 10 分钟发静态文本，改为在工人产生首条思考块或工具调用时**懒创建**一张 CardKit 2.0 流式卡片（`src/lark/thinking-card.ts` + `src/flows/thinking-stream.ts`）。排版对齐 DSH 的**分段**方式：
 
-- **运行中**：`streaming_mode: true`，`collapsible_panel` 默认展开（`expanded: true`），通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**实时流式刷出推理块与工具调用（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期，超 8000 字保留尾部防撞 30KB 卡片体积上限。
-- **结束后**：`finally` 保证收口，调 `cardElement.patch` 自动将折叠面板收起（`expanded: false`）并更新标题为 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`），随后调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
+- **外层总折叠面板** `think_panel` 的标题即卡片标题：运行中 `🧠 **[worker] 思考中…**`，结束后 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`）。
+- **内层按事件顺序动态追加子折叠段**（`cardkit.v1.cardElement.create` 的 `append`，目标为外层总面板）：**一段推理 = 一段**、**连续工具调用合并成一段**；各段标题收起时改用摘要（推理取首行、工具取次数）。新段出现即收起旧段（最新段展开、旧段自动收起）。
+- **运行中**：`streaming_mode: true`，通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**流式刷出各段正文（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期。
+- **体积与组件数上限**：单段正文只保留最近 2400 字；段数上限 40（超出并入最后一段，防卡片组件数超 200）；正文总字数超 12000 时按 `cardElement.delete` 淘汰最早的已收起段（防卡片 JSON 超 30KB）。
+- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，随后调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
 - **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/stop` 撤回本轮时会一并撤掉。
-- **已验证（2026-12-09）**：真机飞书群 `tests/live/card-preview.test.ts -t "流式思考过程卡"` 一次通过（开卡 → 流式更新 → 自动折叠收起 → 关流式全链路 0 报错）；离线单测见 `tests/flows/thinking-stream.test.ts`（6 用例）。
+- **嵌套可行**：飞书容器组件最多嵌套五层（仅不允许面板内嵌 `form`），本卡只有「外层总面板 → 子段面板 → markdown」两层。
+- **已验证**：真机飞书群 `tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式全链路 0 报错）；离线单测见 `tests/flows/thinking-stream.test.ts`（8 用例）。
 
 **降级兜底（定时进度文本播报）**：当通信层未提供 `openThinkingStream`（如离线单测或精简入口）时，自动回退到原 `startProgressReport` 定时器：每 `worker.progressEveryMinutes`（默认 10 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
 

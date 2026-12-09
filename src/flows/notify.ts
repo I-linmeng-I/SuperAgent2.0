@@ -141,7 +141,6 @@ export interface NotifyLarkPort {
     projectId: string
     taskId: string
     agent?: string
-    initialContent: string
   }): Promise<ThinkingStreamHandle | undefined>
 }
 
@@ -525,7 +524,6 @@ export class Notifier {
     projectId: string
     taskId: string
     agent?: string
-    initialContent: string
   }): Promise<ThinkingStreamHandle | undefined> {
     if (!this.deps.lark.openThinkingStream) return undefined
     try {

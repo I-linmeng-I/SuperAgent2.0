@@ -27,10 +27,11 @@ import { RealLarkBotClient } from '../../src/lark/client.js'
 import { buildMergeCard } from '../../src/lark/outbound.js'
 import { buildServiceElements, buildUndoRoundButtonColumn } from '../../src/lark/service-card.js'
 import {
-  THINKING_CONTENT_ID,
   THINKING_PANEL_ID,
   buildCollapseThinkingPatch,
   buildThinkingCard,
+  buildThinkingSegment,
+  thinkingSegmentIds,
 } from '../../src/lark/thinking-card.js'
 import { createThinkingStreamController } from '../../src/flows/thinking-stream.js'
 
@@ -339,7 +340,7 @@ describe('播报卡真机预览', () => {
   )
 
   it(
-    '流式思考过程卡：默认展开打字机输出 → 结束后自动折叠收起',
+    '流式思考过程卡：外层总面板 + 内层按 DSH 分段 → 结束后自动折叠收起',
     async () => {
       const dataDir = path.resolve('data')
       const config = await loadWorkspaceConfig(dataDir)
@@ -356,39 +357,52 @@ describe('播报卡真机预览', () => {
         httpTimeoutMs: 20_000,
       })
 
-      let cardId = ''
-      let messageId = ''
-      let seq = 1
-
       const ctrl = createThinkingStreamController({
         agent: 'worker',
         throttleMs: 300,
-        open: async (initialContent) => {
+        open: async () => {
           const created = await client!.createAndSendStreamingCard({
             chatId,
-            card: buildThinkingCard({ agent: 'worker', initialContent }),
+            card: buildThinkingCard({ agent: 'worker' }),
           })
-          cardId = created.cardId
-          messageId = created.messageId
+          const cardId = created.cardId
+          const messageId = created.messageId
+          let seq = 1
+          let segmentSeq = 0
           // eslint-disable-next-line no-console
           console.log(`[thinking-preview] 已发送流式卡 → messageId=${messageId} cardId=${cardId}`)
           return {
-            update: async (content) => {
-              await client!.streamCardElementContent(cardId, THINKING_CONTENT_ID, content, seq++)
-            },
-            finish: async (headerMarkdown, finalContent) => {
-              if (finalContent !== undefined) {
-                await client!.streamCardElementContent(
-                  cardId,
-                  THINKING_CONTENT_ID,
-                  finalContent,
-                  seq++,
-                )
+            appendSegment: async (kind, titleMarkdown) => {
+              const n = ++segmentSeq
+              const { panel, body } = thinkingSegmentIds(n)
+              await client!.addCardElements(
+                cardId,
+                THINKING_PANEL_ID,
+                [buildThinkingSegment({ seq: n, kind, titleMarkdown, expanded: true })],
+                seq++,
+              )
+              return {
+                update: async (content) => {
+                  await client!.streamCardElementContent(cardId, body, content, seq++)
+                },
+                close: async (titleMd) => {
+                  await client!.patchCardElement(
+                    cardId,
+                    panel,
+                    buildCollapseThinkingPatch(titleMd),
+                    seq++,
+                  )
+                },
+                remove: async () => {
+                  await client!.deleteCardElement(cardId, panel, seq++)
+                },
               }
+            },
+            finish: async (summaryMarkdown) => {
               await client!.patchCardElement(
                 cardId,
                 THINKING_PANEL_ID,
-                buildCollapseThinkingPatch(headerMarkdown),
+                buildCollapseThinkingPatch(summaryMarkdown),
                 seq++,
               )
               await client!.updateCardSettings(
@@ -396,33 +410,34 @@ describe('播报卡真机预览', () => {
                 {
                   config: {
                     streaming_mode: false,
-                    summary: { content: headerMarkdown.replace(/\*\*/g, '') },
+                    summary: { content: summaryMarkdown.replace(/\*\*/g, '') },
                   },
                 },
                 seq++,
               )
+              // eslint-disable-next-line no-console
+              console.log(`[thinking-preview] 已自动折叠并关闭流式模式 → 末序号=${seq - 1}`)
             },
           }
         },
       })
 
+      const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
       ctrl.onActivity({ kind: 'reasoning', text: '正在检查仓库里的飞书卡片渲染代码与单测覆盖情况…' })
-      await new Promise((r) => setTimeout(r, 1200))
-      ctrl.onActivity({ kind: 'tool', text: 'read_file src/flows/render-card.ts' })
-      await new Promise((r) => setTimeout(r, 1000))
+      await sleep(900)
+      ctrl.onActivity({ kind: 'tool', text: 'read_file · src/flows/render-card.ts' })
+      await sleep(700)
+      ctrl.onActivity({ kind: 'tool', text: 'grep · renderBodyElements' })
+      await sleep(700)
       ctrl.onActivity({
         kind: 'reasoning',
         text: '确认折叠面板、颜色枚举和流式更新接口全部对齐，准备执行类型检查与单元测试。',
       })
-      await new Promise((r) => setTimeout(r, 1200))
+      await sleep(900)
       ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck → exit 0' })
-      await new Promise((r) => setTimeout(r, 1000))
-      ctrl.onActivity({ kind: 'tool', text: 'npx vitest run tests/flows/thinking-stream.test.ts → 6/6 passed' })
-      await new Promise((r) => setTimeout(r, 1200))
+      await sleep(700)
 
       await ctrl.finish()
-      // eslint-disable-next-line no-console
-      console.log(`[thinking-preview] 已自动折叠并关闭流式模式 → messageId=${messageId} seq=${seq - 1}`)
     },
     SCENARIO_TIMEOUT_MS,
   )
