@@ -27,10 +27,12 @@ import { RealLarkBotClient } from '../../src/lark/client.js'
 import { buildMergeCard } from '../../src/lark/outbound.js'
 import { buildServiceElements, buildUndoRoundButtonColumn } from '../../src/lark/service-card.js'
 import {
-  THINKING_CONTENT_ID,
   THINKING_PANEL_ID,
   buildCollapseThinkingPatch,
   buildThinkingCard,
+  buildThinkingSegment,
+  buildTitleThinkingPatch,
+  thinkingSegmentIds,
 } from '../../src/lark/thinking-card.js'
 import { createThinkingStreamController } from '../../src/flows/thinking-stream.js'
 
@@ -339,7 +341,7 @@ describe('播报卡真机预览', () => {
   )
 
   it(
-    '流式思考过程卡：默认展开打字机输出 → 结束后自动折叠收起',
+    '流式思考过程卡：外层总面板 + 内层按 DSH 分段 → 结束后自动折叠收起',
     async () => {
       const dataDir = path.resolve('data')
       const config = await loadWorkspaceConfig(dataDir)
@@ -356,39 +358,60 @@ describe('播报卡真机预览', () => {
         httpTimeoutMs: 20_000,
       })
 
-      let cardId = ''
-      let messageId = ''
-      let seq = 1
-
       const ctrl = createThinkingStreamController({
         agent: 'worker',
         throttleMs: 300,
-        open: async (initialContent) => {
+        open: async () => {
           const created = await client!.createAndSendStreamingCard({
             chatId,
-            card: buildThinkingCard({ agent: 'worker', initialContent }),
+            card: buildThinkingCard({ agent: 'worker' }),
           })
-          cardId = created.cardId
-          messageId = created.messageId
+          const cardId = created.cardId
+          const messageId = created.messageId
+          let seq = 1
+          let segmentSeq = 0
           // eslint-disable-next-line no-console
           console.log(`[thinking-preview] 已发送流式卡 → messageId=${messageId} cardId=${cardId}`)
           return {
-            update: async (content) => {
-              await client!.streamCardElementContent(cardId, THINKING_CONTENT_ID, content, seq++)
-            },
-            finish: async (headerMarkdown, finalContent) => {
-              if (finalContent !== undefined) {
-                await client!.streamCardElementContent(
-                  cardId,
-                  THINKING_CONTENT_ID,
-                  finalContent,
-                  seq++,
-                )
+            appendSegment: async (kind, titleMarkdown) => {
+              const n = ++segmentSeq
+              const { panel, body } = thinkingSegmentIds(n)
+              await client!.addCardElements(
+                cardId,
+                THINKING_PANEL_ID,
+                [buildThinkingSegment({ seq: n, kind, titleMarkdown, expanded: true })],
+                seq++,
+              )
+              return {
+                update: async (content) => {
+                  await client!.streamCardElementContent(cardId, body, content, seq++)
+                },
+                close: async (titleMd) => {
+                  await client!.patchCardElement(
+                    cardId,
+                    panel,
+                    buildCollapseThinkingPatch(titleMd),
+                    seq++,
+                  )
+                },
+                remove: async () => {
+                  await client!.deleteCardElement(cardId, panel, seq++)
+                },
+                retitle: async (titleMd) => {
+                  await client!.patchCardElement(
+                    cardId,
+                    panel,
+                    buildTitleThinkingPatch(titleMd),
+                    seq++,
+                  )
+                },
               }
+            },
+            finish: async (summaryMarkdown) => {
               await client!.patchCardElement(
                 cardId,
                 THINKING_PANEL_ID,
-                buildCollapseThinkingPatch(headerMarkdown),
+                buildCollapseThinkingPatch(summaryMarkdown),
                 seq++,
               )
               await client!.updateCardSettings(
@@ -396,33 +419,73 @@ describe('播报卡真机预览', () => {
                 {
                   config: {
                     streaming_mode: false,
-                    summary: { content: headerMarkdown.replace(/\*\*/g, '') },
+                    summary: { content: summaryMarkdown.replace(/\*\*/g, '') },
                   },
                 },
                 seq++,
               )
+              // eslint-disable-next-line no-console
+              console.log(`[thinking-preview] 已自动折叠并关闭流式模式 → 末序号=${seq - 1}`)
             },
           }
         },
       })
 
-      ctrl.onActivity({ kind: 'reasoning', text: '正在检查仓库里的飞书卡片渲染代码与单测覆盖情况…' })
-      await new Promise((r) => setTimeout(r, 1200))
-      ctrl.onActivity({ kind: 'tool', text: 'read_file src/flows/render-card.ts' })
-      await new Promise((r) => setTimeout(r, 1000))
+      const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+      ctrl.onActivity({ kind: 'reasoning', text: '先跑一下类型检查，再翻一下渲染层的代码。' })
+      await sleep(800)
+      // 终端运行时报告失败：标题红叉（不带退出码），正文只留输出末尾 10 行
+      ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck', toolName: 'powershell', shell: true })
+      await sleep(600)
+      ctrl.onActivity({
+        kind: 'tool-result',
+        text: 'npm run typecheck',
+        toolName: 'powershell',
+        command: 'npm run typecheck',
+        ok: false,
+        output: [
+          '> superagent@0.0.1 typecheck',
+          '> tsc --noEmit',
+          '',
+          "src/flows/thinking-stream.ts(214,7): error TS2322: Type 'string | undefined' is not assignable to type 'string'.",
+          "src/lark/thinking-card.ts(88,3): error TS2532: Object is possibly 'undefined'.",
+          '',
+          'Found 2 errors in 2 files.',
+        ].join('\n'),
+      })
+      await sleep(700)
+      ctrl.onActivity({
+        kind: 'tool',
+        text: 'src/flows/render-card.ts',
+        toolName: 'view',
+        lineFrom: 1,
+        lineTo: 60,
+      })
+      await sleep(600)
+      ctrl.onActivity({ kind: 'tool', text: 'renderBodyElements', toolName: 'grep' })
+      await sleep(600)
       ctrl.onActivity({
         kind: 'reasoning',
         text: '确认折叠面板、颜色枚举和流式更新接口全部对齐，准备执行类型检查与单元测试。',
       })
-      await new Promise((r) => setTimeout(r, 1200))
-      ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck → exit 0' })
-      await new Promise((r) => setTimeout(r, 1000))
-      ctrl.onActivity({ kind: 'tool', text: 'npx vitest run tests/flows/thinking-stream.test.ts → 6/6 passed' })
-      await new Promise((r) => setTimeout(r, 1200))
+      await sleep(800)
+      // 终端成功：▶ + 命令，正文是输出尾行
+      ctrl.onActivity({ kind: 'tool', text: 'npx vitest run tests/flows', toolName: 'powershell', shell: true })
+      await sleep(600)
+      ctrl.onActivity({
+        kind: 'tool-result',
+        text: 'npx vitest run tests/flows',
+        toolName: 'powershell',
+        command: 'npx vitest run tests/flows',
+        ok: true,
+        output: Array.from({ length: 14 }, (_, i) => `tests/flows/case-${i + 1}.test.ts passed`).join('\n'),
+      })
+      // 留一段时间给用户看「最新一段展开、前面几段已收起」的在跑状态
+      // eslint-disable-next-line no-console
+      console.log('[thinking-preview] 保持展开中 15s，请查看「最新段展开、旧段收起」')
+      await sleep(15_000)
 
       await ctrl.finish()
-      // eslint-disable-next-line no-console
-      console.log(`[thinking-preview] 已自动折叠并关闭流式模式 → messageId=${messageId} seq=${seq - 1}`)
     },
     SCENARIO_TIMEOUT_MS,
   )

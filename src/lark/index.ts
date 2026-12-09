@@ -49,13 +49,19 @@ import { SentMessageLog } from './sent-log.js'
 import type { ServiceCardInput } from './service-card.js'
 import { StatusHub } from './status-hub.js'
 import {
-  THINKING_CONTENT_ID,
   THINKING_PANEL_ID,
   buildCollapseThinkingPatch,
   buildThinkingCard,
+  buildThinkingSegment,
+  buildTitleThinkingPatch,
+  thinkingSegmentIds,
 } from './thinking-card.js'
 import { TopicBindingFilePort } from './topic-binding-file.js'
-import type { ThinkingStreamHandle } from '../domain/ports.js'
+import type {
+  ThinkingSegmentHandle,
+  ThinkingSegmentKind,
+  ThinkingStreamHandle,
+} from '../domain/ports.js'
 
 export interface ReconnectPolicy {
   /** 是否开启自动重连，默认 true */
@@ -849,7 +855,10 @@ export class LarkCommLayer implements LarkPort {
   }
 
   /**
-   * 打开一张 CardKit 2.0 流式思考过程卡（默认展开，结束后自动折叠并关闭流式模式）。
+   * 打开一张 CardKit 2.0 流式思考过程卡（外层总折叠面板默认展开，结束后自动折叠并关闭流式模式）。
+   *
+   * 外层总面板的标题即卡片标题；内层按 DSH 方式分段 —— `appendSegment` 动态追加子折叠面板，
+   * `finish` 收起外层并把标题改为耗时与工具次数。失败一律吞掉并记 warn。
    *
    * 旁路能力：缺少话题绑定、客户端不支持流式接口或发送失败时返回 `undefined` 并记 warn，
    * 绝不阻断工人执行。成功发送后顺手记入 `sentLog`，`/stop` 撤回时一并撤掉。
@@ -858,7 +867,6 @@ export class LarkCommLayer implements LarkPort {
     projectId: string
     taskId: string
     agent?: string
-    initialContent: string
   }): Promise<ThinkingStreamHandle | undefined> {
     const rt = this.runtimes.get(input.projectId)
     if (
@@ -866,7 +874,9 @@ export class LarkCommLayer implements LarkPort {
       !rt.client.createAndSendStreamingCard ||
       !rt.client.streamCardElementContent ||
       !rt.client.patchCardElement ||
-      !rt.client.updateCardSettings
+      !rt.client.updateCardSettings ||
+      !rt.client.addCardElements ||
+      !rt.client.deleteCardElement
     ) {
       return undefined
     }
@@ -880,10 +890,7 @@ export class LarkCommLayer implements LarkPort {
         chatId: binding.chatId,
         replyToMessageId: binding.rootMessageId,
         replyInThread: true,
-        card: buildThinkingCard({
-          ...(input.agent ? { agent: input.agent } : {}),
-          initialContent: input.initialContent,
-        }),
+        card: buildThinkingCard({ ...(input.agent ? { agent: input.agent } : {}) }),
       })
       cardId = created.cardId
       messageId = created.messageId
@@ -894,6 +901,14 @@ export class LarkCommLayer implements LarkPort {
         }`,
       )
       return undefined
+    }
+
+    const warn = (what: string, error: unknown): void => {
+      console.warn(
+        `[thinking-stream] ${what}（忽略） task=${input.taskId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
     }
 
     rt.inbound.recordSentMessageId(messageId)
@@ -912,36 +927,77 @@ export class LarkCommLayer implements LarkPort {
     const RENEW_INTERVAL_MS = 9 * 60_000
     let sequence = 1
     let lastStreamingRenewAt = Date.now()
+    let segmentSeq = 0
     const streamContent = rt.client.streamCardElementContent.bind(rt.client)
     const patchElement = rt.client.patchCardElement.bind(rt.client)
     const updateSettings = rt.client.updateCardSettings.bind(rt.client)
+    const addElements = rt.client.addCardElements.bind(rt.client)
+    const deleteElement = rt.client.deleteCardElement.bind(rt.client)
+
+    const renewIfNeeded = async (): Promise<void> => {
+      if (Date.now() - lastStreamingRenewAt < RENEW_INTERVAL_MS) return
+      await updateSettings(cardId, { config: { streaming_mode: true } }, sequence++)
+      lastStreamingRenewAt = Date.now()
+    }
 
     return {
-      async update(content: string): Promise<void> {
+      async appendSegment(
+        kind: ThinkingSegmentKind,
+        titleMarkdown: string,
+      ): Promise<ThinkingSegmentHandle | undefined> {
+        const seq = ++segmentSeq
+        const { panel, body } = thinkingSegmentIds(seq)
         try {
-          if (Date.now() - lastStreamingRenewAt >= RENEW_INTERVAL_MS) {
-            await updateSettings(cardId, { config: { streaming_mode: true } }, sequence++)
-            lastStreamingRenewAt = Date.now()
-          }
-          await streamContent(cardId, THINKING_CONTENT_ID, content, sequence++)
-        } catch (error) {
-          console.warn(
-            `[thinking-stream] 流式推送失败（忽略） task=${input.taskId}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+          await renewIfNeeded()
+          await addElements(
+            cardId,
+            THINKING_PANEL_ID,
+            [buildThinkingSegment({ seq, kind, titleMarkdown, expanded: true })],
+            sequence++,
           )
+        } catch (error) {
+          warn('追加段落失败', error)
+          return undefined
+        }
+        return {
+          async update(content: string): Promise<void> {
+            try {
+              await renewIfNeeded()
+              await streamContent(cardId, body, content, sequence++)
+            } catch (error) {
+              warn('流式推送失败', error)
+            }
+          },
+          async close(titleMd: string): Promise<void> {
+            try {
+              await patchElement(cardId, panel, buildCollapseThinkingPatch(titleMd), sequence++)
+            } catch (error) {
+              warn('段落收口失败', error)
+            }
+          },
+          async retitle(titleMd: string): Promise<void> {
+            try {
+              await patchElement(cardId, panel, buildTitleThinkingPatch(titleMd), sequence++)
+            } catch (error) {
+              warn('段落改标题失败', error)
+            }
+          },
+          async remove(): Promise<void> {
+            try {
+              await deleteElement(cardId, panel, sequence++)
+            } catch (error) {
+              warn('段落移除失败', error)
+            }
+          },
         }
       },
 
-      async finish(headerMarkdown: string, finalContent?: string): Promise<void> {
+      async finish(summaryMarkdown: string): Promise<void> {
         try {
-          if (finalContent !== undefined) {
-            await streamContent(cardId, THINKING_CONTENT_ID, finalContent, sequence++)
-          }
           await patchElement(
             cardId,
             THINKING_PANEL_ID,
-            buildCollapseThinkingPatch(headerMarkdown),
+            buildCollapseThinkingPatch(summaryMarkdown),
             sequence++,
           )
           await updateSettings(
@@ -949,17 +1005,13 @@ export class LarkCommLayer implements LarkPort {
             {
               config: {
                 streaming_mode: false,
-                summary: { content: headerMarkdown.replace(/\*\*/g, '') },
+                summary: { content: summaryMarkdown.replace(/\*\*/g, '') },
               },
             },
             sequence++,
           )
         } catch (error) {
-          console.warn(
-            `[thinking-stream] 收口折叠失败（忽略） task=${input.taskId}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          )
+          warn('收口折叠失败', error)
         }
       },
     }

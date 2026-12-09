@@ -8,6 +8,7 @@
  */
 
 import type {
+  ActivityEvent,
   ContextUsage,
   RewindMode,
   RewindPoints,
@@ -30,11 +31,8 @@ export interface AgentModelRef {
   reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high'
 }
 
-/** 工人运行中的轻量活动事件（供流式思考过程卡实时消费） */
-export interface AgentActivityEvent {
-  kind: 'tool' | 'reasoning'
-  text: string
-}
+/** 工人运行中的轻量活动事件（供流式思考过程卡实时消费）；形状与执行层上抛的 `ActivityEvent` 一致 */
+export type AgentActivityEvent = ActivityEvent
 
 export interface AgentRunRequest {
   role: Role

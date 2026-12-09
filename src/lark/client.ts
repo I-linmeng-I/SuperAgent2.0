@@ -145,6 +145,15 @@ export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientE
   ): Promise<void>
   /** 更新卡片全局设置（如开关 `streaming_mode`：`cardkit.v1.card.settings`） */
   updateCardSettings?(cardId: string, settings: object, sequence: number): Promise<void>
+  /** 在卡片（或容器组件）末尾追加组件（`cardkit.v1.cardElement.create`） */
+  addCardElements?(
+    cardId: string,
+    targetElementId: string | undefined,
+    elements: readonly object[],
+    sequence: number,
+  ): Promise<void>
+  /** 删除指定组件（`cardkit.v1.cardElement.delete`，容器类组件连同内嵌组件一并删除） */
+  deleteCardElement?(cardId: string, elementId: string, sequence: number): Promise<void>
 }
 
 function pickStrings(values: Array<string | undefined> | undefined): string[] {
@@ -494,6 +503,38 @@ export class RealLarkBotClient implements LarkBotClient {
     })
     if (resp?.code !== undefined && resp.code !== 0) {
       throw new Error(`card.settings failed: code=${resp.code} msg=${resp.msg ?? ''}`)
+    }
+  }
+
+  /** 在卡片（或 `targetElementId` 指定的容器组件）末尾追加组件 */
+  async addCardElements(
+    cardId: string,
+    targetElementId: string | undefined,
+    elements: readonly object[],
+    sequence: number,
+  ): Promise<void> {
+    const resp = await this.channel.rawClient.cardkit.v1.cardElement.create({
+      path: { card_id: cardId },
+      data: {
+        type: 'append',
+        ...(targetElementId === undefined ? {} : { target_element_id: targetElementId }),
+        sequence,
+        elements: JSON.stringify(elements),
+      },
+    })
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(`cardElement.create failed: code=${resp.code} msg=${resp.msg ?? ''}`)
+    }
+  }
+
+  /** 从卡片删除指定组件（容器类组件连同内嵌组件一并删除） */
+  async deleteCardElement(cardId: string, elementId: string, sequence: number): Promise<void> {
+    const resp = await this.channel.rawClient.cardkit.v1.cardElement.delete({
+      path: { card_id: cardId, element_id: elementId },
+      data: { sequence },
+    })
+    if (resp?.code !== undefined && resp.code !== 0) {
+      throw new Error(`cardElement.delete failed: code=${resp.code} msg=${resp.msg ?? ''}`)
     }
   }
 

@@ -117,6 +117,55 @@ function toolCallDetail(args: unknown): string | undefined {
 }
 
 /**
+ * 工具参数里的行范围（如 Copilot `view` 的 `view_range: [120, 200]`）。
+ *
+ * 只认语义明确的形式：`[起始, 结束]` 数组与 `startLine` / `endLine`。
+ * 不做 `offset` / `limit` 猜测 —— 猜错会显示错误的行号，宁可不显示。
+ */
+function toolCallLineRange(args: unknown): { from: number; to?: number } | undefined {
+  if (args === null || typeof args !== 'object') return undefined
+  const record = args as Record<string, unknown>
+  for (const key of ['view_range', 'line_range', 'range'] as const) {
+    const value = record[key]
+    if (!Array.isArray(value)) continue
+    const [from, to] = value
+    if (typeof from !== 'number' || !Number.isFinite(from)) continue
+    if (typeof to === 'number' && Number.isFinite(to)) return { from, to }
+    return { from }
+  }
+  const start = record.startLine ?? record.start_line
+  if (typeof start !== 'number' || !Number.isFinite(start)) return undefined
+  const end = record.endLine ?? record.end_line
+  return typeof end === 'number' && Number.isFinite(end) ? { from: start, to: end } : { from: start }
+}
+
+/** CLI 在 shell 结果末尾追加的会话行（如 `<shellId: 1 completed with exit code 0>`） */
+const SHELL_SESSION_MARKER = /^<shellId:.*>$/
+/** CLI 在 shell 结果末尾追加的退出码行；标识名随命令变化（实测 `exit1` / `exit_literal` / `EXITCODE`） */
+const SHELL_EXIT_MARKER = /^[A-Za-z_][A-Za-z0-9_]*=-?\d+$/
+
+/**
+ * 剥掉 CLI 在 shell 结果尾部合成的标记行，只留命令自身的输出。
+ *
+ * CLI 会在结果尾部追加 `<shellId: N ... exit code M>` 与一行 `<标识>=<码>`（标识名随命令变化）。
+ * 两者都不是命令输出，展示前剥掉。**不解析**其中的退出码：命令退出码不稳定
+ * （外壳进程退出码恒 0，标记行标识名不固定），成败只信运行时给的 `success`。
+ */
+export function stripShellMarkers(raw: string): string {
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  while (lines.length > 0 && (lines[lines.length - 1] ?? '').trim() === '') lines.pop()
+  for (let guard = 0; guard < 3 && lines.length > 0; guard += 1) {
+    const last = (lines[lines.length - 1] ?? '').trim()
+    if (SHELL_SESSION_MARKER.test(last) || SHELL_EXIT_MARKER.test(last)) {
+      lines.pop()
+      continue
+    }
+    break
+  }
+  return lines.join('\n')
+}
+
+/**
  * 把 SDK 会话事件归一化成语义事件。
  *
  * 命中黑名单返回 `undefined`（调用方应跳过）。
@@ -133,10 +182,15 @@ export function normalizeEvent(event: SessionEvent): HarnessEvent | undefined {
       return { type: 'reasoning', text: event.data.content }
     case 'tool.execution_start': {
       const detail = toolCallDetail(event.data.arguments)
+      const lines = toolCallLineRange(event.data.arguments)
       return {
         type: 'tool-call',
         name: event.data.toolName,
         ...(detail === undefined ? {} : { detail }),
+        ...(lines === undefined ? {} : { lineFrom: lines.from }),
+        ...(lines?.to === undefined ? {} : { lineTo: lines.to }),
+        // `shellToolInfo` 只在终端 / shell 类工具上出现，是「是不是终端」的权威判据
+        ...(event.data.shellToolInfo === undefined ? {} : { shell: true as const }),
       }
     }
     case 'assistant.idle':
@@ -380,7 +434,45 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
     },
 
     on(handler: HarnessEventHandler): () => void {
+      // shell 工具的开始信息（命令 + 名称）按 `toolCallId` 暂存，供完成事件拼出「命令 + 输出」
+      const shellCalls = new Map<string, { name: string; command?: string }>()
       return raw.on((event: SessionEvent) => {
+        if (event.type === 'tool.execution_start') {
+          if (event.data.shellToolInfo !== undefined) {
+            const args: unknown = event.data.arguments
+            const rawCommand =
+              args !== null && typeof args === 'object'
+                ? (args as { command?: unknown }).command
+                : undefined
+            const command =
+              event.data.shellToolInfo.displayCommand ??
+              (typeof rawCommand === 'string' && rawCommand.trim() !== ''
+                ? rawCommand.trim().replace(/\s+/g, ' ')
+                : undefined)
+            shellCalls.set(event.data.toolCallId, {
+              name: event.data.toolName,
+              ...(command === undefined ? {} : { command }),
+            })
+          }
+          const normalized = normalizeEvent(event)
+          if (normalized !== undefined) handler(normalized)
+          return
+        }
+        if (event.type === 'tool.execution_complete') {
+          const info = shellCalls.get(event.data.toolCallId)
+          if (info === undefined) return
+          shellCalls.delete(event.data.toolCallId)
+          const raw = event.data.result?.detailedContent ?? event.data.result?.content ?? ''
+          const output = stripShellMarkers(raw)
+          handler({
+            type: 'tool-result',
+            name: info.name,
+            ...(info.command === undefined ? {} : { command: info.command }),
+            ok: event.data.success === true,
+            ...(output === '' ? {} : { output }),
+          })
+          return
+        }
         const normalized = normalizeEvent(event)
         if (normalized !== undefined) handler(normalized)
       })
