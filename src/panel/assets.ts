@@ -1029,7 +1029,9 @@ function wireModelPicker(options) {
   return refresh;
 }
 
-async function projectHasActiveTasks(projectId) {
+// 「有轮次在跑」才锁供应商/模型：轮次跑完停在 waiting_user、或空闲等用户回话时都能换。
+// 问的是后端每条任务上的 running（项目级事实），不是「有没有活跃任务」。
+async function projectHasRunningRound(projectId) {
   if (!capabilities.manageTasks) return false;
   try {
     const res = await fetch('/api/tasks?projectId=' + encodeURIComponent(projectId), {
@@ -1037,7 +1039,7 @@ async function projectHasActiveTasks(projectId) {
     });
     if (!res.ok) return false;
     const data = await res.json().catch(() => ({}));
-    return Array.isArray(data.tasks) && data.tasks.length > 0;
+    return Array.isArray(data.tasks) && data.tasks.some((task) => task && task.running === true);
   } catch {
     return false;
   }
@@ -1081,7 +1083,7 @@ async function openProjectEditor(row) {
     return;
   }
 
-  const hasActive = await projectHasActiveTasks(row.id);
+  const hasRunningRound = await projectHasRunningRound(row.id);
 
   const nameInput = textInput(view.name, '项目名称');
   const repo = repoSection({ repoPath: view.repoPath, baseBranch: view.baseBranch });
@@ -1111,9 +1113,9 @@ async function openProjectEditor(row) {
     el('span', null, '思考强度'),
   );
   roleSection.append(roleHead);
-  if (hasActive) {
+  if (hasRunningRound) {
     roleSection.append(
-      el('div', 'sec-hint', '当前有活跃任务：供应商暂时锁定，完成任务或驳回后才能切换。'),
+      el('div', 'sec-hint', '当前有轮次正在执行：供应商暂时锁定，等这一棒跑完或先发 /stop 再切换。'),
     );
   }
   // 供应商被删掉的角色：提示已退化（列表里已改为「软件订阅」，直接保存即写回盘）
@@ -1161,11 +1163,11 @@ async function openProjectEditor(row) {
     }
 
     const providerSel = providerSelectFor(cfg.provider || SUBSCRIPTION_PROVIDER, view.availableProviders);
-    providerSel.disabled = hasActive;
+    providerSel.disabled = hasRunningRound;
     if (providerSel.dataset.invalidProvider) {
       missingProviders[role] = providerSel.dataset.invalidProvider;
     }
-    if (hasActive) providerSel.title = '当前有活跃任务，完成后才能切换供应商';
+    if (hasRunningRound) providerSel.title = '当前有轮次在跑，等这一棒跑完或先发 /stop 再切换供应商';
 
     const modelInput = el('select');
     wireModelPicker({
@@ -1216,7 +1218,7 @@ async function openProjectEditor(row) {
     el(
       'div',
       'modal-warn',
-      '供应商/模型（含每个 agent 的 harness）在无活跃任务时保存即生效；名称、仓库、appId 等改动需重启进程生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
+      '供应商/模型（含每个 agent 的 harness）在没有轮次在跑时保存即生效；名称、仓库、appId 等改动需重启进程生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
     ),
   );
 

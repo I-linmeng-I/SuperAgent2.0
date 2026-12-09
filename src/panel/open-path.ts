@@ -53,10 +53,18 @@ export interface OpenDirRunner {
   (command: string, args: string[]): Promise<{ code: number; stderr: string }>
 }
 
-/** 默认执行器：不经过 shell，Windows 下不弹控制台窗口 */
+/**
+ * 默认执行器：不经过 shell。
+ *
+ * **绝不能传 `windowsHide: true`**：Node 会据此把子进程的首窗口显示状态设成「隐藏」，
+ * 而 `explorer.exe` 是 GUI 程序，会照着把文件夹窗口建成**隐藏窗口** —— 接口照样回
+ * 200，用户却什么都看不到（实测：这样开出来的窗口在 `Shell.Application.Windows()`
+ * 里是 `Visible = False`，而同一目录不隐藏时是 `True`）。`explorer.exe` 是 GUI
+ * 子系统程序，本来就不产生控制台窗口，不隐藏也不会闪黑框。
+ */
 const execFileRunner: OpenDirRunner = (command, args) =>
   new Promise((resolve) => {
-    execFile(command, args, { windowsHide: true }, (error, _stdout, stderr) => {
+    execFile(command, args, (error, _stdout, stderr) => {
       if (!error) {
         resolve({ code: 0, stderr: '' })
         return

@@ -142,6 +142,13 @@ export interface FlowTask {
   updatedAt: string
   /** 任务 worktree 绝对路径（面板 Active 任务里一键打开） */
   worktreePath: string
+  /**
+   * 该项目此刻有没有轮次在跑（面板据此放开供应商/模型切换）。
+   *
+   * 是**项目级**事实，展开到每条任务上，因为面板是按项目取任务列表的；
+   * 缺省（未提供）视为「没有轮次在跑」。
+   */
+  running?: boolean
 }
 
 export interface Flows {

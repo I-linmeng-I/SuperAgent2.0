@@ -197,7 +197,7 @@ describe('面板供应商/模型改动热生效', () => {
     expect(persisted.models.worker!.provider).toBe('anthropicP')
   })
 
-  it('有活跃任务时换供应商 → 409 拒绝且不触发热同步', async () => {
+  it('有轮次在跑时换供应商 → 409 拒绝且不触发热同步', async () => {
     const onModelsChanged = vi.fn(async () => {})
     const activeTasks: FlowTask[] = [
       {
@@ -208,6 +208,7 @@ describe('面板供应商/模型改动热生效', () => {
         currentAgent: 'worker',
         worktreePath: '/wt',
         branch: 'task/t-1',
+        running: true,
       },
     ]
     server = await startPanelServer({
@@ -225,7 +226,7 @@ describe('面板供应商/模型改动热生效', () => {
     expect(onModelsChanged).not.toHaveBeenCalled()
   })
 
-  it('有活跃任务时只换模型（供应商不变）→ 允许保存，但不热同步', async () => {
+  it('有轮次在跑时只换模型（供应商不变）→ 允许保存，但不热同步', async () => {
     const onModelsChanged = vi.fn(async () => {})
     const activeTasks: FlowTask[] = [
       {
@@ -236,6 +237,7 @@ describe('面板供应商/模型改动热生效', () => {
         currentAgent: 'worker',
         worktreePath: '/wt',
         branch: 'task/t-1',
+        running: true,
       },
     ]
     server = await startPanelServer({
@@ -251,5 +253,40 @@ describe('面板供应商/模型改动热生效', () => {
     })
     expect(res.status).toBe(200)
     expect(onModelsChanged).not.toHaveBeenCalled()
+  })
+
+  it('任务停在 waiting_user（没有轮次在跑）→ 换供应商也允许，并触发热同步', async () => {
+    const onModelsChanged = vi.fn(async () => {})
+    const parked: FlowTask[] = [
+      {
+        projectId: 'p1',
+        taskId: 't-1',
+        title: '卡在等用户',
+        phase: 'waiting_user',
+        currentAgent: 'planner',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        worktreePath: '/wt',
+        branch: 'task/t-1',
+        running: false,
+      },
+    ]
+    server = await startPanelServer({
+      source: sourceWith(onModelsChanged, () => parked),
+      port: 0,
+      dataDir,
+    })
+
+    const res = await fetch(`${server.url}/api/projects/p1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: patchBody('anthropicP', 'm-claude'),
+    })
+    expect(res.status).toBe(200)
+    expect(onModelsChanged).toHaveBeenCalledWith('p1')
+
+    const persisted = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { models: Record<string, { provider: string }> }
+    expect(persisted.models.worker!.provider).toBe('anthropicP')
   })
 })

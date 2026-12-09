@@ -151,7 +151,7 @@ export function createPanelDataSource(
     // 项目编辑/删除：只写 project.json，需重启生效；内存清单同步更新，避免面板留着已删的行。
     readProject: (projectId: string) => readProjectEditView(dataDir, projectId),
     saveProject: async (projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView> => {
-      // 切供应商/模型只有在无活跃任务时才允许热生效；这里先算出「模型配置有没有变」
+      // 换供应商/模型只有在「没有轮次在跑」时才允许热生效；这里先算出「模型配置有没有变」
       const active = options.listActiveTasks
         ? await options.listActiveTasks(projectId).catch(() => undefined)
         : undefined
@@ -176,10 +176,13 @@ export function createPanelDataSource(
           }
         }
       }
-      if (providerChanged && active && active.length > 0) {
+      // 拦的判据是「有轮次正在跑」，不是「有活跃任务」：等用户回话 / 停在 blocked 的
+      // 任务没在跑，不该把人锁死（中转商挂掉时正是靠换供应商把任务救回来）。
+      const busy = (active ?? []).some((task) => task.running === true)
+      if (providerChanged && busy) {
         throw new ProjectEditError(
           'conflict',
-          `项目 "${projectId}" 当前有 ${active.length} 个活跃任务，请先完成或驳回后再切换供应商`,
+          `项目 "${projectId}" 有正在执行的轮次，等这一棒跑完（或先发 /stop）后再切换供应商`,
         )
       }
       const view = await saveProjectEdit(dataDir, projectId, patch)
@@ -198,8 +201,8 @@ export function createPanelDataSource(
           harness: view.harness,
         })
       }
-      // 供应商/模型（含每个 agent 的 harness）在无活跃任务时热生效：同步内存配置并释放旧会话
-      if (modelsChanged && (!active || active.length === 0)) {
+      // 供应商/模型（含每个 agent 的 harness）在没有轮次在跑时热生效：同步内存配置并释放旧会话
+      if (modelsChanged && !busy) {
         await options.onModelsChanged?.(projectId)
       }
       return view
