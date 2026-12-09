@@ -80,6 +80,32 @@ export class FileMemoryPort implements MemoryPort {
     }
   }
 
+  /**
+   * 结单/驳回时对三个可整理桶做一次强制整桶清理（跳过软上限与指纹闸）。
+   * 单桶失败只告警，绝不让清理问题改写结单/驳回结论。
+   */
+  private async compactAllForClose(projectId: string, phase: 'close' | 'reject'): Promise<void> {
+    const targets = [
+      { scope: 'L1' as const, projectId, bucket: 'project-memory' as const },
+      { scope: 'L2' as const, bucket: 'user-preferences' as const },
+      { scope: 'L2' as const, bucket: 'auditor-identity' as const },
+    ]
+    for (const target of targets) {
+      try {
+        const result = await this.options.pipeline.compactBucket({ ...target, force: true })
+        if (result.status === 'completed') {
+          console.log(
+            `[memory] ${phase} compact ok bucket=${target.bucket} applied=${result.appliedCount} dropped=${result.droppedCount} purged=${result.purgedCount}`,
+          )
+        }
+      } catch (err) {
+        console.warn(
+          `[memory] ${phase} compact failed bucket=${target.bucket}: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+    }
+  }
+
   private async executeJob(job: MemoryQueueJob): Promise<void> {
     if (job.kind === 'consolidate') {
       const result = await this.options.pipeline.consolidateL1({
@@ -101,6 +127,8 @@ export class FileMemoryPort implements MemoryPort {
         triggerSource: 'task_close',
       })
       this.warnConsolidate(job.projectId, job.taskId, result)
+      // 结单是天然复核点：强制整桶清理，避免污染条目因未触软上限而永不瘦身
+      await this.compactAllForClose(job.projectId, 'close')
       await this.options.pipeline.rollupL2({ projectId: job.projectId })
       this.options.pipeline.purgeAllInactive(job.projectId)
       return
@@ -254,6 +282,8 @@ export class FileMemoryPort implements MemoryPort {
     this.queue.cancelTask(projectId, taskId)
     await this.queue.drain(this.closeDrainTimeoutMs)
     this.options.pipeline.rollbackTaskMemories(projectId, taskId)
+    // 驳回同样在结单边界上：回退后强制整桶清理，顺手清掉被本次驳回放大的冗余
+    await this.compactAllForClose(projectId, 'reject')
     this.options.pipeline.pruneDeadRefs(projectId)
     this.options.pipeline.purgeAllInactive(projectId)
   }
