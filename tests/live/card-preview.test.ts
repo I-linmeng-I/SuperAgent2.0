@@ -434,7 +434,7 @@ describe('播报卡真机预览', () => {
       const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
       ctrl.onActivity({ kind: 'reasoning', text: '先跑一下类型检查，再翻一下渲染层的代码。' })
       await sleep(800)
-      // 终端失败：标题红叉 + exit 1，正文只留输出末尾 10 行
+      // 终端运行时报告失败：标题红叉（不带退出码），正文只留输出末尾 10 行
       ctrl.onActivity({ kind: 'tool', text: 'npm run typecheck', toolName: 'powershell', shell: true })
       await sleep(600)
       ctrl.onActivity({
@@ -443,7 +443,6 @@ describe('播报卡真机预览', () => {
         toolName: 'powershell',
         command: 'npm run typecheck',
         ok: false,
-        exitCode: 1,
         output: [
           '> superagent@0.0.1 typecheck',
           '> tsc --noEmit',
@@ -479,7 +478,6 @@ describe('播报卡真机预览', () => {
         toolName: 'powershell',
         command: 'npx vitest run tests/flows',
         ok: true,
-        exitCode: 0,
         output: Array.from({ length: 14 }, (_, i) => `tests/flows/case-${i + 1}.test.ts passed`).join('\n'),
       })
       // 留一段时间给用户看「最新一段展开、前面几段已收起」的在跑状态

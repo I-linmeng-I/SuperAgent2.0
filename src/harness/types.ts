@@ -252,16 +252,19 @@ export type HarnessEvent =
       /** 终端 / shell 类工具（copilot 的 `powershell` 等，由 `shellToolInfo` 判定）。 */
       shell?: true
     }
-  /** 终端 / shell 工具结束：带输出与退出码（仅 shell 工具发，其余工具不发以免刷屏）。 */
+  /** 终端 / shell 工具结束：带输出与成败（仅 shell 工具发，其余工具不发以免刷屏）。 */
   | {
       type: 'tool-result'
       name: string
       /** 命令原文（与 `tool-call` 的 `detail` 配对，供思考卡定位终端段）。 */
       command?: string
-      /** 命令是否失败（退出码非 0 或执行失败）。 */
+      /**
+       * 执行层报告的成败。
+       *
+       * 只信运行时自己给的 `success`：命令自身的退出码不稳定（外层 PowerShell 进程
+       * 退出码恒为 0，CLI 合成标记的标识名随命令变化），**不用它判成败**。
+       */
       ok: boolean
-      /** 退出码；未知时缺失（不猜测）。 */
-      exitCode?: number
       /** 命令输出原文（含 CLI 合成标记；显示层负责剥标记并只取尾部若干行）。 */
       output?: string
     }
@@ -302,10 +305,8 @@ export interface ActivityEvent {
   lineTo?: number
   /** 终端 / shell 类工具 */
   shell?: boolean
-  /** 仅终端结果：命令是否失败 */
+  /** 仅终端结果：命令是否失败（取运行时自己的成败判定） */
   ok?: boolean
-  /** 仅终端结果：退出码 */
-  exitCode?: number
   /** 仅终端结果：命令输出原文 */
   output?: string
   /** 仅终端结果：命令原文 */

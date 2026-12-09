@@ -37,10 +37,8 @@ export interface ThinkingActivityEvent {
   lineTo?: number
   /** 仅工具事件：终端 / shell 类工具（各自成段） */
   shell?: boolean
-  /** 仅终端结果：命令是否失败 */
+  /** 仅终端结果：命令是否失败（取运行时自己的成败判定） */
   ok?: boolean
-  /** 仅终端结果：退出码 */
-  exitCode?: number
   /** 仅终端结果：命令输出原文 */
   output?: string
   /** 仅终端结果：命令原文 */
@@ -80,7 +78,7 @@ interface SegmentRec {
   dirty: boolean
   closed: boolean
   /** 终端段（shell 命令）：命令 + 结束状态；正文是输出末尾若干行 */
-  terminal?: { command: string; ok?: boolean; exitCode?: number }
+  terminal?: { command: string; ok?: boolean }
 }
 
 function cleanOneLine(text: string, max: number): string {
@@ -141,7 +139,6 @@ export function createThinkingStreamController(
       return formatTerminalTitle({
         command: rec.terminal.command,
         ...(rec.terminal.ok === false ? { failed: true } : {}),
-        ...(rec.terminal.exitCode === undefined ? {} : { exitCode: rec.terminal.exitCode }),
       })
     }
     return rec.kind === 'tool'
@@ -266,7 +263,6 @@ export function createThinkingStreamController(
     if (found === undefined) return
     const rec = found
     rec.terminal!.ok = event.ok === true
-    if (event.exitCode !== undefined) rec.terminal!.exitCode = event.exitCode
 
     const body = event.output === undefined ? '' : formatTerminalOutput(event.output)
     if (body !== '') {

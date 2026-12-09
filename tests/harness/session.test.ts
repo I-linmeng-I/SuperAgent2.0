@@ -12,7 +12,7 @@ import path from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { createClient } from '../../src/harness/copilot/client.js'
-import { createSession, normalizeEvent, readShellResult } from '../../src/harness/copilot/session.js'
+import { createSession, normalizeEvent, stripShellMarkers } from '../../src/harness/copilot/session.js'
 import type { SessionEvent } from '@microsoft/copilot-sdk'
 import type { SessionHandle } from '../../src/harness/types.js'
 import { expectHarnessErrorAsync, inference, liveInference } from './helpers.js'
@@ -136,28 +136,19 @@ describe('normalizeEvent 归一化（缺陷 B）', () => {
   })
 })
 
-describe('readShellResult 终端结果解析', () => {
-  it('剥掉 CLI 合成标记，取命令真实退出码（标识名随命令变化）', () => {
+describe('stripShellMarkers 终端结果清洗', () => {
+  it('剥掉 CLI 合成的会话行与退出码行，只留命令输出', () => {
     const raw = 'line 1\nline 2\nexit_corrected=0\n<shellId: 2 completed with exit code 0>'
-    expect(readShellResult(raw, 0, true)).toEqual({
-      output: 'line 1\nline 2',
-      exitCode: 0,
-      ok: true,
-    })
+    expect(stripShellMarkers(raw)).toBe('line 1\nline 2')
   })
 
-  it('标记里的退出码非 0 → 失败（外层 PowerShell 退出码恒 0，不能用它判定）', () => {
+  it('标记行标识名随命令变化，同样剥掉；不解析其中的退出码', () => {
     const raw = "'x' is not recognized.\nexit1=1\n<shellId: 1 completed with exit code 0>"
-    expect(readShellResult(raw, 0, true)).toEqual({
-      output: "'x' is not recognized.",
-      exitCode: 1,
-      ok: false,
-    })
+    expect(stripShellMarkers(raw)).toBe("'x' is not recognized.")
   })
 
-  it('无标记时退回执行层上报的退出码，再退回 success；都不猜测', () => {
-    expect(readShellResult('boom', 3, false)).toEqual({ output: 'boom', exitCode: 3, ok: false })
-    expect(readShellResult('ok\n\n', undefined, true)).toEqual({ output: 'ok', ok: true })
+  it('没有标记时原样返回，只去掉末尾空行', () => {
+    expect(stripShellMarkers('boom\n\n')).toBe('boom')
   })
 })
 

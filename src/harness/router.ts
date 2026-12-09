@@ -201,7 +201,6 @@ export class RuntimeRouter {
             toolName: event.name,
             ok: event.ok,
             ...(event.command === undefined ? {} : { command: event.command }),
-            ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
             ...(event.output === undefined ? {} : { output: event.output }),
           })
         } catch {

@@ -142,44 +142,27 @@ function toolCallLineRange(args: unknown): { from: number; to?: number } | undef
 /** CLI 在 shell 结果末尾追加的会话行（如 `<shellId: 1 completed with exit code 0>`） */
 const SHELL_SESSION_MARKER = /^<shellId:.*>$/
 /** CLI 在 shell 结果末尾追加的退出码行；标识名随命令变化（实测 `exit1` / `exit_literal` / `EXITCODE`） */
-const SHELL_EXIT_MARKER = /^[A-Za-z_][A-Za-z0-9_]*=(-?\d+)$/
+const SHELL_EXIT_MARKER = /^[A-Za-z_][A-Za-z0-9_]*=-?\d+$/
 
 /**
- * 从 CLI shell 结果里剥出「命令真实退出码」与纯命令输出。
+ * 剥掉 CLI 在 shell 结果尾部合成的标记行，只留命令自身的输出。
  *
- * CLI 会在结果尾部合成两类标记：`<shellId: N ... exit code M>`（会话退出码，恒 0）与
- * 一行 `<标识>=<退出码>`（**命令自身**的退出码，标识名随命令变化）。后者比
- * `shellExecution.exitCode`（外层 PowerShell 进程的退出码，实测恒 0）可靠，故优先取它。
- * 两者都拿不到时退回 `shellExecution.exitCode`，再退回 `success`；绝不猜测。
+ * CLI 会在结果尾部追加 `<shellId: N ... exit code M>` 与一行 `<标识>=<码>`（标识名随命令变化）。
+ * 两者都不是命令输出，展示前剥掉。**不解析**其中的退出码：命令退出码不稳定
+ * （外壳进程退出码恒 0，标记行标识名不固定），成败只信运行时给的 `success`。
  */
-export function readShellResult(
-  raw: string,
-  reportedExitCode: number | undefined,
-  success: boolean,
-): { output: string; exitCode?: number; ok: boolean } {
+export function stripShellMarkers(raw: string): string {
   const lines = raw.replace(/\r\n/g, '\n').split('\n')
   while (lines.length > 0 && (lines[lines.length - 1] ?? '').trim() === '') lines.pop()
-  let exitCode: number | undefined
   for (let guard = 0; guard < 3 && lines.length > 0; guard += 1) {
     const last = (lines[lines.length - 1] ?? '').trim()
-    if (SHELL_SESSION_MARKER.test(last)) {
-      lines.pop()
-      continue
-    }
-    const marker = SHELL_EXIT_MARKER.exec(last)
-    if (marker?.[1] !== undefined) {
-      exitCode ??= Number(marker[1])
+    if (SHELL_SESSION_MARKER.test(last) || SHELL_EXIT_MARKER.test(last)) {
       lines.pop()
       continue
     }
     break
   }
-  const resolved = exitCode ?? reportedExitCode
-  return {
-    output: lines.join('\n'),
-    ...(resolved === undefined ? {} : { exitCode: resolved }),
-    ok: resolved === undefined ? success : resolved === 0,
-  }
+  return lines.join('\n')
 }
 
 /**
@@ -480,18 +463,13 @@ function wrapSession(raw: CopilotSession, spec: SessionSpec): SessionHandle {
           if (info === undefined) return
           shellCalls.delete(event.data.toolCallId)
           const raw = event.data.result?.detailedContent ?? event.data.result?.content ?? ''
-          const summary = readShellResult(
-            raw,
-            event.data.shellExecution?.exitCode,
-            event.data.success === true,
-          )
+          const output = stripShellMarkers(raw)
           handler({
             type: 'tool-result',
             name: info.name,
             ...(info.command === undefined ? {} : { command: info.command }),
-            ok: summary.ok,
-            ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
-            ...(summary.output === '' ? {} : { output: summary.output }),
+            ok: event.data.success === true,
+            ...(output === '' ? {} : { output }),
           })
           return
         }

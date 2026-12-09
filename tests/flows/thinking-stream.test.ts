@@ -68,13 +68,11 @@ describe('THINKING-CARD 卡片结构', () => {
     expect(formatToolLine({ name: 'powershell' })).toBe('- **powershell**')
   })
 
-  it('终端标题：成功用 ▶、失败用 ❌ 并带 exit N', () => {
+  it('终端标题：默认 ▶、运行时报告失败才 ❌，都不带退出码', () => {
     expect(formatTerminalTitle({ command: 'npm run typecheck' })).toBe(
       '▶ **Terminal** `npm run typecheck`',
     )
-    expect(formatTerminalTitle({ command: 'npm t', failed: true, exitCode: 1 })).toBe(
-      '❌ **Terminal** `npm t` -> exit 1',
-    )
+    expect(formatTerminalTitle({ command: 'npm t', failed: true })).toBe('❌ **Terminal** `npm t`')
   })
 
   it('终端输出只保留末尾 10 行，前面的完全不显示', () => {
@@ -198,7 +196,6 @@ describe('THINKING-STREAM 控制器', () => {
       toolName: 'powershell',
       command: 'npm run typecheck',
       ok: false,
-      exitCode: 1,
       output: 'src/a.ts(1,2): error TS1',
     })
 
@@ -207,11 +204,11 @@ describe('THINKING-STREAM 控制器', () => {
 
     expect(segments).toHaveLength(2)
     expect(segments[1]?.title).toBe('▶ **Terminal** `npm run typecheck`')
-    // 失败不等收口，立即改标题
-    expect(segments[1]?.retitles.at(-1)).toBe('❌ **Terminal** `npm run typecheck` -> exit 1')
+    // 运行时报告失败 → 不等收口，立即改标题（不带退出码）
+    expect(segments[1]?.retitles.at(-1)).toBe('❌ **Terminal** `npm run typecheck`')
     // 正文只放纯输出
     expect(segments[1]?.updates.at(-1)).toBe('```\nsrc/a.ts(1,2): error TS1\n```')
-    expect(segments[1]?.closedTitle).toBe('❌ **Terminal** `npm run typecheck` -> exit 1')
+    expect(segments[1]?.closedTitle).toBe('❌ **Terminal** `npm run typecheck`')
     expect(summaries[0]).toBe('🧠 **[worker] 已思考（3s · 1 次工具调用）**')
   })
 

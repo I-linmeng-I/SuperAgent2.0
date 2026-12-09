@@ -66,21 +66,15 @@ export function formatToolSegmentTitle(input: { done: boolean; count: number }):
 }
 
 /**
- * 终端（shell 命令）段标题：`▶ **Terminal** \`cmd\``；失败时 `❌ **Terminal** \`cmd\` -> exit N`。
+ * 终端（shell 命令）段标题：`▶ **Terminal** \`cmd\``；运行时报告执行失败时 `❌ **Terminal** \`cmd\``。
  *
  * 飞书图标库没有稳定的「终端」图标，退回向右指的启动三角 `▶`。命令里的反引号会
- * 破坏行内代码，替换成单引号。
+ * 破坏行内代码，替换成单引号。**不显示退出码** —— 命令退出码不稳定，见 `stripShellMarkers`。
  */
-export function formatTerminalTitle(input: {
-  command: string
-  failed?: boolean
-  exitCode?: number
-}): string {
+export function formatTerminalTitle(input: { command: string; failed?: boolean }): string {
   const command = input.command.replace(/`/g, "'").trim() || '…'
   const head = input.failed === true ? '❌' : '▶'
-  const tail =
-    input.failed === true && input.exitCode !== undefined ? ` -> exit ${input.exitCode}` : ''
-  return `${head} **Terminal** \`${command}\`${tail}`
+  return `${head} **Terminal** \`${command}\``
 }
 
 /** 终端段正文保留的输出行数（前面的完全不显示，不是折叠） */
