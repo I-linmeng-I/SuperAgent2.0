@@ -973,9 +973,15 @@ function fillModelSelect(select, models, current, keepMissing) {
   select.value = list.some((model) => model.id === current) ? current : list[0].id;
 }
 
+// 刚建出来的空下拉没有 value：首次刷新时回退到已保存的模型，
+// 否则会默认选中登记表里第一个，看着像「换模型不生效」。
+function pickModelValue(selectValue, initial) {
+  return selectValue || initial || '';
+}
+
 /** 按「供应商 + harness」刷新模型下拉，并在订阅拉取失败时如实提示。 */
 function wireModelPicker(options) {
-  const { select, providerSelect, harnessSelect, view, note } = options;
+  const { select, providerSelect, harnessSelect, view, note, initial } = options;
   let loading = false;
 
   const registryModels = () => {
@@ -992,7 +998,7 @@ function wireModelPicker(options) {
 
   const refresh = async (keepMissing = true) => {
     if (loading) return;
-    const current = select.value;
+    const current = pickModelValue(select.value, initial);
     if (providerSelect.value !== SUBSCRIPTION_PROVIDER) {
       fillModelSelect(select, registryModels(), current, keepMissing);
       if (note) {
@@ -1181,6 +1187,7 @@ async function openProjectEditor(row) {
       harnessSelect: hSel,
       view,
       note: roleNote,
+      initial: cfg.model || '',
     });
 
     const sel = el('select');
