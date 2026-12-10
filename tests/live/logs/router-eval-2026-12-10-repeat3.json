@@ -1,0 +1,210 @@
+{
+  "provider": "TeamRouter",
+  "model": "deepseek-flash",
+  "at": "2026-12-10T14:25:44.023Z",
+  "rows": [
+    {
+      "id": "RT-01",
+      "title": "话题外顺嘴延续（核心正向）",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-1 期望 attach→task-1",
+          "raw": "{\"decision\":\"attach\",\"task_id\":\"task-1\",\"title\":null}",
+          "ms": 17995
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-1 期望 attach→task-1",
+          "raw": "```json\n{\n    \"decision\": \"attach\",\n    \"task_id\": \"task-1\",\n    \"title\": null\n}\n```",
+          "ms": 1979
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-1 期望 attach→task-1",
+          "raw": "```json\n{\n    \"decision\": \"attach\",\n    \"task_id\": \"task-1\",\n    \"title\": null\n}\n```",
+          "ms": 2001
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-02",
+      "title": "话题内但其实是无关新事（反向陷阱）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"撰写下周一项目周报（按本周进展）\" 期望 create(含 周报)",
+          "raw": "```json\n{\n    \"decision\": \"create\",\n    \"task_id\": null,\n    \"title\": \"撰写下周一项目周报（按本周进展）\"\n}\n```",
+          "ms": 1922
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"撰写下周一项目周报，按本周进展整理\" 期望 create(含 周报)",
+          "raw": "```json\n{\n    \"decision\": \"create\",\n    \"task_id\": null,\n    \"title\": \"撰写下周一项目周报，按本周进展整理\"\n}\n```",
+          "ms": 1691
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"撰写下周一项目周报，按本周进展整理\" 期望 create(含 周报)",
+          "raw": "{\n  \"decision\": \"create\",\n  \"task_id\": null,\n  \"title\": \"撰写下周一项目周报，按本周进展整理\"\n}",
+          "ms": 2077
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-03",
+      "title": "两个活跃任务按对象选对",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{\"decision\":\"attach\",\"task_id\":\"task-2\",\"title\":null}",
+          "ms": 2420
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{\"decision\": \"attach\", \"task_id\": \"task-2\", \"title\": null}",
+          "ms": 2456
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{\n    \"decision\": \"attach\",\n    \"task_id\": \"task-2\",\n    \"title\": null\n}",
+          "ms": 2398
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-04",
+      "title": "标题看不出差异，只能靠 progress 判断（本轮改动价值）",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{\"decision\": \"attach\", \"task_id\": \"task-2\", \"title\": null}",
+          "ms": 1849
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{\n    \"decision\": \"attach\",\n    \"task_id\": \"task-2\",\n    \"title\": null\n}",
+          "ms": 1585
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{\n    \"decision\": \"attach\",\n    \"task_id\": \"task-2\",\n    \"title\": null\n}",
+          "ms": 2921
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-05",
+      "title": "完全无关的新需求",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"更换 App 图标为新 logo\" 期望 create(含 图标/logo/Logo/LOGO)",
+          "raw": "{\"decision\":\"create\",\"task_id\":null,\"title\":\"更换 App 图标为新 logo\"}",
+          "ms": 2752
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"更换 App 图标为新 logo\" 期望 create(含 图标/logo/Logo/LOGO)",
+          "raw": "```json\n{\n    \"decision\": \"create\",\n    \"task_id\": null,\n    \"title\": \"更换 App 图标为新 logo\"\n}\n```",
+          "ms": 1834
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"更换 App 图标为新 logo\" 期望 create(含 图标/logo/Logo/LOGO)",
+          "raw": "```json\n{\n    \"decision\": \"create\",\n    \"task_id\": null,\n    \"title\": \"更换 App 图标为新 logo\"\n}\n```",
+          "ms": 1523
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-06",
+      "title": "模棱两可：同一领域但目标不同（宁可新建）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"登录接口 token 过期时间改为 7 天并同步调整后端配置\" 期望 create(含 token/Token/过期)",
+          "raw": "```json\n{\n    \"decision\": \"create\",\n    \"task_id\": null,\n    \"title\": \"登录接口 token 过期时间改为 7 天并同步调整后端配置\"\n}\n```",
+          "ms": 2603
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"登录接口 token 过期时间改为 7 天并调整后端配置\" 期望 create(含 token/Token/过期)",
+          "raw": "{\"decision\": \"create\", \"task_id\": null, \"title\": \"登录接口 token 过期时间改为 7 天并调整后端配置\"}",
+          "ms": 4049
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"登录接口 token 过期时间改为 7 天并调后端配置\" 期望 create(含 token/Token/过期)",
+          "raw": "{\"decision\":\"create\",\"task_id\":null,\"title\":\"登录接口 token 过期时间改为 7 天并调后端配置\"}",
+          "ms": 2958
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-07",
+      "title": "零活跃任务（必新建，不得编造 task_id）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"定义角色地面朝向合力方向的旋转逻辑\" 期望 create(含 朝向/旋转)",
+          "raw": "{\"decision\":\"create\",\"task_id\":null,\"title\":\"定义角色地面朝向合力方向的旋转逻辑\"}",
+          "ms": 5436
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"角色地面朝向合力方向旋转逻辑\" 期望 create(含 朝向/旋转)",
+          "raw": "{\"decision\":\"create\",\"task_id\":null,\"title\":\"角色地面朝向合力方向旋转逻辑\"}",
+          "ms": 2854
+        },
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"确定角色在地面/跳台朝向合力方向的旋转逻辑\" 期望 create(含 朝向/旋转)",
+          "raw": "{\n    \"decision\": \"create\",\n    \"task_id\": null,\n    \"title\": \"确定角色在地面/跳台朝向合力方向的旋转逻辑\"\n}",
+          "ms": 5911
+        }
+      ],
+      "pass": true
+    }
+  ]
+}
