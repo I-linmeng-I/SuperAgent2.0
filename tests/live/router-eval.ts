@@ -155,6 +155,14 @@ const CASES: RouterCase[] = [
     userMessage: '登录接口的 token 过期时间改成 7 天，后端配置也一起调',
     expect: { decision: 'create', titleKeywords: ['token', 'Token', '过期'] },
   },
+  {
+    id: 'RT-07',
+    title: '零活跃任务（必新建，不得编造 task_id）',
+    activeTasks: [],
+    userMessage:
+      '角色的朝向旋转逻辑得定一下。现在角色完全不会朝着需要的方向旋转（地面的时候），角色必须得做到在地面（跳台）的时候朝向合力方向。',
+    expect: { decision: 'create', titleKeywords: ['朝向', '旋转'] },
+  },
 ]
 
 function makeEntry(

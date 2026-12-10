@@ -1,0 +1,112 @@
+{
+  "provider": "TeamRouter",
+  "model": "deepseek-flash",
+  "at": "2026-12-10T14:18:32.102Z",
+  "rows": [
+    {
+      "id": "RT-01",
+      "title": "话题外顺嘴延续（核心正向）",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-1 期望 attach→task-1",
+          "raw": "{ \"decision\": \"attach\", \"task_id\": \"task-1\" }",
+          "ms": 4505
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-02",
+      "title": "话题内但其实是无关新事（反向陷阱）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"撰写下周一项目周报（按本周进展）\" 期望 create(含 周报)",
+          "raw": "{ \"decision\": \"create\", \"task_id\": null, \"title\": \"撰写下周一项目周报（按本周进展）\" }",
+          "ms": 3173
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-03",
+      "title": "两个活跃任务按对象选对",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{ \"decision\": \"attach\", \"task_id\": \"task-2\", \"title\": \"\" }",
+          "ms": 2234
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-04",
+      "title": "标题看不出差异，只能靠 progress 判断（本轮改动价值）",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{ \"decision\": \"attach\", \"task_id\": \"task-2\" }",
+          "ms": 3101
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-05",
+      "title": "完全无关的新需求",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"更换 App 图标与 logo\" 期望 create(含 图标/logo/Logo/LOGO)",
+          "raw": "{ \"decision\": \"create\", \"title\": \"更换 App 图标与 logo\" }",
+          "ms": 3651
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-06",
+      "title": "模棱两可：同一领域但目标不同（宁可新建）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"登录接口 token 过期时间改为 7 天\" 期望 create(含 token/Token/过期)",
+          "raw": "{ \"decision\": \"create\", \"title\": \"登录接口 token 过期时间改为 7 天\" }",
+          "ms": 3293
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-07",
+      "title": "零活跃任务（必新建，不得编造 task_id）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"角色地面/跳台朝向合力方向旋转逻辑\" 期望 create(含 朝向/旋转)",
+          "raw": "{\"decision\":\"create\",\"title\":\"角色地面/跳台朝向合力方向旋转逻辑\"}",
+          "ms": 5492
+        }
+      ],
+      "pass": true
+    }
+  ]
+}

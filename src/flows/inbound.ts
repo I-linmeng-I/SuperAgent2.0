@@ -738,7 +738,10 @@ export async function handleInbound(
     ...(deps.toolsFor(msg.projectId, 'router') ? { tools: deps.toolsFor(msg.projectId, 'router') } : {}),
   })
 
-  if (decision.decision === 'attach' && decision.task_id) {
+  // 白名单校验：attach 的 task_id 必须真在活跃任务清单里。
+  // 零活跃任务或模型把标题误填进 task_id 时无条件降级为 create，防止 sendToTask 无绑定炸毁整条消息。
+  const validTaskIds = new Set(snapshotList.map((e) => e.entryKey))
+  if (decision.decision === 'attach' && decision.task_id && validTaskIds.has(decision.task_id)) {
     const taskId = decision.task_id
     // 话题外发的消息要在旧任务话题内复述一条，否则用户看不到上下文（逐字投递，零改写）
     await deps.taskTopic.relay({ projectId: msg.projectId, taskId, text: msg.text })
@@ -748,7 +751,8 @@ export async function handleInbound(
     return { kind: 'attached', taskId }
   }
 
-  const taskId = await createTask(deps, msg, decision.title ?? msg.text)
+  const fallbackTitle = decision.title ?? decision.task_id ?? msg.text
+  const taskId = await createTask(deps, msg, fallbackTitle)
   return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
 }
 
