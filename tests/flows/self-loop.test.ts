@@ -130,6 +130,45 @@ describe('自交接空转护栏', () => {
     )
   })
 
+  it('多角色入口方案角色等用户拍板时，即使审计误判 PASS + to_agent=null 也不发合并卡', async () => {
+    const h = makeInboundHarness({
+      entries: launched,
+      workflow: [
+        {
+          role: 'design',
+          isEntry: true,
+          expectedOutput: '给出方案并等用户确认',
+          handsOffTo: ['coder'],
+          maxRejectRounds: 0,
+        },
+        {
+          role: 'coder',
+          isEntry: false,
+          expectedOutput: '实现代码',
+          handsOffTo: [],
+          maxRejectRounds: 2,
+        },
+      ],
+      decisions: [
+        decisionFixture({
+          verdict: 'PASS',
+          to_agent: null,
+          action: '维持现方案，等待用户拍板',
+        }),
+      ],
+      workerReplies: [
+        `方案已给出，未改代码。\n\n${WAITING_USER_MARKER}：地面朝向取哪个口径（A/B/C）`,
+      ],
+    })
+
+    await handleInbound(h.deps, msg())
+
+    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
+    expect(h.notify.askUser).toHaveBeenCalledTimes(1)
+    const merge = h.ops.filter((op) => op.op === 'merge' && op.bucket === 'active-tasks').at(-1)
+    expect(merge?.extra?.phase).toBe('waiting_user')
+  })
+
   it('换角色交接不受自交接上限影响', async () => {
     const h = makeInboundHarness({
       entries: launched,

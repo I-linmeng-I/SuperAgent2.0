@@ -2453,13 +2453,23 @@ export async function continueTask(
          * 第二轮工人明确说「我收到的只有上一棒的回传，没有你的确认」，仍在自转。
          * 这不是门禁，也不判断内容质量，只认机器标记与交接拓扑。
          *
-         * 结单（`to_agent=null`）豁免：没有下一棒就不存在空转，合并卡片本身就是
-         * 「等用户确认」的正确形态。2026-12-08 任务 `t-mxe8sfgb-001` 实测，工人写
-         * 「等待用户确认：这两项可以点「批准合并」吗？」（其实是在请求合并），
-         * 被这里拦成「本轮没有可继续的产出」，合并卡片三次都没发出去。
+         * 结单（`to_agent=null`）豁免仅限「真正的收尾合并」：
+         * 1. `to_agent === null` 且 `action` 明确是「提议合并」或「结单」；
+         * 2. 当前角色没有其他下游角色（单角色或最后一棒）。
+         * 2026-12-08 `t-mxe8sfgb-001`（收尾角色请求点「批准合并」）满足以上条件，正常放行发卡；
+         * 2026-12-10 `t-mxhhnvwm-002`（多角色入口方案角色写「等待用户确认：选 A/B/C」，审计误判
+         * `PASS + to_agent=null + action="维持现方案，等待用户拍板"`）不满足豁免，必须拦回 `waiting_user`，
+         * 防止用户一句话还没说就直接弹出合并审批卡。
          */
-        const closing = audit.decision.to_agent === null
-        const waiting = !closing && declaresWaitingUser(run.text)
+        const currentRoleDef = snapshot.workflow.find((role) => role.role === current)
+        const hasDownstream =
+          currentRoleDef !== undefined &&
+          currentRoleDef.handsOffTo.some((next) => next !== current)
+        const isExplicitCloseAction =
+          audit.decision.action === '提议合并' || audit.decision.action === '结单'
+        const allowWaitingOnClose =
+          audit.decision.to_agent === null && isExplicitCloseAction && !hasDownstream
+        const waiting = !allowWaitingOnClose && declaresWaitingUser(run.text)
         // 「自交接」= 下一棒还是本角色（与输入来自用户还是工人无关）
         const selfHandoff = audit.decision.to_agent === current
         const stuckSelfLoop = selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF

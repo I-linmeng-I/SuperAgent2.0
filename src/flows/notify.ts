@@ -9,18 +9,26 @@
  * 宁可崩溃后重发一条，不可静默丢一条。
  */
 
+import type { ContextUsage } from '../agents/runtime.js'
 import type { TaskDecision } from '../agents/decision.js'
-import type { MergeCardInput } from '../domain/ports.js'
+import type { MergeCardInput, ReplyTarget, ThinkingStreamHandle } from '../domain/ports.js'
 import type { OutboundFileContent, OutboundFormat, OutboundImageContent } from '../domain/message.js'
 import type { AnnounceDetail } from '../domain/gates.js'
-import { FAILURE_KIND_LABELS, type HarnessFailure } from '../harness/failures.js'
+import { FAILURE_KIND_LABELS, type FailureKind, type HarnessFailure } from '../harness/failures.js'
 import type { FileChangeStat } from '../git/index.js'
+import {
+  buildServiceElements,
+  buildUndoRoundButtonColumn,
+  type ServiceCardInput,
+} from '../lark/service-card.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 import type { TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
 import {
   VERDICT_CN,
   renderBaselineCardBody,
+  renderBodyElements,
+  renderContextUsageLine,
   renderHandoffCard,
   renderMergeCardBody,
 } from './render-card.js'
@@ -66,6 +74,10 @@ export interface MergeCardParams {
   fileSummaries?: ReadonlyMap<string, string>
   /** 工人最近一轮原文（兜底：没有 `fileSummaries` 时才用） */
   workerText?: string
+  /** 任务 worktree 绝对路径：冲突块里直接摆出来，用户要进目录处理 */
+  worktreePath?: string
+  /** 合并前必须让用户知道的风险（例：回退失败会留半成品）。逐条加 ⚠️ 渲染 */
+  warnings?: readonly string[]
 }
 
 /** 只依赖通信层里实际用到的几个方法，便于测试换 fake */
@@ -75,17 +87,61 @@ export interface NotifyLarkPort {
     taskId: string
     format: OutboundFormat
     content: string | object | OutboundFileContent | OutboundImageContent
+    /** 出站来源键（`/stop` 撤回本轮时排除自己的回执） */
+    sourceId?: string
   }): Promise<void>
   askUser(input: {
     projectId: string
     taskId?: string
+    target?: ReplyTarget
     userId: string
     userName?: string
     text: string
     /** 缺省 `text`；`markdown` 走飞书富文本（保留粗体 / 列表 / 代码块） */
     format?: 'text' | 'markdown'
+    /** 出站来源键（`/stop` 撤回本轮时排除自己的回执） */
+    sourceId?: string
   }): Promise<void>
   sendMergeCard(input: MergeCardInput): Promise<void>
+  /**
+   * 「一键启动本地服务」卡片（只有一个启动按钮）。
+   *
+   * 卡片构造留在 `lark/`（`buildServiceCard`），`flows/` 只给原料 ——
+   * 与合并卡同一条口径：通信层不认识业务概念。
+   */
+  sendServiceCard(input: {
+    projectId: string
+    taskId: string
+    label: string
+    command: string
+    args: readonly string[]
+    port?: number
+    url?: string
+    /** 出站来源键（`service-card:<handoffSeq>`）；撤回时识别服务卡并停进程 */
+    sourceId?: string
+  }): Promise<void>
+  /**
+   * 失败卡片（带「重试 / 放弃」按钮）。
+   *
+   * 卡片构造留在 `lark/` 层（`buildFailureCard`），`flows/` 只给原料 ——
+   * 与合并卡同一条口径：通信层不认识业务概念。
+   */
+  sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: FailureKind
+    reason: string
+    attemptNo: number
+    at: number
+    role?: string
+  }): Promise<void>
+  /** 可选：打开 CardKit 2.0 流式思考过程卡（缺省则编排层自动退回定时进度播报） */
+  openThinkingStream?(input: {
+    projectId: string
+    taskId: string
+    agent?: string
+  }): Promise<ThinkingStreamHandle | undefined>
 }
 
 /** 工人摘要（`compact` 档一行）的字数上限 */
@@ -138,7 +194,7 @@ export function formatWorkerBlock(input: {
     chars.length <= max
       ? chars.join('')
       : `${chars.slice(0, max).join('')}\n\n[…已截断，完整原文见 raw_turn.db]`
-  return `## [${input.agent}]\n\n${body}`
+  return `# [${input.agent}]\n\n${body}`
 }
 
 export function formatGateSummary(gate?: GateResultSummary): string {
@@ -206,6 +262,13 @@ export function formatHandoffMessage(input: {
   workerText?: string
   /** 文件名 → 一句话简介，来自 `changes.json`；透传给播报卡的「本轮修改」 */
   fileSummaries?: ReadonlyMap<string, string>
+  /**
+   * 本棒增量改动（相对开工快照）。播报卡「本轮修改」优先用它；
+   * 缺省才退回 `gate.changedFiles`（任务累计口径）。
+   */
+  roundChanges?: readonly FileChangeStat[]
+  /** 本棒结束时的上下文占用；缺省不显示 */
+  contextUsage?: ContextUsage
   /** 已完成条目，来自任务级 `progress.json`；由代码渲染成 `## 任务进度` 的 `-[x]` */
   done?: readonly string[]
   /** 仍未完成条目，来自本轮 `status.json`；由代码渲染成 `## 任务进度` 的 `-[ ]` */
@@ -215,7 +278,12 @@ export function formatHandoffMessage(input: {
 }): string {
   const head = input.workerBlock ?? input.workerText ?? input.workerLine
   if (input.detail === 'compact') {
-    return `${head}\n---\n${formatAuditLine(input)}`
+    // 紧凑档也带上上下文余量：它决定用户要不要结单，不能因为选了短播报就看不到。
+    const usage =
+      input.contextUsage === undefined
+        ? undefined
+        : renderContextUsageLine(input.contextUsage)
+    return [`${head}\n---\n${formatAuditLine(input)}`, usage ?? ''].filter(Boolean).join('\n')
   }
   return renderHandoffCard({
     body: head,
@@ -226,6 +294,8 @@ export function formatHandoffMessage(input: {
     ...(input.done ? { done: input.done } : {}),
     ...(input.todos ? { todos: input.todos } : {}),
     ...(input.risks ? { risks: input.risks } : {}),
+    ...(input.roundChanges ? { roundChanges: input.roundChanges } : {}),
+    ...(input.contextUsage ? { contextUsage: input.contextUsage } : {}),
   })
 }
 
@@ -245,6 +315,47 @@ const FAILURE_REPORT_MAX = 64
 /** 播报里的原因文本截断长度 */
 const FAILURE_REASON_MAX = 300
 
+/**
+ * 按执行层失败类别给出面向普通用户的行动指引。
+ * 目的：消除「甩一坨报错让人抓瞎」，让用户一眼知道该重发、等一会，还是截图找管理员。
+ */
+function failureAdviceForUser(failure: HarnessFailure): string {
+  const msg = failure.message || ''
+  if (/is not valid JSON|Unexpected token|JSON/i.test(msg)) {
+    return '刚才 AI 回复格式出了点小岔子，你可以把上一句话原样再发一遍；如果反复出现，请截图发给管理员。'
+  }
+  switch (failure.kind) {
+    case 'timeout':
+      return '这次处理耗时过长超时了，你可以稍等几秒把刚才的要求再发一遍，或拆成更小一步来提。'
+    case 'aborted':
+      return '本轮执行已被中途打断；如果想继续，直接再发一句说明即可。'
+    case 'provider':
+      return '后台模型服务暂时连不上或配置异常，重发一般解决不了，请把这条消息截图发给管理员处理。'
+    case 'permission-denied':
+      return '执行所需的操作权限被拦下了，请把这条消息截图发给管理员检查权限配置。'
+    case 'construction':
+      return '后台任务配置有误导致没法启动，重发一般解决不了，请把这条消息截图发给管理员检查。'
+    case 'lifecycle':
+      return '后台会话状态异常，可以先试着再发一遍消息，或发 `/reset` 重开会话；不行请截图找管理员。'
+    case 'runtime':
+    default:
+      return '系统刚才临时出了点故障（已有进度不受影响），可以先原样再试一次；如果还不行，请截图发给管理员。'
+  }
+}
+
+/** 顶栏已显示角色名（如 `[worker]`）时，剥掉正文首行重复的 `# [worker]` 或 `## [worker]` */
+function stripDuplicateHeading(text: string, title?: string): string {
+  if (!title) return text
+  const normalized = text.replace(/\r\n/g, '\n')
+  for (const prefix of [`# ${title.trim()}`, `## ${title.trim()}`]) {
+    if (!normalized.startsWith(prefix)) continue
+    const rest = normalized.slice(prefix.length)
+    if (rest !== '' && !rest.startsWith('\n')) continue
+    return rest.replace(/^\n+/, '')
+  }
+  return text
+}
+
 export class Notifier {
   /** 失败指纹 → 上次播报时间。`sendFailure` 专用，不落盘（进程重启重新开始抑制无妨）。 */
   private readonly failureReports = new Map<string, number>()
@@ -252,17 +363,23 @@ export class Notifier {
   constructor(private readonly deps: NotifyDeps) {}
 
   /**
-   * 合并播报（工人行 + 审计行），按 `handoff_seq` 去重。
+   * 合并播报（工人行 + 审计行 + 可选服务启动区），按 `handoff_seq` 去重。
    *
-   * `mention` 提供时改用 `@用户` 通道投递**同一条**文本：串行时（转人工、熔断）
-   * 调用方**不再**额外发一条「需你确认：…」—— 那会和这条重复。
+   * 走 CardKit 2.0 卡片投递：
+   * - `title` 提供时显示蓝底角色顶栏（如 `[worker]`），并自动剥掉正文首行同名 `## [worker]`；
+   * - `mention` 提供时置顶 `<at id=...></at>`，不另发第二条消息；
+   * - `service` 提供时把「一键启动本地服务」区直接拼在卡尾，并挂 `service-card:<handoffSeq>` 来源键供撤回停进程。
    */
   async sendHandoff(input: {
     projectId: string
     taskId: string
     handoffSeq: number
     text: string
+    /** 卡片顶栏标题（如 `[worker]`）；缺省则无顶栏 */
+    title?: string
     mention?: { userId: string; userName?: string }
+    /** 本棒声明的可运行本地服务；提供时直接内嵌在播报卡末尾 */
+    service?: Omit<ServiceCardInput, 'projectId' | 'taskId' | 'sourceId'>
   }): Promise<SendOutcome> {
     const effectKey = computeEffectKey({
       projectId: input.projectId,
@@ -276,27 +393,45 @@ export class Notifier {
       return 'duplicate'
     }
 
-    if (input.mention) {
-      await this.deps.lark.askUser({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        userId: input.mention.userId,
-        ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
-        text: input.text,
-        format: 'markdown',
-      })
-      this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
-        handoffSeq: input.handoffSeq,
-      })
-      return 'sent'
-    }
-
-    await this.deps.lark.sendToTask({
+    const bodyText = stripDuplicateHeading(input.text, input.title)
+    const undoColumn = buildUndoRoundButtonColumn({
       projectId: input.projectId,
       taskId: input.taskId,
-      // 播报正文含粗体 / 列表 / 代码块，必须走富文本；纯 text 会把 Markdown 原样显示
-      format: 'markdown',
-      content: input.text,
+    })
+    const actionElements: Record<string, unknown>[] = input.service
+      ? [
+          { tag: 'hr' },
+          ...buildServiceElements(
+            {
+              projectId: input.projectId,
+              taskId: input.taskId,
+              ...input.service,
+            },
+            { embedded: true, extraButtonColumns: [undoColumn] },
+          ),
+        ]
+      : [
+          { tag: 'hr' },
+          {
+            tag: 'column_set',
+            flex_mode: 'none',
+            horizontal_spacing: 'small',
+            columns: [undoColumn],
+          },
+        ]
+
+    // 播报走 CardKit 2.0 卡片：折叠面板、枚举着色、服务按钮与撤回按钮都在同一张卡里完成
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      ...(input.title ? { title: input.title } : {}),
+      buttons: [],
+      ...(input.service ? { sourceId: `service-card:${input.handoffSeq}` } : {}),
+      elements: [
+        ...(input.mention ? [{ tag: 'markdown', content: `<at id=${input.mention.userId}></at>` }] : []),
+        ...renderBodyElements(bodyText),
+        ...actionElements,
+      ],
     })
     this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
       handoffSeq: input.handoffSeq,
@@ -338,6 +473,7 @@ export class Notifier {
         ...(input.mention.userName === undefined ? {} : { userName: input.mention.userName }),
         text: input.text,
         format: 'markdown',
+        sourceId: input.sourceId,
       })
     } else {
       await this.deps.lark.sendToTask({
@@ -345,11 +481,118 @@ export class Notifier {
         taskId: input.taskId,
         format: 'markdown',
         content: input.text,
+        sourceId: input.sourceId,
       })
     }
     this.markEffect(input.projectId, input.taskId, effectKey, 'charter-write', {
       sourceId: input.sourceId,
       ordinal,
+    })
+    return 'sent'
+  }
+
+  /**
+   * 长轮进度播报（每 N 分钟一条，见 docs/orchestration.md §9.2）。
+   *
+   * 刻意**不查账不记账**：进度播报丢一条无所谓，重复发才是坏事；而崩溃重启时
+   * 本轮早已不在，账本对这里没有价值。也刻意不支持 `mention` —— @ 会把每 5 分钟
+   * 一条的进度推到手机通知上，比现在还吵。
+   *
+   * 发送失败一律吞掉：播报是旁路信息，绝不能因为它把这一棒判成失败。
+   */
+  async sendProgress(input: { projectId: string; taskId: string; text: string }): Promise<void> {
+    try {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'markdown',
+        content: input.text,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[progress] 播报发送失败（忽略） task=${input.taskId}: ${message}`)
+    }
+  }
+
+  /** 是否支持流式思考过程卡（通信层实现了 `openThinkingStream` 即启用） */
+  supportsThinkingStream(): boolean {
+    return typeof this.deps.lark.openThinkingStream === 'function'
+  }
+
+  /** 打开一张流式思考过程卡；未启用或失败返回 `undefined` */
+  async openThinkingStream(input: {
+    projectId: string
+    taskId: string
+    agent?: string
+  }): Promise<ThinkingStreamHandle | undefined> {
+    if (!this.deps.lark.openThinkingStream) return undefined
+    try {
+      return await this.deps.lark.openThinkingStream(input)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[thinking-stream] 开卡失败（忽略） task=${input.taskId}: ${message}`)
+      return undefined
+    }
+  }
+
+  /**
+   * 旁路信息（按钮回执等）：同样**不查账不记账**，发送失败吞掉。
+   *
+   * 与 `sendProgress` 的区别只在日志前缀与语义 —— 点击回执不能因投递失败把
+   * 一次已经发生的操作报成失败。
+   */
+  async sendNotice(input: { projectId: string; taskId: string; text: string }): Promise<void> {
+    try {
+      await this.deps.lark.sendToTask({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        format: 'markdown',
+        content: input.text,
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[notice] 播报发送失败（忽略） task=${input.taskId}: ${message}`)
+    }
+  }
+
+  /**
+   * 「一键启动本地服务」独立卡片：每棒最多一张，按 `handoffSeq` 幂等。
+   *
+   * 注：正常播报已通过 `sendHandoff({ service })` 内嵌在同一张卡片里；本方法保留
+   * 供独立重发或测试调用。
+   */
+  async sendServiceCard(input: {
+    projectId: string
+    taskId: string
+    handoffSeq: number
+    label: string
+    command: string
+    args: readonly string[]
+    port?: number
+    url?: string
+  }): Promise<SendOutcome> {
+    const effectKey = computeEffectKey({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      step: 'send-service',
+      sourceId: String(input.handoffSeq),
+      ordinal: 0,
+    })
+    if (this.deps.transcript.getEffect(input.projectId, input.taskId, effectKey)) {
+      return 'duplicate'
+    }
+    await this.deps.lark.sendServiceCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      label: input.label,
+      command: input.command,
+      args: input.args,
+      ...(input.port === undefined ? {} : { port: input.port }),
+      ...(input.url === undefined ? {} : { url: input.url }),
+      sourceId: `service-card:${input.handoffSeq}`,
+    })
+    this.markEffect(input.projectId, input.taskId, effectKey, 'send', {
+      handoffSeq: input.handoffSeq,
     })
     return 'sent'
   }
@@ -429,10 +672,12 @@ export class Notifier {
       input.failure.message.length > FAILURE_REASON_MAX
         ? `${input.failure.message.slice(0, FAILURE_REASON_MAX)}…`
         : input.failure.message
+    const advice = failureAdviceForUser(input.failure)
     const lines = [
       `**⚠️ ${label}**（${input.scene}）`,
       `任务：\`${input.taskId}\`　项目：\`${input.projectId}\``,
-      `原因：${reason}`,
+      `👉 建议操作：${advice}`,
+      `错误详情（反馈排查用）：${reason}`,
     ]
     const content = lines.join('\n')
     try {
@@ -458,6 +703,47 @@ export class Notifier {
     }
   }
 
+  /**
+   * 发失败卡片（带「重试 / 放弃」）。
+   *
+   * 与 `sendFailure` 的分工：那条是**不可重试**失败的纯文字播报；这条用于
+   * 「已登记可重放」的失败，用户点「重试」就重放同一次入站处理。
+   *
+   * 去重沿用失败指纹（任务 + 类别 + 尝试序号）：同一次失败只发一张卡。
+   * 投递失败同样只吞掉 —— 失败通知不能再二次失败。
+   */
+  async sendFailureCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    kind: FailureKind
+    reason: string
+    attemptNo: number
+    role?: string
+  }): Promise<void> {
+    const key = `card\u0000${input.projectId}\u0000${input.taskId}\u0000${input.kind}\u0000${input.attemptNo}`
+    const now = Date.now()
+    const last = this.failureReports.get(key)
+    if (last !== undefined && now - last < FAILURE_REPORT_TTL_MS) return
+    if (this.failureReports.size >= FAILURE_REPORT_MAX) this.failureReports.clear()
+    this.failureReports.set(key, now)
+
+    try {
+      await this.deps.lark.sendFailureCard({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        title: input.title,
+        kind: input.kind,
+        reason: input.reason,
+        attemptNo: input.attemptNo,
+        at: now,
+        ...(input.role ? { role: input.role } : {}),
+      })
+    } catch {
+      // 见方法注释：通知是最后一道兜底，不能再抛
+    }
+  }
+
   /** 发送成功后记账。`recordEffect` 抛错不应让已发出的消息被当成失败。 */
   private markEffect(
     projectId: string,
@@ -476,6 +762,7 @@ export class Notifier {
   async askUser(input: {
     projectId: string
     taskId?: string
+    target?: ReplyTarget
     userId: string
     userName?: string
     text: string
@@ -484,6 +771,7 @@ export class Notifier {
     await this.deps.lark.askUser({
       projectId: input.projectId,
       ...(input.taskId ? { taskId: input.taskId } : {}),
+      ...(input.target ? { target: input.target } : {}),
       userId: input.userId,
       ...(input.userName ? { userName: input.userName } : {}),
       text: input.text,
@@ -495,7 +783,7 @@ export class Notifier {
    * 发合并审批卡。
    *
    * 正文在这里现算（`renderMergeCardBody`），通信层只拿到套好 header 所需的
-   * `title` / `tone` / `body` —— `lark/` 不认识「本轮修改」「门禁」这些业务概念。
+   * `title` / `tone` / `elements` —— `lark/` 不认识「本轮修改」「门禁」这些业务概念。
    */
   async sendMergeCard(input: MergeCardParams): Promise<void> {
     const body = renderMergeCardBody({
@@ -507,6 +795,8 @@ export class Notifier {
       ...(input.workerText ? { workerText: input.workerText } : {}),
       ...(input.conflictFiles ? { conflictFiles: input.conflictFiles } : {}),
       ...(input.conflictNotes ? { conflictNotes: input.conflictNotes } : {}),
+      ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
+      ...(input.warnings ? { warnings: input.warnings } : {}),
     })
 
     await this.deps.lark.sendMergeCard({
@@ -514,7 +804,33 @@ export class Notifier {
       taskId: input.taskId,
       title: input.title,
       body,
+      elements: renderBodyElements(body),
       ...(input.conflictFiles && input.conflictFiles.length > 0 ? { tone: 'warning' as const } : {}),
+    })
+  }
+
+  /**
+   * 权限卡：建单前的权限闸门用它把「缺什么」一次列全，只给一个「重试」按钮。
+   *
+   * 此时**还没有任务**（不建单正是闸门的目的），投递目标只能显式给 —— 直接回复
+   * 触发的那条用户消息。按钮回传 `{ action: 'retry-permission', token }`，由
+   * `src/index.ts` 分发给 `retryPermissionCreate`。
+   */
+  async sendPermissionCard(input: {
+    projectId: string
+    target: ReplyTarget
+    title: string
+    body: string
+    token: string
+  }): Promise<void> {
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      target: input.target,
+      title: input.title,
+      body: input.body,
+      tone: 'warning',
+      buttons: [{ action: 'retry-permission', label: '重试', type: 'primary' }],
+      payload: { token: input.token },
     })
   }
 
@@ -529,14 +845,16 @@ export class Notifier {
     files: readonly string[]
     detail?: string
   }): Promise<void> {
+    const body = renderBaselineCardBody({
+      files: input.files,
+      ...(input.detail ? { detail: input.detail } : {}),
+    })
     await this.deps.lark.sendMergeCard({
       projectId: input.projectId,
       taskId: input.taskId,
       title: `任务 ${input.taskId} 待合并：基线工作区有未提交改动`,
-      body: renderBaselineCardBody({
-        files: input.files,
-        ...(input.detail ? { detail: input.detail } : {}),
-      }),
+      body,
+      elements: renderBodyElements(body, '# 会被覆盖的改动'),
       tone: 'warning',
       buttons: [
         { action: 'commit-baseline', label: '提交基线改动并合并', type: 'primary' },
