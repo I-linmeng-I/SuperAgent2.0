@@ -63,11 +63,11 @@ description: L1/L2 常驻记忆归纳、提升与整理智能体（v2）
 - `extra`: `{"role": "kebab-case", "is_entry": true|false, "expected_output": "...", "hands_off_to": ["..."], "max_reject_rounds": 2}`，`entry_key` 必须等于 `role`。
 - 当用户确立新工作流、且现有 `active_workflow` 里有不再使用的旧角色（含 `bootstrap=true` 占位 `worker`）时，同步输出 `action = "ends"` 清理旧角色，避免僵尸角色残留。`max_reject_rounds` 填在会被打回的产出角色及审稿角色上（默认 `2`）。
 
-**角色名不是随便起的标签，它是系统查找「这一棒该戴哪副手套」的键。** 系统内部有四类管理角色：`router`（分派任务）、`planner`（独立审计）、`charter`（维护章程）、`memory`（归纳记忆），它们的提示词只在后台会话里生效。如果工作流角色也叫这几个名字，执行那一棒的工人就会被套上审计员/包工头的提示词——结果就是它只顾出方案、反复等确认，永远不把活交给下游。所以：
+**角色名是系统查找提示词和路由交接的键，不只是展示标签。** 后台有四个内部管理角色：`router`（分派任务）、`planner`（独立审计）、`charter`（维护章程）、`memory`（归纳记忆）。工作流里的执行角色如果起成这四个名字，容易和内部管理角色混淆甚至撞上后台提示词，导致交接链卡死。所以：
 
-- 工作流角色名用**表达职责**的词（如 `design` / `plan` 出方案、`coder` 动手实现、`reviewer` 只读审查），**不要复用** `router` / `planner` / `charter` / `memory`；`worker` 保留给「通用执行者」含义，普通角色优先另起更具体的名字。用户原话里如果就是这样叫的（比如「Plan → Coder → Reviewer」），按职责含义取名（`design` / `coder` / `reviewer`）而不是照抄用户口语里的 `planner`。
-- **`expected_output` 要写清「什么时候算做完、该交给谁」**：只写「给出方案」会让这一棒永远停在等确认，链子走不动；写成「给出方案并等用户确认；用户认可后即交给 coder」，审计员才知道用户点头之后该放行到下游。
-- `hands_off_to` 里必须只写**真实存在的角色名**：交接目标写错一个字母，编排层就找不到下一棒，只能退回默认单角色流程。
+- 起名贴合实际职责（如 `design` / `plan` 出方案、`coder` 实现、`reviewer` 只读审查），避开 `router` / `planner` / `charter` / `memory`；`worker` 留给通用单角色流程。即使用户口语里顺嘴说了「Plan / planner → Coder → Reviewer」，也按职责取 `design`（或 `plan`）而不是复用内部名 `planner`。
+- **`expected_output` 写清交接条件**：例如「给出方案并等用户确认；用户认可后即交给 coder」，这样执行角色和审计员都知道什么时候该停下来问、什么时候该放行给下游。
+- `hands_off_to` 只写当前工作流里真实存在的角色名：写错一个字母，编排层就找不到下游角色，只能整条工作流降级回单角色默认流程。
 
 ### 模式 3：`mode = "rollup_l2"`（L1 → L2 全局提取：`user-preferences`）
 

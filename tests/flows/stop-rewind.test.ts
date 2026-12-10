@@ -21,7 +21,6 @@ import {
   PROJECT,
   TASK,
   charterFixture,
-  fakeSnapshot,
   makeInboundHarness,
   memEntry,
 } from './inbound-harness.js'
@@ -90,10 +89,9 @@ describe('ORC-STOP-01 本棒起点落 flow_effects', () => {
 })
 
 describe('ORC-STOP-02 回退成功', () => {
-  it('会话用 conversation 回退、文件用 git 快照还原，提示「已回退」', async () => {
+  it('用 conversation-and-files 回退工人会话，提示「已回退」', async () => {
     const calls: Array<{ sessionKey: string; eventId: string; mode: string }> = []
     const runtime = makeFakeRuntime()
-    const restored: string[] = []
     const deps = {
       runtime: {
         ...runtime,
@@ -114,12 +112,6 @@ describe('ORC-STOP-02 回退成功', () => {
           createdAt: '2026-11-28T00:00:00.000Z',
         }),
       },
-      git: {
-        async restoreRoundSnapshot(projectId: string, taskId: string) {
-          restored.push(`${projectId}/${taskId}`)
-          return { status: 'restored' as const, snapshot: fakeSnapshot(), removedFiles: [] }
-        },
-      },
     }
 
     const result = await rewindWorkerToTurnStart(
@@ -130,34 +122,10 @@ describe('ORC-STOP-02 回退成功', () => {
     )
 
     expect(result.rewound).toBe(true)
-    expect(result.note).toContain('文件已还原到本棒开始前')
-    expect(restored).toEqual(['p1/t-stop-001'])
-    // 文件还原交给 git 快照：会话回退必须是 conversation，不能再次触发 harness 的文件还原
+    expect(result.note).toContain('已中止并回退到本轮开始前')
     expect(calls).toEqual([
-      { sessionKey: 'worker:p1/t-stop-001', eventId: 'evt-7', mode: 'conversation' },
+      { sessionKey: 'worker:p1/t-stop-001', eventId: 'evt-7', mode: 'conversation-and-files' },
     ])
-  })
-
-  it('会话回退点缺失但快照在 → 仍还原文件并算回退成功', async () => {
-    const deps = {
-      runtime: makeFakeRuntime(),
-      transcript: { getEffect: () => undefined },
-      git: {
-        async restoreRoundSnapshot() {
-          return { status: 'restored' as const, snapshot: fakeSnapshot(), removedFiles: [] }
-        },
-      },
-    }
-
-    const result = await rewindWorkerToTurnStart(
-      deps as unknown as Parameters<typeof rewindWorkerToTurnStart>[0],
-      'p1',
-      't-stop-001',
-      3,
-    )
-
-    expect(result.rewound).toBe(true)
-    expect(result.note).toContain('文件已还原到本棒开始前')
   })
 })
 

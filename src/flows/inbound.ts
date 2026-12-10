@@ -26,6 +26,7 @@ import { buildRestartPrompt, resolveRestateVerdict } from './deviation.js'
 import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, entryAgentOf, parseWorkflow, toTaskTitle } from './lifecycle.js'
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
+import { renderRoleScope } from './role-scope.js'
 import { evaluateCircuit, type CircuitLimits } from './circuit.js'
 import { computeEffectKey } from './effect-key.js'
 import type { WorktreeSnapshot } from '../git/snapshot.js'
@@ -2184,10 +2185,16 @@ export async function continueTask(
     // 本地端口已在建单时分配好（避开其他任务与已监听端口），这里注入给工人，
     // 任何需要监听端口的服务（网页、API、游戏服或带端口的测试）都应绑定它。
     const webPort = snapshot.charter.web_port
+    const scope = renderRoleScope({
+      workflow: snapshot.workflow,
+      role: current,
+      ...(snapshot.charter.bootstrap === true ? { bootstrap: true } : {}),
+    })
+    const withScope = scope ? `${baseOutput}\n\n${scope}` : baseOutput
     const expectedOutput =
       webPort !== undefined
-        ? `${baseOutput}\n本任务已分配本地端口 ${webPort}：凡本棒启动的本地服务（网页、API、游戏服等，含 TCP/UDP）或需要绑定端口的测试，必须监听 127.0.0.1:${webPort}（门禁命令也会自动注入 PORT=${webPort} / SUPERAGENT_PORT=${webPort}），并在产出里写出该地址。`
-        : baseOutput
+        ? `${withScope}\n本任务已分配本地端口 ${webPort}：凡本棒启动的本地服务（网页、API、游戏服等，含 TCP/UDP）或需要绑定端口的测试，必须监听 127.0.0.1:${webPort}（门禁命令也会自动注入 PORT=${webPort} / SUPERAGENT_PORT=${webPort}），并在产出里写出该地址。`
+        : withScope
 
     const turnAttachmentsBlock =
       input === 'user' && round === 1 ? formatTurnAttachmentsForWorker(msg.attachments) : ''

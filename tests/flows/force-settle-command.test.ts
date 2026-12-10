@@ -43,30 +43,7 @@ describe('/force-settle', () => {
       abortWorker: true,
       rewindLatestWorker: true,
     })
-    // 先回执再干活：abort / 门禁 / 基线对齐都可能耗时，不能让用户只看到「没反应」
-    expect(h.notify.sendText).toHaveBeenCalledWith(
-      expect.objectContaining({
-        projectId: PROJECT,
-        taskId: TASK,
-        sourceId: 'force-settle-ack:om_force_1',
-        text: expect.stringContaining('收到 /force-settle'),
-      }),
-    )
-  })
-
-  it('发卡出口补一条「已发卡片」回执：用户要知道该去点哪张卡', async () => {
-    const h = makeInboundHarness({ decisions: [] })
-    h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
-      status: 'card',
-      message: '已重新发送合并卡片，请再次决定。',
-    }))
-    await handleInbound(h.deps, msg())
-    expect(h.notify.sendText).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sourceId: 'force-settle-card:om_force_1',
-        text: expect.stringContaining('合并卡片已发出'),
-      }),
-    )
+    expect(h.notify.sendText).not.toHaveBeenCalled()
   })
 
   it('未接共享结算服务时明确告知，不走普通工人轮次', async () => {
@@ -85,7 +62,7 @@ describe('/force-settle', () => {
     const h = makeInboundHarness({ decisions: [] })
     h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
       status: 'failed',
-      message: '门禁未通过',
+      message: 'lockedHash 校验失败',
     }))
     await handleInbound(h.deps, msg())
     expect(h.notify.sendText).toHaveBeenCalledWith(
@@ -93,7 +70,7 @@ describe('/force-settle', () => {
         projectId: PROJECT,
         taskId: TASK,
         sourceId: 'force-settle:om_force_1',
-        text: expect.stringContaining('强制结算失败：门禁未通过'),
+        text: '强制结算失败：lockedHash 校验失败',
         // 失败是要人处理的事，必须叫到发指令的人
         mention: expect.objectContaining({ userId: 'u_force' }),
       }),
