@@ -1353,6 +1353,10 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
   - `worker.md` / `planner.md` / `memory.md` / `router.md` 与 `BOOTSTRAP_SCRIPT` / 默认工作流全部改写为「处境与因果引导」范式；卡片 `UNCERTAIN` 展示词改为「待你确认」。
   - `tests/live/prompt-eval.ts` 54 项回归：首跑 52/54 PASS，微调 `planner.md`（纯讨论无提问不无故转人工）与 `memory.md`（区分 `fact` 与 `auditor-identity`）各一句后，失败 2 项（`AUD-LIVE-02`、`CAL-03`）复测 **2/2 PASS**。
   - 人工审阅专项评测：`tests/live/worker-tone-eval.ts`（5/5 完整输出，覆盖纯问答不改文件、文档原地更新不注水、模棱两可许愿主动落地、畏手畏脚用户安抚 + 预览对比图、含糊确认微调）与 `tests/live/all-prompts-tone-eval.ts`（10/10 覆盖 Router / Planner 语气与含糊确认放行 / Memory 口语确认敢记 `project-position` 与 `workflow` / Bootstrap 去重与甩手掌柜配合）均验证通过。
+- **2026-12-11 `planner.md` 概念重写（删掉条件表与示例补丁）**：
+  - 起因：`t-mxhhnvwm-002` 用户一句话没说就弹了合并卡，而审计的 `reason` 自己写着「试玩范围仍待用户确认」、待办也没清空，却给了 `PASS + to_agent = null`。根因不是漏了某个分支判断，而是提示词只堆「什么时候选哪个」的示例，没讲清五个去向各自在编排层触发什么、为什么存在——拿到没见过的情形就乱选。
+  - 改写：删掉全部条件表与示例补丁，改为第一人称逐项讲清 `PASS + 下一棒` / `PASS + null`（结单）/ `UNCERTAIN`（人工介入）/ `REJECT`（打回）/ `RESTART`（偏离重开）分别代表什么、为什么存在、编排层收到后实际会做什么；并把「结单＝整件事做完了」与「这棒干得好 / 暂时不用用户说话」明确切开。
+  - 验证：`EVAL_SUITE=planner` 33 项首跑 **31/33**，`AUD-LIVE-02`、`AUD-WAIT-03`、`AUD-LIVE-07` 在多次运行间反复互换对错——说明失败不是某条规则缺失，而是语义没讲透。按「先分析审计当时为何那样想、再补足因果」改第 3、4 点（把 `人工介入` 限定在「继续往前走」缺最后一块拼图、用户提完问题会自己接着说下一句；把 `打回` 的材料定为工人交出来的东西而非他给自己的结论，挂起项若是功能本身就不算验收）后 **33/33 PASS**，`EVAL_REPEAT=2` 复测 **66/66 全绿**，`AUD-LIVE-07` 由长期波动项转为稳定（3 次 + 2 次全对）。
 
 ---
 
