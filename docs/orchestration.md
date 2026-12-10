@@ -722,6 +722,8 @@ interface TranscriptPort {
 
 **schema 不引依赖**：SDK 只要求 `toJSONSchema()` + `parse()`（`ZodSchema` / `ResponseSchema`，`types.d.ts:507-518`），手写对象即可，**不引入 zod**。
 
+**strict 约束（2026-12-10 实测）**：`required` 不能手写 —— `objectSchema` 按 properties 键全集自动生成（含嵌套 object 与 array `items`），可选字段一律用 `type: ['string','null']` + 解析层容忍 `null` 表达。Codex 把 schema 包成 `response_format` 的 `codex_output_schema` 并严格校验，`required` 漏一个键即整轮 400 `invalid_json_schema`（真实报错：`Missing 'deviation_pattern'`），且报错发生在发出请求之前，重试无效。回归见 `tests/agents/schema.test.ts`。
+
 **实测（2026-11-27，`tests/live/schema-probe.ts`，BYOK `deepseek-flash`，走真实生产路径 `createHarnessClient → handle.send`）**：
 
 | 编号      | 断言                                                 | 结果                                                                                             |

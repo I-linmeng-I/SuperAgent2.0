@@ -71,7 +71,6 @@ function parseCharter(value: unknown): CharterUpdate | undefined {
 
 /** 独立章程提炼 schema（`charter:<pid>/<tid>` 会话专用，不含审计字段） */
 export const CHARTER_UPDATE_SCHEMA: StructuredOutputSchema<CharterUpdate> = objectSchema<CharterUpdate>({
-  required: [],
   properties: {
     title: { type: ['string', 'null'], maxLength: TITLE_MAX_CHARS },
     body: { type: ['string', 'null'], maxLength: ACTIVE_TASK_BODY_MAX_CHARS },
@@ -111,7 +110,6 @@ export const CHARTER_UPDATE_SCHEMA: StructuredOutputSchema<CharterUpdate> = obje
 
 /** 任务决策 schema（`responseSchema` 的第一道防线，§6.1） */
 export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = objectSchema<TaskDecision>({
-  required: ['verdict', 'action', 'to_agent', 'cited_fact_ids', 'reason'],
   properties: {
     verdict: { type: 'string', enum: [...VERDICTS] },
     action: { type: 'string', maxLength: 40 },

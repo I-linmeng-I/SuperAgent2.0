@@ -14,7 +14,6 @@ import { enumValue, objectSchema, optionalStr } from './schema.js'
 
 export const PROJECT_DECISION_SCHEMA: StructuredOutputSchema<ProjectDecision> =
   objectSchema<ProjectDecision>({
-    required: ['decision'],
     properties: {
       decision: { type: 'string', enum: ['attach', 'create'] },
       task_id: { type: ['string', 'null'] },
