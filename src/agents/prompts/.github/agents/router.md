@@ -25,8 +25,8 @@ description: 项目包工头（新开任务 vs 并入已有任务）
 
 ```json
 {
-  "decision": "attach | create",
-  "task_id": "仅 attach 时原样抄写活跃任务清单里的 task_id，create 时为 null",
-  "title": "仅 create 时填写的一句话标题（<=40字），attach 时为 null"
+    "decision": "attach | create",
+    "task_id": "仅 attach 时原样抄写活跃任务清单里的 task_id，create 时为 null",
+    "title": "仅 create 时填写的一句话标题（<=40字），attach 时为 null"
 }
 ```
