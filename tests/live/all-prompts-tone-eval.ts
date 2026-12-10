@@ -19,6 +19,7 @@ import { buildRoleBlock, stripFrontmatter } from '../../src/agents/role-block.js
 import { loadWorkspaceConfig } from '../../src/config/global.js'
 import { loadModuleConfig } from '../../src/config/modules.js'
 import { buildInference } from '../../src/config/resolve.js'
+import { isOrchestrationFile } from '../../src/domain/orchestration-files.js'
 import { BOOTSTRAP_FIRST_INPUT, BOOTSTRAP_SCRIPT } from '../../src/flows/bootstrap.js'
 import { buildHandoffPrompt } from '../../src/flows/handoff.js'
 import { renderVerdict } from '../../src/flows/render-card.js'
@@ -470,7 +471,7 @@ async function main(): Promise<void> {
           .map((l) => l.trim())
           .filter(Boolean)
           .map((l) => l.slice(2).trim())
-          .filter((f) => !['gates.json', 'artifacts.json', 'changes.json', 'status.json'].includes(f))
+          .filter((f) => !isOrchestrationFile(f))
 
         lines.push(`### ${c.id} · ${c.title}（${(ms / 1000).toFixed(1)}s · 工具 ${toolCalls} 次）`)
         lines.push('')

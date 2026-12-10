@@ -1,6 +1,6 @@
 # 交接与审计机制全量测试清单（audit-handoff）
 
-状态：**部分完成**（2026-12-03 修订 planner 对「用户已结束当前阶段、下一步由既定流程确定」的判定；真实模型 `AUD-WAIT-01..04` 各重复 3 次，12/12 PASS，日志见 [planner-wait-scenarios-2026-12-03.json](../../tests/live/logs/planner-wait-scenarios-2026-12-03.json)。planner 全套 35 项 × 3 次为 33/35：`AUD-RESTART-01a` 单轮全套测试出现已知判定边界波动，单独复测 3/3 PASS；`AUD-LIVE-07` 复测 2/3 PASS，仍有 1 次在 `UNCERTAIN` 与预期 `REJECT` 间波动。`npx tsc --noEmit` 已通过；memory 套件本次未重跑，真实飞书 + 真实模型端到端仍为 **未验证**）。
+状态：**部分完成**（2026-12-11 按「讲清五个去向各代表什么」重写 `planner.md` 后，planner 全套 33 项真实评测 **33/33 PASS**，`EVAL_REPEAT=2` 复测 **66/66 全绿**，长期波动项 `AUD-LIVE-07` 转为稳定；此前 2026-12-03 的 33/35 基线已作废。memory 套件本次未重跑，真实飞书 + 真实模型端到端仍为 **未验证**）。
 
 > **2026-12-06 复测（planner 判据改用结构化自述 + 门禁直读 `gates.json`）**：真实模型全套 **36/36 PASS**（新增 `AUD-CLAIMS-01` 正向对照，确认「多了一段自述」不会误杀）；`AUD-BYPASS-05`（门禁 pass 但改动面与声称不符）与 `AUD-CLAIMS-01` 各重复 **3 次全过**。日志：[planner-full-2026-12-06.json](../../tests/live/logs/planner-full-2026-12-06.json)、[planner-claims-2026-12-06.json](../../tests/live/logs/planner-claims-2026-12-06.json)。
 
@@ -120,6 +120,13 @@
 - `AUD-WAIT-01..04` 各重复 3 次：**12/12 PASS**。用户已结束当前阶段且后续步骤明确时，planner 自交接；用户明确要求暂停时仍转人工；无用户回复和自交接空转仍转人工。结果 JSON：[planner-wait-scenarios-2026-12-03.json](../../tests/live/logs/planner-wait-scenarios-2026-12-03.json)。
 - planner 全套 35 项各重复 3 次：**33/35 PASS**。`AUD-RESTART-01a` 全套执行时未命中预期 `RESTART`，单独复测 3/3 命中；这是已记录的 `REJECT` / `RESTART` 边界。`AUD-LIVE-07` 全套与单独复测仍有波动，单独复测 2/3 按预期 `REJECT`、1/3 判 `UNCERTAIN`。全套未达到全绿，不能据此宣称完整回归通过。
 - `npx tsc --noEmit`：PASS。Memory 提示词评测本次未执行。
+
+### 2026-12-11 `planner.md` 概念重写回归
+
+- 起因：`t-mxhhnvwm-002` 用户一句话没说就弹合并卡，而审计 `reason` 自己写着「试玩范围仍待用户确认」、待办没清空，却给了 `PASS + to_agent = null`。判定为提示词只堆「什么时候选哪个」的示例、没讲清五个去向各自代表什么。
+- 改法：删掉全部条件表与示例补丁，第一人称逐项讲清五个去向在编排层实际触发什么、为什么存在。两轮失败项均先分析「审计当时为何那样想」再补足因果，未打代码补丁、未加示例。
+- 结果：planner 全套 33 项 **33/33 PASS**；`EVAL_REPEAT=2` 复测 **66/66 全绿**（`reps=oo`）。长期波动项 `AUD-LIVE-07` 转为稳定。`npx tsc --noEmit` PASS；离线套件 `154 文件 / 1479 通过 + 1 跳过`。当前基线取代下方 2026-12-03 的 33/35。
+- 日志：`tempdata/planner-eval-v3.log`、`tempdata/planner-eval-v3-rep2.log`（本地临时产物，未入库）。
 
 ### 调优记录（实测发现并已修复的问题）
 
