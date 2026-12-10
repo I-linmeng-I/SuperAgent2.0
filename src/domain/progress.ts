@@ -44,3 +44,49 @@ export const PROGRESS_LIMITS = {
 export function emptyProgress(): ProgressSnapshot {
   return { done: [], todos: [] }
 }
+
+export const PROGRESS_INJECT_LIMITS = {
+  /** 每个任务注入的已完成条数（`progress.json` 常态已被压到 `mergedMax` 条内） */
+  donePerTask: 5,
+  /** 每个任务注入的待办条数 */
+  todosPerTask: 6,
+  /** 单个任务块的字数上限 */
+  perTask: 300,
+} as const
+
+export interface TaskProgressForRouter {
+  taskId: string
+  title: string
+  done: readonly string[]
+  todos: readonly string[]
+}
+
+/**
+ * 归属判定的进度段：任务清单 + 每个任务「已经干到哪了」。
+ *
+ * `router` 要判「这句话是不是在延续某个任务」，看标题是看不出来的 —— 真正能区分
+ * 的只有各任务的已完成 / 待办。清单本身在记忆段的 `active-tasks` 里已有，这里
+ * 补的是进展，顺带带上 `task_id` 让模型能把两者对上。
+ *
+ * 返回空串表示没有可注入内容（调用方据此整段不输出）。
+ */
+export function renderProgressForRouter(tasks: readonly TaskProgressForRouter[]): string {
+  const lines: string[] = []
+  for (const task of tasks) {
+    // `done` 是跨轮累积，最近做的在末尾 —— 取尾部才是「现在在干什么」
+    const done = task.done.slice(-PROGRESS_INJECT_LIMITS.donePerTask)
+    const todos = task.todos.slice(0, PROGRESS_INJECT_LIMITS.todosPerTask)
+    const block = [`- ${task.taskId} | ${task.title}`]
+    if (done.length > 0) block.push(`  已完成：${done.join(' · ')}`)
+    if (todos.length > 0) block.push(`  待办：${todos.join(' · ')}`)
+    if (done.length === 0 && todos.length === 0) block.push('  （无进度记录）')
+    const text = block.join('\n')
+    const chars = [...text]
+    lines.push(
+      chars.length > PROGRESS_INJECT_LIMITS.perTask
+        ? `${chars.slice(0, PROGRESS_INJECT_LIMITS.perTask).join('')}…`
+        : text,
+    )
+  }
+  return lines.join('\n')
+}

@@ -94,6 +94,7 @@ import {
 } from './project-position.js'
 import type { AnnounceDetail } from '../domain/gates.js'
 import type { PermissionCheckResult, ProjectChannelStatus } from '../domain/channel-status.js'
+import { renderProgressForRouter } from '../domain/progress.js'
 import type { TaskDirector } from './director.js'
 import type { MaintenanceScheduler } from './maintenance.js'
 import type { WorkerWatchdogLimits } from '../agents/worker.js'
@@ -164,6 +165,14 @@ export interface InboundDeps {
     role: 'router' | 'planner' | 'worker' | 'memory',
   ) => readonly string[] | undefined
   roleBlockFor: (agent: string) => string | undefined
+  /**
+   * router 判定的角色块（`router.md` 产物）。
+   *
+   * 不能复用 `roleBlockFor('router')`：那条路径是给执行角色准备的，遇到管理角色名
+   * 会主动回退成 `worker` 提示词（`executorRoleBlock` 的保护），router 拿到的就成了
+   * 「亲手把活干完」，而不是「判定归属」。缺省时模型只看到一句产出要求，等于让它猜。
+   */
+  routerRoleBlock?: string
   /**
    * 播报详细度。优先级：任务级 `/verbose` 覆盖 > 项目配置 `orchestration.detail` > `full`。
    */
@@ -698,20 +707,29 @@ export async function handleInbound(
 
   // 话题外：归属判定
   const snapshotList = await deps.memory.listActive('L1', msg.projectId, 'active-tasks')
+  // 判定依据是「每个任务已经干到哪了」：任务清单本身在记忆段的 `active-tasks` 里已有，
+  // 再塞一份进章程段只是重复。`progress.json` 每棒都在变，而标题看不出进展。
+  const progressStore = deps.progress
+  const progressText = progressStore
+    ? renderProgressForRouter(
+        await Promise.all(
+          snapshotList.map(async (entry) => {
+            const snapshot = await progressStore.read(msg.projectId, entry.entryKey)
+            return { taskId: entry.entryKey, title: entry.title, done: snapshot.done, todos: snapshot.todos }
+          }),
+        ),
+      )
+    : ''
   const chooserPrompt = buildHandoffPrompt({
     action: 'user',
     toAgent: 'router',
-    charterText: [
-      '活跃任务（task_id | 标题 | 阶段）：',
-      ...snapshotList.map((entry) => {
-        const extra = entry.extra as { phase?: string }
-        return `- ${entry.entryKey} | ${entry.title} | ${extra.phase ?? 'active'}`
-      }),
-    ].join('\n'),
     memoryText: await deps.memory.renderFor('router', { projectId: msg.projectId }),
+    ...(progressText ? { progressText } : {}),
     expectedOutput: '判断这条消息是并入已有任务还是新建任务',
     userMessage: msg.text,
     instruction: 'mode=attach_or_create',
+    // 判定规则与输出协议只写在 `router.md` 里；不注入等于模型靠一句话猜格式。
+    ...(deps.routerRoleBlock ? { roleBlock: deps.routerRoleBlock } : {}),
   })
 
   const decision = await decideProject(deps.runtime, {

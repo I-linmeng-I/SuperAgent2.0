@@ -140,6 +140,10 @@ export interface HarnessOptions {
   allocatePort?: InboundDeps['allocatePort']
   /** 产物回传入口；缺省不回传 */
   deliverArtifacts?: InboundDeps['deliverArtifacts']
+  /** router 判定的角色块（`router.md` 产物）；缺省不注入，用来验证「注入 vs 不注入」 */
+  routerRoleBlock?: InboundDeps['routerRoleBlock']
+  /** 任务进度存储；缺省 = 未接入，router 判定里不出现进度段 */
+  progress?: InboundDeps['progress']
   /** 通信层只读端口（`/perms` 与建单前的权限闸门）；缺省 = 未接入，闸门直接放行 */
   channel?: InboundDeps['channel']
   /** `/stop` 撤回服务卡时停进程的注入点；缺省 = 停止服务未接入 */
@@ -455,6 +459,8 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     baseBranchFor: () => 'main',
     toolsFor: () => undefined,
     roleBlockFor: () => undefined,
+    ...(options.routerRoleBlock ? { routerRoleBlock: options.routerRoleBlock } : {}),
+    ...(options.progress ? { progress: options.progress } : {}),
     detailFor: async () => 'full',
     newTaskId: () => TASK,
     now: () => '2026-01-01T00:00:00.000Z',

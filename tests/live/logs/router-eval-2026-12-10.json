@@ -1,0 +1,97 @@
+{
+  "provider": "TeamRouter",
+  "model": "deepseek-flash",
+  "at": "2026-12-10T13:54:54.844Z",
+  "rows": [
+    {
+      "id": "RT-01",
+      "title": "话题外顺嘴延续（核心正向）",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-1 期望 attach→task-1",
+          "raw": "{\"decision\":\"attach\",\"task_id\":\"task-1\"}",
+          "ms": 3845
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-02",
+      "title": "话题内但其实是无关新事（反向陷阱）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"撰写下周一项目周报（按本周进展）\" 期望 create(含 周报)",
+          "raw": "{ \"decision\": \"create\", \"title\": \"撰写下周一项目周报（按本周进展）\" }",
+          "ms": 2563
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-03",
+      "title": "两个活跃任务按对象选对",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{ \"decision\": \"attach\", \"task_id\": \"task-2\" }",
+          "ms": 2739
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-04",
+      "title": "标题看不出差异，只能靠 progress 判断（本轮改动价值）",
+      "expect": "attach",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=attach task_id=task-2 期望 attach→task-2",
+          "raw": "{ \"decision\": \"attach\", \"task_id\": \"task-2\" }",
+          "ms": 2430
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-05",
+      "title": "完全无关的新需求",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"更换 App 图标为新 logo\" 期望 create(含 图标/logo/Logo/LOGO)",
+          "raw": "{ \"decision\": \"create\", \"title\": \"更换 App 图标为新 logo\" }",
+          "ms": 2246
+        }
+      ],
+      "pass": true
+    },
+    {
+      "id": "RT-06",
+      "title": "模棱两可：同一领域但目标不同（宁可新建）",
+      "expect": "create",
+      "reps": [
+        {
+          "pass": true,
+          "jsonOk": true,
+          "detail": "decision=create title=\"登录接口 token 过期时间改为 7 天并同步后端配置\" 期望 create(含 token/Token/过期)",
+          "raw": "{ \"decision\": \"create\", \"title\": \"登录接口 token 过期时间改为 7 天并同步后端配置\" }",
+          "ms": 2366
+        }
+      ],
+      "pass": true
+    }
+  ]
+}

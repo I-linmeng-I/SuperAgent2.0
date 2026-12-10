@@ -721,6 +721,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       runtimes.get(projectId)?.project.models[role]?.tools ??
       primary.project.models[role]?.tools,
     roleBlockFor: (agent) => executorRoleBlock(roleBlocks, agent),
+    // router 是管理角色：`executorRoleBlock` 会把它回退成 worker 提示词，这里直接取原文
+    ...(roleBlocks.get('router') ? { routerRoleBlock: roleBlocks.get('router')! } : {}),
     channel: {
       permissions: (projectId) => lark.checkPermissions(projectId),
       ensurePermissions: (projectId) => lark.ensurePermissions(projectId),

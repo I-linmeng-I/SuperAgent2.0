@@ -111,8 +111,19 @@ export interface HandoffInput {
   action: HandoffAction
   fromAgent?: string | null
   toAgent: string
-  /** 章程渲染文本（含 `confirmed_facts` / `non_goals` / `gate_types`） */
-  charterText: string
+  /**
+   * 章程渲染文本（含 `confirmed_facts` / `non_goals` / `gate_types`）。
+   *
+   * **可选**：`router` 的归属判定不传 —— 它没有任务章程（判的就是「要不要建任务」），
+   * 原来这里塞的是活跃任务清单，与记忆段的 `active-tasks` 完全重复。缺省整段不输出；
+   * 传空串仍输出 `(无)`，供既有用例的段序断言。
+   */
+  charterText?: string
+  /**
+   * 任务进度文本（`renderProgressForRouter` 产物）。`router` 判定「这句话是不是在
+   * 延续某任务」的唯一实质依据：标题看不出干到哪了，进展才看得出来。
+   */
+  progressText?: string
   /** 记忆注入文本（按 `ROLE_VISIBLE_BUCKETS` 已过滤） */
   memoryText: string
   /** 本棒产出要求（workflow 的 `expected_output`） */
@@ -157,13 +168,22 @@ export function buildHandoffPrompt(input: HandoffInput): string {
   sections.push(`3. 本棒产出要求：${input.expectedOutput}`)
   if (input.instruction) sections.push(`4. 附加指令：${input.instruction}`)
 
-  sections.push('')
-  sections.push('[任务章程 <task_charter>]')
-  sections.push(input.charterText.trim() || '(无)')
+  if (input.charterText !== undefined) {
+    sections.push('')
+    sections.push('[任务章程 <task_charter>]')
+    sections.push(input.charterText.trim() || '(无)')
+  }
 
   sections.push('')
   sections.push('[记忆注入]')
   sections.push(input.memoryText.trim() || '(无)')
+
+  // 进度放在记忆之后：记忆是半静态的（cache 友好），进度每棒都变
+  if (input.progressText?.trim()) {
+    sections.push('')
+    sections.push('[任务进度 <task_progress>]')
+    sections.push(input.progressText.trim())
+  }
 
   sections.push('')
   if (input.action === 'restart') {
@@ -247,7 +267,7 @@ function compressToBudget(prompt: string, input: HandoffInput, over: number): st
     }
   }
   if ([...text].length > HANDOFF_LIMITS.total) {
-    const charter = input.charterText.trim()
+    const charter = input.charterText?.trim() ?? ''
     if (charter) {
       const target = Math.max(200, [...charter].length - over)
       text = text.replace(charter, truncateMiddle(charter, target, 0, '[…压缩以适配总量上限]'))

@@ -75,6 +75,8 @@ export interface FlowsOptions {
     role: 'router' | 'planner' | 'worker' | 'memory',
   ): readonly string[] | undefined
   roleBlockFor: (agent: string) => string | undefined
+  /** router 判定的角色块（`router.md`）；缺省时 router 只看得到一句产出要求 */
+  routerRoleBlock?: InboundDeps['routerRoleBlock']
   /** 通信层只读状态（`/perms` `/outbox`）；缺省时指令如实回复「未接入」 */
   channel?: InboundDeps['channel']
   /** `/stop` 撤回服务启动卡时停掉任务端口上的进程；缺省 = 停止服务未接入 */
@@ -299,6 +301,7 @@ export function createFlows(options: FlowsOptions): Flows {
     baseBranchFor: options.baseBranchFor,
     toolsFor: options.toolsFor,
     roleBlockFor: options.roleBlockFor,
+    ...(options.routerRoleBlock ? { routerRoleBlock: options.routerRoleBlock } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.killServicePort ? { killServicePort: options.killServicePort } : {}),
     ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
