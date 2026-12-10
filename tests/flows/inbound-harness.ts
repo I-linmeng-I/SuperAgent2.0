@@ -11,7 +11,13 @@ import { join } from 'node:path'
 
 import { vi } from 'vitest'
 
-import type { AgentRunRequest, AgentRunResult, AgentRuntimePort } from '../../src/agents/runtime.js'
+import type {
+  AgentRunRequest,
+  AgentRunResult,
+  AgentRuntimePort,
+  ContextUsage,
+} from '../../src/agents/runtime.js'
+import type { FileChangeStat } from '../../src/git/index.js'
 import type { TaskDecision } from '../../src/agents/decision.js'
 import type {
   ActiveTaskExtra,
@@ -25,6 +31,17 @@ import type { TaskSnapshot } from '../../src/flows/worker-report.js'
 
 export const PROJECT = 'p1'
 export const TASK = 't1'
+
+/** 快照 fake：形状与 `git/snapshot.ts` 的 `WorktreeSnapshot` 一致 */
+export function fakeSnapshot() {
+  return {
+    commitOid: 'snap-commit',
+    treeOid: 'snap-tree',
+    baseOid: 'snap-base',
+    untracked: [] as string[],
+    takenAt: '2026-01-01T00:00:00.000Z',
+  }
+}
 
 const REF: SourceRef = {
   kind: 'task_turn',
@@ -123,11 +140,21 @@ export interface HarnessOptions {
   allocatePort?: InboundDeps['allocatePort']
   /** 产物回传入口；缺省不回传 */
   deliverArtifacts?: InboundDeps['deliverArtifacts']
+  /** 通信层只读端口（`/perms` 与建单前的权限闸门）；缺省 = 未接入，闸门直接放行 */
+  channel?: InboundDeps['channel']
+  /** `/stop` 撤回服务卡时停进程的注入点；缺省 = 停止服务未接入 */
+  killServicePort?: InboundDeps['killServicePort']
+  /** 被权限闸门挡下的建单意图（权限卡「重试」）；缺省 = 只回文字 */
+  pendingCreate?: InboundDeps['pendingCreate']
   /**
    * 每棒工人「干完」时回调（第 1 棒为 1），用来模拟工人在这一棒里写 `artifacts.json`。
    * 缺省什么都不写 —— 与「工人没产出可回传的文件」等价。
    */
   onWorkerRound?: (round: number, worktree: string) => void
+  /** 本棒增量改动（`git.diffSinceSnapshot` 的返回值）；缺省空数组 = 本棒没改文件 */
+  roundChanges?: FileChangeStat[]
+  /** 工人轮返回的上下文占用；缺省不上报（卡片不出现「上下文余量」） */
+  workerContextUsage?: ContextUsage
 }
 
 export interface InboundHarness {
@@ -142,6 +169,9 @@ export interface InboundHarness {
     sendText: ReturnType<typeof vi.fn>
     askUser: ReturnType<typeof vi.fn>
     sendMergeCard: ReturnType<typeof vi.fn>
+    sendPermissionCard: ReturnType<typeof vi.fn>
+    sendFailureCard: ReturnType<typeof vi.fn>
+    sendServiceCard: ReturnType<typeof vi.fn>
   }
   commitOps: ReturnType<typeof vi.fn>
   writeChecklist: ReturnType<typeof vi.fn>
@@ -164,6 +194,11 @@ export interface InboundHarness {
     commitMerge: ReturnType<typeof vi.fn>
     abortMerge: ReturnType<typeof vi.fn>
     removeWorktree: ReturnType<typeof vi.fn>
+    snapshotWorktree: ReturnType<typeof vi.fn>
+    diffSinceSnapshot: ReturnType<typeof vi.fn>
+    restoreRoundSnapshot: ReturnType<typeof vi.fn>
+    restoreSnapshotFrom: ReturnType<typeof vi.fn>
+    clearRoundSnapshot: ReturnType<typeof vi.fn>
   }
   runtimeRestart: ReturnType<typeof vi.fn>
   /** 所有提交过的 op（按批次展开） */
@@ -219,6 +254,9 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         toolCalls: 0,
         elapsedMs: 1,
         timedOut: false,
+        ...(options.workerContextUsage === undefined
+          ? {}
+          : { contextUsage: options.workerContextUsage }),
       }
     },
     restart: runtimeRestart,
@@ -311,8 +349,12 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     }),
     askUser: vi.fn(async () => undefined),
     sendMergeCard: vi.fn(async () => undefined),
+    sendPermissionCard: vi.fn(async () => undefined),
+    sendFailureCard: vi.fn(async () => undefined),
+    sendServiceCard: vi.fn(async () => undefined),
     // ⑨ 失败可见性：吞掉的失败改为通知用户（`src/flows/inbound.ts` reportFailure）
     sendFailure: vi.fn(async () => undefined),
+    sendNotice: vi.fn(async () => undefined),
   }
 
   const commitOps = vi.fn(async (_p: string, _t: string, batch: MemoryOp[]) => {
@@ -331,6 +373,15 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     commitMerge: vi.fn(async () => ({ status: 'merged' as const })),
     abortMerge: vi.fn(async () => undefined),
     removeWorktree: vi.fn(async () => undefined),
+    snapshotWorktree: vi.fn(async () => fakeSnapshot()),
+    diffSinceSnapshot: vi.fn(async () => options.roundChanges ?? []),
+    restoreRoundSnapshot: vi.fn(async () => ({
+      status: 'restored' as const,
+      snapshot: fakeSnapshot(),
+      removedFiles: [] as string[],
+    })),
+    restoreSnapshotFrom: vi.fn(async () => ({ removedFiles: [] as string[] })),
+    clearRoundSnapshot: vi.fn(async () => undefined),
   }
 
   const entries = options.entries ?? {}
@@ -367,6 +418,9 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     ...(options.extractCharter ? { extractCharter: options.extractCharter } : {}),
     ...(options.allocatePort ? { allocatePort: options.allocatePort } : {}),
     ...(options.deliverArtifacts ? { deliverArtifacts: options.deliverArtifacts } : {}),
+    ...(options.channel ? { channel: options.channel } : {}),
+    ...(options.killServicePort ? { killServicePort: options.killServicePort } : {}),
+    ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
     loadSnapshot: async (): Promise<TaskSnapshot> => ({
       charter: charterValue,
       taskTitle: '任务',

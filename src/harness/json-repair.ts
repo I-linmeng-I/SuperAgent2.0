@@ -16,6 +16,33 @@ export type JsonRepairCompletion = (input: {
   readonly timeoutMs: number
 }) => Promise<string>
 
+/** 强制一次工具调用（`tool_choice.type='function'`）所要求的函数签名 */
+export interface ForcedToolCall {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+}
+
+/**
+ * 裸补全口，可选强制工具调用（router 判定用）。
+ *
+ * 为什么不用 `responseSchema`：三套 harness 对它的处理不一致（copilot 发
+ * `response_format`、codex 发 `outputSchema`、zcode 完全不发），同一个模型在不同
+ * 机器上结果就不一样。`tools` + `tool_choice` 是 OpenAI 兼容协议里最底层的约束，
+ * 不经过任何 harness 的转译，故这里直接下沉到裸 HTTP。
+ *
+ * 给了 `forcedTool` 就必须发 `tools` + `tool_choice`，并从
+ * `choices[0].message.tool_calls[0].function.arguments` 取结果（返回该 JSON 串）。
+ */
+export type StructuredCompletion = (input: {
+  readonly projectId: string
+  readonly messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[]
+  readonly timeoutMs: number
+  readonly forcedTool?: ForcedToolCall
+  readonly maxTokens?: number
+  readonly temperature?: number
+}) => Promise<string>
+
 const DEFAULT_REPAIR_TIMEOUT_MS = 30_000
 const RAW_TEXT_MAX_CHARS = 24_000
 
