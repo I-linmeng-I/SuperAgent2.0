@@ -1354,10 +1354,11 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 6. **字段名不等于字段含义**：字段名是代码约定，模型只能按字面猜。凡名字有歧义（`reason` 极易被读成「推理过程」），必须写出它**在用户眼前长什么样**——拼在哪一行、用户在那个位置想知道什么、写什么对他有用、写什么对他毫无信息量。只写「会展示给用户看」不足以阻止模型把它当成思考输出。
 7. **裁判类角色要先讲清自己的位置**：`planner` 不是干活的人，但它过去只看到「每一棒交回来时判下一步交给谁」，于是把自己读成执行者，用「先取证：读协作规范、看改动、核对链路」代替裁决，任务明明完了还在等自己核对。必须正面写出它在系统里的位置（LLM 与用户之间的桥、弥补两边信息差、决定任务生命周期的人）以及「判早了会怎样 / 判晚了会怎样」，它才知道哪些事是它的活、哪些不是。
 8. **机器读的字段要讲清它驱动什么**：`action` 这类枚举既被代码当路由开关（`inbound.ts` 据此放行结单）、又原样写进章程给用户看，只写「协议值、原样选取」不足以让模型认真对待；要写出「写成词表外，系统就不知道走哪条路」的后果。
+9. **成对字段的「为什么不能这么配」要讲因果，不能只靠代码拒收**：`verdict = UNCERTAIN` 而不给 `to_agent` 时，代码会拒掉这一轮并让它重判——但那是事后兜底。模型若只学了「格式上必须 null」，它会把 null 当成填空规则，下次在真正该交棒的地方乱指；得写出「判成不确定＝我自己承认下一步说不准，接下来的走向只能由他定，所以我也没资格指下一棒」这层因果，它才是在理解之后守规矩。同理，注入进提示词的 `mode` 之类内部标识也必须解释它只是「第几种审校」的名字，否则模型会把它读成给自己的任务指派（`audit_worker` → 「我先去核实代码」）。
 
 ### 12.4 演进与验证纪律
 
-- 任何涉及 `planner.md` / `memory.md` 的改写，须通过 `tests/live/prompt-eval.ts` 全量回归基线（`planner` / `charter` / `memory` 三个 suite，`npx tsx tests/live/prompt-eval.ts`，使用 `data/` 真实模型配置）。
+- 任何涉及 `planner.md` / `memory.md` 的改写，须通过 `tests/live/prompt-eval.ts` 全量回归基线（`planner` / `charter` / `memory` 三个 suite，`npx tsx tests/live/prompt-eval.ts`，使用 `data/` 真实模型配置）。评测对 `planner` suite 强制一道**全局契约门**（`contractViolation()`）：`action` 不在 `DECISION_ACTIONS` 内、或 `verdict = UNCERTAIN` 而 `to_agent` 非 null，一律记 FAIL，不再依赖各条用例自己检查。
 - 涉及 `worker.md` / 初始化剧本 / 人味与模棱两可场景的改写，须运行 `tests/live/worker-tone-eval.ts` 与 `tests/live/all-prompts-tone-eval.ts` 产出完整对话报告，由**人工直接审阅原始正文与控制文件**判定是否「讲人话、帮到用户」。
 - 历史备份：`src/agents/prompts/_backup/2026-11-27/`（第一人称 A/B 改造前存档）。
 
@@ -1381,6 +1382,11 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
   - 改写（`planner.md`）：开篇改为讲清它是 **LLM 与用户之间的桥**（用户看不见终端、不懂代码；工人只有眼前一棒、交不出接力棒、也没有位置感；两边各缺一块，只有它同时看得到）；新增 §零「一次任务从生到死，我管的是哪一段」，写明结束由它判、判早了埋活、判晚了拖着用户点头；去向 2 从「整件事已经做完」改写为「这个任务走到终点了」，明确否掉「这一棒干得漂亮」与「先让他看一眼产出再决定」，判据落到章程 `confirmed_facts` / `non_goals` / 门禁 / `<task_progress>` 四项；补「章程清单勾完并不自动等于结束」（工人途中发现高相关 bug 问用户要不要一起改 → 走人工介入；初始化后工人顺口问后续 → 他不知道自己站在哪儿，该由 planner 告诉他结束）；去向 3 补「代价是整件事停死，值不起『我还没核对完』」；去向 4 补「够不够好我判不了，每个人心里的成品都不一样，只验死要求」；§五 补 `action` 是被代码当路由开关的枚举。
   - 配套代码：新增 `DECISION_ACTIONS` 闭集（`src/agents/decision.ts`），`TASK_DECISION_SCHEMA` 的 `action` 走 `enumValue` 校验（`src/agents/planner.ts`）。词表本就写在 §五 契约里，只是此前没校验。
   - **验证状态：未验证** —— 按用户要求提示词落地后暂缓评测，`tests/live/prompt-eval.ts` 与新增 `AUD-CLOSE-*` 用例尚未运行。
+- **2026-12-11 去向 3 补「为何 `to_agent` 必须是 `null`」+ `mode` 语义**：
+  - 起因：`t-mxhnfnhg-001` 反复报 `decision rejected: UNCERTAIN must set to_agent = null`。翻 `raw_turn.db` 的 `handoff_logs`，四条全是 `UNCERTAIN` 配了非空 `to_agent`，而 `reason` 写着「audit_worker mode: verify the previous planner's code claims before verdict」——两处根因都不是格式：一是 `verdict` 与 `to_agent` 的配对只在代码里被拒收，提示词从没讲过「判了不确定就等于承认下一步说不准，那我也没资格替他指下一棒」；二是提示词只解释过 `audit_restate`，从没解释 `audit_worker`，模型把注入的 `mode` 读成了给自己的任务指派（「我先去核实代码」）。
+  - 改写：去向 3 增一段讲「判成不确定，接下来走向只能由他定（补一件工人没注意的事 / 看完觉得没问题让事情继续 / 拐到毫不相干的新事情），这几种我都推不出来，所以编排层照着我的指路把那个角色唤醒跑起来，等于拿他的活赌我的猜测」；§三 增一段说明 `mode` 只是代码给这一轮起的名字（常规审计 / 偏离重开后的前置复述），不是角色指派，也不是「该去核实点什么」。
+  - 配套：`tests/live/prompt-eval.ts` 增全局契约门 `contractViolation()`（`action` 越出 `DECISION_ACTIONS`、或 `verdict = UNCERTAIN` 而 `to_agent` 非 null，直接 FAIL），不再依赖用例各自检查。
+  - **验证状态：部分完成** —— `npx tsc --noEmit` → `EXIT=0`；离线 `npx vitest run --exclude "tests/live/**"` → 154 文件 / 1488 通过 + 1 跳过；真实评测**未验证**（按用户要求暂缓）。
 
 ---
 
@@ -1490,6 +1496,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CLOSE-08`   | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10）                                                                                                                                                                                                                                          |
 | `ORC-CLOSE-09`   | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01）                                                                                                                              |
 | `ORC-COMMIT-01`  | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在结单终态删（结算「只发卡」不删），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）                                                                                                      |
+| `ORC-MERGE-01`   | **对齐用的 ref 必须覆盖最终合并用的 ref**（2026-12-11 实机：`/force-settle` 回「最终合并检查仍有冲突」，工人从未被叫去修）。`mergeBaseIntoWorktree` 原先无条件合 `origin/<base>`，而 `probeMerge` / `commitMerge` 合的是**本地** base —— 本地 base 领先远端（未推送提交改到同一文件）时，正向对齐 `up-to-date` 零冲突、冲突只在最终检查阶段暴露，而那里**没有**工人修复轮，直接 `failed`。现在 fetch 后若 `origin/<base>` 是本地 base 的祖先（`merge-base --is-ancestor`），对齐改用本地 base，冲突回到正向对齐、进入 `runRepairRound`（`src/git/index.ts`、`tests/git/merge-base-into-worktree.test.ts`）                                                                                          |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 

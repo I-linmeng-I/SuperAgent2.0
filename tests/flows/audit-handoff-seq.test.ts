@@ -47,7 +47,7 @@ describe('auditRound 播报去重键', () => {
       run: vi.fn(async () => ({
         text: JSON.stringify({
           verdict: 'PASS',
-          action: '完成',
+          action: '结单',
           to_agent: null,
           cited_fact_ids: [],
           reason: 'ok',

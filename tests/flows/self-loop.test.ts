@@ -153,7 +153,7 @@ describe('自交接空转护栏', () => {
         decisionFixture({
           verdict: 'PASS',
           to_agent: null,
-          action: '维持现方案，等待用户拍板',
+          action: '正常流转',
         }),
       ],
       workerReplies: [
