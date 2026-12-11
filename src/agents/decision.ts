@@ -19,8 +19,10 @@ export const VERDICTS: readonly Verdict[] = ['PASS', 'REJECT', 'UNCERTAIN', 'RES
  * 会被当成「漏判」拦回 `waiting_user`），还会写进章程的 `next_step` 交给下一棒。
  * 所以它必须是闭集 —— 自由文本一旦写进来，路由就只是碰运气。
  *
- * 只约束 LLM 输出（`agents/planner.ts` 的解析层）。测试与代码内部构造的决策
- * 仍可以是任意字符串，它们不走这条路。
+ * 生效点在 `agents/planner.ts` 的解析层，凡是把决策序列化成 JSON 再解析回来的
+ * 都受它约束 —— 不只是真实 LLM 输出，测试夹具同样如此（夹具写了闭集外的字面量
+ * 会被拒收，`flows/inbound.ts` 的 `auditRound` 随后重试会消费掉下一条决策，
+ * 表现为流程静默错位而不是报错）。
  */
 export const DECISION_ACTIONS = [
   '正常流转',
