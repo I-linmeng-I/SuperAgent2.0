@@ -206,7 +206,7 @@ summarizeForHandoff
 - 不应对用户真实 home 调用 `copilot plugin disable`（会污染用户自己的 Copilot 配置）。
 - `~/.copilot/skills` 不会自动加载；如需个人 skills，显式传 `skills.directories` + `skills.enabled: true`（当前未启用）。
 
-> **未确认：** 包工头 cwd 是 `data/projects`，位于 `SuperAgent2.0` 仓库内且有 `AGENTS.md`。`enableConfigDiscovery: true` 是否向上发现它 **未验证**（G2 的 cwd 是临时目录）。若会，包工头需显式 `instructions: { skipCustomInstructions: true }`。
+> **已处理（2026-12-11 核对源码）：** 包工头 cwd 在 `SuperAgent2.0` 仓库内部且有 `AGENTS.md`，`enableConfigDiscovery: true` 若向上发现它就会污染包工头判断。`src/flows/spec.ts` 已对包工头与记忆归纳显式设 `skipCustomInstructions: true`（工人为 `false`）。向上发现是否真会发生仍**未验证**，但已不依赖它。
 
 ### 4.1 包工头默认白名单（已定，G9 实测）
 

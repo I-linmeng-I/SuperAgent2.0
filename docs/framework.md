@@ -594,7 +594,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 
 理由：任务包工头在项目目录之内、工人在任务目录之内，路径本身就是坐标；工人的 worktree 里就是被接管仓库的工作副本，因此施工条件与源项目一致。
 
-> **未确认（开写实现前必须先测）：** 包工头 cwd 为 `data/projects`，它位于 `SuperAgent2.0` 仓库内，该仓库根目录有 `AGENTS.md`。`enableConfigDiscovery: true` 是否会向上发现并注入这份文件 **未验证**（G2 探针的 cwd 是临时目录，没覆盖这个情形）。若会，包工头必须额外显式 `instructions: { skipCustomInstructions: true }`，否则包工头的判断会被本项目的开发规矩污染。
+> **已处理（2026-12-11 核对源码）：** 包工头 cwd 在 `SuperAgent2.0` 仓库内部，本仓库根目录有 `AGENTS.md`，`enableConfigDiscovery: true` 一旦向上发现它，包工头的判断就会被本项目的开发规矩污染。`src/flows/spec.ts` 因此对包工头与记忆归纳一律显式设 `skipCustomInstructions: true`（不依赖默认值，§1.3 硬约束），工人则为 `false`（施工条件须与目标仓库一致）。向上发现是否真会发生仍**未验证**，但结论已不依赖它 —— 无论发现与否，这一行都盖住。
 
 详见 [harness-capabilities.md](harness-capabilities.md) §3.5/§4。
 
