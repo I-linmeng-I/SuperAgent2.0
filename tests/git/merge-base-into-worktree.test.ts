@@ -218,7 +218,7 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
     await expect(discardBaselineChanges(runner, { repoPath })).resolves.toBe(false)
   })
 
-  it('origin 存在时只使用 origin/main；fetch 失败不静默回退到较新的本地 main', async () => {
+  it('本地基线领先远端时改用本地基线对齐（最终合并合的就是它）', async () => {
     const { root, repoPath, worktree } = await fixture()
     const origin = join(root, 'origin.git')
     await git(root, 'clone', '--bare', repoPath, origin)
@@ -228,13 +228,35 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
 
     await expect(
       mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
-    ).resolves.toEqual({ status: 'up-to-date' })
+    ).resolves.toEqual({ status: 'clean' })
+  })
 
+  it('origin 存在时 fetch 失败不静默回退到本地基线', async () => {
+    const { root, repoPath, worktree } = await fixture()
+    const origin = join(root, 'origin.git')
+    await git(root, 'clone', '--bare', repoPath, origin)
+    await git(repoPath, 'remote', 'add', 'origin', origin)
     await git(repoPath, 'remote', 'set-url', 'origin', join(root, 'missing-origin.git'))
+
     await expect(
       mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
     ).rejects.toThrow('git fetch origin main failed')
     expect((await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree })).code).not.toBe(0)
+  })
+
+  it('本地基线领先远端且改到同一文件时，冲突在对齐阶段就暴露（不再漏到最终检查）', async () => {
+    const { root, repoPath, worktree } = await fixture()
+    const origin = join(root, 'origin.git')
+    await git(root, 'clone', '--bare', repoPath, origin)
+    await git(repoPath, 'remote', 'add', 'origin', origin)
+    await writeFile(join(repoPath, 'file.txt'), 'base local\n')
+    await commitAll(repoPath, 'local base edits file')
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+
+    await expect(
+      mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
+    ).resolves.toEqual({ status: 'conflict', files: ['file.txt'] })
   })
 })
 

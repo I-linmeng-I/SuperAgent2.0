@@ -124,6 +124,41 @@ describe('codex 选项翻译与隔离 home', () => {
     )
   })
 
+  it('软件订阅：模型取订阅声明、不注入 BYOK、reasoning 跟着订阅走、窗口留给自动检测', () => {
+    const subscriptionInference: InferenceSpec = {
+      providers: [],
+      models: [],
+      defaultProvider: '',
+      subscription: { model: 'gpt-6-luna', reasoningEffort: 'high' },
+    }
+    const compiled = buildCodexSessionConfig(
+      { workingDirectory: process.cwd(), permissionMode: 'allow-all' },
+      subscriptionInference,
+      'coding-agent',
+    )
+    expect(compiled.threadOptions.model).toBe('gpt-6-luna')
+    expect(compiled.threadOptions.modelReasoningEffort).toBe('high')
+    expect(compiled.threadOptions.sandboxMode).toBe('workspace-write')
+    expect(compiled.baseUrl).toBeUndefined()
+    expect(compiled.apiKey).toBeUndefined()
+    expect(compiled.contextLength).toBeUndefined()
+  })
+
+  it('软件订阅：spec.model 覆盖订阅声明里的模型', () => {
+    const subscriptionInference: InferenceSpec = {
+      providers: [],
+      models: [],
+      defaultProvider: '',
+      subscription: { model: 'auto' },
+    }
+    const compiled = buildCodexSessionConfig(
+      { model: 'gpt-5.6-luna' },
+      subscriptionInference,
+      'empty',
+    )
+    expect(compiled.threadOptions.model).toBe('gpt-5.6-luna')
+  })
+
   it('buildCodexEnv 完整保留基底环境变量、覆写 CODEX_HOME 且补齐 NO_PROXY 本地回环', () => {
     const env = buildCodexEnv('/stable/codex-home', {
       PATH: '/usr/bin',

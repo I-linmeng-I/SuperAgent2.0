@@ -65,6 +65,7 @@
 - **同一工具调用去重计数**：一次工具调用可能依次发出 `scheduled` / `started` / `progress` / `result` 多条事件，必须按 `toolCallId` 去重后再计入 `toolCallCount` 和看门狗的「同工具同参数原地重试」计数。
 - **结构化输出兜底**：并非所有 Harness / 模型都原生支持 JSON Schema 严格输出，适配器在 `responseSchema` 场景下应先做确定性围栏剥离（`tryParseStructuredText`），失败时通过 `attachRawStructuredText` 把原始文本挂在 `HarnessError` 上，交由 `RuntimeRouter` 的一次性 JSON 修复口兜底。
 - **上下文用量不估算**：只上报 Harness / Provider 返回的真实 token 数与上下文窗口上限；未上报时留空（`undefined`），绝不按字数估算。
+- **窗口上限要自动补齐**：有的 Harness 只报 token 数、不报窗口（Codex 的 `turn.completed.usage`）。窗口未知时「上下文余量」整行不出现，用户会以为漏做了；适配器应尽力从 Harness 自身取（Codex 从 `codex debug models` 的 `context_window`，ZCode 从 `projection.contextWindow` / `session.updated`），只有真取不到才留空。配置里手填的 `contextLength` 优先级最高，自动检测仅兜底。
 
 ---
 

@@ -185,16 +185,22 @@ export interface TurnOptions {
 }
 
 /**
- * 当前上下文窗口占用（SDK `session.usage_info` 事件）。
+ * 当前上下文窗口占用。
  *
- * `tokens` / `limit` 都由执行层上报，**不做任何估算**：上游没发就想办法显示
- * 「用量未知」，而不是按字数猜一个数糊弄用户。
+ * `tokens` / `limit` 都由执行层上报，**不做任何估算**。`tokens` 的载体按 harness 而异
+ * （Copilot `session.usage_info`、Codex `turn.completed.usage`、ZCode `session.updated` /
+ * `turn.completed`）；`limit`（模型上下文窗口）不是每个 harness 都给，拿不到时缺失。
  */
 export interface ContextUsage {
   /** 当前已占用的 token 数（system + 对话 + 工具定义） */
   tokens: number
-  /** 模型上下文窗口上限 */
-  limit: number
+  /**
+   * 模型上下文窗口上限；**执行层拿不到时缺失**（不估算）。
+   *
+   * 缺失不等于「没有上下文」：卡片仍会显示「已用 X 令牌（窗口未知）」并提醒去设置里
+   * 补窗口，而不是整行消失。
+   */
+  limit?: number
   /** 当前历史消息条数（未上报时缺失） */
   messages?: number
 }

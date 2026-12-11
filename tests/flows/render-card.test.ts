@@ -702,9 +702,16 @@ describe('CARD 上下文余量', () => {
     expect(line).toContain('剩 998K')
   })
 
-  it('上限非法时不编数字', () => {
-    expect(renderContextUsageLine({ tokens: 100, limit: 0 })).toBeUndefined()
+  it('窗口未知时仍出「已用」并提醒去设置补窗口；连用量都非法才不显示', () => {
+    const noWindow = renderContextUsageLine({ tokens: 12345 })
+    expect(noWindow).toContain('已用 12.3K 个令牌（窗口未知）')
+    expect(noWindow).toContain('设置 → 模型')
+    expect(noWindow).toContain('上下文窗口')
+    // limit 非法（0）与缺失同义：退化为「窗口未知」而不是整行消失
+    expect(renderContextUsageLine({ tokens: 100, limit: 0 })).toContain('窗口未知')
+    // 连用量都拿不到才返回 undefined
     expect(renderContextUsageLine({ tokens: Number.NaN, limit: 128000 })).toBeUndefined()
+    expect(renderContextUsageLine({ tokens: Number.NaN })).toBeUndefined()
   })
 
   it('播报卡末尾直接出一行余量（不加多余标题）；未上报时不出现', () => {

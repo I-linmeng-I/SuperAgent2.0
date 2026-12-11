@@ -230,9 +230,29 @@ export function buildCodexSessionConfig(
   validateInference(inference)
   if (spec.name !== undefined) validateSessionName(spec.name)
 
-  const { modelSpec, provider } = resolveTargetModel(spec, inference)
-  const wireModel = modelSpec.wireModel?.trim() || modelSpec.id
-  const reasoningEffort = mapCodexReasoningEffort(modelSpec.reasoningEffort)
+  // 订阅模式：用 Codex 自己登录的账号（隔离 home 的 auth.json），不注入任何 BYOK 凭证；
+  // 模型取会话显式指定，缺省用订阅声明里的模型（与 BYOK 共享同一套会话参数）。
+  const subscription = inference.subscription
+  let wireModel: string
+  let reasoningEffort: ModelReasoningEffort | undefined
+  let provider: ProviderSpec | undefined
+  let contextLength: number | undefined
+  if (subscription !== undefined && inference.providers.length === 0) {
+    wireModel = (spec.model?.trim() || subscription.model).trim()
+    if (!wireModel) {
+      throw new HarnessError(
+        'invalid-options',
+        'Codex 订阅模式必须显式指定模型（spec.model 或 inference.subscription.model）',
+      )
+    }
+    reasoningEffort = mapCodexReasoningEffort(subscription.reasoningEffort)
+  } else {
+    const resolved = resolveTargetModel(spec, inference)
+    provider = resolved.provider
+    wireModel = resolved.modelSpec.wireModel?.trim() || resolved.modelSpec.id
+    reasoningEffort = mapCodexReasoningEffort(resolved.modelSpec.reasoningEffort)
+    contextLength = resolved.modelSpec.contextLength
+  }
 
   // Manager（empty）：OS 级 read-only + 禁网 + 禁搜索 + never 审批（零人工交互挂起）
   // Worker（coding-agent）：allow-all 下开 workspace-write，否则保守 read-only；approval 恒为 never 防卡死
@@ -259,9 +279,9 @@ export function buildCodexSessionConfig(
     ...(reasoningEffort ? { modelReasoningEffort: reasoningEffort } : {}),
   }
 
-  // 仅当 provider 同时给出 apiKey 与 baseUrl 时才启用 BYOK；否则留空走 auth.json ChatGPT 账号态
-  const apiKey = provider.apiKey?.trim() || undefined
-  const baseUrl = apiKey && provider.baseUrl?.trim() ? provider.baseUrl.trim() : undefined
+  // 仅当 provider 同时给出 apiKey 与 baseUrl 时才启用 BYOK；订阅态留空走 auth.json ChatGPT 账号
+  const apiKey = provider?.apiKey?.trim() || undefined
+  const baseUrl = apiKey && provider?.baseUrl?.trim() ? provider.baseUrl.trim() : undefined
 
   // BYOK 端点都是第三方 OpenAI 兼容服务，不支持 Responses 的远程压缩，显式退回本地压缩
   const sdkConfig = baseUrl ? buildCodexProviderConfig(baseUrl) : undefined
@@ -271,6 +291,6 @@ export function buildCodexSessionConfig(
     ...(baseUrl ? { baseUrl } : {}),
     ...(apiKey ? { apiKey } : {}),
     ...(sdkConfig ? { sdkConfig } : {}),
-    ...(modelSpec.contextLength !== undefined ? { contextLength: modelSpec.contextLength } : {}),
+    ...(contextLength !== undefined ? { contextLength } : {}),
   }
 }

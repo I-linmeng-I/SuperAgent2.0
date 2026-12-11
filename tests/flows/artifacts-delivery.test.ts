@@ -86,7 +86,7 @@ describe('DELIVER-01 每棒结束就回传产物', () => {
     const deliverArtifacts = vi.fn(async () => undefined)
     const h = makeInboundHarness({
       decisions: [
-        decisionFixture({ to_agent: 'worker', action: '继续' }),
+        decisionFixture({ to_agent: 'worker', action: '正常流转' }),
         decisionFixture({ to_agent: null, action: '结单' }),
       ],
       entries: {
@@ -123,7 +123,7 @@ describe('DELIVER-04 每一棒都回传', () => {
     const deliverArtifacts = vi.fn(async () => undefined)
     const h = makeInboundHarness({
       decisions: [
-        decisionFixture({ to_agent: 'worker', action: '继续' }),
+        decisionFixture({ to_agent: 'worker', action: '正常流转' }),
         decisionFixture({ to_agent: null, action: '结单' }),
       ],
       entries: {

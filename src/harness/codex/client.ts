@@ -98,6 +98,34 @@ export function parseCodexDebugModels(raw: string): HarnessModelInfo[] {
   return models
 }
 
+/**
+ * 解析 `codex debug models` 的 `models[].context_window` 为「模型 slug → 上下文窗口」。
+ *
+ * Codex 的 `turn.completed.usage` 只给 token 数、不给窗口上限，窗口只能在会话建立前
+ * 从 CLI 自带的模型清单里取。这样用户没在「设置 → 模型」手填 `contextLength` 时，
+ * 上下文余量也能像 Copilot / ZCode 一样自动显示（不按字数估算）。解析失败返回空表。
+ */
+export function parseCodexModelWindows(raw: string): Map<string, number> {
+  const windows = new Map<string, number>()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return windows
+  }
+  const list = (parsed as { models?: unknown } | null)?.models
+  if (!Array.isArray(list)) return windows
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const entry = item as Record<string, unknown>
+    const slug = typeof entry.slug === 'string' ? entry.slug.trim() : ''
+    const window = entry.context_window
+    if (!slug || typeof window !== 'number' || !Number.isFinite(window) || window <= 0) continue
+    if (!windows.has(slug)) windows.set(slug, window)
+  }
+  return windows
+}
+
 /** 跑 `codex debug models`：输出可达数百 KB（含提示词模板），只取 stdout 交给解析。 */
 async function execDebugModels(codexPath: string): Promise<string> {
   return new Promise((resolveOut, rejectOut) => {
@@ -141,6 +169,28 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     return resolveCodexLaunch(options.locateOptions)
   }
 
+  /**
+   * `模型 slug → 上下文窗口` 缓存（来自 `codex debug models`）。
+   *
+   * 只在首次需要时拉一次；只有解析出条目才落缓存（拉取失败下次重试）。
+   * 取不到就当作「窗口未知」——会话照建，只是不上报上下文余量（绝不估算）。
+   */
+  let modelWindows: Map<string, number> | undefined
+  const contextWindowFor = async (model: string | undefined): Promise<number | undefined> => {
+    if (!model) return undefined
+    if (modelWindows === undefined) {
+      try {
+        const raw = await (options.execModels ?? execDebugModels)(resolveLaunch().codexPath)
+        const parsed = parseCodexModelWindows(raw)
+        if (parsed.size > 0) modelWindows = parsed
+        return parsed.get(model)
+      } catch {
+        return undefined
+      }
+    }
+    return modelWindows.get(model)
+  }
+
   const createSdk = async (config: {
     baseUrl?: string
     apiKey?: string
@@ -177,6 +227,8 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     async createSession(spec: SessionSpec, inference: InferenceSpec): Promise<SessionHandle> {
       try {
         const compiled = buildCodexSessionConfig(spec, inference, mode)
+        const contextLength =
+          compiled.contextLength ?? (await contextWindowFor(compiled.threadOptions.model))
         const sdk = await createSdk(compiled)
         const thread = sdk.startThread(compiled.threadOptions)
         const handle = wrapCodexSession({
@@ -184,7 +236,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
           spec,
           codexHome,
           createFreshThread: () => sdk.startThread(compiled.threadOptions),
-          ...(compiled.contextLength !== undefined ? { contextLength: compiled.contextLength } : {}),
+          ...(contextLength !== undefined ? { contextLength } : {}),
           onSessionIdChange: (prev, next) => {
             const existing = sessions.get(prev)
             if (existing) {
@@ -209,6 +261,8 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     ): Promise<SessionHandle> {
       try {
         const compiled = buildCodexSessionConfig(spec, inference, mode)
+        const contextLength =
+          compiled.contextLength ?? (await contextWindowFor(compiled.threadOptions.model))
         const sdk = await createSdk(compiled)
         const thread = sdk.resumeThread(sessionId, compiled.threadOptions)
         const handle = wrapCodexSession({
@@ -217,7 +271,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
           codexHome,
           createFreshThread: () => sdk.startThread(compiled.threadOptions),
           initialSessionId: sessionId,
-          ...(compiled.contextLength !== undefined ? { contextLength: compiled.contextLength } : {}),
+          ...(contextLength !== undefined ? { contextLength } : {}),
           onSessionIdChange: (prev, next) => {
             const existing = sessions.get(prev)
             if (existing) {
