@@ -116,8 +116,9 @@ export type DecisionValidation =
  *
  * 只查三件事（语义不归这里）：
  * 1. `REJECT` 必须引用至少 1 条**真实存在**的条款；
- * 2. 非 `PASS` 结束时 `to_agent` 必须为 `null`（`RESTART` 除外，交给入口角色）；
- * 3. `PASS`/`REJECT` 的 `to_agent` 必须在 workflow 允许的下一棒集合内。
+ * 2. `PASS`/`REJECT`/`RESTART` 的 `to_agent` 必须在 workflow 允许的下一棒集合内；
+ *
+ * 另有一处不拒绝、只**归正**：`UNCERTAIN` 的 `to_agent` 一律钉成 `null`（见下）。
  */
 export function validateTaskDecision(
   input: DecisionValidationInput,
@@ -146,9 +147,12 @@ export function validateTaskDecision(
     }
   }
 
-  if (d.verdict === 'UNCERTAIN' && d.to_agent !== null) {
-    return { ok: false, reason: 'UNCERTAIN must set to_agent = null' }
-  }
+  // `UNCERTAIN` 的语义是「我不知道用户怎么想」，那下一棒交给谁也不能替他定。
+  // 模型偶尔写出 `UNCERTAIN + to_agent = 某角色`，从前按校验拒绝，代价是整轮白跑、
+  // 用户只看到一条 `decision rejected`。`verdict` 已经把语义定死，`to_agent` 只是
+  // 从属字段：钉成 `null` 比作废一轮更接近模型本意，也让后续交棒不会乱交给别人。
+  const decision: TaskDecision =
+    d.verdict === 'UNCERTAIN' && d.to_agent !== null ? { ...d, to_agent: null } : d
 
   if (d.verdict === 'RESTART') {
     if (!d.deviation_pattern || !d.deviation_pattern.trim()) {
@@ -162,10 +166,10 @@ export function validateTaskDecision(
   return {
     ok: true,
     decision: {
-      ...d,
-      reason: truncateChars(d.reason, REASON_MAX_CHARS),
-      ...(d.deviation_pattern
-        ? { deviation_pattern: truncateChars(d.deviation_pattern, DEVIATION_PATTERN_MAX_CHARS) }
+      ...decision,
+      reason: truncateChars(decision.reason, REASON_MAX_CHARS),
+      ...(decision.deviation_pattern
+        ? { deviation_pattern: truncateChars(decision.deviation_pattern, DEVIATION_PATTERN_MAX_CHARS) }
         : {}),
     },
   }

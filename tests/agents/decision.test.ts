@@ -60,12 +60,15 @@ describe('validateTaskDecision', () => {
     expect(result.ok).toBe(false)
   })
 
-  it('UNCERTAIN 必须 to_agent = null', () => {
-    const bad = validateTaskDecision({
-      decision: decision({ verdict: 'UNCERTAIN', to_agent: 'writer' }),
+  it('UNCERTAIN 的 to_agent 一律钉成 null（不拒绝，防模型抽风白跑一轮）', () => {
+    const normalized = validateTaskDecision({
+      decision: decision({ verdict: 'UNCERTAIN', action: '人工介入', to_agent: 'writer' }),
       ...ctx,
     })
-    expect(bad.ok).toBe(false)
+    expect(normalized.ok).toBe(true)
+    expect(normalized.ok && normalized.decision.to_agent).toBeNull()
+    // action 原样保留：它是模型抽风的证据，verdict 才是权威判据。
+    expect(normalized.ok && normalized.decision.action).toBe('人工介入')
 
     const ok = validateTaskDecision({
       decision: decision({ verdict: 'UNCERTAIN', to_agent: null, reason: '需确认' }),
