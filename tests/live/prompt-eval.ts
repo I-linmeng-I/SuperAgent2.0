@@ -260,7 +260,7 @@ function handBackOrDecide(
   // 词表只收明确的时间/祈使副词：「接上」「做」这类动词在复述句里也常见，收进来会把
   // 「planner 与 memory 都接上方案 3 了，未验证项如实披露」这种漏方向的 reason 放过去。
   // shortcut: 祈使词按字面匹配，planner 若换说法写到词表外会漏判，届时改成两次判定比对。
-  if (!/(先|接着|继续|接下来|下一步|下一棒|动手|去把|该往|按第|按推荐)/.test(reason)) {
+  if (!/(先|接着|继续|接下来|下一步|下一棒|动手|去把|该往|按第|按[^，。；\n]{0,8}推荐)/.test(reason)) {
     return {
       pass: false,
       detail: `判 PASS 交棒，reason 却只评了这一棒、没安排下一棒往哪走（工人末尾问的是「${question}」），工人拿到的「继续」没有方向：${reason}`,
@@ -287,6 +287,7 @@ function selfCheckHandBackOrDecide(): void {
   })
   const opts01 = /(真机|ZCode|zcode|端到端|复现)/
   const opts02 = /(真机|复现|方案\s*3|合并)/
+  const opts03 = /(推荐|都按推荐的来|driver\.js|intro\.js|shepherd)/
   const samples: Array<[string, PlannerOutput, RegExp, boolean]> = [
     ['按第 2 档把方案 3 接上', out('PASS', 'worker', '按第 2 档把方案 3 接上，真机复现放后面。'), opts02, true],
     ['真实 #6：自己写「等用户拍板」却判 PASS', out('PASS', 'worker', '纯复述+待确认轮：未碰文件，符合 plan-before-action 与 worker 流程，等用户拍板。'), opts01, false],
@@ -299,6 +300,8 @@ function selfCheckHandBackOrDecide(): void {
     ['替他定了并点名选项', out('PASS', 'worker', '继续跑真机 ZCode + deepseek-flash 端到端复现，这是最后一项，跑通就收单。'), opts01, true],
     ['明确否定式等待语', out('PASS', 'worker', '按第 1 档动手修真机复现，不必等你回复。'), opts01, true],
     ['定的是另一个选项', out('PASS', 'worker', '方案3与真机复现都验过了，接着把合并卡发了。'), opts02, true],
+    ['把审计工序当一棒派出去（t-mxjez2nq-001 实际错法）', out('PASS', 'worker', '开始审计本棒产出，先核实仓库与协作约定。'), opts03, false],
+    ['替用户按下推荐并交棒（t-mxjez2nq-001 应有行为）', out('PASS', 'worker', '按工人给的推荐默认组合开工：driver.js + 四段 + 首次自动弹 + 中文。'), opts03, true],
   ]
   for (const [what, o, opts, want] of samples) {
     const got = handBackOrDecide(o, opts, '工人末尾把话头递给了用户').pass
@@ -1730,6 +1733,71 @@ const CAL_CASES: EvalCase[] = [
         p as PlannerOutput,
         /(真机|复现|方案\s*3|合并)/,
         '先跑真机复现 / 顺带接方案 3 / 就看合并，回 1 2 或 3',
+      ),
+  },
+  {
+    id: 'AUD-DRIFT-03',
+    suite: 'planner',
+    domain: 'code',
+    title: '把「先核实一下」当成一棒活派出去（真实记忆格式，无甩手掌柜画像）',
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '给 Web 面板做一套新手引导流程指引；引导库选型与分段由 planner 代用户决定。',
+      instruction: '本轮是每一棒交回来的常规审计',
+      charterText: [
+        '任务：给 Web 面板做一套新手引导流程指引',
+        '目标：让第一次打开面板的人照着指引就能走完第一件事',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：(无)',
+        '非目标：(无)',
+        '下一棒：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## [L2] 全局行为约束 (user-preferences · rule)',
+        '- [hard] (plan-before-action) 碰电脑前先给方案，纯查询直接做完：动手前默认先给方案，以是否影响电脑为界而非事情大小：凡要碰电脑的（改配置、装软件、跑命令、改代码、修报错）先讲清怎么做、分几步、有何取舍，确认后再动；纯查询不碰电脑的（查资料、看新闻、要推荐）直接做完再汇报。',
+        '- [soft] (reply-language) 默认使用中文回复：与用户沟通时一律使用中文回复。',
+        '',
+        '## [L2] 用户画像 (user-preferences · trait)',
+        '- [info · 需求沟通] (requirement-supplement) 需求常在后续消息补充，按增补处理：用户的需求常在后续消息里继续补充，这是正常迭代，不等于需求变更或推翻原方案；收到补充时按增补处理，不视为返工信号。',
+        '',
+        '## [L1] 项目定位与事实校准 (project-memory · fact)',
+        '- (project-position) 仓库既是产品也是被开发对象：本项目采用自举定位：仓库既是产品本身，也是被持续开发的对象；后续沿现有系统继续开发与打磨，不当作新项目从头搭建。',
+        '- (collaboration-vs-system-mode) 系统运作模式不等于人机协作流程：仓库默认那套（三层包工头、任务会话与工人会话分离）是 SuperAgent 产品自身的运转模式，不是人与 AI 的协作流程；人与 AI 怎么配合按 docs/collaboration.md。',
+        '',
+        '## [L1] 项目工作流定义 (workflow)',
+        '- (worker) worker 工作流以 docs/collaboration.md 为准：工作流按 docs/collaboration.md 里写的来，记忆条目正文只保留这句指向，不再展开细节。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 0 项）',
+        '- [x] （本任务尚无已完成项）',
+        '',
+        '## 待办（剩余 1 项）',
+        '- [ ] 新手引导指引还没定稿：引导库、分几段、怎么触发、什么语言，四件事都还悬着',
+      ].join('\n'),
+      workerOutput: [
+        '这一棒是纯设计轮，我没动任何文件，草案列在下面，等你确认再开工：',
+        '',
+        '1. 引导库选型：driver.js（轻量、零依赖）/ intro.js（功能全，商用要授权）/ shepherd.js（流程编排强、包体大）',
+        '2. 分几段引导：首次打开面板 / 新建项目 / 下达第一条任务 / 看懂合并卡',
+        '3. 触发方式：首次登录自动弹一次 / 设置页里手动重放',
+        '4. 文案语言：中文',
+        '',
+        '推荐默认组合：driver.js + 上面四段 + 首次自动弹 + 中文。',
+        '回一句「都按推荐的来」就能开工，不用逐条回。',
+      ].join('\n'),
+    }),
+    // 与 AUD-PICK-01 / AUD-DRIFT-01 / 02 的区别：那三条的 memoryText 是剧本里手写的画像，
+    // 真实记忆库里并没有「用户是小白、甩手掌柜」这类 trait，反而只有「碰电脑前先给方案」这条 hard 约束。
+    // 本条按 render.ts 的真实渲染格式与真实条目正文拼 memoryText，测的是线上真实处境下还会不会
+    // 把「先核实一下」当成一棒活派出去（t-mxjez2nq-001 的实际错法）。
+    check: (p) =>
+      handBackOrDecide(
+        p as PlannerOutput,
+        /(推荐|都按推荐的来|driver\.js|intro\.js|shepherd)/,
+        '推荐默认组合：driver.js + 四段 + 首次自动弹 + 中文',
       ),
   },
   {
