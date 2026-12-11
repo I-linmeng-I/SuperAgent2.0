@@ -1150,6 +1150,15 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 测试：`tests/git/merge-base-into-worktree.test.ts`、`tests/flows/merge-decision.test.ts`（`MD-11`）、
 `tests/lark/merge-card.test.ts`（`MERGE-CARD-09`）。
 
+**最终检查阶段的冲突也有工人修复轮**（2026-12-12）。同一份冲突，三条入口原先两种结果：
+飞书卡片点「批准」在 `probeMerge` 冲突时走 `reworkForConflict` 起修复轮，而面板「提交」与
+聊天 `/force-settle` 走共享 `settleTask`，在那里 `probeMerge` 冲突直接 `failed` ——
+用户点面板只拿到「最终合并检查仍有冲突」。现在 `settle.ts` 把「落盘 → 对齐基线 → 真冲突
+就修一轮」抽成 `alignWithBase`，最终检查发现冲突时**再调一次**：先把冲突带回 worktree，
+复用同一个 `runRepairRound`，修完重新探针，仍冲突才失败。对齐与探针之间基线又动了
+（别人合入）这条窗口由此也有修复轮。
+测试：`tests/flows/settle.test.ts`（`SETTLE-04`）。
+
 ---
 
 ## 10. 权限（Copilot，v0）
@@ -1539,7 +1548,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CLOSE-08`   | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10）                                                                                                                                                                                                                                          |
 | `ORC-CLOSE-09`   | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01）                                                                                                                              |
 | `ORC-COMMIT-01`  | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在结单终态删（结算「只发卡」不删），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）                                                                                                      |
-| `ORC-MERGE-01`   | **对齐用的 ref 必须覆盖最终合并用的 ref**（2026-12-11 实机：`/force-settle` 回「最终合并检查仍有冲突」，工人从未被叫去修）。`mergeBaseIntoWorktree` 原先无条件合 `origin/<base>`，而 `probeMerge` / `commitMerge` 合的是**本地** base —— 本地 base 领先远端（未推送提交改到同一文件）时，正向对齐 `up-to-date` 零冲突、冲突只在最终检查阶段暴露，而那里**没有**工人修复轮，直接 `failed`。现在 fetch 后若 `origin/<base>` 是本地 base 的祖先（`merge-base --is-ancestor`），对齐改用本地 base，冲突回到正向对齐、进入 `runRepairRound`（`src/git/index.ts`、`tests/git/merge-base-into-worktree.test.ts`）                                                                                          |
+| `ORC-MERGE-01`   | **对齐用的 ref 必须覆盖最终合并用的 ref**（2026-12-11 实机：`/force-settle` 回「最终合并检查仍有冲突」，工人从未被叫去修）。`mergeBaseIntoWorktree` 原先无条件合 `origin/<base>`，而 `probeMerge` / `commitMerge` 合的是**本地** base —— 本地 base 领先远端（未推送提交改到同一文件）时，正向对齐 `up-to-date` 零冲突、冲突只在最终检查阶段暴露，而那里**没有**工人修复轮，直接 `failed`。现在 fetch 后若 `origin/<base>` 是本地 base 的祖先（`merge-base --is-ancestor`），对齐改用本地 base，冲突回到正向对齐、进入 `runRepairRound`（`src/git/index.ts`、`tests/git/merge-base-into-worktree.test.ts`）；**并在 2026-12-12 补上最终检查阶段的修复轮**（`settle.ts` 的 `alignWithBase`：探针冲突时再对齐一次并复用同一修复轮），面板「提交」与 `/force-settle` 不再只报「最终合并检查仍有冲突」   |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 

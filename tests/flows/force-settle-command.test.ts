@@ -81,6 +81,27 @@ describe('/force-settle', () => {
     expect(h.workerPrompts).toHaveLength(0)
   })
 
+  it('失败建议按原因分流：网络不通不再说「文件冲突」', async () => {
+    const send = async (message: string) => {
+      const h = makeInboundHarness({ decisions: [] })
+      h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({ status: 'failed', message }))
+      await handleInbound(h.deps, msg())
+      const failure = h.notify.sendText.mock.calls
+        .map((c) => c[0] as { sourceId: string; text: string })
+        .find((p) => p.sourceId.startsWith('force-settle:'))
+      return failure?.text ?? ''
+    }
+
+    const network = await send(
+      "git fetch origin main failed: fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
+    )
+    expect(network).toContain('网络不通')
+    expect(network).not.toContain('文件冲突')
+
+    const conflict = await send('最终合并检查仍有冲突（src/a.ts）')
+    expect(conflict).toContain('文件冲突')
+  })
+
   it('结算失败时把真实原因发回当前任务', async () => {
     const h = makeInboundHarness({ decisions: [] })
     h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({

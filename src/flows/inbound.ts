@@ -756,6 +756,14 @@ export async function handleInbound(
   return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
 }
 
+/** 失败原因不同，建议操作不同：断网时让用户去覆盖文件，只会把人带偏。 */
+function settleFailureAdvice(message: string): string {
+  if (/unable to access|Could not resolve host|Connection (refused|timed out)/i.test(message)) {
+    return '👉 建议操作：这次是拉取远端基线时网络不通，任务产出没丢。恢复网络后重新发 `/force-settle` 即可。'
+  }
+  return '👉 建议操作：如果原因是任务工作区和原目录有文件冲突，请把原目录修改的新文件覆盖掉任务工作区的旧文件后再用 `/force-settle` 重试。看不懂或反复失败，请把这条消息截图发给管理员。'
+}
+
 async function handleCommand(
   deps: InboundDeps,
   msg: InboundMessage,
@@ -882,7 +890,7 @@ async function handleCommand(
         text: withWorktreeNotice(
           [
             `⚠️ 强制结算失败：${result.message}`,
-            '👉 建议操作：任务工作区和原目录有文件发生冲突了，请把原目录修改的新文件覆盖掉任务工作区的旧文件后。用 `/force-settle` 重试；如果看不懂或反复失败，请把这条消息截图发给管理员。',
+            settleFailureAdvice(result.message),
           ].join('\n'),
           deps.worktreePathFor(msg.projectId, taskId),
         ),

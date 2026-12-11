@@ -375,8 +375,39 @@ describe('SETTLE-03 修复后重读 gates.json 并执行门禁', () => {
   })
 })
 describe('SETTLE-04 最终探针与三种出口', () => {
-  it('提交后最终 probe 冲突：失败，不发卡、不做最终决定', async () => {
+  it('提交后最终 probe 冲突：再对齐一次 → 起修复轮 → 重探干净才发卡', async () => {
+    // 对齐与探针之间基线又动了（别人合入）。冲突还留在基线侧，
+    // 不先合回 worktree 工人那一轮没有可修的东西 —— 面板「提交」原先就在这里直接失败。
     const { harness, decide, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree
+      .mockResolvedValueOnce({ status: 'clean' })
+      .mockResolvedValueOnce({ status: 'conflict', files: ['late.ts'] })
+      .mockResolvedValueOnce({ status: 'clean' })
+    harness.git.probeMerge
+      .mockResolvedValueOnce({ status: 'conflict', files: ['late.ts'] })
+      .mockResolvedValueOnce({ status: 'clean' })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(harness.workerPrompts[0]).toContain('late.ts')
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(3)
+    expect(harness.git.probeMerge).toHaveBeenCalledTimes(2)
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('最终检查的修复轮也没解决：失败，不发卡、不做最终决定', async () => {
+    const { harness, decide, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree
+      .mockResolvedValueOnce({ status: 'clean' })
+      .mockResolvedValue({ status: 'conflict', files: ['late.ts'] })
     harness.git.probeMerge.mockResolvedValue({ status: 'conflict', files: ['late.ts'] })
 
     const result = await settle({
@@ -388,7 +419,8 @@ describe('SETTLE-04 最终探针与三种出口', () => {
 
     expect(result.status).toBe('failed')
     expect(result.message).toContain('late.ts')
-    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(1)
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(harness.git.probeMerge).toHaveBeenCalledTimes(1)
     expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
     expect(decide).not.toHaveBeenCalled()
   })

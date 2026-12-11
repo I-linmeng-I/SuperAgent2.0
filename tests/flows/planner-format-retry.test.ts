@@ -136,7 +136,7 @@ describe('DSML-RETRY planner 解析失败后的隔离重跑', () => {
     expect(runtime.requests).toHaveLength(2)
     expect(runtime.requests[1]?.prompt).toContain('格式纠正')
     // 只补纠正，不重复整包
-    expect(runtime.requests[1]?.prompt).not.toContain('mode=audit_worker')
+    expect(runtime.requests[1]?.prompt).not.toContain('本轮是每一棒交回来的常规审计')
   })
 
   it('DSML-RETRY-02 本轮回退点与开始前相同：一步都不退，重试补整包', async () => {
@@ -145,7 +145,7 @@ describe('DSML-RETRY planner 解析失败后的隔离重跑', () => {
 
     expect(runtime.rewind).not.toHaveBeenCalled()
     expect(runtime.requests).toHaveLength(2)
-    expect(runtime.requests[1]?.prompt).toContain('mode=audit_worker')
+    expect(runtime.requests[1]?.prompt).toContain('本轮是每一棒交回来的常规审计')
     expect(runtime.requests[1]?.prompt).toContain('格式纠正')
   })
 

@@ -360,50 +360,48 @@ export function createSettleTask(
         await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
 
         const baseBranch = deps.baseBranchFor(input.projectId)
-        let aligned = await deps.git.mergeBaseIntoWorktree(
-          input.projectId,
-          input.taskId,
-          baseBranch,
-        )
-        if (aligned.status === 'worktree-dirty') {
-          // 提交与合并之间又冒出新文件（工人后台进程、编辑器写盘）→ 再落盘一次。
-          await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
-          aligned = await deps.git.mergeBaseIntoWorktree(
-            input.projectId,
-            input.taskId,
-            baseBranch,
-          )
-        }
-        if (aligned.status === 'worktree-dirty') {
-          return failed(
-            `任务目录仍有未提交改动（${aligned.files.join('、') || '未列出文件'}），git 拒绝合并，未提交、未发卡。`,
-          )
-        }
-        if (aligned.status === 'conflict') {
+        /**
+         * 把最新基线合进 worktree；真冲突就叫工人修一轮。
+         *
+         * 返回 undefined 表示可以继续。最终检查阶段发现冲突时会再调一次：那时冲突
+         * 还留在基线侧，不先合进 worktree，工人那一轮根本没有可修的东西
+         * （ORC-MERGE-01 的残余窗口：对齐与探针之间基线又动了）。
+         */
+        const alignWithBase = async (
+          fallbackFiles: readonly string[],
+        ): Promise<SettleTaskResult | undefined> => {
+          const merge = () =>
+            deps.git.mergeBaseIntoWorktree(input.projectId, input.taskId, baseBranch)
+          let aligned = await merge()
+          if (aligned.status === 'worktree-dirty') {
+            // 提交与合并之间又冒出新文件（工人后台进程、编辑器写盘）→ 再落盘一次。
+            await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
+            aligned = await merge()
+          }
+          if (aligned.status === 'worktree-dirty') {
+            return failed(
+              `任务目录仍有未提交改动（${aligned.files.join('、') || '未列出文件'}），git 拒绝合并，未提交、未发卡。`,
+            )
+          }
+          if (aligned.status !== 'conflict') return undefined
           const repairSnapshot =
             taskSnapshot ?? (await deps.loadSnapshot(input.projectId, input.taskId))
           const repair = await runRepairRound(
             deps,
             input,
             repairSnapshot,
-            aligned.files.length > 0
-              ? aligned.files
-              : (input.conflictFiles ?? []),
+            aligned.files.length > 0 ? aligned.files : fallbackFiles,
           )
           if (repair) return repair
-          aligned = await deps.git.mergeBaseIntoWorktree(
-            input.projectId,
-            input.taskId,
-            baseBranch,
-          )
-          if (aligned.status === 'conflict') {
+          const remerged = await merge()
+          if (remerged.status === 'conflict') {
             return failed(
-              `一轮修复后仍有冲突（${aligned.files.join('、') || '未列出文件'}），未提交、未发卡。`,
+              `一轮修复后仍有冲突（${remerged.files.join('、') || '未列出文件'}），未提交、未发卡。`,
             )
           }
-          if (aligned.status === 'worktree-dirty') {
+          if (remerged.status === 'worktree-dirty') {
             return failed(
-              `冲突修复后任务目录仍有未提交改动（${aligned.files.join('、') || '未列出文件'}），未提交、未发卡。`,
+              `冲突修复后任务目录仍有未提交改动（${remerged.files.join('、') || '未列出文件'}），未提交、未发卡。`,
             )
           }
           // 修复轮重写了编排文件：卡片用这一份，且同样不能进任务分支。
@@ -416,18 +414,31 @@ export function createSettleTask(
           await clearOrchestrationFiles(worktreePath)
           // 修复与合并结果必须落盘，否则随 worktree 删除一起消失。
           await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
+          return undefined
         }
 
-        const probe = await deps.git.probeMerge(input.projectId, input.taskId)
-        if (probe.status === 'conflict') {
-          return failed(
-            `最终合并检查仍有冲突（${probe.files.join('、') || '未列出文件'}），未发卡、未结单。`,
-          )
+        const alignFailure = await alignWithBase(input.conflictFiles ?? [])
+        if (alignFailure) return alignFailure
+
+        const probe = () => deps.git.probeMerge(input.projectId, input.taskId)
+        let checked = await probe()
+        if (checked.status === 'conflict') {
+          // 面板「提交」与聊天 `/force-settle` 原先在这里直接失败，只有卡片批准那条
+          // 路径会起修复轮；同一份冲突两种入口两种结果。现在统一：再对齐一次，把
+          // 真实冲突带回 worktree，复用同一个修复轮，修完再探。
+          const lateFailure = await alignWithBase(checked.files)
+          if (lateFailure) return lateFailure
+          checked = await probe()
+          if (checked.status === 'conflict') {
+            return failed(
+              `最终合并检查仍有冲突（${checked.files.join('、') || '未列出文件'}），未发卡、未结单。`,
+            )
+          }
         }
-        if (probe.status === 'blocked') {
+        if (checked.status === 'blocked') {
           // 基线脏不是冲突：重跑一轮工人修复解决不了，如实说明由用户处理。
           return failed(
-            `基线工作区有未提交改动（${probe.files.join('、') || '未列出文件'}），git 拒绝合并，未发卡、未结单。`,
+            `基线工作区有未提交改动（${checked.files.join('、') || '未列出文件'}），git 拒绝合并，未发卡、未结单。`,
           )
         }
 
