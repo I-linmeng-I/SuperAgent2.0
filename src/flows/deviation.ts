@@ -52,17 +52,24 @@ export function resolveCaseOneRewind(input: {
  *
  * 只含偏离模式与入口角色，**不带旧历史、不带旧工人产出** —— 这正是 RESTART 与
  * `rewind` 的分工：前者换一条干净会话，后者丢弃后缀。
+ *
+ * 但「为什么判偏离」必须带上：新会话是白纸，光知道偏离模式名，重开的工人只能靠猜
+ * 来避坑，往往会照着同一个模式再犯一次。
  */
 export function buildRestartPrompt(input: {
   deviationPattern: string
+  /** planner 对这次偏离的说法 */
+  deviationReason?: string
   entryAgent: string
   /** 工作区已回退到被中止那棒开始前（由 git 快照还原） */
   workspaceReset?: boolean
 }): string {
   const pattern = input.deviationPattern.trim()
+  const reason = input.deviationReason?.trim() ?? ''
   return [
     '[重开上下文]',
     `上次偏离：${pattern}`,
+    ...(reason ? [`planner 的交接说明：${reason}`] : []),
     `从入口角色 ${input.entryAgent} 重新开始。`,
     ...(input.workspaceReset
       ? ['被判偏离那一棒的文件改动已撤销，工作区已回退到它开始前的状态。']

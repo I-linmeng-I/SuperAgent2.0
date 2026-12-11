@@ -2129,6 +2129,13 @@ export async function continueTask(
   const detail = (await deps.detailFor?.(msg.projectId, taskId)) ?? 'full'
   let input: 'user' | 'worker' | 'reject' = 'user'
   let payload = text
+  /**
+   * planner 对「这一棒为什么继续」的说法，随上一棒产出一起交给下一棒工人。
+   *
+   * 不传就会出现「planner 说按推荐往下走、工人只收到一句『继续』，只好把方案再问一遍」：
+   * `reason` 原本只投给用户，`PASS + 正常流转` 时工人拿不到任何判据。
+   */
+  let handoffNote = ''
   /** 本 inbound 内连续自交接（`to_agent` 指向本棒自己）的次数，见 `MAX_SELF_HANDOFF` */
   let selfHandoffs = 0
   /** 本 inbound 内已跑过的复述短轮次数（`RESTART` 分支自增，§7.2） */
@@ -2227,7 +2234,7 @@ export async function continueTask(
           : payload
         : input === 'reject'
           ? `审计打回要求修改：\n${payload}`
-          : `上一棒产出：\n${payload}`
+          : `上一棒产出：\n${payload}${handoffNote.trim() ? `\n\nplanner 的交接说明：${handoffNote.trim()}` : ''}`
 
     // 长轮进度播报（§9.2.1）：一轮动辄一小时，用户在此之前完全看不到过程。
     // 只读执行层快照，不落库；`worker.progressEveryMinutes = 0` 即关闭。
@@ -2604,6 +2611,7 @@ export async function continueTask(
         )
         input = 'worker'
         payload = run.text
+        handoffNote = audit.decision.reason
         continue
       }
       case 'REJECT': {
@@ -2675,6 +2683,7 @@ export async function continueTask(
           snapshot.workflow.find((role) => role.isEntry)?.role ?? current
         const restartText = buildRestartPrompt({
           deviationPattern: audit.decision.deviation_pattern ?? '未说明',
+          deviationReason: audit.decision.reason,
           entryAgent: entry,
           ...(workspaceReset ? { workspaceReset: true } : {}),
         })
