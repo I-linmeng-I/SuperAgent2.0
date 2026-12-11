@@ -236,7 +236,7 @@ The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account
 3. **home 隔离**：`env.CODEX_HOME` 指向非 temp 稳定目录，自建极简 `config.toml` 且**必须带 `[windows] sandbox = "elevated"`**（否则 Windows 命令一律 `blocked by policy`，见 CX-02），凭证复制 `auth.json`（已实测可行）。
 4. **env 整体替换**：SDK 传 `env` 时不与 `process.env` 合并（`Object.assign(env, envOverride)`），必须手动带上 `PATH`、`SystemRoot`、`TEMP` 等，并注入三个代理变量 + `NO_PROXY`。
 5. **错误处理**：SDK 无结构化错误类型，靠 `turn.failed` / 顶层 `error` 事件 + 自带超时（缺凭证要 82–90 s 才失败）。
-6. **用量**：取 `turn.completed.usage`（`input_tokens` / `cached_input_tokens` / `output_tokens`）。
+6. **用量**：取 `turn.completed.usage`（`input_tokens` / `cached_input_tokens` / `output_tokens`）。该事件**不含上下文窗口**，窗口另从 `codex debug models` 的 `context_window` 自动补齐（建会话前取一次并缓存，见 `client.ts` 的 `contextWindowFor`）；用户手填的 `contextLength` 优先。
 7. **会话**：一 turn 一子进程；并发用多个 `Thread` 实例（CS-06 已证）；续接用 `codex.resumeThread(threadId, options)`。
 8. **结构化输出**：用 `turnOptions.outputSchema`，无需自建 JSON 修复。
 9. **取消**：`turnOptions.signal` 直通 `spawn`，abort 即杀子进程。

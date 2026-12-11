@@ -195,10 +195,13 @@ export function wrapZCodeSession(opts: WrapZCodeSessionOptions): SessionHandle {
 
   const updateUsage = (tokens: number | undefined, limit: number | undefined): void => {
     if (limit !== undefined && limit > 0) contextWindow = limit
+    // 上报了用量就出一行；窗口未知时只报用量（卡片显示「窗口未知」并提醒补窗口）
+    if (tokens === undefined) return
     const effectiveLimit = limit ?? contextWindow
-    if (tokens !== undefined && effectiveLimit !== undefined && effectiveLimit > 0) {
-      latestUsage = { tokens, limit: effectiveLimit }
-    }
+    latestUsage =
+      effectiveLimit !== undefined && effectiveLimit > 0
+        ? { tokens, limit: effectiveLimit }
+        : { tokens }
   }
 
   const usageField = (): { contextUsage?: ContextUsage } =>

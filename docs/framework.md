@@ -333,7 +333,7 @@ SuperAgent2.0/
 
 顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
 
-**内建「软件订阅」让添加仓库不再依赖 BYOK 登记**：服务商列表恒带内建项「软件订阅」（使用 Copilot / ZCode 自己登录的订阅，不落 `config.json`），模型下拉在展开时现问对应 harness 的订阅清单（Copilot 恒含 `auto`）。因此 `providers` / `models[]` 为空也能创建项目；只有用户选择 BYOK 服务商时才要求该服务商与模型已登记（后端 `createProjectConfig` 返回 `invalid` 并说明原因）。
+**内建「软件订阅」让添加仓库不再依赖 BYOK 登记**：服务商列表恒带内建项「软件订阅」（使用 Copilot / ZCode / Codex 自己登录的订阅，不落 `config.json`），模型下拉在展开时现问对应 harness 的订阅清单（Copilot 恒含 `auto`；Codex 走 `codex debug models`）。因此 `providers` / `models[]` 为空也能创建项目；只有用户选择 BYOK 服务商时才要求该服务商与模型已登记（后端 `createProjectConfig` 返回 `invalid` 并说明原因）。
 
 设置页布局：左列竖排分组（全局 / 服务商 / 记忆 / 编排熔断 / 飞书通信 / 执行层），右列行式条目（标签 · 控件 · 默认值与单位）。项目级设置不进设置页，留在观察面的项目卡片上。
 
@@ -466,7 +466,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
-- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
+- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
 - `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
   - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
   - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：

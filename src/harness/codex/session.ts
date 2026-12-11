@@ -172,7 +172,10 @@ export interface WrapCodexSessionOptions {
   codexHome?: string
   /** 回退到第 0 轮之前（空会话）时重建全新空 Thread */
   createFreshThread?: () => CodexThreadLike
-  /** 模型上下文窗口上限；未提供时不上报 `contextUsage`（绝不估算） */
+  /**
+   * 模型上下文窗口上限；拿不到时仍上报用量（卡片显示「窗口未知」并提醒去设置里补窗口），
+   * 只有连用量都没有才不上报（绝不估算）。
+   */
   contextLength?: number
   initialSessionId?: string
   onSessionIdChange?: (previousId: string, nextId: string) => void
@@ -209,9 +212,12 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
   }
 
   const updateUsage = (usage: Usage | undefined): void => {
-    if (!usage || contextLength === undefined || contextLength <= 0) return
+    if (!usage) return
     const tokens = (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0)
-    latestUsage = { tokens, limit: contextLength }
+    latestUsage =
+      contextLength !== undefined && contextLength > 0
+        ? { tokens, limit: contextLength }
+        : { tokens }
   }
 
   const usageField = (): { contextUsage?: ContextUsage } =>

@@ -188,22 +188,31 @@ export function formatTokenCount(value: number): string {
 /**
  * 上下文余量一行（播报卡末尾）。
  *
- * 数字全部来自执行层上报的 `session.usage_info`，**不估算**：`limit` 非法或
- * 用量缺失时返回 `undefined`，卡片不出现这一节，而不是编一个数糊弄用户。
- * 余量低于 25% 时给出「建议结单开新任务」—— 这正是用户要它来判断的事。
+ * 数字全部来自执行层上报，**不估算**：
+ * - 用量与窗口都有 → `已用/上限（已用 x%，剩 y）· 建议`；
+ * - 只报用量、窗口未知（如 Codex 用第三方模型且没在设置里填窗口）→ 仍出一行
+ *   「已用 X 令牌（窗口未知）」并提醒去设置里补窗口，而不是整行消失；
+ * - 连用量都没报（或数量非法）→ 返回 `undefined`，这一节不出现。
+ *
+ * 余量低于 25% 时给出「建议结单开新任务」—— 这正是用户判断要不要开新任务的依据。
  */
 export function renderContextUsageLine(usage: ContextUsage): string | undefined {
-  if (!Number.isFinite(usage.tokens) || !Number.isFinite(usage.limit) || usage.limit <= 0) {
-    return undefined
-  }
+  if (!Number.isFinite(usage.tokens)) return undefined
   const tokens = Math.max(0, usage.tokens)
-  const percent = Math.min(100, Math.max(0, Math.round((tokens / usage.limit) * 100)))
-  const remaining = Math.max(0, usage.limit - tokens)
+  const limit = usage.limit
+  if (limit === undefined || !Number.isFinite(limit) || limit <= 0) {
+    return (
+      `- 🧠 已用 ${formatTokenCount(tokens)} 个令牌（窗口未知）` +
+      '· 去「设置 → 模型」给这个模型补上「上下文窗口」'
+    )
+  }
+  const percent = Math.min(100, Math.max(0, Math.round((tokens / limit) * 100)))
+  const remaining = Math.max(0, limit - tokens)
   // 刚开张时四舍五入会变成「已用 0%」，写成 `<1%` 才不会被误读成没用量
   const percentText = tokens > 0 && percent === 0 ? '<1%' : `${percent}%`
   const advice = percent >= 75 ? '建议结单开新任务' : percent >= 50 ? '留意余量' : '还很宽裕'
   return (
-    `- 🧠 ${formatTokenCount(tokens)}/${formatTokenCount(usage.limit)} 个令牌` +
+    `- 🧠 ${formatTokenCount(tokens)}/${formatTokenCount(limit)} 个令牌` +
     `（已用 ${percentText}，剩 ${formatTokenCount(remaining)}）· ${advice}`
   )
 }

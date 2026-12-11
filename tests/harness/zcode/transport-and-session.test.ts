@@ -80,7 +80,7 @@ rl.on('line', async (line) => {
     const prefs = await askClient('session/requestRuntimePreferences', { sessionId: sid, scope: 'runtime-materialization' });
     log.reverseReplies.prefs = prefs;
     sessions.set(sid, { messages: [], params });
-    send({ id, result: { session: { sessionId: sid, mode: params.mode }, projection: { contextWindow: 128000 } } });
+    send({ id, result: { session: { sessionId: sid, mode: params.mode }, ...(sid === 'sess-nowin' ? {} : { projection: { contextWindow: 128000 } }) } });
     return;
   }
   if (method === 'session/subscribe') {
@@ -252,6 +252,23 @@ describe('zcode transport + client + session（fake app-server 离线验证）',
     const errors = await client.stop()
     expect(errors).toEqual([])
     expect(existsSync(dir)).toBe(true)
+  })
+
+  it('窗口未知（无 projection.contextWindow）时仍上报用量，limit 缺失', async () => {
+    const { scriptPath, dir } = await createFakeZCodeServer()
+    const client = createZCodeClient({
+      baseDirectory: dir,
+      mode: 'empty',
+      launch: { command: process.execPath, args: [scriptPath] },
+    })
+
+    const handle = await client.createSession(
+      { sessionId: 'sess-nowin', workingDirectory: dir, availableTools: [], permissionMode: 'allow-all' },
+      inference,
+    )
+    const res = await handle.send('hello')
+    expect(res.contextUsage).toEqual({ tokens: 500 })
+    await client.stop()
   })
 
   it('找不到可执行文件（ENOENT）时明确提示设置 ZCODE_CLI_PATH 与 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE', async () => {

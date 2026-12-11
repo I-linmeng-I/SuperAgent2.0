@@ -626,7 +626,7 @@ interface TranscriptPort {
 
 **播报卡的「本轮修改」只算本棒增量**（2026-12-08）：基准是本棒**开工前**的工作区快照树（`src/git/snapshot.ts` 的 `treeOid`），由 `diffNumstatSince` 用临时 index 把当前工作区写成树后两棵树比（`git diff --numstat <快照树> <当前树>`），新文件、删除、开工前未跟踪文件的增量都能算准。前几棒的改动不再重复列出 —— 用户回看之前的卡片即可；本棒没改文件则整节不出现。编排中间文件（`gates.json` / `status.json` / `changes.json` / `artifacts.json`）不算改动。**合并卡与门禁证据仍是任务累计口径（相对 HEAD）**，审批时看到的是全量。
 
-**卡末尾「上下文余量」**（2026-12-08）：数据只认执行层 `session.usage_info`（`currentTokens / tokenLimit`），数字不估算：
+**卡末尾「上下文余量」**（2026-12-08；2026-12-11 补齐「三 harness 自动检测窗口」）：数据只认执行层上报的 `{tokens, limit}`（Copilot 的 `session.usage_info`、Codex 的 `turn.completed.usage`、ZCode 的 `session.updated` / `turn.completed`），数字不估算：
 
 ```markdown
 ## 上下文余量
@@ -634,7 +634,19 @@ interface TranscriptPort {
 - 🧠 61.2K/262K 个令牌（已用 23%，剩 201K）· 还很宽裕
 ```
 
-已用 ≥ 50% 说「留意余量」、≥ 75% 说「建议结单开新任务」（这正是用户判断要不要开新任务的依据）。上游没上报就整节不出现；`limit` 非法同样不显示。`compact` 档只附这一行。实测 BYOK `deepseek-flash` 会上报（`tests/live/usage-probe.ts` → `[PASS] CTX-01`，`tokens=1539 / limit=1000000`）。
+已用 ≥ 50% 说「留意余量」、≥ 75% 说「建议结单开新任务」（这正是用户判断要不要开新任务的依据）。**拿到用量、但拿不到窗口上限时不再整行消失**，改出一行提醒去补窗口：
+
+```markdown
+## 上下文余量
+
+- 🧠 已用 12.3K 个令牌（窗口未知）· 去「设置 → 模型」给这个模型补上「上下文窗口」
+```
+
+连用量都拿不到（或数量非法）才整节不出现（不估算）。`compact` 档只附这一行。
+
+**窗口上限怎么来（自动，不要求用户手填）**：三个执行层各有来源——Copilot 由 SDK 自带（`tokenLimit`）；ZCode 由 ZCode 自报（`projection.contextWindow` / `session.updated`），未配置窗口时会报自己的值；Codex 的 `turn.completed.usage` **只给 token 数、不给窗口**，故适配器在建会话前从 CLI 自带清单 `codex debug models` 的 `context_window` 取（首次拉一次并缓存，`src/harness/codex/client.ts` 的 `contextWindowFor`）。用户手填的 `contextLength` 优先级最高，自动检测仅在其缺省时兜底；两者都拿不到时**只报用量**（卡片显示「窗口未知」并提醒补窗口，绝不估算）。实测：Copilot `tests/live/usage-probe.ts` → `[PASS] CTX-01`（`tokens=1539 / limit=1000000`）；Codex 清单模型**不填窗口**也能自动取到 `limit=272000`。
+
+**Codex 也支持内建「软件订阅」**（2026-12-11）：`project.json` 的 `provider: "软件订阅"` 时，会话走 Codex 自己登录的账号（隔离 home 的 `auth.json`），模型取订阅清单里的 slug（如 `gpt-6-luna`），窗口由上面那条自动补齐——不再要求必须配 BYOK 供应商。
 
 ### 5.1 播报详细度（默认 `full`）
 
