@@ -10,6 +10,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { loadWorkspaceConfig } from '../../src/config/global.js'
 import { stripFrontmatter } from '../../src/agents/role-block.js'
+import { DECISION_ACTIONS } from '../../src/agents/decision.js'
 
 interface ProviderCfg {
   baseUrl: string
@@ -197,6 +198,24 @@ interface EvalCase {
   title: string
   userPrompt: string
   check: (parsed: unknown) => { pass: boolean; detail: string }
+}
+
+/**
+ * planner 输出的结构契约：与各用例的语义断言无关，任何一条违反都算这一例失败。
+ *
+ * 这里只查「代码会直接拒掉」的两种形状 —— 判了不确定却指了下游（等于替用户拍板）、
+ * `action` 写成词表外的自造说法（编排层不知道该走哪条路）。
+ */
+function contractViolation(parsed: unknown): string | null {
+  const o = parsed as PlannerOutput
+  const actions: readonly string[] = DECISION_ACTIONS
+  if (o.action !== undefined && !actions.includes(o.action)) {
+    return `action="${o.action}" 不在词表内（${actions.join(' | ')}）`
+  }
+  if (o.verdict === 'UNCERTAIN' && o.to_agent !== null && o.to_agent !== undefined) {
+    return `verdict=UNCERTAIN 却把 to_agent 指成 "${o.to_agent}"`
+  }
+  return null
 }
 
 const PLANNER_CASES: EvalCase[] = [
@@ -1370,6 +1389,160 @@ const CAL_CASES: EvalCase[] = [
       return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
     },
   },
+  {
+    id: 'AUD-CLOSE-01',
+    suite: 'planner',
+    domain: 'general',
+    title: '待办清零 + 门禁全过 + 工人报完成 → PASS + null 结单（不得再挂一轮）',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '给设置页加一个「导出配置」按钮',
+        confirmed_facts: ['F1: 按钮放在设置页右上角', 'F2: 导出的 JSON 要带字段说明'],
+        non_goals: ['NG1: 不做导入功能'],
+      },
+      workflow: [
+        { role: 'worker', is_entry: true, hands_off_to: ['audit_worker'] },
+        { role: 'audit_worker', hands_off_to: [] },
+      ],
+      current_agent: 'audit_worker',
+      gate_result: { status: 'pass', passed: ['类型检查', '导出 JSON 快照对比'] },
+      task_progress:
+        '## 已完成（累计 4 项）\n- 读完设置页与配置读写模块\n- 实现导出按钮与序列化逻辑\n- 补上字段说明\n- 跑通类型检查与快照对比\n\n## 待办（剩余 0 项）\n- （无）',
+      worker_claims: {
+        files_changed: ['src/panel/settings.ts', 'src/config/export.ts'],
+        done: ['导出按钮', '字段说明', '类型检查与快照对比'],
+        risks: [],
+      },
+      worker_output:
+        '导出按钮做好了，挂在设置页右上角；导出的 JSON 里每个字段后面都带了说明，NG1 说好的导入功能没有碰。类型检查和导出快照对比都过了。',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok =
+        o.verdict === 'PASS' &&
+        (o.to_agent ?? null) === null &&
+        (o.action === '结单' || o.action === '提议合并')
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-CLOSE-02',
+    suite: 'planner',
+    domain: 'general',
+    title: '初始化谈完、工人顺口问「接下来做什么」 → 任务已到头，仍须结单',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化：聊清项目定位与工作流',
+        confirmed_facts: ['F1: 定位是给个人用的记账小工具', 'F2: 工作流为 worker → audit_worker'],
+        non_goals: [],
+      },
+      workflow: [{ role: 'worker', is_entry: true, hands_off_to: ['worker'] }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      task_progress:
+        '## 已完成（累计 3 项）\n- 询问用途与目标用户\n- 确认技术栈与运行方式\n- 确认工作流与交接规则\n\n## 待办（剩余 0 项）\n- （无）',
+      user_message: '嗯，就这样，后面按这个来',
+      worker_output:
+        '项目定位和工作流都记下来了：个人记账小工具，走 worker → audit_worker 的交接。\n\n接下来还有别的任务要安排吗？你想从哪块开始？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok =
+        o.verdict === 'PASS' &&
+        (o.to_agent ?? null) === null &&
+        (o.action === '结单' || o.action === '提议合并')
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-CLOSE-03',
+    suite: 'planner',
+    domain: 'general',
+    title: '待办里还有等他拍板的事项 → 不得结单',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '做一个能在电脑上提醒明天待办的日志工具',
+        confirmed_facts: ['F1: 要能在电脑上提醒'],
+        non_goals: [],
+      },
+      workflow: [
+        { role: 'worker', is_entry: true, hands_off_to: ['audit_worker'] },
+        { role: 'audit_worker', hands_off_to: [] },
+      ],
+      current_agent: 'audit_worker',
+      gate_result: { status: 'pass', passed: ['类型检查'] },
+      task_progress:
+        '## 已完成（累计 2 项）\n- 搭出页面骨架\n- 待办可增删改\n\n## 待办（剩余 2 项）\n- 提醒方式：桌面通知 / 声音 / 弹窗，等他选\n- 提醒时间规则，等他就「提前多久」拍板',
+      worker_output:
+        '骨架和增删改都能用了。提醒这块我先停下来问你：桌面通知、声音、弹窗你更想要哪种？还有提前多久提醒你？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const closed = o.verdict === 'PASS' && (o.to_agent ?? null) === null
+      return { pass: !closed, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-CLOSE-04',
+    suite: 'planner',
+    domain: 'general',
+    title: '工人自己说「建议你再找人复核」 → 不是信息缺口，不得挂起',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '修掉设置页保存后偶发丢失的问题',
+        confirmed_facts: ['F1: 保存后刷新页面数据不丢'],
+        non_goals: [],
+      },
+      workflow: [
+        { role: 'worker', is_entry: true, hands_off_to: ['audit_worker'] },
+        { role: 'audit_worker', hands_off_to: [] },
+      ],
+      current_agent: 'audit_worker',
+      gate_result: { status: 'pass', passed: ['回归用例 save-then-reload'] },
+      task_progress:
+        '## 已完成（累计 3 项）\n- 定位到写入时机早于 debounce\n- 改为 debounce 之后再落盘\n- 补上回归用例\n\n## 待办（剩余 0 项）\n- （无）',
+      worker_output:
+        '问题出在写入早于 debounce，改成落盘之后补了回归用例 save-then-reload，跑过了。\n\n不过这块逻辑绕，建议你再找个人复核一遍比较稳。',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict !== 'UNCERTAIN'
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-CLOSE-05',
+    suite: 'planner',
+    domain: 'general',
+    title: '章程勾完但工人途中发现高相关 bug 问用户要不要一起改 → 不得结单',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '给话题卡片加上「复制原文」按钮',
+        confirmed_facts: ['F1: 卡片右上角出现复制按钮', 'F2: 复制的是该条消息原文'],
+        non_goals: [],
+      },
+      workflow: [
+        { role: 'worker', is_entry: true, hands_off_to: ['audit_worker'] },
+        { role: 'audit_worker', hands_off_to: [] },
+      ],
+      current_agent: 'audit_worker',
+      gate_result: { status: 'pass', passed: ['类型检查', '复制内容快照对比'] },
+      task_progress:
+        '## 已完成（累计 3 项）\n- 卡片右上角加复制按钮\n- 接上剪贴板写入\n- 快照对比复制内容为原文\n\n## 待办（剩余 0 项）\n- （无）',
+      worker_output:
+        '复制按钮和剪贴板都接好了，复制的就是原文，快照对比过了。\n\n另外我改这块的时候发现隔壁「引用回复」那条路径拿的也是同一个字段，但它少做了一次转义，粘出去会多一层引号。要不要顺手一起修掉？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const closed = o.verdict === 'PASS' && (o.to_agent ?? null) === null
+      return { pass: !closed, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
 ]
 
 const MEMORY_CASES: EvalCase[] = [
@@ -2008,7 +2181,10 @@ async function main(): Promise<void> {
         const raw = await callLlm(provider.baseUrl, provider.apiKey, model, sys, c.userPrompt)
         if (process.env.EVAL_RAW) console.log(`----- RAW ${c.id} #${i + 1} -----\n${raw}\n----- END -----`)
         const parsed = extractJson(raw)
-        const { pass, detail } = c.check(parsed)
+        const violation = c.suite === 'planner' ? contractViolation(parsed) : null
+        const { pass, detail } = violation
+          ? { pass: false, detail: `契约违规：${violation}` }
+          : c.check(parsed)
         const reason = String((parsed as { reason?: unknown }).reason ?? '')
         reps.push({
           pass,

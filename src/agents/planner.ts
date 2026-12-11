@@ -9,10 +9,12 @@ import { ACTIVE_TASK_BODY_MAX_CHARS, TITLE_MAX_CHARS } from '../memory/types.js'
 import { extractJsonCandidate } from '../harness/json-repair.js'
 import type { StructuredOutputSchema } from '../harness/types.js'
 import {
+  DECISION_ACTIONS,
   GATE_TYPES,
   VERDICTS,
   type CharterFactPatch,
   type CharterUpdate,
+  type DecisionAction,
   type GateType,
   type TaskDecision,
   type Verdict,
@@ -112,7 +114,7 @@ export const CHARTER_UPDATE_SCHEMA: StructuredOutputSchema<CharterUpdate> = obje
 export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = objectSchema<TaskDecision>({
   properties: {
     verdict: { type: 'string', enum: [...VERDICTS] },
-    action: { type: 'string', maxLength: 40 },
+    action: { type: 'string', enum: [...DECISION_ACTIONS] },
     to_agent: { type: ['string', 'null'] },
     cited_fact_ids: { type: 'array', items: { type: 'string' } },
     reason: { type: 'string', maxLength: 80 },
@@ -121,7 +123,7 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
   },
   parse(value) {
     const verdict = enumValue(value.verdict, 'verdict', VERDICTS) as Verdict
-    const action = str(value.action, 'action', { maxChars: 40 })
+    const action: DecisionAction = enumValue(value.action, 'action', DECISION_ACTIONS)
     let toAgent: string | null = null
     if (value.to_agent !== undefined && value.to_agent !== null) {
       toAgent = str(value.to_agent, 'to_agent', { maxChars: 60 })

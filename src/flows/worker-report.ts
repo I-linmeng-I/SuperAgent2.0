@@ -19,6 +19,7 @@ import {
 } from '../agents/worker.js'
 import type { WatchdogReason } from '../harness/types.js'
 import { formatElapsed, renderProgressNote } from '../domain/progress-note.js'
+import { emptyProgress, renderTaskChecklist } from '../domain/progress.js'
 import {
   validateTaskDecision,
   type TaskDecision,
@@ -40,7 +41,12 @@ import { readGatesFile } from './gates-file.js'
 import { readChangesFile } from './changes-file.js'
 import { readStatusFile } from './status-file.js'
 import { readServiceFile, writeEmptyServiceFile } from './service-file.js'
-import { recordProgress, type ChatCompletion, type ProgressStore } from './progress-file.js'
+import {
+  accumulateProgress,
+  recordProgress,
+  type ChatCompletion,
+  type ProgressStore,
+} from './progress-file.js'
 import { createThinkingStreamController } from './thinking-stream.js'
 import { entryAgentOf, handoffTargets, type WorkflowRole } from './lifecycle.js'
 import type { ContextUsage } from '../agents/runtime.js'
@@ -592,9 +598,14 @@ export async function auditRound(
   const charterText = renderCharterText(snapshot)
 
   // 结构化自述只读不写：提前读到内存，既进审计包，也供后面的播报复用，
-  // 避免同一棒读两遍磁盘。`progress.json` **不读** —— 它只存累积数组、没有
-  // 轮次标记，且累积发生在审计之后；「本轮新增的 done」唯一可靠来源就是
-  // `status.json.done`。
+  // 避免同一棒读两遍磁盘。
+  //
+  // `progress.json` 也要读：`status.json` 只是**这一棒的快照**，工人每轮整体重写，
+  // 上一轮做完的事下一轮就没了。只拿它拼审计包，planner 看到的永远是「本棒推进了
+  // 什么」，看不到「整个任务还剩什么、已经做完多少」，也就没有判据去认「这活到终点
+  // 了」—— 它只能凭本棒交待猜，猜不出就倾向再等等，于是明明全做完了也不结单。
+  // 这里与后面 `recordProgress` 用同一个 `accumulateProgress` 口径，保证注入的清单
+  // 与播报卡、落盘快照一致。
   const changes = await readChangesFile(input.worktreePath)
   const status = await readStatusFile(input.worktreePath)
   // `service.json`：本棒声明的可运行端口服务。只在非复述轮读 / 消费 ——
@@ -630,6 +641,17 @@ export async function auditRound(
           risks: status.risks,
         }
 
+  // 与 `recordProgress` 同口径：把本棒的 `status.json` 叠到任务级累积上，
+  // 于是注入给 planner 的是**这个任务的完整清单**，不是本棒的局部快照。
+  // 读盘 / 累积都可能失败（文件被手改坏），失败时按「没有清单」处理，不阻塞审计。
+  let checklistText: string | undefined
+  if (deps.progress) {
+    const base = await deps.progress
+      .read(input.projectId, input.taskId)
+      .catch(() => emptyProgress())
+    checklistText = renderTaskChecklist(accumulateProgress(base, status.done, status.todos))
+  }
+
   const prompt = buildHandoffPrompt({
     action: input.action === 'worker' ? 'normal' : 'user',
     fromAgent: input.fromAgent ?? null,
@@ -642,6 +664,7 @@ export async function auditRound(
     ...(input.userMessage !== undefined ? { userMessage: input.userMessage } : {}),
     ...(input.workerOutput !== undefined ? { workerOutput: input.workerOutput } : {}),
     ...(workerClaims ? { workerClaims } : {}),
+    ...(checklistText ? { progressText: checklistText } : {}),
     instruction: `mode=${mode}${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })

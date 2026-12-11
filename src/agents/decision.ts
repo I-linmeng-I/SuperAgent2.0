@@ -11,6 +11,29 @@ export type Verdict = 'PASS' | 'REJECT' | 'UNCERTAIN' | 'RESTART'
 
 export const VERDICTS: readonly Verdict[] = ['PASS', 'REJECT', 'UNCERTAIN', 'RESTART']
 
+/**
+ * `action` 的受控词表。
+ *
+ * 它看着像给人看的描述，实际是**编排层的路由开关**：`flows/inbound.ts` 靠
+ * `action === '结单' | '提议合并'` 判断这一轮是不是真的收尾（否则 `PASS + null`
+ * 会被当成「漏判」拦回 `waiting_user`），还会写进章程的 `next_step` 交给下一棒。
+ * 所以它必须是闭集 —— 自由文本一旦写进来，路由就只是碰运气。
+ *
+ * 只约束 LLM 输出（`agents/planner.ts` 的解析层）。测试与代码内部构造的决策
+ * 仍可以是任意字符串，它们不走这条路。
+ */
+export const DECISION_ACTIONS = [
+  '正常流转',
+  '提议合并',
+  '结单',
+  '打回修改',
+  '偏离重开',
+  '人工介入',
+  '复述通过',
+] as const
+
+export type DecisionAction = (typeof DECISION_ACTIONS)[number]
+
 /** `reason` 硬上限（提示词要求 ≤50，代码在 80 处截断） */
 export const REASON_MAX_CHARS = 80
 /** `deviation_pattern` 硬上限 */

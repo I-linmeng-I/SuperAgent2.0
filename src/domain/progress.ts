@@ -54,6 +54,41 @@ export const PROGRESS_INJECT_LIMITS = {
   perTask: 300,
 } as const
 
+export const CHECKLIST_INJECT_LIMITS = {
+  /** 已完成只取尾部：planner 判「还剩什么」靠待办，已完成只看最近做了什么 */
+  done: 12,
+  /** 整段字数上限，防手改坏的 `progress.json` 把交接包撑爆 */
+  chars: 2000,
+} as const
+
+/**
+ * 单个任务的完整清单（`planner` 专用）。
+ *
+ * 与 `renderProgressForRouter` 的差别不是格式，是**要不要完整**：`router` 只需
+ * 认出「这句话在延续哪个任务」，截断无所谓；`planner` 要判这个任务是不是已经
+ * 走到终点，看不到全貌就只能凭这一棒的交待猜，于是永远倾向「再等等」——
+ * 它没法确认自己看到的「都做完了」是不是只是这一棒的局部。
+ */
+export function renderTaskChecklist(snapshot: ProgressSnapshot): string {
+  const lines: string[] = [`## 已完成（累计 ${snapshot.done.length} 项）`]
+  if (snapshot.done.length === 0) {
+    lines.push('- （无）')
+  } else {
+    const shown = snapshot.done.slice(-CHECKLIST_INJECT_LIMITS.done)
+    for (const item of shown) lines.push(`- ${item}`)
+    const hidden = snapshot.done.length - shown.length
+    if (hidden > 0) lines.push(`- （更早还有 ${hidden} 项未列出）`)
+  }
+  lines.push('', `## 待办（剩余 ${snapshot.todos.length} 项）`)
+  if (snapshot.todos.length === 0) lines.push('- （无）')
+  else for (const item of snapshot.todos) lines.push(`- ${item}`)
+  const text = lines.join('\n')
+  const chars = [...text]
+  return chars.length > CHECKLIST_INJECT_LIMITS.chars
+    ? `${chars.slice(0, CHECKLIST_INJECT_LIMITS.chars).join('')}…`
+    : text
+}
+
 export interface TaskProgressForRouter {
   taskId: string
   title: string
