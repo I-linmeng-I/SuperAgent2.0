@@ -120,6 +120,21 @@ describe('codex session & client', () => {
     expect(observed.map((e) => e.type)).toEqual(['tool-call', 'message', 'idle'])
   })
 
+  it('未提供 contextLength 时仍上报用量（limit 缺失，卡片显示「窗口未知」）', async () => {
+    const handle = wrapCodexSession({
+      thread: fakeThread([
+        { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'OK' } },
+        {
+          type: 'turn.completed',
+          usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 },
+        },
+      ]),
+      spec: {},
+    })
+    const res = await handle.send('hi')
+    expect(res.contextUsage).toEqual({ tokens: 120 })
+  })
+
   it('结构化输出：透传 outputSchema，围栏剥离成功；解析失败时挂载原始文本供 jsonRepair 兜底', async () => {
     const schema: StructuredOutputSchema<{ ok: boolean }> = {
       toJSONSchema: () => ({ type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }),
@@ -285,6 +300,56 @@ describe('codex session & client', () => {
     await client.releaseUnderDirectory?.(join(root, 'wt-1'))
     const stopErrors = await client.stop()
     expect(stopErrors).toEqual([])
+  })
+
+  it('未声明 contextLength 时从 `codex debug models` 自动取上下文窗口（并缓存，只拉一次）', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-window-test-'))
+    tempDirs.push(root)
+
+    const startThread = vi.fn(() =>
+      fakeThread(
+        [
+          { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'OK' } },
+          {
+            type: 'turn.completed',
+            usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 },
+          },
+        ],
+        { id: 'th-win' },
+      ),
+    )
+    const resumeThread = vi.fn((id: string) => fakeThread([], { id }))
+    const sdkFactory = vi.fn((): CodexSdkLike => ({ startThread, resumeThread }))
+    const execModels = vi.fn(async () =>
+      JSON.stringify({ models: [{ slug: 'gpt-6-luna', context_window: 272_000 }] }),
+    )
+
+    const client = createCodexClient({
+      baseDirectory: root,
+      mode: 'empty',
+      launch: { codexPath: '/fake/codex', source: 'env' },
+      homeOptions: { platform: 'win32', sourceAuthPath: join(root, 'missing-auth.json') },
+      sdkFactory,
+      execModels,
+    })
+
+    // 模型未声明 contextLength：窗口只能由 CLI 清单自动补
+    const noWindowInference: InferenceSpec = {
+      defaultProvider: 'oa',
+      providers: [{ name: 'oa', type: 'openai', baseUrl: 'https://oa.test/v1', apiKey: 'sk-1' }],
+      models: [{ id: 'gpt-6-luna', provider: 'oa' }],
+    }
+    const handle = await client.createSession(
+      { workingDirectory: join(root, 'wt-1') },
+      noWindowInference,
+    )
+    const res = await handle.send('hi')
+    expect(res.contextUsage).toEqual({ tokens: 120, limit: 272_000 })
+    expect(execModels).toHaveBeenCalledTimes(1)
+
+    // 第二个会话命中同一份缓存，不重复拉清单
+    await client.createSession({ workingDirectory: join(root, 'wt-2') }, noWindowInference)
+    expect(execModels).toHaveBeenCalledTimes(1)
   })
 
   it('normalizeCodexEvent 正确映射 turn.failed 与 error', () => {

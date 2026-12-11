@@ -243,7 +243,7 @@ export const DEFAULT_BROWSER_OPEN_MODE: BrowserOpenMode = 'bootstrap'
  * 内建的「软件订阅」供应商名。
  *
  * 它不对应 `data/config.json providers` 里的 BYOK 条目，而是让会话直接使用
- * harness 自己登录的订阅（Copilot / ZCode）。模型清单按 harness 动态拉取，
+ * harness 自己登录的订阅（Copilot / ZCode / Codex）。模型清单按 harness 动态拉取，
  * 因此不写进 `models[]` 登记表。
  */
 export const SOFTWARE_SUBSCRIPTION_PROVIDER = '软件订阅'

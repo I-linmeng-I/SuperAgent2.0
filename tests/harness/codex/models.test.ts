@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { createCodexClient, parseCodexDebugModels } from '../../../src/harness/codex/client.js'
+import {
+  createCodexClient,
+  parseCodexDebugModels,
+  parseCodexModelWindows,
+} from '../../../src/harness/codex/client.js'
 
 /** `codex debug models` 实测输出裁剪版：含 hide 项、priority 乱序、display_name 与重复 slug */
 const debugModelsJson = JSON.stringify({
@@ -35,6 +39,34 @@ describe('parseCodexDebugModels', () => {
   it('忽略无 slug 或非对象条目', () => {
     const raw = JSON.stringify({ models: [null, 'x', { visibility: 'list' }, { slug: 'ok', visibility: 'list' }] })
     expect(parseCodexDebugModels(raw)).toEqual([{ id: 'ok' }])
+  })
+})
+
+describe('parseCodexModelWindows', () => {
+  it('取 slug → context_window，忽略缺窗口 / 非正数 / 非数字 / 缺 slug / 非对象', () => {
+    const raw = JSON.stringify({
+      models: [
+        { slug: 'gpt-6-luna', context_window: 272_000 },
+        { slug: 'gpt-5.6-luna', context_window: 272_000 },
+        { slug: 'no-window' },
+        { slug: 'zero', context_window: 0 },
+        { slug: 'negative', context_window: -1 },
+        { slug: 'stringy', context_window: '999' },
+        { context_window: 123 },
+        null,
+        'x',
+      ],
+    })
+    expect([...parseCodexModelWindows(raw)]).toEqual([
+      ['gpt-6-luna', 272_000],
+      ['gpt-5.6-luna', 272_000],
+    ])
+  })
+
+  it('非 JSON / 缺 models / models 非数组一律返回空表', () => {
+    expect(parseCodexModelWindows('not json').size).toBe(0)
+    expect(parseCodexModelWindows('{}').size).toBe(0)
+    expect(parseCodexModelWindows(JSON.stringify({ models: {} })).size).toBe(0)
   })
 })
 
