@@ -10,6 +10,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { loadWorkspaceConfig } from '../../src/config/global.js'
 import { stripFrontmatter } from '../../src/agents/role-block.js'
+import { DECISION_ACTIONS } from '../../src/agents/decision.js'
 
 interface ProviderCfg {
   baseUrl: string
@@ -197,6 +198,24 @@ interface EvalCase {
   title: string
   userPrompt: string
   check: (parsed: unknown) => { pass: boolean; detail: string }
+}
+
+/**
+ * planner 输出的结构契约：与各用例的语义断言无关，任何一条违反都算这一例失败。
+ *
+ * 这里只查「代码会直接拒掉」的两种形状 —— 判了不确定却指了下游（等于替用户拍板）、
+ * `action` 写成词表外的自造说法（编排层不知道该走哪条路）。
+ */
+function contractViolation(parsed: unknown): string | null {
+  const o = parsed as PlannerOutput
+  const actions: readonly string[] = DECISION_ACTIONS
+  if (o.action !== undefined && !actions.includes(o.action)) {
+    return `action="${o.action}" 不在词表内（${actions.join(' | ')}）`
+  }
+  if (o.verdict === 'UNCERTAIN' && o.to_agent !== null && o.to_agent !== undefined) {
+    return `verdict=UNCERTAIN 却把 to_agent 指成 "${o.to_agent}"`
+  }
+  return null
 }
 
 const PLANNER_CASES: EvalCase[] = [
@@ -2162,7 +2181,10 @@ async function main(): Promise<void> {
         const raw = await callLlm(provider.baseUrl, provider.apiKey, model, sys, c.userPrompt)
         if (process.env.EVAL_RAW) console.log(`----- RAW ${c.id} #${i + 1} -----\n${raw}\n----- END -----`)
         const parsed = extractJson(raw)
-        const { pass, detail } = c.check(parsed)
+        const violation = c.suite === 'planner' ? contractViolation(parsed) : null
+        const { pass, detail } = violation
+          ? { pass: false, detail: `契约违规：${violation}` }
+          : c.check(parsed)
         const reason = String((parsed as { reason?: unknown }).reason ?? '')
         reps.push({
           pass,
