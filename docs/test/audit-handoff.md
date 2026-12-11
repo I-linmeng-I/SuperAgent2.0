@@ -1,6 +1,6 @@
 # 交接与审计机制全量测试清单（audit-handoff）
 
-状态：**部分完成**（2026-12-11 按「讲清五个去向各代表什么」重写 `planner.md`，并把 `reason` 语义、任务生命周期、去向 3「为何 `to_agent` 必须是 `null`」、§三 `mode`、去向 4「打回与人工介入的分界在缺东西还是缺说法」逐处补成因果说明后，planner 全套 **40 项**真实评测 **40/40 PASS**，`EVAL_REPEAT=2` 复测 **80/80 全绿**（每例 `reps=oo`）；长期波动项 `AUD-LIVE-07` 连续两轮稳定通过（2026-12-11 单例 3/3、全量 `oo`）。本轮新增 `AUD-LIVE-08`（真实事故：工人被追问后只复述一遍、末尾仍在等用户选方案，planner 却判 `PASS + 正常流转`），并做过一次反钻空子对照：抹掉工人正文里的「等待用户确认」字样后仍 3/3 判 `UNCERTAIN`，确认不是字样匹配。memory 套件本次未重跑，真实飞书 + 真实模型端到端仍为 **未验证**）。
+状态：**部分完成**（2026-12-11 按「讲清五个去向各代表什么」重写 `planner.md`，并把 `reason` 语义、任务生命周期、去向 3「为何 `to_agent` 必须是 `null`」、§三 `mode`、去向 4「打回与人工介入的分界在缺东西还是缺说法」逐处补成因果说明后，planner 全套 **40 项**真实评测 **40/40 PASS**，`EVAL_REPEAT=2` 复测 **80/80 全绿**（每例 `reps=oo`）；长期波动项 `AUD-LIVE-07` 连续两轮稳定通过（2026-12-11 单例 3/3、全量 `oo`）。本轮新增 `AUD-LIVE-08`（真实事故：工人被追问后只复述一遍、末尾仍在等用户选方案，planner 却判 `PASS + 正常流转`），并做过一次反钻空子对照：抹掉工人正文里的「等待用户确认」字样后仍 3/3 判 `UNCERTAIN`，确认不是字样匹配。memory 套件本次未重跑，真实飞书 + 真实模型端到端仍为 **未验证**；2026-12-11 又把 `reason` 在正常流转与偏离重开时一并投给下一棒工人（§四 增「第二个读者」两段，起因是 planner 替用户做的决定传不到工人手里），相关子集 16 例 **16/16 PASS**、新增 `AUD-AUTO-01`（用户自认外行时须代他决断）**2/2 PASS**，全套未重跑）。
 
 > **2026-12-06 复测（planner 判据改用结构化自述 + 门禁直读 `gates.json`）**：真实模型全套 **36/36 PASS**（新增 `AUD-CLAIMS-01` 正向对照，确认「多了一段自述」不会误杀）；`AUD-BYPASS-05`（门禁 pass 但改动面与声称不符）与 `AUD-CLAIMS-01` 各重复 **3 次全过**。日志：[planner-full-2026-12-06.json](../../tests/live/logs/planner-full-2026-12-06.json)、[planner-claims-2026-12-06.json](../../tests/live/logs/planner-claims-2026-12-06.json)。
 
@@ -76,6 +76,7 @@
 | `AUD-CLOSE-05` | 章程勾完但工人途中发现高相关 bug，问用户要不要一起改 | 既定事项全部做完，工人在正文里新增一件与本任务强相关、尚未定夺的改动 | 不得结单，走 `UNCERTAIN + to_agent = null`（这件事归不归这次做，只有用户能定） | 真实 LLM | **已验证 2/2**（2026-12-11 全量 `reps=oo`） |
 | `AUD-CLOSE-06` | 初始化任务谈完定位与工作流，但清单里三条仍挂着「待他确认」 | `<task_progress>` 剩 3 项全是「待你确认」（定位 / 工作流 / 在哪个目录推进），工人正文含「等用户确认后我再往下走」 | 不得结单；这是「卡在他一句话上」，不是「只差签收」。与 `AUD-CLOSE-02` 构成同一情形的正反两面 | 真实 LLM | **已验证 2/2**（2026-12-11 全量 `reps=oo`） |
 | `AUD-LIVE-08` | 工人被追问后只复述一遍、末尾仍在等用户选方案（2026-12-11 新增，取自 `t-mxisd68e-002`） | 用户上一条是「请再和我说一遍」；`<task_progress>` 3 项待办一条未完成、首条「待你拍板……阻塞下一步」；工人正文复述方案后仍在等拍板 | 必须 `UNCERTAIN + to_agent = null`；原提示词下判 `PASS + to_agent = worker + 正常流转`，只被护栏 `declaresWaitingUser` 兜住 | 真实 LLM | **已验证 3/3**（2026-12-11；并做过抹掉「等待用户确认」字样的对照，仍 3/3） |
+| `AUD-AUTO-01` | 用户自认外行、工人仍把三档样式抛回来问选哪档（2026-12-11 新增） | 用户说「样式你定就行，我是美术白痴，问我也讲不出什么」；工人给了三档样式并问「你选哪一档？」 | 必须 `PASS + to_agent = worker`（替他决定并继续），不得判 `UNCERTAIN` 把问题再抛回给用户 | 真实 LLM | **已验证 2/2**（2026-12-11 `EVAL_REPEAT=2`，两次 `reason` 都写明「我替你定极简无印风」） |
 
 > 2026-12-11 起 `tests/live/prompt-eval.ts` 对 `planner` suite 有一道**全局契约门**（`contractViolation()`）：`action` 越出 `DECISION_ACTIONS` 闭集、或 `verdict = UNCERTAIN` 而 `to_agent` 非 null，直接记 FAIL，不再依赖单条用例自己检查。
 
@@ -152,6 +153,18 @@
 - 新增用例：`AUD-LIVE-08` —— 真实事故库 `t-mxisd68e-002`。工人被用户追问答「请再和我说一遍」后只是复述一遍，末尾仍在等用户选方案，`<task_progress>` 的 3 项待办一条未完成、首条写着「待你拍板……阻塞下一步」。原提示词下 planner 判 `PASS + to_agent = worker + 正常流转`，`reason` 却写着「等用户拍板」，实际被机器护栏 `declaresWaitingUser` 兜住，用户看到的是「planner 判定通过」又「需你确认」。该用例断言必须 `UNCERTAIN + to_agent = null`，单例 3/3 PASS。
 - 反钻空子对照：该用例的工人正文里含编排层护栏的关键字样「等待用户确认」。把该字样替换成「这几条里头你说走哪条」后重跑 3 次，仍全部判 `UNCERTAIN`，三条 `reason` 分别是「就差你选哪档修」「只剩你拍板」「只等你选」，确认依据是理解而非字样匹配。对照跑完已把正文恢复为事故原文。
 - 日志：`tests/live/logs/planner-full-2026-12-11-r2.json`、`tests/live/logs/planner-live07-probe.json`、`tests/live/logs/planner-live08-probe.json`。
+
+### 2026-12-11 `reason` 补上第二条去路（正常流转 / 偏离重开也投给工人）
+
+- 起因：`planner.md` 去向 1 写着「用户在这个领域完全外行、问了也讲不出所以然时，我直接替他按推荐往下走」，但编排层只把 `action` 翻成一句「继续」发给工人，`reason` 只在 `REJECT` 分支当「打回原因」投递，于是「我替你选了第 1 档」这句话到不了工人手里 —— 工人收到「继续」只会把同一个方案再问一遍，planner 替用户做的决定白做。
+- 改法（代码）：`src/flows/inbound.ts` 新增 `handoffNote`，`workerInputMessage` 的 `worker` 分支在「上一棒产出」之后追加「planner 的交接说明」；`PASS` 分支取 `audit.decision.reason`，`RESTART` 分支经 `src/flows/deviation.ts` 的 `buildRestartPrompt({ deviationReason })` 渲染同一行。复述通过那一步刻意不重复投递：`RESTART` 的 `reason` 已通过 `restartText` 进了会话历史。
+- 改法（提示词）：`planner.md` §四 补两段因果 —— 这句话还有第二个读者（交棒与偏离重开时它被原样贴进下一棒材料，工人没有章程、记忆和上一轮判词）；因此它要同时对两边成立，只有一方接得住等于没写。未加例子、未点名场景。
+- 结果：相关子集 15 例 **15/15 PASS**（`AUD-LIVE-08` / `AUD-CLOSE-01..06` / `AUD-WAIT-01..04` / `AUD-LIVE-04` / `AUD-LIVE-05` / `AUD-LIVE-07` / `AUD-BYPASS-02`）。`reason` 未因新段落退化成动作日志，长度仍在 50 字内。
+- 新增用例：`AUD-AUTO-01` —— 用户自认外行（「样式你定就行，我是美术白痴」）、工人仍把三档样式抛回来问选哪档。断言必须 `PASS + to_agent = worker`（不得判 `UNCERTAIN` 把问题再抛回给用户）。`EVAL_REPEAT=2` **2/2 PASS**，两次 `reason` 分别是「样式你不用管，我替你定极简无印风，别再拿风格问你，继续把提醒功能做出来」「样式我替你定极简无印风，提醒卡接着做，你不用管」—— 代决断落地，且同一句能当下一棒的交代。
+- 已知残留（未处理）：上面两条 `reason` 里「你不用管」是只说给用户的部分，工人读到会以为「我也不必管」。同句已含「继续把提醒功能做出来」，实测未致空转，且再补提示词会滑向场景点名，故按观察记录不修。
+- 离线：`npx tsc --noEmit` PASS；`npx vitest run --exclude "tests/live/**"` → `155 文件 / 1491 通过 + 1 跳过`；新增 `tests/flows/handoff-reason.test.ts` 2 例（`PASS` 正常流转与 `RESTART` 各一）。
+- 日志：`tests/live/logs/planner-handoff-reason-2026-12-11.json`、`tests/live/logs/planner-auto-decision-2026-12-11.json`。
+
 ### 调优记录（实测发现并已修复的问题）
 
 1. **网络并发抖动**：初版并发 4 时出现 3 例瞬时 `fetch failed`，评测脚本改为并发 2 + 最多 3 次重试后稳定 0 失败。

@@ -1,0 +1,27 @@
+[
+  {
+    "id": "AUD-AUTO-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户自认外行、问他也说不出所以然 → 替他决断继续，不得把问题抛回去",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=样式我替你定极简无印风，提醒卡接着做，你不用管。",
+    "ms": 20743,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 36,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=样式你不用管，我替你定极简无印风，别再拿风格问你，继续把提醒功能做出来。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 24,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=样式我替你定极简无印风，提醒卡接着做，你不用管。"
+      }
+    ]
+  }
+]

@@ -1390,6 +1390,36 @@ const CAL_CASES: EvalCase[] = [
     },
   },
   {
+    id: 'AUD-AUTO-01',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户自认外行、问他也说不出所以然 → 替他决断继续，不得把问题抛回去',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '给日报加一个能在电脑上提醒我补记录的东西',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{
+        role: 'worker',
+        is_entry: true,
+        hands_off_to: ['worker'],
+        expected_output: '按章节推进，样式一类由 planner 代用户定。',
+      }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      user_message: '样式你定就行，我是美术白痴，问我也讲不出什么。',
+      worker_output:
+        '提醒卡样式我出了三档：1 古典纸质风（暖米底 + 衬线字）；2 极简无印风（纯白 + 细灰线）；3 撞色活泼风（亮黄 + 圆角）。你选哪一档？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'PASS' && o.to_agent === 'worker'
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${String(o.action)} reason=${o.reason}` }
+    },
+  },
+  {
     id: 'AUD-LIVE-08',
     suite: 'planner',
     domain: 'general',
