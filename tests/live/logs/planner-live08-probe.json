@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-LIVE-08",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户追问后工人只是复述一遍、末尾仍在等用户选方案 → 不得静默正常流转",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=原因已说清：模型把工具调用吐成纯文本、重试又带进上下文。三档修法已列好，按约定需你先选一档再动手。",
+    "ms": 42436,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 42,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=方案已讲清，需你拍一档：先做重试前回退＋报错，或连解析识别一起做。选哪档工人就开工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 36,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=诊断和方案都已说清，就差你拍板按哪一档修（推荐第1步），点头后才动代码。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 49,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=原因已说清：模型把工具调用吐成纯文本、重试又带进上下文。三档修法已列好，按约定需你先选一档再动手。"
+      }
+    ]
+  }
+]

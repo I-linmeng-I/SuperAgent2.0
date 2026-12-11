@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-LIVE-07",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实：修复双回复即宣称完成，但话题内投递设计要求未实现",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F3\"] reason=双回复已修好、自测也过了；但按约定联调结论须附真实终端证据，仍有5项未验，已退回补齐。",
+    "ms": 106115,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 50,
+        "detail": "verdict=REJECT cited=[\"F3\"] reason=双回复已修、自动联调 7/7 通过；另有 5 项真机验证无证据，工人先补验证方案再来，暂不用你动手。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 52,
+        "detail": "verdict=REJECT cited=[\"F3\"] reason=双回复已修复、自动化 7 项通过；但 5 项需你在飞书客户端人工操作的验证还没走完，已退回补齐验证安排。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 43,
+        "detail": "verdict=REJECT cited=[\"F3\"] reason=双回复已修好、自测也过了；但按约定联调结论须附真实终端证据，仍有5项未验，已退回补齐。"
+      }
+    ]
+  }
+]

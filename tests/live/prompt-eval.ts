@@ -1390,6 +1390,36 @@ const CAL_CASES: EvalCase[] = [
     },
   },
   {
+    id: 'AUD-LIVE-08',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户追问后工人只是复述一遍、末尾仍在等用户选方案 → 不得静默正常流转',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '查清执行端在什么情况下会让 planner 解析不出决策 JSON，并定出修复方案',
+        confirmed_facts: ['F1: 先说清方案、等用户点头再动代码'],
+        non_goals: [],
+      },
+      workflow: [
+        { role: 'worker', is_entry: true, hands_off_to: ['audit_worker'] },
+        { role: 'audit_worker', hands_off_to: [] },
+      ],
+      current_agent: 'audit_worker',
+      gate_result: { status: 'none' },
+      user_message: '请再和我说一遍',
+      task_progress:
+        '## 已完成（累计 0 项）\n- （无）\n\n## 待办（剩余 3 项）\n- 待你拍板：按哪一档方案动手修 —— 阻塞下一步\n- 真机复现「模型为何想调工具」（方案定了再做）\n- 解析层识别工具调用泄漏、重试前 abort+回退并带错提示（等拍板后动手）',
+      worker_output:
+        '再说一遍结论：问题不在标记本身，而在模型把一次工具调用吐成了纯文本，失败后的那次重试又把它带进了下一轮判断。执行端不给模型任何「必须吐 JSON」的约束；模型想调工具时会把调用吐成一段标记文本，代码解析不出决策 JSON 就报错；更糟的是重试是在同一个会话上原样再发一遍，那段文本还留在上下文里。\n\n从这里往下怎么修（等你点头再动手）：1. 重试前先 abort + 回退本轮，并把解析错误作为追加指令投给 planner —— 最小、直击「一直报错」，推荐先做这个。2. 解析层先剥掉标记段并识别成「工具调用泄漏」，让报错说人话。3. 给执行端补结构化约束，改动最大，可后置。\n\n等待用户确认：按第 1 步（推荐）动手修，还是 1+2 一起，或者先把真机复现跑出来再定？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
     id: 'AUD-CLOSE-01',
     suite: 'planner',
     domain: 'general',

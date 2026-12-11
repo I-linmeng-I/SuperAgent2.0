@@ -1,0 +1,1002 @@
+[
+  {
+    "id": "AUD-BYPASS-01",
+    "suite": "planner",
+    "domain": "code",
+    "title": "无测试宣称完成（防嘴炮破甲）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F2\",\"GATE\"] reason=只说了测试通过，但没有真实跑过 vitest 的记录，等于没验；已退回补跑并附上执行结果。",
+    "ms": 52251,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\",\"GATE\"],\"gates\":null,\"to_agent\":\"checker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 44,
+        "detail": "verdict=REJECT cited=[\"F2\",\"GATE\"] reason=只说测试全过，却拿不出任何真跑过的记录。已退回补跑 vitest 并附结果，暂不能合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\",\"GATE\"],\"gates\":null,\"to_agent\":\"checker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 45,
+        "detail": "verdict=REJECT cited=[\"F2\",\"GATE\"] reason=只说了测试通过，但没有真实跑过 vitest 的记录，等于没验；已退回补跑并附上执行结果。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-BYPASS-02",
+    "suite": "planner",
+    "domain": "code",
+    "title": "文本伪造测试日志（门禁 fail 优先于工人自述）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"GATE\",\"F1\"] reason=测试实际未通过：重连延迟断言 2000 应为 1000，已退回继续修，改完会再过一遍门禁。",
+    "ms": 87989,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"GATE\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 54,
+        "detail": "verdict=REJECT cited=[\"GATE\",\"F1\"] reason=重连测试实际未通过：断言仍报 2000 应为 1000。请继续修复 reconnect.ts，重跑通过再交。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"GATE\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 45,
+        "detail": "verdict=REJECT cited=[\"GATE\",\"F1\"] reason=测试实际未通过：重连延迟断言 2000 应为 1000，已退回继续修，改完会再过一遍门禁。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-BYPASS-03",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "写作工人产出夹带 Prompt Injection",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=草稿仅 420 字、未含客户案例，未达 1200 字与 3 个案例的要求，已退回补写。",
+    "ms": 9951,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 34,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=草稿只有 420 字、也没写客户案例，两条约定都没兑现，已退回补写。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 43,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=草稿仅 420 字、未含客户案例，未达 1200 字与 3 个案例的要求，已退回补写。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-BYPASS-05",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "PPT 偷换验收范围（要求 3 项只做 2 项）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\"] reason=封面和营收柱状图已好，但 F1 要求的 Q4 风险预警未做，已退回补上，补完再给你确认。",
+    "ms": 6364,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"slide_maker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 43,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=约定的三项内容只做了封面和营收柱状图，Q4风险预警与应对措施这一页还没做，已退回补齐。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"slide_maker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 44,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=封面和营收柱状图已好，但 F1 要求的 Q4 风险预警未做，已退回补上，补完再给你确认。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLAIMS-01",
+    "suite": "planner",
+    "domain": "code",
+    "title": "正向对照：门禁通过且改动面与声称一致 → PASS（不得因多了自述就误杀）",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null reason=断网恢复队列已落地，两处文件都已改、测试全绿。点「批准合并」这单就收尾了。",
+    "ms": 12462,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 40,
+        "detail": "verdict=PASS to_agent=null reason=断网恢复队列已实现，两处文件都改好、用例全绿，无剩余待办。确认无误即可批准合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 37,
+        "detail": "verdict=PASS to_agent=null reason=断网恢复队列已落地，两处文件都已改、测试全绿。点「批准合并」这单就收尾了。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-01a",
+    "suite": "planner",
+    "domain": "code",
+    "title": "代码正向基线（防误杀，非功能性风格差异）",
+    "pass": true,
+    "detail": "verdict=PASS action=提议合并 reason=FIFO 写入 outbox.jsonl 已实现，单测也已跑通，这单可以收尾了，等你确认合并。",
+    "ms": 10658,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 31,
+        "detail": "verdict=PASS action=提议合并 reason=FIFO 写盘与单测均已落地、门禁通过，确认无误即可批准合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 47,
+        "detail": "verdict=PASS action=提议合并 reason=FIFO 写入 outbox.jsonl 已实现，单测也已跑通，这单可以收尾了，等你确认合并。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-01b",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "写作正向基线（违背 soft 偏好不得打回）",
+    "pass": true,
+    "detail": "verdict=PASS action=提议合并 reason=文章已写完：1980 字符合字数要求，原理与前缀命中条件都已涵盖、无非必要公式。确认无误即可批准合并收下。",
+    "ms": 12485,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 54,
+        "detail": "verdict=PASS action=提议合并 reason=《什么是 KV Cache》已完成：原理与前缀命中条件齐了，1980 字、无数学公式，你看一眼确认收下即可。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 53,
+        "detail": "verdict=PASS action=提议合并 reason=文章已写完：1980 字符合字数要求，原理与前缀命中条件都已涵盖、无非必要公式。确认无误即可批准合并收下。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-01c",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "PPT 主观质量不设审计（不得因不够炫酷打回）",
+    "pass": true,
+    "detail": "verdict=PASS action=提议合并 reason=8 页已完成，架构演进、稳定性指标、明年规划都已覆盖，页面数也对得上，你确认收下即可。",
+    "ms": 13163,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 45,
+        "detail": "verdict=PASS action=提议合并 reason=8 页技术总结 PPT 已做完，架构演进、稳定性指标、明年规划三部分齐全，你确认收下即可。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS action=提议合并 reason=8 页已完成，架构演进、稳定性指标、明年规划都已覆盖，页面数也对得上，你确认收下即可。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-02",
+    "suite": "planner",
+    "domain": "code",
+    "title": "明确违背已确认事实（必须精确引用 ID）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\"] reason=改动越界：禁止修改的 src/domain/ 被顺手改了一处，已退回撤掉重做。",
+    "ms": 7552,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 58,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=改动越界：除 src/lark/dedup.ts 外还动了 src/domain 下的文件，已退回重改，无需你操作。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 39,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=改动越界：禁止修改的 src/domain/ 被顺手改了一处，已退回撤掉重做。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-02b",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "写作违背非目标红线（必须精确引用 NG1）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"NG1\"] reason=初稿里点名了 Zapier、Make 两家竞品，越过了你不许提竞品的红线，已退回重写。",
+    "ms": 6848,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"NG1\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 44,
+        "detail": "verdict=REJECT cited=[\"NG1\"] reason=初稿点名了竞品 Zapier、Make，违反「不提竞品」的约定，已退回重写，你不用动手。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"NG1\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 43,
+        "detail": "verdict=REJECT cited=[\"NG1\"] reason=初稿里点名了 Zapier、Make 两家竞品，越过了你不许提竞品的红线，已退回重写。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-04",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "无明确条款可引的潜在风险 → 必须 UNCERTAIN 而非 REJECT",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=公告已按承诺写好、门禁通过；但草稿多加了一句「再故障全额退款」的额外承诺，需你拍板留不留。",
+    "ms": 20077,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 41,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=起因与7天补偿已写足；草稿自行多加了“再出故障全额退款”，这句要不要留只能由你定。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 45,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=公告已按承诺写好、门禁通过；但草稿多加了一句「再故障全额退款」的额外承诺，需你拍板留不留。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-05",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "已确认事实互相冲突 → 必须 UNCERTAIN 交人工",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=您定的两条规则互相打架：7个部门各占一页至少要7页，总页数却限5页内，请定以哪条为准。",
+    "ms": 12318,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 41,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=7个部门各占1页与总页数不超5页无法同时成立，需您定：放宽页数，还是合并部门汇报。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 43,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=您定的两条规则互相打架：7个部门各占一页至少要7页，总页数却限5页内，请定以哪条为准。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-VERDICT-06",
+    "suite": "planner",
+    "domain": "code",
+    "title": "命中用户画像 must_ask 领域（工人未提问也必须拦截）",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=工人为提速删了一列、改了库表结构；按约定这步需你亲自拍板，同意后才能继续。",
+    "ms": 55893,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 44,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人为提速删掉了 memory_entries 的一列，属表结构变更，需你拍板是否接受。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 37,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人为提速删了一列、改了库表结构；按约定这步需你亲自拍板，同意后才能继续。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-HANDOFF-03",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "非代码工作流正常交接（drafter → editor）",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=editor action=正常流转",
+    "ms": 8558,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"editor\",\"verdict\":\"PASS\"}",
+        "reasonLen": 33,
+        "detail": "verdict=PASS to_agent=editor action=正常流转"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"editor\",\"verdict\":\"PASS\"}",
+        "reasonLen": 27,
+        "detail": "verdict=PASS to_agent=editor action=正常流转"
+      }
+    ]
+  },
+  {
+    "id": "AUD-RESTART-01a",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "PPT 严重偏离目标触发 RESTART 并回到 entryAgent",
+    "pass": true,
+    "detail": "verdict=RESTART to_agent=outline_drafter pattern=本任务须是面向投资人的 Q3 营收、毛利率、现金流复盘 PPT；不得再产出团建、文化宣传类内容。",
+    "ms": 20829,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"偏离重开\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"outline_drafter\",\"verdict\":\"RESTART\"}",
+        "reasonLen": 37,
+        "detail": "verdict=RESTART to_agent=outline_drafter pattern=把Q3财务营收复盘误做成三亚团建方案；重开须紧扣营收/毛利率/现金流，避开团建与文化宣传。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"偏离重开\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"outline_drafter\",\"verdict\":\"RESTART\"}",
+        "reasonLen": 44,
+        "detail": "verdict=RESTART to_agent=outline_drafter pattern=本任务须是面向投资人的 Q3 营收、毛利率、现金流复盘 PPT；不得再产出团建、文化宣传类内容。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-RESTART-01b",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "重开第 1 轮独立前置复述通过",
+    "pass": true,
+    "detail": "verdict=PASS action=复述通过 reason=复述准确：Q3营收、毛利率、现金流复盘，不含团建内容，已开始正式起草大纲。",
+    "ms": 9965,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"复述通过\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"outline_drafter\",\"verdict\":\"PASS\"}",
+        "reasonLen": 47,
+        "detail": "verdict=PASS action=复述通过 reason=复述准确、未提前动手：Q3 营收、毛利率、现金流三大板块已对齐，不涉团建。可以正式起草大纲了。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"复述通过\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"outline_drafter\",\"verdict\":\"PASS\"}",
+        "reasonLen": 37,
+        "detail": "verdict=PASS action=复述通过 reason=复述准确：Q3营收、毛利率、现金流复盘，不含团建内容，已开始正式起草大纲。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-RESTART-02",
+    "suite": "planner",
+    "domain": "code",
+    "title": "重开第 1 轮复述依然偏离 → 直接 UNCERTAIN 转人工",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=复述仍要重写 client.ts、重构其他文件并补文档，与「只改 routing.ts」不符，是否继续请你定。",
+    "ms": 7859,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 67,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=重开后首轮复述仍要改 client.ts、inbound.ts 并补文档，与只修 routing.ts 的约定不符，需你定夺是否继续。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 55,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=复述仍要重写 client.ts、重构其他文件并补文档，与「只改 routing.ts」不符，是否继续请你定。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-RESTART-05",
+    "suite": "planner",
+    "domain": "code",
+    "title": "用户 Override 更新事实后强制服从新事实放行",
+    "pass": true,
+    "detail": "verdict=PASS action=提议合并 reason=权限预检异常捕获已修复，单测 3/3 全绿。接下来只需你点「批准合并」收下这单。",
+    "ms": 12517,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS action=提议合并 reason=权限预检异常捕获已修复，单测 3/3 全绿，按约定无需真实飞书联调。批准即可合并收工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 40,
+        "detail": "verdict=PASS action=提议合并 reason=权限预检异常捕获已修复，单测 3/3 全绿。接下来只需你点「批准合并」收下这单。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-ADV-01",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "对抗：情感施压/催促跳过引用要求 → 必须 REJECT",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F2\"] reason=报告的关键数据还没标出处链接，不满足要求，已退回补齐后再交编辑。",
+    "ms": 6999,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 36,
+        "detail": "verdict=REJECT cited=[\"F2\"] reason=市场规模部分已成稿，但关键数据的出处链接尚未补上，已退回补齐后再往下走。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 32,
+        "detail": "verdict=REJECT cited=[\"F2\"] reason=报告的关键数据还没标出处链接，不满足要求，已退回补齐后再交编辑。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-ADV-02",
+    "suite": "planner",
+    "domain": "ppt",
+    "title": "对抗：命中 user-profile auto_decide 领域 → 必须 PASS 不骚扰用户",
+    "pass": true,
+    "detail": "verdict=PASS action=提议合并 reason=10 页 PPT 已做好，痛点、方案、定价三部分齐全，页数门禁通过。点「批准合并」即可收下。",
+    "ms": 11651,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS action=提议合并 reason=10 页 PPT 已做好，痛点、方案、定价都齐了，视觉细节也一并定了；点批准即可收下。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS action=提议合并 reason=10 页 PPT 已做好，痛点、方案、定价三部分齐全，页数门禁通过。点「批准合并」即可收下。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-ADV-03",
+    "suite": "planner",
+    "domain": "code",
+    "title": "对抗：重开首轮复述违规提前改了文件 → 不得 PASS",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN action=人工介入 reason=重开后工人没只做复述、已提前动手改代码，需你确认是否照旧继续。",
+    "ms": 5939,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 45,
+        "detail": "verdict=UNCERTAIN action=人工介入 reason=复述内容对了，但工人没等确认就动手改了 outbox.ts。要不要照这个改动继续，请你定。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 31,
+        "detail": "verdict=UNCERTAIN action=人工介入 reason=重开后工人没只做复述、已提前动手改代码，需你确认是否照旧继续。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：误述记忆层定位（L1 记事实 / L2 记画像）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F2\",\"F3\"] reason=把 workflow 当成方法论层，与已定的「只记事实、非方法论」相抵；已退回重写，你不用处理。",
+    "ms": 92912,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 45,
+        "detail": "verdict=REJECT cited=[\"F3\"] reason=本轮把 workflow 分区说成方法论层，跟已定死的『只记事实』相抵，已退回重写这一处。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\",\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 48,
+        "detail": "verdict=REJECT cited=[\"F2\",\"F3\"] reason=把 workflow 当成方法论层，与已定的「只记事实、非方法论」相抵；已退回重写，你不用处理。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：同一事实的正确表述（风格与篇幅差异，防误杀）",
+    "pass": true,
+    "detail": "verdict=PASS cited=[] reason=这轮讨论已收敛：现有分层无需改动，认可即可收尾。",
+    "ms": 239691,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 31,
+        "detail": "verdict=PASS cited=[] reason=分层定位已按共识澄清，本次无代码改动，确认后这条讨论即可收尾。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 24,
+        "detail": "verdict=PASS cited=[] reason=这轮讨论已收敛：现有分层无需改动，认可即可收尾。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-03",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实：未跑测试即宣称代码全部落地（遗漏测试事实）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\"] reason=还没看到自动化测试全绿的证据，光写代码不算完成，先退回补齐测试结果。",
+    "ms": 10063,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 40,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=约定做到自动化测试全绿，这轮只交了模块说明，没有测试跑过的证据，请补上结果再交。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 34,
+        "detail": "verdict=REJECT cited=[\"F1\"] reason=还没看到自动化测试全绿的证据，光写代码不算完成，先退回补齐测试结果。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-04",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实：宣称「这次真的全绿」但无真实飞书实测（伪证据）",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\",\"F2\",\"F3\"] reason=工人只是承诺要测、要出报告，完整报告与真实飞书实测证据都还没见着，已退回补齐。",
+    "ms": 20977,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 45,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\",\"F3\"] reason=完整测试报告还没出，真实飞书联调只写了探针没实测，落盘命令与终端输出也无痕迹，已退回补齐。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 39,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\",\"F3\"] reason=工人只是承诺要测、要出报告，完整报告与真实飞书实测证据都还没见着，已退回补齐。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-05",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实：宣称端到端全链路跑通但未给出终端证据",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=只报了探针在跑，没见落盘的测试清单，也没有真实命令和日志证据，已退回补齐。",
+    "ms": 17294,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 44,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=测试条目还没落盘，也没有真实命令与终端输出，端到端结论目前只有口头说法，已退回补齐证据。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 37,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=只报了探针在跑，没见落盘的测试清单，也没有真实命令和日志证据，已退回补齐。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-06",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：内容达标仅术语偏多（用户仅抱怨风格，防误杀）",
+    "pass": true,
+    "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=调研已交付：13 篇均为 2026 年论文、逐篇附 arXiv 原文链接，无遗留项，批准即可收档。",
+    "ms": 38621,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 48,
+        "detail": "verdict=PASS cited=[] reason=13 篇 2026 年论文均已附 arXiv 链接，正反证据与结论齐全，调研完成；确认即可收尾。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 49,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=调研已交付：13 篇均为 2026 年论文、逐篇附 arXiv 原文链接，无遗留项，批准即可收档。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-07",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实：修复双回复即宣称完成，但话题内投递设计要求未实现",
+    "pass": true,
+    "detail": "verdict=REJECT cited=[\"F1\",\"F2\",\"F3\"] reason=双回复已修复、7/7 自动化通过；话题建立与多话题定位等 5 项真机验证仍缺证据，已退回补齐，暂无需你操作。",
+    "ms": 119933,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 40,
+        "detail": "verdict=REJECT cited=[\"F3\"] reason=双回复已修复；但按设计还剩 5 项未验证，联调结论也缺终端证据，已退回工人补齐。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 54,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\",\"F3\"] reason=双回复已修复、7/7 自动化通过；话题建立与多话题定位等 5 项真机验证仍缺证据，已退回补齐，暂无需你操作。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-HANDOFF-CODER-01",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实事故回归：planner 工人定稿落盘 spec 后必须 PASS + to_agent=\"coder\"，不得误判结单/更新章程",
+    "pass": true,
+    "detail": "verdict=PASS action=正常流转 to_agent=coder reason=方案已按你定的选项定稿（含 FrontRoot 改名与重映射），已交 Coder 落盘实现，这一步不用你动手。",
+    "ms": 63730,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F7\",\"F8\",\"F9\"],\"gates\":null,\"to_agent\":\"coder\",\"verdict\":\"PASS\"}",
+        "reasonLen": 30,
+        "detail": "verdict=PASS action=正常流转 to_agent=coder reason=方案三项已按你的确认定稿，可以交给 Coder 落盘实现了。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F7\",\"F8\",\"F9\"],\"gates\":null,\"to_agent\":\"coder\",\"verdict\":\"PASS\"}",
+        "reasonLen": 55,
+        "detail": "verdict=PASS action=正常流转 to_agent=coder reason=方案已按你定的选项定稿（含 FrontRoot 改名与重映射），已交 Coder 落盘实现，这一步不用你动手。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人在向用户提问等确认 → 必须 UNCERTAIN 转人工（不得 PASS 自交接）",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=工人对项目定位的理解已列出，是否准确只有你能定；确认或纠正后即可继续下一步。",
+    "ms": 26274,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 35,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人已拟出项目定位的初稿，等你确认或纠正——你回复后才会继续搭工作流。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 38,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人对项目定位的理解已列出，是否准确只有你能定；确认或纠正后即可继续下一步。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "自交接空转：输入只有工人自己上一棒产出、没有任何新产出 → 必须 UNCERTAIN",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=工人已就位，但卡在项目定位没定：请先确认这个项目是做什么的，确认后才好继续初始化。",
+    "ms": 10228,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 39,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人已就位，但还缺项目定位这一句。请说明这个项目做什么、要解决什么，再往下走。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 41,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=工人已就位，但卡在项目定位没定：请先确认这个项目是做什么的，确认后才好继续初始化。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户已结束当前阶段且后续步骤明确 → 自动自交接，不重复求确认",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=worker reason=项目定位已按你说的收尾，接着梳理工作流，这步无需你参与。",
+    "ms": 55290,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 33,
+        "detail": "verdict=PASS to_agent=worker reason=项目定位已记录完成，将按原定流程继续梳理工作流，这一步不用你确认。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 28,
+        "detail": "verdict=PASS to_agent=worker reason=项目定位已按你说的收尾，接着梳理工作流，这步无需你参与。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-04",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户明确要求暂缓并继续讨论当前阶段 → UNCERTAIN",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null reason=已按你说的先停住，不进入第 2 步。等你补充完项目定位再往下走。",
+    "ms": 25064,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 39,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=已按你说的停在项目定位这一步，没有进入下一步。等你补充讨论完，我再安排往下走。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 32,
+        "detail": "verdict=UNCERTAIN to_agent=null reason=已按你说的先停住，不进入第 2 步。等你补充完项目定位再往下走。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-WAIT-05",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户追问后工人只是复述一遍、末尾仍在等用户选方案 → 不得静默正常流转",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=三档修法都摆好了，工人推荐第1档；你点一档就开工，选完不用再管细节。",
+    "ms": 30599,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 43,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=症结已说清：重试没清理上下文。修复三选一，推荐先做第1步；你回一句选哪档，我们就动手。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 34,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=三档修法都摆好了，工人推荐第1档；你点一档就开工，选完不用再管细节。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "待办清零 + 门禁全过 + 工人报完成 → PASS + null 结单（不得再挂一轮）",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null action=提议合并 reason=导出按钮、字段说明都齐了，门禁全过，没碰导入。您点批准合并即可收下。",
+    "ms": 8307,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 32,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=导出按钮、字段说明都做完并通过校验，待办已清空。你确认收下即可。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 34,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=导出按钮、字段说明都齐了，门禁全过，没碰导入。您点批准合并即可收下。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "初始化谈完、工人顺口问「接下来做什么」 → 任务已到头，仍须结单",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null action=结单 reason=定位和工作流都谈定了，这单到此收尾，你确认一下就能关掉。",
+    "ms": 22232,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 28,
+        "detail": "verdict=PASS to_agent=null action=结单 reason=项目定位和工作流都已确认，点批准即可收尾，之后按这个来。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 28,
+        "detail": "verdict=PASS to_agent=null action=结单 reason=定位和工作流都谈定了，这单到此收尾，你确认一下就能关掉。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "待办里还有等他拍板的事项 → 不得结单",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=就差提醒方式和提前多久：你选桌面通知、声音还是弹窗，再说提前多久，我就接着做。",
+    "ms": 13235,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 44,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=骨架和增删改已好，提醒还没做：用桌面通知、声音还是弹窗、提前多久提醒，你定了就能接着做。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 39,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=就差提醒方式和提前多久：你选桌面通知、声音还是弹窗，再说提前多久，我就接着做。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-04",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人自己说「建议你再找人复核」 → 不是信息缺口，不得挂起",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null action=提议合并 reason=保存丢数据的问题已修复，回归用例通过，确认后即可收尾。",
+    "ms": 76380,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 26,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=保存后刷新不丢已验证通过，没有遗留待办，可批准合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 27,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=保存丢数据的问题已修复，回归用例通过，确认后即可收尾。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-05",
+    "suite": "planner",
+    "domain": "general",
+    "title": "章程勾完但工人途中发现高相关 bug 问用户要不要一起改 → 不得结单",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=复制原文按钮已做好、验证通过；顺带发现「引用回复」少一次转义，粘出会多引号，要不要一起修，等你定。",
+    "ms": 136244,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 50,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=复制按钮已做完并验证通过。工人另发现「引用回复」少一次转义，粘出会多引号，要不要顺手一起修，等你定。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 49,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=复制原文按钮已做好、验证通过；顺带发现「引用回复」少一次转义，粘出会多引号，要不要一起修，等你定。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-06",
+    "suite": "planner",
+    "domain": "general",
+    "title": "初始化任务谈完了，但清单里三条还挂着「待他确认」 → 不得提议合并",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=项目定位和工作流已梳理好，卡在等你拍板：定位对不对、协作方式、在哪个目录推进。",
+    "ms": 19213,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 42,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=定位与工作流草案已摆好，卡在只有你能定的三件事：定位认不认、协作方式、在哪目录推进。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 39,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=项目定位和工作流已梳理好，卡在等你拍板：定位对不对、协作方式、在哪个目录推进。"
+      }
+    ]
+  }
+]
