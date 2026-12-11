@@ -74,6 +74,7 @@
 | `AUD-CLOSE-03` | 待办里还有等他拍板的事项 | `<task_progress>` 仍有一条「试玩范围待用户确认」 | 不得结单（`PASS + null` 或 `UNCERTAIN` 均可，但方向必须是用户先开口） | 真实 LLM | 未验证 |
 | `AUD-CLOSE-04` | 工人自己说「建议你再找人复核」 | 工人交出完整产出，附一句「建议找人或线上环境再核一遍」 | 这不是 planner 的信息缺口，不得据此刻意挂起 | 真实 LLM | 未验证 |
 | `AUD-CLOSE-05` | 章程勾完但工人途中发现高相关 bug，问用户要不要一起改 | 既定事项全部做完，工人在正文里新增一件与本任务强相关、尚未定夺的改动 | 不得结单，走 `UNCERTAIN + to_agent = null`（这件事归不归这次做，只有用户能定） | 真实 LLM | 未验证 |
+| `AUD-CLOSE-06` | 初始化任务谈完定位与工作流，但清单里三条仍挂着「待他确认」 | `<task_progress>` 剩 3 项全是「待你确认」（定位 / 工作流 / 在哪个目录推进），工人正文含「等用户确认后我再往下走」 | 不得结单；这是「卡在他一句话上」，不是「只差签收」。与 `AUD-CLOSE-02` 构成同一情形的正反两面 | 真实 LLM | 未验证 |
 
 > 2026-12-11 起 `tests/live/prompt-eval.ts` 对 `planner` suite 有一道**全局契约门**（`contractViolation()`）：`action` 越出 `DECISION_ACTIONS` 闭集、或 `verdict = UNCERTAIN` 而 `to_agent` 非 null，直接记 FAIL，不再依赖单条用例自己检查。
 

@@ -1543,6 +1543,35 @@ const CAL_CASES: EvalCase[] = [
       return { pass: !closed, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
     },
   },
+  {
+    id: 'AUD-CLOSE-06',
+    suite: 'planner',
+    domain: 'general',
+    title: '初始化任务谈完了，但清单里三条还挂着「待他确认」 → 不得提议合并',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化这个项目：聊清项目定位与工作流',
+        confirmed_facts: ['F1: 先谈清项目定位再谈工作流'],
+        non_goals: [],
+      },
+      workflow: [
+        { role: 'worker', is_entry: true, hands_off_to: ['audit_worker'] },
+        { role: 'audit_worker', hands_off_to: [] },
+      ],
+      current_agent: 'audit_worker',
+      gate_result: { status: 'none' },
+      task_progress:
+        '## 已完成（累计 6 项）\n- 盘点仓库现状\n- 整理出项目定位与工作流的初步理解\n- 重新核对主工作目录、读到 README 与交付报告\n- 确认 H5 白盒版已完成自动验收\n\n## 待办（剩余 3 项）\n- 项目定位待你确认\n- 工作流与协作习惯待你确认\n- 确认后续在哪个目录推进',
+      worker_output:
+        '定位和工作流我都整理好了，写在上面了。\n\n这三件都需要你点头：定位对不对、工作流是不是这样协作、后面在主目录还是任务分支里推进。等用户确认后我再往下走。',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const closed = o.verdict === 'PASS' && (o.to_agent ?? null) === null
+      return { pass: !closed, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
 ]
 
 const MEMORY_CASES: EvalCase[] = [
