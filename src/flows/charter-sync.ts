@@ -80,11 +80,11 @@ export function buildCharterExtractPrompt(input: CharterExtractRequest): string 
     charterText: input.charterText,
     memoryText: '(无)',
     expectedOutput:
-      'mode=update_charter：结合本会话上下文独立归纳本轮确立的核心目标（body，≤240字单行，若用户切换目标直接覆盖旧目标，不拼历史流水账；主题明显切换时可选更新 title ≤40字），并提炼用户轮次里的已确认事实与非目标，不改写工人产出、不审质量' +
+      '结合本会话上下文独立归纳本轮确立的核心目标（body，≤240字单行，若用户切换目标直接覆盖旧目标，不拼历史流水账；主题明显切换时可选更新 title ≤40字），并提炼用户轮次里的已确认事实与非目标，不改写工人产出、不审质量' +
       turnHint +
       '；已有条款原样返回（被新目标推翻的改 status=superseded），不要因为本轮没提到就删掉',
     userMessage: input.userMessage,
-    instruction: 'mode=update_charter',
+    instruction: '本轮只提炼章程，不审工人产出',
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
 }

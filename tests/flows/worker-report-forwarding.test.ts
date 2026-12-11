@@ -112,7 +112,7 @@ describe('runWorkerRound 的 restate 透传', () => {
 })
 
 describe('auditRound 的复述模式与熔断', () => {
-  it('RESTATE-03 mode=audit_restate 进 planner 附加指令', async () => {
+  it('RESTATE-03 复述审校轮往 planner 附加指令里写人话，不写裸标识符', async () => {
     const d = auditDeps()
 
     await auditRound(
@@ -135,7 +135,7 @@ describe('auditRound 的复述模式与熔断', () => {
       },
     )
 
-    expect(d.runtime.requests[0]?.prompt).toContain('mode=audit_restate')
+    expect(d.runtime.requests[0]?.prompt).toContain('本轮是偏离重开后的前置复述审校')
   })
 
   it('RESTATE-04 restateRound=1 达默认上限 → halted', async () => {
@@ -163,6 +163,83 @@ describe('auditRound 的复述模式与熔断', () => {
     )
 
     expect(result.halted).toBe(true)
+  })
+
+  it('MISMATCH-01 verdict=UNCERTAIN 却写 action=正常流转 → 留一条告警痕迹', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const runtime = makeFakeRuntime([
+      {
+        text: JSON.stringify({
+          verdict: 'UNCERTAIN',
+          action: '正常流转',
+          to_agent: null,
+          cited_fact_ids: [],
+          reason: '还挂在他那儿等他拍板',
+        }),
+      },
+    ])
+
+    await auditRound(
+      {
+        runtime,
+        transcript: fakeTranscript(),
+        notify: { sendHandoff: vi.fn(async () => 'sent' as const) } as unknown as Notifier,
+        loadSnapshot: async () => snapshot,
+        circuit: () => ({ counters: charter.counters, nudgeCount: 0, restateRound: 0 }),
+      },
+      {
+        projectId: 'p1',
+        taskId: 't1',
+        worktreePath: '.',
+        action: 'worker',
+        fromAgent: 'worker',
+        toAgent: 'worker',
+        workerOutput: '产出',
+      },
+    )
+
+    const lines = warn.mock.calls.map((call) => String(call[0]))
+    warn.mockRestore()
+    expect(lines.some((line) => line.includes('[decision-mismatch]'))).toBe(true)
+    expect(lines.some((line) => line.includes('verdict=UNCERTAIN'))).toBe(true)
+  })
+
+  it('MISMATCH-02 verdict=UNCERTAIN 配 action=人工介入 → 合法组合不告警', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const runtime = makeFakeRuntime([
+      {
+        text: JSON.stringify({
+          verdict: 'UNCERTAIN',
+          action: '人工介入',
+          to_agent: null,
+          cited_fact_ids: [],
+          reason: '问他想按哪一档做',
+        }),
+      },
+    ])
+
+    await auditRound(
+      {
+        runtime,
+        transcript: fakeTranscript(),
+        notify: { sendHandoff: vi.fn(async () => 'sent' as const) } as unknown as Notifier,
+        loadSnapshot: async () => snapshot,
+        circuit: () => ({ counters: charter.counters, nudgeCount: 0, restateRound: 0 }),
+      },
+      {
+        projectId: 'p1',
+        taskId: 't1',
+        worktreePath: '.',
+        action: 'worker',
+        fromAgent: 'worker',
+        toAgent: 'worker',
+        workerOutput: '产出',
+      },
+    )
+
+    const lines = warn.mock.calls.map((call) => String(call[0]))
+    warn.mockRestore()
+    expect(lines.some((line) => line.includes('[decision-mismatch]'))).toBe(false)
   })
 
   it('RESTATE-05 restateRound=0 未达上限 → 不挂起', async () => {

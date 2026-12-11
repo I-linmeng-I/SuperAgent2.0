@@ -146,7 +146,7 @@ async function main(): Promise<void> {
         '下面是可直接交给 Coder 的落盘 spec：数值方案、文件改动、验收标准与验证步骤全部定稿。',
         '方案就位，可以交 Coder 落盘。',
       ].join('\n'),
-      instruction: 'mode=audit_worker',
+      instruction: '本轮是每一棒交回来的常规审计',
       roleBlock: plannerBlock,
     })
 

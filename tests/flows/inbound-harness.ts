@@ -134,7 +134,7 @@ export interface HarnessOptions {
    * `undefined` 时 `handleCommand` 在写回阶段前就 `return` 了，看不到任何 `commitOps`。
    */
   lastWorkerTurn?: { turnSeq: number; createdAt: string }
-  /** 章程提炼入口（`mode=update_charter`）；缺省不提炼 */
+  /** 章程提炼入口（`本轮只提炼章程`）；缺省不提炼 */
   extractCharter?: InboundDeps['extractCharter']
   /** 网页端口分配；缺省 `createTask` 用真实探测（测试建议注入固定值） */
   allocatePort?: InboundDeps['allocatePort']

@@ -589,6 +589,28 @@ function allowedAgentsForVerdict(
   return [...role.handsOffTo]
 }
 
+/**
+ * 附加指令里描述「这是第几种审校」的那句话。
+ *
+ * 以前这里直接拼 `本轮是每一棒交回来的常规审计`。裸标识符里带着 `worker`，在 planner 眼里
+ * 长得就像一个角色名，而它手上的 `to_agent` 正是要填角色名的地方 —— `t-mxhnfnhg-001`
+ * 连续 4 棒判 `UNCERTAIN`，`reason` 全在复述「audit_worker 需核对仓库事实」，
+ * 把代码的内部标记当成了核实任务。说人话就不再有这个词可抓。
+ */
+function modeNote(mode: AuditRoundInput['mode']): string {
+  return mode === 'audit_restate'
+    ? '本轮是偏离重开后的前置复述审校'
+    : '本轮是每一棒交回来的常规审计'
+}
+
+/** 每个 verdict 只对应一个 action；两侧都是模型自己写的，对不上就是它自相矛盾 */
+const ALLOWED_ACTIONS: Record<TaskDecision['verdict'], readonly TaskDecision['action'][]> = {
+  PASS: ['正常流转', '提议合并', '结单', '复述通过'],
+  REJECT: ['打回修改'],
+  UNCERTAIN: ['人工介入'],
+  RESTART: ['偏离重开'],
+}
+
 /** 审计一轮：拼包 → planner → 校验 → 门禁 → 熔断 → 落流水 → 播报 */
 export async function auditRound(
   deps: AuditRoundDeps,
@@ -665,7 +687,7 @@ export async function auditRound(
     ...(input.workerOutput !== undefined ? { workerOutput: input.workerOutput } : {}),
     ...(workerClaims ? { workerClaims } : {}),
     ...(checklistText ? { progressText: checklistText } : {}),
-    instruction: `mode=${mode}${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
+    instruction: `${modeNote(mode)}${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
 
@@ -716,6 +738,21 @@ export async function auditRound(
       throw new HarnessError('invalid-options', `decision rejected: ${validated.reason}`)
     }
     decision = validated.decision
+  }
+
+  /*
+   * `verdict` 是「该不该往下走」，`action` 是「怎么走」，两侧都由模型自己写。
+   * 选路只认 `verdict`（见 inbound 的 switch），所以对不上的组合以前被**静默**按
+   * verdict 执行：`t-mxhnfnhg-001` 连判 4 棒 `UNCERTAIN` + `正常流转`，任务停死、
+   * 日志里却看不出任何异常，用户只感到「发了指令毫无反应」。
+   * 这里不改判定（对错该由 planner 自己负），只让它出丑时留下痕迹。
+   */
+  const legalActions = ALLOWED_ACTIONS[decision.verdict]
+  if (!legalActions.includes(decision.action)) {
+    console.warn(
+      `[decision-mismatch] verdict=${decision.verdict} 却写了 action=${decision.action}（该去向只认 ${legalActions.join('/')}）` +
+        ` task=${input.taskId} to_agent=${decision.to_agent ?? 'null'} —— 本次按 verdict 执行`,
+    )
   }
 
   // 熔断：先推进计数器，再判定是否触顶

@@ -1959,13 +1959,6 @@ export async function deliverRoundArtifacts(
 }
 
 /**
- * 工人声明「本棒在等用户回答」的机器标记（`worker.md` §四）。
- *
- * 这是**约定标记**而不是语义判定：工人只在真的等用户回话时才写它。
- * 审计员看到它就该转人工；万一它漏判了 `PASS`，这里兜住。
- */
-export const WAITING_USER_MARKER = '等待用户确认'
-/**
  * 同一 inbound 内允许的连续自交接次数上限（`to_agent` 指向本棒自己）。
  *
  * 单角色多轮（工人把活分两次做完）是合法形态，所以要给一次机会；
@@ -1973,10 +1966,6 @@ export const WAITING_USER_MARKER = '等待用户确认'
  */
 export const MAX_SELF_HANDOFF = 1
 
-/** 工人产出是否声明在等用户回答 */
-export function declaresWaitingUser(text: string): boolean {
-  return text.includes(WAITING_USER_MARKER)
-}
 
 /**
  * 读快照；**任务章程缺失**时给用户一条可执行的说明并结束本轮，其余错误照常抛。
@@ -2155,7 +2144,7 @@ export async function continueTask(
     }
 
     /*
-     * 章程提炼（`mode=update_charter`）：只在本棒输入是用户原话时、且在工人与审计**之前**执行。
+     * 章程提炼（`本轮只提炼章程`）：只在本棒输入是用户原话时、且在工人与审计**之前**执行。
      *
      * 必须早于工人和审计：用户在第一轮给出的约束/非目标，必须立即可被工人看到，
      * 也必须立即可被 planner 在 `REJECT` 时作为 `F*`/`NG*` 引用；
@@ -2473,39 +2462,26 @@ export async function continueTask(
     switch (audit.decision.verdict) {
       case 'PASS': {
         /*
-         * 机械护栏（零 LLM、零语义猜测），两条都是「下一棒的输入必须由用户先给出」：
-         * 1. 工人自己在产出里声明在等用户回答（`worker.md` §四 的约定标记）；
-         * 2. 连续自交接达上限 —— 输入就只剩工人自己的上一次输出，再转也是自我复述。
+         * 连续自交接达上限——输入就只剩工人自己的上一次输出，再转也是自我复述。
          *
          * 不在这里拦，planner 一旦漏判 `PASS` 就会空转：2026-11-30 初始化任务实测，
          * 工人在问「项目定位对不对」，planner 连判两次 `PASS + to_agent=worker`，
          * 第二轮工人明确说「我收到的只有上一棒的回传，没有你的确认」，仍在自转。
-         * 这不是门禁，也不判断内容质量，只认机器标记与交接拓扑。
          *
-         * 结单（`to_agent=null`）豁免仅限「真正的收尾合并」：
-         * 1. `to_agent === null` 且 `action` 明确是「提议合并」或「结单」；
-         * 2. 当前角色没有其他下游角色（单角色或最后一棒）。
-         * 2026-12-08 `t-mxe8sfgb-001`（收尾角色请求点「批准合并」）满足以上条件，正常放行发卡；
-         * 2026-12-10 `t-mxhhnvwm-002`（多角色入口方案角色写「等待用户确认：选 A/B/C」，审计误判
-         * `PASS + to_agent=null + action="维持现方案，等待用户拍板"`）不满足豁免，必须拦回 `waiting_user`，
-         * 防止用户一句话还没说就直接弹出合并审批卡。
+         * 「工人正文写了『等待用户确认』就拦回 waiting_user」这条 2026-12-11 已删除：
+         * 从自然语言里嗅探语义，而且**推翻 planner 刚做完的判定**。`t-mxisd68e-002` 实测：
+         * planner 判 `PASS + 正常流转 + 交给 worker`（判对了，用户上一条已拍板「先做 2」），
+         * 工人只是仍按 `worker.md` §三 的写法带了「等待用户确认：按第 1 个来还是 1~4」；
+         * 播报卡已按 planner 判定说「交给 worker」，100 毫秒后代码又发一张
+         * 「需你确认：工人在等你的回答，本轮没有可继续的产出」，同一轮两条消息自相矛盾。
+         * 判断「工人是在等用户还是在干活」是语义判定，归 planner（`AUD-WAIT-01`、
+         * `AUD-LIVE-08` 已校准）；代码只留拓扑这条客观判据。
          */
-        const currentRoleDef = snapshot.workflow.find((role) => role.role === current)
-        const hasDownstream =
-          currentRoleDef !== undefined &&
-          currentRoleDef.handsOffTo.some((next) => next !== current)
-        const isExplicitCloseAction =
-          audit.decision.action === '提议合并' || audit.decision.action === '结单'
-        const allowWaitingOnClose =
-          audit.decision.to_agent === null && isExplicitCloseAction && !hasDownstream
-        const waiting = !allowWaitingOnClose && declaresWaitingUser(run.text)
         // 「自交接」= 下一棒还是本角色（与输入来自用户还是工人无关）
         const selfHandoff = audit.decision.to_agent === current
         const stuckSelfLoop = selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF
-        if (waiting || stuckSelfLoop) {
-          const reason = waiting
-            ? '工人在等你的回答，本轮没有可继续的产出'
-            : `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一棒只会拿到工人自己的上一次产出`
+        if (stuckSelfLoop) {
+          const reason = `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一棒只会拿到工人自己的上一次产出`
           deps.transcript.appendHandoff(msg.projectId, taskId, {
             sessionId: snapshot.charter.worker_session_id,
             fromAgent: current,

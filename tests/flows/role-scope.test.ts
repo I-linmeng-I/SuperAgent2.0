@@ -33,12 +33,12 @@ describe('renderRoleScope 多角色工作流本棒边界', () => {
     expect(renderRoleScope({ workflow: CHAIN, role: 'unknown' })).toBe('')
   })
 
-  it('入口/中间角色：第一人称说明下游交接对象，并提示放行时不带等待用户确认标记', () => {
+  it('入口/中间角色：第一人称说明下游交接对象，并提示用户已拍板就不必再问', () => {
     const text = renderRoleScope({ workflow: CHAIN, role: 'design' })
     expect(text).toContain('我这一棒扮演「design」')
     expect(text).toContain('入口角色')
     expect(text).toContain('下游角色「coder」')
-    expect(text).toContain('不再加「等待用户确认：…」')
+    expect(text).toContain('用户已经拍板的事不必再问一遍')
     expect(text).not.toMatch(/你这一棒|不要替下游/)
   })
 

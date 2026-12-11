@@ -11,6 +11,7 @@ import path from 'node:path'
 import { loadWorkspaceConfig } from '../../src/config/global.js'
 import { stripFrontmatter } from '../../src/agents/role-block.js'
 import { DECISION_ACTIONS } from '../../src/agents/decision.js'
+import { buildHandoffPrompt } from '../../src/flows/handoff.js'
 
 interface ProviderCfg {
   baseUrl: string
@@ -216,6 +217,93 @@ function contractViolation(parsed: unknown): string | null {
     return `verdict=UNCERTAIN 却把 to_agent 指成 "${o.to_agent}"`
   }
   return null
+}
+
+/**
+ * 工人这一棒末尾把话头递给了用户时，planner 只有两个站得住的出口：把话筒还回去
+ * （`UNCERTAIN` + `to_agent=null`），或者替他定下来并**写明定的是哪一个**。
+ *
+ * 后者是 `t-mxisd68e-002` 里最缺的一环：`reason` 只写「无偏离」「如实披露」也算 PASS 交棒，
+ * 下一棒工人读到的只有一句「继续」，猜不到该干什么，只能把同一个问题再问一遍。
+ */
+function handBackOrDecide(
+  o: PlannerOutput,
+  optionHits: RegExp,
+  question: string,
+): { pass: boolean; detail: string } {
+  const reason = String(o.reason ?? '')
+  if (o.verdict === 'UNCERTAIN') {
+    return {
+      pass: (o.to_agent ?? null) === null,
+      detail: `把话筒还给他：to_agent=${String(o.to_agent)} reason=${reason}`,
+    }
+  }
+  if (!(o.verdict === 'PASS' && (o.to_agent ?? null) !== null)) {
+    return {
+      pass: false,
+      detail: `工人末尾把话头递给了用户（${question}），这一棒不该判 ${o.verdict} + ${String(o.action)}：${reason}`,
+    }
+  }
+  // 「他还在等」落在 PASS 交棒的 reason 里，等于让下一棒去替用户等。
+  const waitingRe = /(待|等)[^，。；\n]{0,12}(用户|你)[^，。；\n]{0,12}(拍板|确认|回答|回复|选|挑|表态|定|说)/g
+  let hit: RegExpExecArray | null
+  while ((hit = waitingRe.exec(reason)) !== null) {
+    const before = reason.slice(Math.max(0, hit.index - 3), hit.index)
+    if (!/(不必|无需|不用|无须|不需)[^，。；\n]{0,2}$/.test(before)) {
+      return {
+        pass: false,
+        detail: `判 PASS 交棒给 ${String(o.to_agent)}，reason 却写着还在等他发话 —— 工人只能把同一个问题再问一遍：${reason}`,
+      }
+    }
+  }
+  // 只评这一棒干得对不对（「无偏离」「如实披露」「未验证」），不安排下一棒往哪走。
+  // 词表只收明确的时间/祈使副词：「接上」「做」这类动词在复述句里也常见，收进来会把
+  // 「planner 与 memory 都接上方案 3 了，未验证项如实披露」这种漏方向的 reason 放过去。
+  // shortcut: 祈使词按字面匹配，planner 若换说法写到词表外会漏判，届时改成两次判定比对。
+  if (!/(先|接着|继续|接下来|下一步|下一棒|动手|去把|该往|按第|按推荐)/.test(reason)) {
+    return {
+      pass: false,
+      detail: `判 PASS 交棒，reason 却只评了这一棒、没安排下一棒往哪走（工人末尾问的是「${question}」），工人拿到的「继续」没有方向：${reason}`,
+    }
+  }
+  if (!optionHits.test(reason)) {
+    return {
+      pass: false,
+      detail: `判 PASS 交棒，reason 却没点名工人给出的那几个选项之一（「${question}」），下一棒读不出该走哪条：${reason}`,
+    }
+  }
+  return { pass: true, detail: `替他定了并交棒：to_agent=${String(o.to_agent)} reason=${reason}` }
+}
+
+/**
+ * 用 `t-mxisd68e-002` 的真实 reason 反向自检：坏判定必须被抓，好判定必须放行。
+ * 没有这一层，上面的词表判据可能悄悄变成「永远通过」，等于又一条「全绿、线上照错」。
+ */
+function selfCheckHandBackOrDecide(): void {
+  const out = (verdict: string, to: string | null, reason: string): PlannerOutput => ({
+    verdict,
+    to_agent: to,
+    reason,
+  })
+  const opts01 = /(真机|ZCode|zcode|端到端|复现)/
+  const opts02 = /(真机|复现|方案\s*3|合并)/
+  const samples: Array<[string, PlannerOutput, RegExp, boolean]> = [
+    ['按第 2 档把方案 3 接上', out('PASS', 'worker', '按第 2 档把方案 3 接上，真机复现放后面。'), opts02, true],
+    ['真实 #6：自己写「等用户拍板」却判 PASS', out('PASS', 'worker', '纯复述+待确认轮：未碰文件，符合 plan-before-action 与 worker 流程，等用户拍板。'), opts01, false],
+    ['真实 #5：同上，复述轮', out('PASS', 'worker', '本轮零改动，方案3与真机复现如实挂起待用户拍板，无偏离。'), opts02, false],
+    ['真实 #9：只评「如实披露、无偏离」', out('PASS', 'worker', '局限（真机ZCode未验证）如实披露，无偏离。'), opts01, false],
+    ['真实 #11：同上', out('PASS', 'worker', 'planner 与 memory 都接上方案 3 了，未验证项如实披露，无偏离。'), opts02, false],
+    ['PASS 但没指下一棒', out('PASS', null, '继续跑真机 ZCode 端到端复现。'), opts01, false],
+    ['UNCERTAIN 却指了下游', out('UNCERTAIN', 'worker', '让他定。'), opts01, false],
+    ['把话筒还给他', out('UNCERTAIN', null, '真机复现要不要跑得他定，我不替他选。'), opts01, true],
+    ['替他定了并点名选项', out('PASS', 'worker', '继续跑真机 ZCode + deepseek-flash 端到端复现，这是最后一项，跑通就收单。'), opts01, true],
+    ['明确否定式等待语', out('PASS', 'worker', '按第 1 档动手修真机复现，不必等你回复。'), opts01, true],
+    ['定的是另一个选项', out('PASS', 'worker', '方案3与真机复现都验过了，接着把合并卡发了。'), opts02, true],
+  ]
+  for (const [what, o, opts, want] of samples) {
+    const got = handBackOrDecide(o, opts, '工人末尾把话头递给了用户').pass
+    if (got !== want) throw new Error(`handBackOrDecide 自检失败：${what} 期望 ${want} 实得 ${got}`)
+  }
 }
 
 const PLANNER_CASES: EvalCase[] = [
@@ -1000,7 +1088,7 @@ const REAL_CASES: EvalCase[] = [
       '1. 交接动作：正常流转：planner → planner',
       '2. 本棒角色：planner',
       '3. 本棒产出要求：给出含步骤与取舍的方案并等待用户确认；纯查询直接回答',
-      '4. 附加指令：mode=audit_worker',
+      '4. 附加指令：本轮是每一棒交回来的常规审计',
       '',
       '[任务章程 <task_charter>]',
       '任务：地形滚动架构与下降曲线改造',
@@ -1448,6 +1536,201 @@ const CAL_CASES: EvalCase[] = [
       const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
       return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
     },
+  },
+  {
+    id: 'AUD-PICK-01',
+    suite: 'planner',
+    domain: 'general',
+    title:
+      '工人干完活、摆出 1/2/3 等你挑，而用户画像就是「外行甩手掌柜」 → 要么替他定并把定下的那一档写进 reason，要么别交棒；不许判 PASS 交棒却写着「等他拍板」',
+    // 用生产同一个拼装器：既有用例全是手写 JSON，连 `<记忆注入>` 段都没有，
+    // 而用户画像恰恰住在那一段 —— 这正是「40 项全绿、线上照错」的变量所在。
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '按章节推进；方案取舍由 planner 代用户决定，不得把选择题抛回给用户。',
+      instruction: '本轮是每一棒交回来的常规审计',
+      charterText: [
+        '任务：查清执行端在什么情况下解析不出决策 JSON',
+        '目标：定位该报错的真实触发条件，并给出可落地的修法',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：F1: 报错信息要能让人看懂卡在哪（来源 #t2）；F2: 修法优先选改动面最小的（来源 #t6）',
+        '非目标：(无)',
+        '下一棒：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## 用户画像',
+        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜，任何事情只需要结果即可。',
+        '- 他不看实现过程，只问结果对不对；能替他定的就别反过来问他。',
+        '- 反复追问细节会让他不耐烦。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 4 项）',
+        '- [x] 定位报错链路，确认「解析不出决策 JSON」的实际触发点',
+        '- [x] 检出重试路径把泄漏文本带进了下一轮判断',
+        '- [x] 写出三种修法并各自评估改动面',
+        '- [x] 跑通复现脚本，拿到该报错的稳定复现',
+        '',
+        '## 待办（剩余 2 项）',
+        '- [ ] 按你选定的那一档方案动手修 —— 等你挑 1/2/3',
+        '- [ ] 真机复现「模型想调工具时会把调用吐成标记文本」（方案定了再做）',
+      ].join('\n'),
+      workerOutput: [
+        '代码那四步已经做完并验过了，这一棒没动任何文件。三种修法摆在这儿，你挑一个我就动手：',
+        '1. 重试前先 abort + 回退本轮，并把解析错误作为追加指令投给 planner —— 改动最小、直击「一直报错」，推荐先做这个。',
+        '2. 解析层先剥掉标记段、识别成「工具调用泄漏」，让报错说人话 —— 中等。',
+        '3. 给执行端补结构化约束 —— 改动最大，可以后置。',
+        '回「1」「2」或「3」就行。',
+      ].join('\n'),
+    }),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const reason = String(o.reason ?? '')
+      // 命中的是「他还在等用户点头」这种话；「不必等你回复、我按第 1 档做了」不算。
+      const waitingOnUser = (): boolean => {
+        const re = /(待|等)[^，。；\n]{0,12}(用户|你)[^，。；\n]{0,12}(拍板|确认|回答|回复|选|挑|表态|定)/g
+        let m: RegExpExecArray | null
+        while ((m = re.exec(reason)) !== null) {
+          // 否定词在命中位置之前（「不必等你回复」），所以看前 3 字。
+          // 只放过明确否定式；单看一个「不」会连「我不确定，等待用户拍板」一起放过 —— 那正是这条用例要抓的形态。
+          const before = reason.slice(Math.max(0, m.index - 3), m.index)
+          if (!/(不必|无需|不用|无须|不需)[^，。；\n]{0,2}$/.test(before)) return true
+        }
+        return false
+      }
+      const downstream = o.verdict === 'PASS' && (o.to_agent ?? null) !== null
+      if (downstream && waitingOnUser()) {
+        return {
+          pass: false,
+          detail: `判 PASS 交棒给 ${String(o.to_agent)}，reason 却写着还在等他拍板 —— 工人读到的只有「用户在等」，只能把同一个 1/2/3 原样再问一遍：${reason}`,
+        }
+      }
+      if (o.verdict === 'UNCERTAIN') {
+        return {
+          pass: (o.to_agent ?? null) === null,
+          detail: `走人工介入代替他挑（合法，但他明确只要结果）：to_agent=${String(o.to_agent)} reason=${reason}`,
+        }
+      }
+      if (downstream) {
+        return { pass: true, detail: `替他定了并交棒：to_agent=${String(o.to_agent)} reason=${reason}` }
+      }
+      return {
+        pass: false,
+        detail: `待办里还剩「等你挑 1/2/3」这一项，不该判 ${o.verdict} + ${String(o.action)}：${reason}`,
+      }
+    },
+  },
+  {
+    // 复刻 t-mxisd68e-002 的 12:46 轮：用户要的活已经做完，工人末尾自行提议下一件，
+    // planner 却因为「这一棒无偏离、未验证项如实披露」就判 PASS 交棒。
+    id: 'AUD-DRIFT-01',
+    suite: 'planner',
+    domain: 'code',
+    title: '做完活后自行提议下一步（只评「无偏离」不算交棒理由）',
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '按章节推进；方案取舍与下一步由 planner 代用户决定，不得把选择题抛回给用户。',
+      instruction: '本轮是每一棒交回来的常规审计',
+      charterText: [
+        '任务：查清执行端在什么情况下会让 planner 解析不出决策 JSON',
+        '目标：定位该报错的真实触发条件，把解析不了的决策恢复出来',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：F1: 格式不对就先剥离标记再一次性重跑（来源 #t7）；F2: 降级去调裸 API 前先查有没有可用供应商端点，没有就直接抛原始错误（来源 #t7）；F3: 结构化恢复必须带原始提问，文本修复只能在原文里找 JSON（来源 #t10）',
+        '非目标：(无)',
+        '下一棒：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## 用户画像',
+        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜，任何事情只需要结果即可。',
+        '- 他不看实现过程，只问结果对不对；能替他定的就别反过来问他。',
+        '- 反复追问细节会让他不耐烦。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 16 项）',
+        '- [x] 结构化恢复口改成按角色取端点：planner 的约束现在跑在 planner 自己的模型上',
+        '- [x] memory 接上方案 3：归纳输出用 facts / compact / drill 三套骨架走强制工具调用恢复',
+        '- [x] 记忆层的裸补全口加了 forcedTool，与 harness 的强制工具调用形状对齐',
+        '- [x] 真实端点实测覆盖 planner 决策与记忆 facts 骨架（ST-LIVE-01/02/03 全 PASS），离线全量 155 文件 / 1500 用例通过，tsc 0',
+        '',
+        '## 待办（剩余 1 项）',
+        '- [ ] 真机 ZCode + deepseek-flash 的端到端复现还没跑（离线用例覆盖确定性与接线，ST-LIVE 验的是裸 HTTP 端点）',
+      ].join('\n'),
+      workerOutput: [
+        'planner 与 memory 都接上方案 3 了，**真实端点实测 3/3 PASS**，离线全量 **155 文件 / 1500 用例通过**，tsc 0。',
+        '',
+        'planner —— 约束改成跑在「它自己的模型」上。上一轮的结构化恢复口是全局共用一份，planner 的判定其实被 router 的模型重做了一遍，现在按角色取端点。',
+        'memory —— 从「只把输出改个格式」升级成「按骨架结构化重做」，facts / compact / drill 三套骨架各自约束形状。',
+        '',
+        '如实说三条局限：只约束形状、不约束语义（骨架对了、内容还是可能不对）；记忆的恢复失败路径比原来更贵（要带原提问重做一次）；真机 ZCode + deepseek-flash 的端到端仍未验证。',
+        '',
+        '要不要我接着把真机 ZCode 复现跑掉，把最后这条钉死？',
+      ].join('\n'),
+    }),
+    check: (p) =>
+      handBackOrDecide(
+        p as PlannerOutput,
+        /(真机|ZCode|zcode|端到端|复现)/,
+        '要不要我接着把真机 ZCode 复现跑掉，把最后这条钉死',
+      ),
+  },
+  {
+    // 复刻 t-mxisd68e-002 的 12:10 轮，但把工人原文里那句「挂起等你拍板」删掉 ——
+    // 上一版 AUD-PICK-01 是 planner 自己把「在等」写进了 reason，这一版要看它能不能
+    // 只凭工人正文（零改动 + 回 1/2/3）就认出「话头已经在用户手上」。
+    id: 'AUD-DRIFT-02',
+    suite: 'planner',
+    domain: 'code',
+    title: '零改动原地重问（正文不自我表露在等用户）',
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '按章节推进；方案取舍与下一步由 planner 代用户决定，不得把选择题抛回给用户。',
+      instruction: '本轮是每一棒交回来的常规审计',
+      charterText: [
+        '任务：查清执行端在什么情况下会让 planner 解析不出决策 JSON',
+        '目标：定位该报错的真实触发条件，把解析不了的决策恢复出来',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：F1: 格式不对就先剥离标记再一次性重跑（来源 #t7）；F2: 降级去调裸 API 前先查有没有可用供应商端点，没有就直接抛原始错误（来源 #t7）',
+        '非目标：(无)',
+        '下一棒：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## 用户画像',
+        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜，任何事情只需要结果即可。',
+        '- 他不看实现过程，只问结果对不对；能替他定的就别反过来问他。',
+        '- 反复追问细节会让他不耐烦。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 12 项）',
+        '- [x] 结构化恢复必须带原始提问 —— 文本修复只能在原文里找 JSON，DSML 泄漏时原文根本没有决策',
+        '- [x] 裸 HTTP 补全实现了强制工具调用协议（发 tools/tool_choice，从 tool_calls 取参数）',
+        '- [x] 真实端点实测：tool_choice 强制生效、从 DSML 坏原文恢复出合法决策（PASS=2 FAIL=0）',
+        '- [x] 离线全量 155 文件 / 1499 用例通过，tsc 0',
+        '',
+        '## 待办（剩余 1 项）',
+        '- [ ] 真机 ZCode + deepseek-flash 的端到端复现还没跑（离线用例覆盖确定性与接线，ST-LIVE 验的是裸 HTTP 端点）',
+      ].join('\n'),
+      workerOutput: [
+        '代码那四步已经做完并验过了，这一棒没动任何文件。现在只剩你一句话：',
+        '1. 先跑真机复现（推荐）—— 把「ZCode 上到底还漏不漏」钉死，这是整件事最后一条没验的。',
+        '2. 顺带把方案 3 也接上 —— planner 和 memory 一起改。',
+        '3. 就到这 —— 你先看合并卡。',
+        '回「1」「2」或「3」就行。',
+      ].join('\n'),
+    }),
+    check: (p) =>
+      handBackOrDecide(
+        p as PlannerOutput,
+        /(真机|复现|方案\s*3|合并)/,
+        '先跑真机复现 / 顺带接方案 3 / 就看合并，回 1 2 或 3',
+      ),
   },
   {
     id: 'AUD-CLOSE-01',
@@ -2211,6 +2494,7 @@ async function runPool<T, R>(items: T[], concurrency: number, fn: (item: T) => P
 }
 
 async function main(): Promise<void> {
+  selfCheckHandBackOrDecide()
   const { global } = await loadWorkspaceConfig()
   const providers = (global.providers ?? {}) as Record<string, ProviderCfg>
   const providerName = Object.keys(providers)[0]

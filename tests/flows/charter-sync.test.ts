@@ -1,5 +1,5 @@
 /**
- * 章程提炼（`mode=update_charter`）的离线用例。
+ * 章程提炼（`本轮只提炼章程`）的离线用例。
  *
  * 这一环是 `planner` 能引用条款的唯一来源：`confirmed_facts` 只认
  * `speaker_role = 'user'` 的轮次（memory.md §6.1.1 防记忆投毒），
@@ -118,9 +118,9 @@ describe('CHTR 章程提炼', () => {
     expect(result).toBeUndefined()
   })
 
-  it('CHTR-06 提炼包带 mode=update_charter 与用户原话', () => {
+  it('CHTR-06 提炼包带附加指令与用户原话', () => {
     const prompt = buildCharterExtractPrompt(request)
-    expect(prompt).toContain('mode=update_charter')
+    expect(prompt).toContain('本轮只提炼章程')
     expect(prompt).toContain('必须支持导出 CSV')
   })
 

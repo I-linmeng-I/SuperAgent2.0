@@ -5,20 +5,16 @@
  * `planner` 连判两次 `PASS + to_agent = worker`，第二轮工人明确说
  * 「我收到的只有上一棒的回传，没有你的确认」，仍在自转、永不转人工。
  *
- * 两条护栏都是机械判据（机器标记 + 交接拓扑），不判断产出内容质量：
- * 1. 工人产出里写了「等待用户确认」；
- * 2. 连续自交接达上限。
+ * 只剩交接拓扑一条判据（连续自交接达上限）。原有第二条「工人正文里写了
+ * `等待用户确认` 就转人工」2026-12-11 删除：它从自然语言嗅探语义，还会推翻
+ * planner 刚做完的判定（`t-mxisd68e-002` 实测同一轮两条自相矛盾的消息）。
+ * 「工人是在等用户还是在干活」归 planner 判（`AUD-WAIT-01`、`AUD-LIVE-08`）。
  */
 
 import { describe, expect, it } from 'vitest'
 
 import type { InboundMessage } from '../../src/domain/message.js'
-import {
-  MAX_SELF_HANDOFF,
-  WAITING_USER_MARKER,
-  declaresWaitingUser,
-  handleInbound,
-} from '../../src/flows/inbound.js'
+import { MAX_SELF_HANDOFF, handleInbound } from '../../src/flows/inbound.js'
 import {
   PROJECT,
   TASK,
@@ -52,34 +48,29 @@ const POSITION = () =>
 const launched = { calibration: [POSITION()] }
 
 describe('自交接空转护栏', () => {
-  it('declaresWaitingUser 只认约定标记', () => {
-    expect(declaresWaitingUser(`这一步做完了。${WAITING_USER_MARKER}：项目定位对吗？`)).toBe(true)
-    expect(declaresWaitingUser('第 1 棒完成')).toBe(false)
-  })
-
-  it('工人在等用户回答 + planner 判 PASS 自交接 → 只跑一棒就转人工', async () => {
+  it('工人正文写了「等待用户确认」，planner 判 PASS 自交接 → 代码不推翻，只按拓扑放行一次', async () => {
     const h = makeInboundHarness({
       entries: launched,
       decisions: [
-        // planner 漏判：工人明显在问，却给了 PASS + 自交接
+        decisionFixture({ to_agent: 'worker', action: '正常流转' }),
         decisionFixture({ to_agent: 'worker', action: '正常流转' }),
         decisionFixture({ to_agent: 'worker', action: '正常流转' }),
       ],
       workerReplies: [
-        `${WAITING_USER_MARKER}：项目定位「自动化工厂」对吗？`,
-        `${WAITING_USER_MARKER}：还在等你确认`,
+        '等待用户确认：项目定位「自动化工厂」对吗？',
+        '第 2 棒：按上一棒结论继续',
+        '第 3 棒：不该跑到这',
       ],
     })
 
     await handleInbound(h.deps, msg())
 
-    // 没有第二轮：一棒就停
-    expect(h.workerPrompts).toHaveLength(1)
+    // 正文里的标记不再中断：第一棒后照 planner 判定续跑，第二棒后撞拓扑上限
+    expect(h.workerPrompts).toHaveLength(MAX_SELF_HANDOFF + 1)
     expect(h.notify.askUser).toHaveBeenCalledTimes(1)
     const text = String(h.notify.askUser.mock.calls[0]![0].text)
     expect(text).toContain('需你确认')
-    expect(text).toContain('等你')
-    // 状态落 waiting_user
+    expect(text).toContain('连续自交接')
     const merge = h.ops.filter((op) => op.op === 'merge' && op.bucket === 'active-tasks').at(-1)
     expect(merge?.extra?.phase).toBe('waiting_user')
   })
@@ -104,6 +95,7 @@ describe('自交接空转护栏', () => {
   })
 
   it('结单判定的正文含等待用户确认标记时仍然发合并卡片', async () => {
+    const marker = '等待用户确认'
     const h = makeInboundHarness({
       entries: launched,
       workflow: [
@@ -116,21 +108,17 @@ describe('自交接空转护栏', () => {
         },
       ],
       decisions: [decisionFixture({ to_agent: null, action: '提议合并' })],
-      workerReplies: [
-        `${WAITING_USER_MARKER}：这两项可以点「批准合并」吗？`,
-      ],
+      workerReplies: [`${marker}：这两项可以点「批准合并」吗？`],
     })
 
     await handleInbound(h.deps, msg())
 
     expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
     expect(h.notify.askUser).not.toHaveBeenCalled()
-    expect(String(h.notify.sendMergeCard.mock.calls[0]![0].workerText)).toContain(
-      WAITING_USER_MARKER,
-    )
+    expect(String(h.notify.sendMergeCard.mock.calls[0]![0].workerText)).toContain(marker)
   })
 
-  it('多角色入口方案角色等用户拍板时，即使审计误判 PASS + to_agent=null 也不发合并卡', async () => {
+  it('planner 判 PASS + to_agent=null 就发合并卡，代码不猜正文语义', async () => {
     const h = makeInboundHarness({
       entries: launched,
       workflow: [
@@ -149,24 +137,15 @@ describe('自交接空转护栏', () => {
           maxRejectRounds: 2,
         },
       ],
-      decisions: [
-        decisionFixture({
-          verdict: 'PASS',
-          to_agent: null,
-          action: '正常流转',
-        }),
-      ],
-      workerReplies: [
-        `方案已给出，未改代码。\n\n${WAITING_USER_MARKER}：地面朝向取哪个口径（A/B/C）`,
-      ],
+      decisions: [decisionFixture({ verdict: 'PASS', to_agent: null, action: '正常流转' })],
+      workerReplies: ['方案已给出，未改代码。\n\n等待用户确认：地面朝向取哪个口径（A/B/C）'],
     })
 
     await handleInbound(h.deps, msg())
 
-    expect(h.notify.sendMergeCard).not.toHaveBeenCalled()
-    expect(h.notify.askUser).toHaveBeenCalledTimes(1)
-    const merge = h.ops.filter((op) => op.op === 'merge' && op.bucket === 'active-tasks').at(-1)
-    expect(merge?.extra?.phase).toBe('waiting_user')
+    // planner 该判 UNCERTAIN 的漏判由 AUD-WAIT-* 评测管；代码不二次判定
+    expect(h.notify.sendMergeCard).toHaveBeenCalledTimes(1)
+    expect(h.notify.askUser).not.toHaveBeenCalled()
   })
 
   it('换角色交接不受自交接上限影响', async () => {

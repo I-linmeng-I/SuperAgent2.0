@@ -53,7 +53,7 @@ describe('RESTART 分支的复述短轮', () => {
     expect(h.workerPrompts[1]).toContain('只输出 3–5 行')
 
     // 3) 复述审计走 audit_restate 模式
-    expect(h.plannerPrompts[1]).toContain('mode=audit_restate')
+    expect(h.plannerPrompts[1]).toContain('本轮是偏离重开后的前置复述审校')
 
     // 4) 复述通过后进执行轮，共 3 棒（首棒 + 复述 + 执行）
     expect(h.workerPrompts.length).toBe(3)

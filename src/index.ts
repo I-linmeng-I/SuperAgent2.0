@@ -746,7 +746,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     setTaskVerbose: (projectId, taskId, on) =>
       writeTaskVerbose(dataDir, projectId, taskId, { full: on }),
     /*
-     * 章程提炼（`mode=update_charter`）：把用户轮次里确认的事实写进任务章程。
+     * 章程提炼（`本轮只提炼章程`）：把用户轮次里确认的事实写进任务章程。
      *
      * 不接这一环，`confirmed_facts` 永远为空 —— planner 引不出条款，`REJECT` 不成立，
      * 只剩 `PASS` / `UNCERTAIN`，任务会一直判「需你确认」（2026-11-30 实测）。
