@@ -241,6 +241,7 @@ The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account
 8. **结构化输出**：用 `turnOptions.outputSchema`，无需自建 JSON 修复。
 9. **取消**：`turnOptions.signal` 直通 `spawn`，abort 即杀子进程。
 10. **磁盘清理**：隔离 home 每次失败会话留 `active rollouts`（~105 KB/次），需清理策略。
+11. **BYOK 关掉远程压缩 v2**（2026-12-11）：BYOK 走的是内置 `openai` provider（display name `"OpenAI"`），Codex 因此默认启用 Responses 远程压缩（`remote_compaction = "v2"`）；第三方端点不支持该协议，上下文超限即报 `Error running remote compact task: Fatal error: remote compaction v2 expected exactly one compaction output item, got 0 from 2 output items`。修复：在 SDK `CodexOptions.config` 里注册自定义 provider（`name` 非 `"OpenAI"`）并显式 `capabilities.remote_compaction = "unsupported"`，让 Codex 退回本地压缩；ChatGPT 账号态（无 baseUrl）不改。细节见 `src/harness/codex/options.ts` `buildCodexProviderConfig`。
 
 ## 7. 未确认项
 

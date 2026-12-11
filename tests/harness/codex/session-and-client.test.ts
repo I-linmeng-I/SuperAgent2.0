@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadEvent, TurnOptions as CodexTurnOptions } from '@openai/codex-sdk'
 
 import { createCodexClient, type CodexSdkLike } from '../../../src/harness/codex/client.js'
+import { CODEX_BYOK_PROVIDER_ID } from '../../../src/harness/codex/options.js'
 import { normalizeCodexEvent, wrapCodexSession, type CodexThreadLike } from '../../../src/harness/codex/session.js'
 import { readRawStructuredText } from '../../../src/harness/json-repair.js'
 import type { HarnessEvent, InferenceSpec, StructuredOutputSchema } from '../../../src/harness/types.js'
@@ -272,6 +273,12 @@ describe('codex session & client', () => {
     )
     expect(s1.sessionId).toBe('th-created')
     expect(startThread).toHaveBeenCalledTimes(1)
+    // BYOK 下必须把「关掉远程压缩」的 provider 覆盖透传给 SDK
+    expect(sdkFactory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ model_provider: CODEX_BYOK_PROVIDER_ID }),
+      }),
+    )
 
     const s2 = await client.resumeSession(
       'th-resumed',
