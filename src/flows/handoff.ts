@@ -44,8 +44,9 @@ export function truncateMiddle(
  * 代码只校验过格式与上限，内容仍是工人自述：给 `planner` 当「改动面 / 进度」的
  * 参考，**不能**当客观证据，也不能替代门禁。
  *
- * **不含待办**：`todos` 是给用户的引导参考，不是判据，注入进去只会浪费 token、
- * 污染上下文（用户 2026-12-06 明确要求不读）。
+ * **不含待办**：这里的 `todos` 是工人**本棒**写的快照，工人每轮整体重写、
+ * 上一轮做完的下一轮就没了，拿它当「任务还剩什么」只会误导。任务级的完整清单
+ * 由编排层从 `progress.json` 累积后经 `progressText` 单独注入。
  */
 export interface WorkerClaims {
   changes: readonly { path: string; summary: string }[]
@@ -120,8 +121,11 @@ export interface HandoffInput {
    */
   charterText?: string
   /**
-   * 任务进度文本（`renderProgressForRouter` 产物）。`router` 判定「这句话是不是在
-   * 延续某任务」的唯一实质依据：标题看不出干到哪了，进展才看得出来。
+   * 任务进度文本。两种产物共用这一段：
+   * - `router` 用 `renderProgressForRouter`（多任务、带 `task_id`、有截断）——
+   *   它要判「这句话是不是在延续某任务」，标题看不出干到哪了，进展才看得出来；
+   * - `planner` 用 `renderTaskChecklist`（单任务、完整待办）—— 它要判这个任务
+   *   是不是已经走到终点，只看到本棒的局部就永远不敢认「完了」。
    */
   progressText?: string
   /** 记忆注入文本（按 `ROLE_VISIBLE_BUCKETS` 已过滤） */
