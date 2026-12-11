@@ -503,6 +503,14 @@ export async function mergeBaseIntoWorktree(
       )
     }
     baseRef = `origin/${input.baseBranch}`
+    // 本地基线领先远端时，最终合并（`probeMerge` / `commitMerge`）合进的是本地基线；
+    // 只对齐远端会漏掉这些未推送提交，冲突被推到最终检查阶段，而那里没有工人修复轮
+    // （2026-12-11 实机：本地 main 领先两笔 codex 提交，对齐 up-to-date、最终检查冲突）。
+    const ahead = await runner(['merge-base', '--is-ancestor', baseRef, input.baseBranch], {
+      cwd: input.repoPath,
+    })
+    if (ahead.code === 0) baseRef = input.baseBranch
+    // shortcut: 本地与远端分叉（互不为祖先）时仍取 origin，该场景的冲突仍可能漏到最终检查；需要时改成两段对齐。
   }
 
   const merged = await runner(['merge', '--no-ff', '--no-commit', baseRef], {
