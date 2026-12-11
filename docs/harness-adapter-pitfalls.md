@@ -82,8 +82,9 @@
 
 ## 8. Codex CLI 的已验证坑（2026-12-08）
 
-实测记录见 [test/harness-codex.md](test/harness-codex.md)。接 Codex 时先看这五条：
+实测记录见 [test/harness-codex.md](test/harness-codex.md)。接 Codex 时先看这六条：
 
+- **BYOK 必须关掉「远程压缩 v2」**（2026-12-11 修复）：内置 `openai` provider 的 display name 恰是 `"OpenAI"`，Codex 据此把 `remote_compaction` 默认判为 `v2`（`model-provider/src/capabilities.rs`：`if info.is_openai() … { V2 }`）。BYOK 走 `--config openai_base_url=<第三方>` 时 provider 仍是这个内置 openai，于是上下文超限会向 `{baseUrl}/responses` 发 `compaction_trigger` 并断言「恰好一个 compaction 输出」，第三方返回 0 个 → `Fatal: remote compaction v2 expected exactly one compaction output item, got 0 from 2 output items`（表现为「运行时错误 · 远程压缩失败」）。`model_providers.openai` 这个 key 在 Codex 合并配置时**只接受 `model_catalog_url`**，其余字段（含 `capabilities`）被丢弃，故只能在 SDK `CodexOptions.config` 里注册一个 `name` 非 `"OpenAI"` 的自定义 provider 并显式 `capabilities.remote_compaction = "unsupported"`，退回本地压缩（`src/harness/codex/options.ts` `buildCodexProviderConfig`）。ChatGPT 账号态（不传 baseUrl）不改动，仍用远程压缩。
 - **别用 `--ignore-user-config` 做隔离**：它会把用户 `config.toml` 的 `[windows] sandbox = "elevated"` 一起丢掉，Windows 上此后所有命令（含只读）一律 `blocked by policy`。同时 `--config 'mcp_servers={}'` 覆盖不掉用户配置里的 MCP server。隔离只能靠独立 `CODEX_HOME` + 自带最小 `config.toml`。
 - **`resume` 的参数顺序**：沙箱与目录必须写在 `resume` 之前（`exec --sandbox x -C dir resume <id> "prompt"`），写在 `SESSION_ID` 之后直接报 `unexpected argument`。
 - **`hooks.json` 不受 `--ignore-user-config` 影响**：用户 hooks 仍会加载并产生 error item，最小对话固定多付 13k–31k 输入 token、36 秒起步。

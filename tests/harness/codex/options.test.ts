@@ -8,6 +8,7 @@ import {
   buildCodexConfigToml,
   buildCodexEnv,
   buildCodexSessionConfig,
+  CODEX_BYOK_PROVIDER_ID,
   isProviderSupportedByCodex,
   mapCodexReasoningEffort,
   prepareCodexHome,
@@ -84,6 +85,31 @@ describe('codex 选项翻译与隔离 home', () => {
       'coding-agent',
     )
     expect(workerReadonly.threadOptions.sandboxMode).toBe('read-only')
+  })
+
+  it('BYOK 下注册自定义 provider 并关闭远程压缩；无 apiKey（ChatGPT 账号态）不注入 config', () => {
+    const byok = buildCodexSessionConfig({}, openaiInference, 'empty')
+    expect(byok.sdkConfig).toEqual({
+      model_provider: CODEX_BYOK_PROVIDER_ID,
+      model_providers: {
+        [CODEX_BYOK_PROVIDER_ID]: {
+          name: 'superagent-byok',
+          base_url: 'https://oa.test/v1',
+          wire_api: 'responses',
+          env_key: 'CODEX_API_KEY',
+          capabilities: { remote_compaction: 'unsupported' },
+        },
+      },
+    })
+
+    const accountInference: InferenceSpec = {
+      defaultProvider: 'oa',
+      providers: [{ name: 'oa', type: 'openai', baseUrl: 'https://oa.test/v1' }],
+      models: [{ id: 'gpt-6-luna', provider: 'oa' }],
+    }
+    const account = buildCodexSessionConfig({}, accountInference, 'empty')
+    expect(account.baseUrl).toBeUndefined()
+    expect(account.sdkConfig).toBeUndefined()
   })
 
   it('不支持的 provider 协议立即报 invalid-options', () => {

@@ -10,7 +10,12 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import type { ModelReasoningEffort, SandboxMode, ThreadOptions } from '@openai/codex-sdk'
+import type {
+  CodexOptions,
+  ModelReasoningEffort,
+  SandboxMode,
+  ThreadOptions,
+} from '@openai/codex-sdk'
 
 import {
   HarnessError,
@@ -139,11 +144,52 @@ export async function prepareCodexHome(
   return resolved
 }
 
+/**
+ * `@openai/codex-sdk` `CodexOptions.config`（会展平成 CLI 的 `--config key=value`）。
+ * SDK 只导出 `CodexOptions`，这里就地取它的 config 字段类型，避免自造重复契约。
+ */
+export type CodexSdkConfig = NonNullable<CodexOptions['config']>
+
+/** BYOK 时在 Codex 里自建并选用的 provider id（刻意不等于内置的 `openai`）。 */
+export const CODEX_BYOK_PROVIDER_ID = 'superagent'
+
+/**
+ * BYOK（第三方 OpenAI 兼容端点）下禁用 Codex 的「远程压缩 v2」，退回本地压缩。
+ *
+ * 内置 `openai` provider 的 display name 恰好是 `"OpenAI"`，Codex 据此把
+ * `remote_compaction` 默认判为 `v2`（见 model-provider/src/capabilities.rs：
+ * `if info.is_openai() … { V2 } else { Unsupported }`）。上下文超限时它会向
+ * `{baseUrl}/responses` 发 `compaction_trigger` 并断言「恰好一个 compaction 输出」，
+ * 第三方端点返回 0 个 →
+ * `Fatal: remote compaction v2 expected exactly one compaction output item, got 0 from 2 output items`。
+ *
+ * 又因为 `model_providers.openai` 这个 key 在 Codex 合并配置时**只接受 `model_catalog_url`**
+ * （其余字段包括 `capabilities` 被丢弃），无法用 config.toml 覆盖内置 openai 的能力，
+ * 所以这里注册一个 `name` 非 `"OpenAI"` 的自定义 provider，并显式
+ * `remote_compaction = "unsupported"`，让 Codex 走本地压缩路径。
+ */
+export function buildCodexProviderConfig(baseUrl: string): CodexSdkConfig {
+  return {
+    model_provider: CODEX_BYOK_PROVIDER_ID,
+    model_providers: {
+      [CODEX_BYOK_PROVIDER_ID]: {
+        name: 'superagent-byok',
+        base_url: baseUrl,
+        wire_api: 'responses',
+        env_key: 'CODEX_API_KEY',
+        capabilities: { remote_compaction: 'unsupported' },
+      },
+    },
+  }
+}
+
 export interface CodexCompiledSessionConfig {
   threadOptions: ThreadOptions
   /** BYOK provider 凭证；未提供时走 `auth.json` 的 ChatGPT 账号登录态 */
   baseUrl?: string
   apiKey?: string
+  /** 追加给 SDK `CodexOptions.config` 的 `--config` 覆盖（BYOK 下用于关掉远程压缩） */
+  sdkConfig?: CodexSdkConfig
   /** 模型声明的上下文窗口上限（用于精确上报 ContextUsage，不估算） */
   contextLength?: number
 }
@@ -237,10 +283,14 @@ export function buildCodexSessionConfig(
   const apiKey = provider?.apiKey?.trim() || undefined
   const baseUrl = apiKey && provider?.baseUrl?.trim() ? provider.baseUrl.trim() : undefined
 
+  // BYOK 端点都是第三方 OpenAI 兼容服务，不支持 Responses 的远程压缩，显式退回本地压缩
+  const sdkConfig = baseUrl ? buildCodexProviderConfig(baseUrl) : undefined
+
   return {
     threadOptions,
     ...(baseUrl ? { baseUrl } : {}),
     ...(apiKey ? { apiKey } : {}),
+    ...(sdkConfig ? { sdkConfig } : {}),
     ...(contextLength !== undefined ? { contextLength } : {}),
   }
 }

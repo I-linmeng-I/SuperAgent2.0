@@ -33,6 +33,7 @@ import {
   buildCodexEnv,
   buildCodexSessionConfig,
   prepareCodexHome,
+  type CodexSdkConfig,
   type PrepareCodexHomeOptions,
 } from './options.js'
 import { wrapCodexSession, type CodexThreadLike } from './session.js'
@@ -190,7 +191,11 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     return modelWindows.get(model)
   }
 
-  const createSdk = async (config: { baseUrl?: string; apiKey?: string }): Promise<CodexSdkLike> => {
+  const createSdk = async (config: {
+    baseUrl?: string
+    apiKey?: string
+    sdkConfig?: CodexSdkConfig
+  }): Promise<CodexSdkLike> => {
     const launch = resolveLaunch()
     const home = await prepareCodexHome(codexHome, options.homeOptions)
     const env = buildCodexEnv(home, options.baseEnv)
@@ -200,6 +205,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
       env,
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       ...(config.apiKey ? { apiKey: config.apiKey } : {}),
+      ...(config.sdkConfig ? { config: config.sdkConfig } : {}),
     }
 
     if (options.sdkFactory) return options.sdkFactory(sdkOptions)
