@@ -391,12 +391,23 @@ export interface DrillVerifyDecision {
   reason: string
 }
 
-/** 裸 HTTP 补全接口（跳过 agent/会话外壳，供全并发按条核验复用） */
+/**
+ * 裸 HTTP 补全接口（跳过 agent/会话外壳，供全并发按条核验复用）。
+ *
+ * `forcedTool` 是方案 3 的结构化约束：给了它就必须发 `tools` + `tool_choice`，并从
+ * `choices[0].message.tool_calls[].function.arguments` 取结果（形状与 `harness/json-repair.ts`
+ * 的 `ForcedToolCall` 一致，这里内联声明以免记忆层反向依赖 harness）。
+ */
 export interface BareChatCompletion {
   (input: {
     readonly projectId: string
     readonly messages: ReadonlyArray<{ role: 'system' | 'user' | 'assistant'; content: string }>
     readonly timeoutMs: number
+    readonly forcedTool?: {
+      name: string
+      description: string
+      parameters: Record<string, unknown>
+    }
   }): Promise<string>
 }
 

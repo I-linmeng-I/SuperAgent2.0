@@ -19,8 +19,8 @@ import { HarnessError } from '../domain/errors.js'
 import { isReasoningContentError, isTransientRetryableError } from './copilot/errors.js'
 import {
   readRawStructuredText,
-  repairJsonWithApi,
-  type JsonRepairCompletion,
+  recoverStructuredWithApi,
+  type StructuredCompletion,
 } from './json-repair.js'
 import type {
   ActivityEvent,
@@ -108,8 +108,14 @@ export interface RuntimeRouterOptions {
   compileSpec: (req: RuntimeRunRequest, sessionId: string | undefined) => SessionSpec
   /** 会话磁盘数据已不存在、被迫重建时的回调（编排层据此写 `handoff_logs`） */
   onSessionLost?: (req: RuntimeRunRequest, previousSessionId: string) => void
-  /** 结构化输出确定性剥离仍失败时的裸 OpenAI 一次性格式修复口（无 tools/mcp/skill/system） */
-  jsonRepair?: JsonRepairCompletion
+  /**
+   * 结构化恢复口（方案 3）：**按角色**取，`undefined` 表示该角色没有可用端点
+   * （不降级，直接抛原始解析错误）。
+   *
+   * 按角色而不是全局：约束应当跑在**这个角色自己的模型**上 —— planner 的审计判定不该
+   * 改用 router 的模型重做一遍。实现方可对没有自有端点的角色（如纯软件订阅）回退到 router。
+   */
+  structuredRecovery?: (role: RuntimeRole) => StructuredCompletion | undefined
   /** 瞬态错误（reasoning_content 400 / 网络抖动 / 5xx）自动重试上限；缺省 2 */
   transientRetryLimit?: number
   /** 瞬态重试基础退避毫秒；缺省 1000（测试可传 0） */
@@ -255,37 +261,42 @@ export class RuntimeRouter {
             entryEventId: await this.captureEntryEventId(handle),
           }
         } catch (error) {
-          // 1. 结构化输出格式异常：确定性剥离已失败 → 调一次裸 OpenAI API 修复
+          // 1. 结构化输出格式异常：确定性剥离已失败 → 有端点就做一次强制工具调用的结构化重跑
           const rawStructured = readRawStructuredText(error)
-          if (
-            req.responseSchema !== undefined &&
-            rawStructured !== undefined &&
-            this.options.jsonRepair !== undefined
-          ) {
-            const errorReason = error instanceof Error ? error.message : String(error)
-            console.warn(
-              `[router] 结构化输出格式异常，触发一次性 OpenAI API 格式修复 role=${req.role} key=${req.sessionKey}: ${errorReason}`,
-            )
-            try {
-              const repaired = await repairJsonWithApi({
-                projectId: req.projectId,
-                rawText: rawStructured,
-                errorReason,
-                completion: this.options.jsonRepair,
-                schema: req.responseSchema,
-              })
-              return {
-                text: repaired,
-                sessionId,
-                toolCalls: tracker.toolCalls,
-                elapsedMs: this.now() - tracker.startedAt,
-                timedOut: false,
-                entryEventId: await this.captureEntryEventId(handle),
+          if (req.responseSchema !== undefined && rawStructured !== undefined) {
+            const completion = this.options.structuredRecovery?.(req.role)
+            if (completion === undefined) {
+              // 没有可降级的供应商端点：不尝试恢复，直接抛原始错误（保留真实成因）
+              console.warn(
+                `[router] 结构化输出格式异常，但没有可用的恢复端点，按原始错误上抛 role=${req.role} key=${req.sessionKey}`,
+              )
+            } else {
+              const errorReason = error instanceof Error ? error.message : String(error)
+              console.warn(
+                `[router] 结构化输出格式异常，触发强制工具调用的结构化恢复 role=${req.role} key=${req.sessionKey}: ${errorReason}`,
+              )
+              try {
+                const recovered = await recoverStructuredWithApi({
+                  projectId: req.projectId,
+                  prompt: req.prompt,
+                  rawText: rawStructured,
+                  errorReason,
+                  schema: req.responseSchema,
+                  completion,
+                })
+                return {
+                  text: recovered,
+                  sessionId,
+                  toolCalls: tracker.toolCalls,
+                  elapsedMs: this.now() - tracker.startedAt,
+                  timedOut: false,
+                  entryEventId: await this.captureEntryEventId(handle),
+                }
+              } catch (recoveryError) {
+                const reason =
+                  recoveryError instanceof Error ? recoveryError.message : String(recoveryError)
+                throw new HarnessError('invalid-options', reason, recoveryError)
               }
-            } catch (repairError) {
-              const reason =
-                repairError instanceof Error ? repairError.message : String(repairError)
-              throw new HarnessError('invalid-options', reason, repairError)
             }
           }
 

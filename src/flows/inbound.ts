@@ -2361,6 +2361,8 @@ export async function continueTask(
       },
       ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
       ...(deps.toolsFor(msg.projectId, 'planner') ? { tools: deps.toolsFor(msg.projectId, 'planner') } : {}),
+      // 解析失败重试前要把出错那轮摘出会话，靠它与「本轮是否落下新回退点」比对
+      ...(plannerPrevEventId ? { plannerPrevEventId } : {}),
     }
 
     let audit: Awaited<ReturnType<typeof auditRound>>

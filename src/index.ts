@@ -40,7 +40,6 @@ import { createFlows, type Flows } from './flows/index.js'
 import { createCommandPort } from './flows/exec.js'
 import {
   createProgressStore,
-  type ChatCompletion,
 } from './flows/progress-file.js'
 import { FileMemoryPort } from './flows/memory-port.js'
 import { parseWorkflow } from './flows/lifecycle.js'
@@ -53,9 +52,18 @@ import { buildBotAddedMessage } from './flows/bootstrap.js'
 import { compileSessionSpec } from './flows/spec.js'
 import type { TaskSnapshot } from './flows/worker-report.js'
 import { createHarnessClientByKind } from './harness/factory.js'
+import type { StructuredCompletion } from './harness/json-repair.js'
 import { disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
-import type { HarnessClient, HarnessKind, HarnessModelInfo, McpServerInfo } from './harness/types.js'
+import type {
+  HarnessClient,
+  HarnessKind,
+  HarnessModelInfo,
+  InferenceSpec,
+  McpServerInfo,
+  ModelSpec,
+  ProviderSpec,
+} from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
 import { killPortOwner } from './flows/port-alloc.js'
@@ -280,22 +288,59 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const runtimes = new Map<string, ProjectRuntime>()
 
   /**
-   * 裸 HTTP 补全（0p3n41 兼容 `/chat/completions`）。
+   * 解析「本项目某角色是否有一个可用的 OpenAI 兼容端点」。
    *
-   * 用于两处轻量格式化/核验：
-   * 1. `progress.json` 已完成条目超限时合并同类项；
-   * 2. `compact_bucket` 按条全并发下钻核验（`verifyEntryWithContext`），跳过 agent 会话外壳。
+   * 结构化恢复（`structuredRecovery`，方案 3）与进度合并都打这个端点；纯「软件订阅」
+   * 项目（`providers` 为空）或 provider 非 openai 类型时没有可用端点，调用方应据此降级。
    */
-  const chatCompletion: ChatCompletion = async ({ projectId, messages, timeoutMs }) => {
+  const resolveEndpoint = (
+    projectId: string,
+    role: Role,
+  ): { ok: true; provider: ProviderSpec; model: ModelSpec } | { ok: false; reason: string } => {
     const projectCfg =
       runtimes.get(projectId)?.project ?? config.projects.find((p) => p.id === projectId)
-    if (!projectCfg) throw new Error(`unknown project "${projectId}"`)
-    const spec = buildInference(config.global, projectCfg, ['router'])
+    if (!projectCfg) return { ok: false, reason: `unknown project "${projectId}"` }
+    let spec: InferenceSpec
+    try {
+      spec = buildInference(config.global, projectCfg, [role])
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
     const provider = spec.providers[0]
     const model = spec.models[0]
-    if (!provider || !model) throw new Error(`项目 ${projectId} 未配置 router 模型`)
+    if (!provider || !model) return { ok: false, reason: `项目 ${projectId} 的 ${role} 角色没配 BYOK 端点` }
     if (provider.type !== undefined && provider.type !== 'openai') {
-      throw new Error(`provider "${provider.name}" 不是 openai 兼容类型（type=${provider.type}）`)
+      return {
+        ok: false,
+        reason: `provider "${provider.name}" 不是 openai 兼容类型（type=${provider.type}）`,
+      }
+    }
+    return { ok: true, provider, model }
+  }
+
+  /** 真正发一次裸 HTTP 补全（普通补全与方案 3 的强制工具调用都走这里）。 */
+  const runChatCompletion = async (
+    endpoint: { provider: ProviderSpec; model: ModelSpec },
+    input: {
+      messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[]
+      timeoutMs: number
+      forcedTool?: { name: string; description: string; parameters: Record<string, unknown> }
+    },
+  ): Promise<string> => {
+    const { provider, model } = endpoint
+    const body: Record<string, unknown> = { model: model.wireModel ?? model.id, messages: input.messages }
+    if (input.forcedTool) {
+      body.tools = [
+        {
+          type: 'function',
+          function: {
+            name: input.forcedTool.name,
+            description: input.forcedTool.description,
+            parameters: input.forcedTool.parameters,
+          },
+        },
+      ]
+      body.tool_choice = { type: 'function', function: { name: input.forcedTool.name } }
     }
     const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
@@ -304,14 +349,56 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
         ...provider.headers,
       },
-      body: JSON.stringify({ model: model.wireModel ?? model.id, messages }),
-      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(input.timeoutMs),
     })
     if (!response.ok) throw new Error(`chat/completions 返回 ${response.status}`)
     const payload = (await response.json()) as {
-      choices?: readonly { message?: { content?: string } }[]
+      choices?: readonly {
+        message?: {
+          content?: string
+          tool_calls?: readonly { function?: { name?: string; arguments?: string } }[]
+        }
+      }[]
+    }
+    if (input.forcedTool) {
+      const calls = payload.choices?.[0]?.message?.tool_calls ?? []
+      const call = calls.find((item) => item.function?.name === input.forcedTool!.name) ?? calls[0]
+      const args = call?.function?.arguments
+      if (typeof args !== 'string' || args.trim() === '') {
+        throw new Error(`强制工具调用未返回 ${input.forcedTool.name} 的参数`)
+      }
+      return args
     }
     return payload.choices?.[0]?.message?.content ?? ''
+  }
+
+  /**
+   * 裸 HTTP 补全（OpenAI 兼容 `/chat/completions`），固定打 `router` 角色的端点。
+   *
+   * 用于两处轻量格式化/核验：
+   * 1. `progress.json` 已完成条目超限时合并同类项；
+   * 2. `compact_bucket` 按条全并发下钻核验（`verifyEntryWithContext`），跳过 agent 会话外壳。
+   */
+  const chatCompletion: StructuredCompletion = async ({ projectId, messages, timeoutMs }) => {
+    const endpoint = resolveEndpoint(projectId, 'router')
+    if (!endpoint.ok) throw new Error(endpoint.reason)
+    return runChatCompletion(endpoint, { messages, timeoutMs })
+  }
+
+  /**
+   * 方案 3 的结构化恢复口：**按角色**取端点 —— 角色有自有 BYOK 端点就用它（planner 的判定
+   * 跑在 planner 自己的模型上），没有才回退到 `router`；都拿不到时返回 `undefined`，
+   * `RuntimeRouter` 据此**不降级**、直接抛原始解析错误。
+   */
+  const structuredCompletionFor = (
+    projectId: string,
+    role: Role,
+  ): StructuredCompletion | undefined => {
+    const own = resolveEndpoint(projectId, role)
+    const endpoint = own.ok ? own : resolveEndpoint(projectId, 'router')
+    if (!endpoint.ok) return undefined
+    return (input) => runChatCompletion(endpoint, input)
   }
 
   for (const project of config.projects) {
@@ -352,7 +439,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       },
       registry,
       inferenceFor: (role) => buildInference(config.global, rtRef.project, [role as Role]),
-      jsonRepair: chatCompletion,
+      structuredRecovery: (role) => structuredCompletionFor(project.id, role),
       compileSpec: (req, sessionId) => {
         const { taskId } = splitSessionKey(req.sessionKey)
         const worktreeRoot = taskId

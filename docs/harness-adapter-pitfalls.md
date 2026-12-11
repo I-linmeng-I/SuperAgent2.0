@@ -63,7 +63,12 @@
 ## 6. 事件归一化、结构化输出与看门狗
 
 - **同一工具调用去重计数**：一次工具调用可能依次发出 `scheduled` / `started` / `progress` / `result` 多条事件，必须按 `toolCallId` 去重后再计入 `toolCallCount` 和看门狗的「同工具同参数原地重试」计数。
-- **结构化输出兜底**：并非所有 Harness / 模型都原生支持 JSON Schema 严格输出，适配器在 `responseSchema` 场景下应先做确定性围栏剥离（`tryParseStructuredText`），失败时通过 `attachRawStructuredText` 把原始文本挂在 `HarnessError` 上，交由 `RuntimeRouter` 的一次性 JSON 修复口兜底。
+- **结构化输出兜底**：并非所有 Harness / 模型都原生支持 JSON Schema 严格输出，适配器在 `responseSchema` 场景下应先做确定性清洗（`tryParseStructuredText` → `extractJsonCandidate`：剥 DSML 工具调用标记、思维链标签、markdown 围栏，再取首个平衡 `{}`），失败时通过 `attachRawStructuredText` 把原始文本挂在 `HarnessError` 上，交由 `RuntimeRouter` 的降级链兜底。
+  - **工具调用标记泄漏是常见成因**：模型拿不到可用工具时会把「想调工具」的意图当纯文本吐出来（DeepSeek 系 DSML，形如 `<｜DSML｜ invoke name="bash">`，竖线有全角 `｜` 与 ASCII `|` 两种）。必须先按行确定性剥离（`stripToolCallMarkers`）再解析，否则它会污染 JSON 提取、也会把失败重试的会话上下文一起带脏。
+  - **降级链**：确定性剥离 →（有端点时）**`tools` + `tool_choice` 强制工具调用**（方案 3，把 schema 当函数 `parameters`，不经过 harness 转译，ZCode 也有效）→ 隔离会话重试 → R2。强制调用**必须带原始提问**：文本修复只能改格式，DSML 泄漏时原文里根本没有决策。
+  - **恢复口按角色取端点**：planner 的判定应当跑在 planner 自己的模型上，而不是退回 `router` 的模型；角色没有自有 BYOK 端点时才回退到 `router`。`memory` 不走 RuntimeRouter，由 `memory-agent` 自己按同一套机制恢复（`facts` / `compact` / `drill` 三套骨架）。
+  - **降级前先检查端点**：恢复口打的是裸 HTTP `/chat/completions`，纯「软件订阅」项目（`providers` 为空）没有这个端点。`RuntimeRouter.structuredRecovery(role)` 返回 `undefined` 时**不尝试**恢复，直接抛原始解析错误 —— 没有端点还去调，只会把真实成因淹在「未配置 router 模型」里。
+  - **失败重试前隔离会话**：解析失败后若在同一会话里原样重发，上一轮泄漏的标记仍留在上下文里。重试前应 `abort` + 回退掉出错那轮（`discardPlannerRound`），再补一句格式纠正重跑。
 - **上下文用量不估算**：只上报 Harness / Provider 返回的真实 token 数与上下文窗口上限；未上报时留空（`undefined`），绝不按字数估算。
 - **窗口上限要自动补齐**：有的 Harness 只报 token 数、不报窗口（Codex 的 `turn.completed.usage`）。窗口未知时「上下文余量」整行不出现，用户会以为漏做了；适配器应尽力从 Harness 自身取（Codex 从 `codex debug models` 的 `context_window`，ZCode 从 `projection.contextWindow` / `session.updated`），只有真取不到才留空。配置里手填的 `contextLength` 优先级最高，自动检测仅兜底。
 

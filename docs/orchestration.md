@@ -716,7 +716,7 @@ interface TranscriptPort {
 2. `appendTurn`：本轮输入原文落 `raw_turns`。
 3. 拼上下文：章程 + 记忆注入文本 + workflow。
 4. 调 `worker` / `planner`（角色块在末尾，`agentMode: 'interactive'`）。
-5. 解析 JSON：调用时带 `responseSchema`（§6.1）；仍非法 → 带错重试 1 次 → 再失败 → `UNCERTAIN`（§9.3 卡片 R2）。
+5. 解析 JSON：调用时带 `responseSchema`（§6.1）；先确定性剥离非法标记（DSML 工具调用标记、思维链、围栏）再解析 → 仍非法 → **先把出错那轮从会话里摘掉**（`abort` + `rewind`）再带错重试 1 次 → 再失败 → `UNCERTAIN`（§9.3 卡片 R2）。重试前隔离会话是硬要求：同会话原样重发会让上一轮泄漏的标记继续污染判断。
 6. 校验合法性：`cited_fact_ids` 必须命中章程；`to_agent` 必须在 workflow 的 `hands_off_to` 内。
 7. **门禁同步**：读工人写的 `gates.json` → 机械校验 → 直接执行（§8.0）。同一棒内完成，所以本棒审计就能拿到证据。
 8. 机械门禁（若有）：`flows` 自己跑命令，不采信工人日志（§8）。
@@ -750,6 +750,13 @@ interface TranscriptPort {
 **结论**：结构化输出能在生成层杜绝 A（围栏污染）/ B（转义错误）/ D（结构错误）三类，且**不被 prompt 内的对抗指令推翻**。C 类（token 截断）不在其覆盖范围，仍需长度上限压住。
 
 **保留的兜底**：即便带 schema，仍保留「解析失败 → 带错重试 1 次 → R2 卡片」这条路径，原因是 API 层可能拒绝 `response_format` 而降级为纯文本，这部分**未验证**。
+
+**非法标记容错与方案 3 结构化约束（2026-12-11）**：三套 harness 对 `responseSchema` 的处理不一致（Copilot 发 `response_format`、Codex 发 `outputSchema`、**ZCode 完全不发**），ZCode 下模型拿不到工具时会把调用意图当纯文本吐出（DSML 标记）。两层改动：
+
+1. **解析层确定性剥离**（`stripToolCallMarkers`）：按行丢弃带 `<|DSML|>` / `<｜DSML｜>` 的行，失败原因区分出「工具调用标记泄漏」这一类。
+2. **方案 3：`tools` + `tool_choice` 强制工具调用**（`recoverStructuredWithApi`）—— 这是 OpenAI 兼容协议里最底层的约束，不经过任何 harness 转译，所以对 ZCode 同样有效。与「文本修复」的关键区别：**必须带原始提问**（DSML 泄漏时那段原文里根本没有决策，只改格式恢复不了内容），把 schema 作为函数 `parameters`，模型只能填参数、吐不出散文。
+
+降级链顺序：**剥标记 → `tools`+`tool_choice` 结构化恢复 → 隔离会话重试 → R2**。恢复口**按角色**取端点（planner 的判定跑在 planner 自己的模型上），角色没有自有 BYOK 端点才回退到 `router`；都拿不到时 `RuntimeRouter.structuredRecovery` 返回 `undefined`，**不尝试恢复、直接抛原始错误**。覆盖范围：`planner` / 章程 / `router`（走 RuntimeRouter）+ **`memory`**（`memory-agent` 自己的 `repairIfInvalid` 同样改走强制工具调用，带记忆提问与 `facts` / `compact` / `drill` 三套骨架）。实测：`ST-LIVE-01/02/03` 真实端点下 `tool_choice` 强制生效（含记忆的嵌套 `facts[]` 骨架），`npx tsx tests/live/structured-tool-probe.ts` → `PASS=3 FAIL=0`。回归 `tests/harness/json-repair.test.ts`（`DSML-01..05` + 记忆恢复）与 `tests/flows/planner-format-retry.test.ts`（`DSML-RETRY-01..03`）。
 
 **KV cache**：用户已实测不影响（2026-11-27）。
 
