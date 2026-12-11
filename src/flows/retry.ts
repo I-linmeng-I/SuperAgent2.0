@@ -13,7 +13,6 @@
  * - `abandon` 只放弃本次重试机会，**不结单**：任务还在，用户随时可以再发消息。
  */
 
-import { plannerSessionKey } from '../agents/planner.js'
 import type { InboundMessage } from '../domain/message.js'
 import {
   RetryGate,
@@ -25,6 +24,7 @@ import { continueTask, type InboundDeps } from './inbound.js'
 import type { Notifier } from './notify.js'
 import {
   auditRound,
+  discardPlannerRound,
   fallbackUncertainDecision,
   type AuditRoundInput,
   type AuditRoundResult,
@@ -233,20 +233,8 @@ async function retryPlannerAudit(
   entry: RetryEntry,
   ctx: PlannerRetryContext,
 ): Promise<void> {
-  const sessionKey = plannerSessionKey(projectId, taskId)
   // 先 abort 再回退掉出错的 planner 输出，避免错误 JSON 留在上下文里继续污染下一轮
-  await deps.runtime.abort(sessionKey).catch(() => undefined)
-  try {
-    const points = await deps.runtime.listRewindPoints(projectId, sessionKey)
-    const last = points.points[points.points.length - 1]
-    if (last && last.eventId !== ctx.plannerPrevEventId) {
-      await deps.runtime
-        .rewind(projectId, sessionKey, last.eventId, 'conversation')
-        .catch(() => undefined)
-    }
-  } catch {
-    // 拿不到回退点也不阻塞重试
-  }
+  await discardPlannerRound(deps.runtime, projectId, taskId, ctx.plannerPrevEventId)
 
   const snapshot = await deps.loadSnapshot(projectId, taskId)
   const auditDeps = {

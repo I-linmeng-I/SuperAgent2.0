@@ -1,8 +1,9 @@
 /**
- * 结构化 JSON outputs 的两级兜底：
- * 1. 确定性剥离（零 LLM）：去 `<think>` 标签、去 markdown 代码围栏、提取首个平衡 `{...}`；
+ * 结构化 JSON outputs 的三级兜底：
+ * 1. 确定性剥离（零 LLM）：去工具调用标记（DSML）、去 `<think>` 标签、去 markdown 代码围栏、提取首个平衡 `{...}`；
  * 2. 一次性裸 OpenAI `/chat/completions` 格式修复：无 tools / 无 mcp / 无 skill / 无系统提示词，
- *    只注入一句修正格式的 user 消息。
+ *    只注入一句修正格式的 user 消息；
+ * 3. 强制工具调用的结构化恢复（方案 3）：带**原始提问**走 `tools` + `tool_choice`，把 schema 变成硬约束重做一次。
  *
  * 供 `harness/`（`session.ts` / `router.ts`）、`agents/`（`planner` / `router` / `memory-agent`）共用。
  */
@@ -46,11 +47,76 @@ export type StructuredCompletion = (input: {
 const DEFAULT_REPAIR_TIMEOUT_MS = 30_000
 const RAW_TEXT_MAX_CHARS = 24_000
 
+/** 强制工具调用的函数名：恢复口与实现方共用，避免两边写岔。 */
+export const STRUCTURED_TOOL_NAME = 'submit_structured_result'
+
+/** 由 schema 生成强制工具调用签名（`parameters` 即 JSON Schema）。 */
+export function buildForcedTool(schema: StructuredOutputSchema): ForcedToolCall {
+  return {
+    name: STRUCTURED_TOOL_NAME,
+    description: '把结构化结果按下方 JSON Schema 填入函数参数提交；不要输出任何解释文字。',
+    parameters: schema.toJSONSchema(),
+  }
+}
+
+/** 裸补全请求（`repairJsonWithApi` / `recoverStructuredWithApi` 共用）。 */
+type CompletionRequest = {
+  readonly projectId: string
+  readonly messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[]
+  readonly timeoutMs: number
+  readonly forcedTool?: ForcedToolCall
+}
+
+/** 裸 OpenAI 代理偶发 429/502/503/504 抖动，短退避重发一次；非瞬态直接上抛。 */
+async function completeWithTransientRetry(
+  completion: (input: CompletionRequest) => Promise<string>,
+  request: CompletionRequest,
+): Promise<string> {
+  try {
+    return await completion(request)
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (!/\b(?:429|502|503|504)\b|fetch failed|econnreset|socket hang up/i.test(msg)) {
+      throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    return completion(request)
+  }
+}
+
 /**
- * 确定性清洗：去除思维链标签、markdown 代码围栏，并尽量提取首个合法 JSON 对象串。
+ * DSML / 工具调用标记：模型拿不到可用工具时，会把「想调工具」的意图当纯文本吐出来
+ * （DeepSeek 系的 DSML 标记，形如 `<｜DSML｜ invoke name="bash">`；竖线有全角 `｜`
+ * 与 ASCII `|` 两种写法）。它既不是 JSON，混在正文里也会把平衡括号提取带偏。
+ *
+ * 非全局，供 `hasToolCallMarkers` 的 `test()` 安全复用（`g` 正则带 `lastIndex` 状态）。
+ */
+const TOOL_CALL_MARKER = /[|｜]\s*DSML\s*[|｜]/i
+
+/** 文本里是否出现 DSML 工具调用标记 */
+export function hasToolCallMarkers(text: string): boolean {
+  return TOOL_CALL_MARKER.test(text)
+}
+
+/**
+ * 确定性剥离 DSML 工具调用标记。
+ *
+ * 逐行丢弃带标记的行：参数值往往与标记同行、自身没有可剥的标记
+ * （`<｜DSML｜parameter name="city">北京</｜DSML｜parameter>`），只剥标签会留下孤立的
+ * 参数值；整行丢弃才干净。真正的决策 JSON 不会与工具调用标记同行。
+ */
+export function stripToolCallMarkers(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !TOOL_CALL_MARKER.test(line))
+    .join('\n')
+}
+
+/**
+ * 确定性清洗：去除工具调用标记、思维链标签、markdown 代码围栏，并尽量提取首个合法 JSON 对象串。
  */
 export function extractJsonCandidate(raw: string): string {
-  let cleaned = raw
+  let cleaned = stripToolCallMarkers(raw)
     .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
     .replace(/<thinking\b[^>]*>[\s\S]*?<\/thinking>/gi, '')
     .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
@@ -123,9 +189,14 @@ export function tryParseStructuredText(
     const validated = schema.parse(parsed)
     return { ok: true, text: JSON.stringify(validated) }
   } catch (error) {
+    const base = error instanceof Error ? error.message : String(error)
     return {
       ok: false,
-      reason: error instanceof Error ? error.message : String(error),
+      // 工具调用标记泄漏是「模型没按约定出 JSON」里最常见、也最该说清的一类：
+      // 光看 JSON.parse 的报错用户只会一头雾水。
+      reason: hasToolCallMarkers(raw)
+        ? `模型输出的是工具调用标记（DSML）而非决策 JSON：${base}`
+        : base,
     }
   }
 }
@@ -160,26 +231,11 @@ export async function repairJsonWithApi(input: {
   }
   parts.push('', '[原始文本]', trimmedRaw)
 
-  let fixed: string
-  try {
-    fixed = await input.completion({
-      projectId: input.projectId,
-      messages: [{ role: 'user', content: parts.join('\n') }],
-      timeoutMs: input.timeoutMs ?? DEFAULT_REPAIR_TIMEOUT_MS,
-    })
-  } catch (error) {
-    // 裸 OpenAI 代理偶发 502/503/429 抖动，短退避重发一次；非瞬态直接上抛
-    const msg = error instanceof Error ? error.message : String(error)
-    if (!/\b(?:429|502|503|504)\b|fetch failed|econnreset|socket hang up/i.test(msg)) {
-      throw error
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1_000))
-    fixed = await input.completion({
-      projectId: input.projectId,
-      messages: [{ role: 'user', content: parts.join('\n') }],
-      timeoutMs: input.timeoutMs ?? DEFAULT_REPAIR_TIMEOUT_MS,
-    })
-  }
+  const fixed = await completeWithTransientRetry(input.completion, {
+    projectId: input.projectId,
+    messages: [{ role: 'user', content: parts.join('\n') }],
+    timeoutMs: input.timeoutMs ?? DEFAULT_REPAIR_TIMEOUT_MS,
+  })
 
   if (input.schema) {
     const check = tryParseStructuredText(fixed, input.schema)
@@ -190,6 +246,55 @@ export async function repairJsonWithApi(input: {
   }
 
   return extractJsonCandidate(fixed)
+}
+
+/**
+ * 方案 3：**把 schema 当硬约束**的结构化恢复（`tools` + `tool_choice` 强制一次函数调用）。
+ *
+ * 与 `repairJsonWithApi` 的区别不是措辞，而是约束层级：文本修复只把 schema 写进提示词
+ * （软约束），模型仍可能吐围栏、工具调用标记或散文；这里用 `tool_choice.type='function'`
+ * 逼它把结果填进函数参数 —— 这是 OpenAI 兼容协议里最底层的约束，不经过任何 harness
+ * 转译，所以对 ZCode 这类「完全不发 `response_format`」的执行端同样有效。
+ *
+ * **必须带原始提问**：文本修复只能改格式、恢复不了内容（DSML 泄漏时那段原文里根本没有
+ * 决策）；有了原始提问才能重做一次判断。
+ */
+export async function recoverStructuredWithApi(input: {
+  projectId: string
+  /** 原始提问全文（角色块已含在末尾） */
+  prompt: string
+  /** 上一次的原始输出（作为「上次答错了」的对照） */
+  rawText: string
+  errorReason: string
+  schema: StructuredOutputSchema
+  completion: StructuredCompletion
+  timeoutMs?: number
+}): Promise<string> {
+  const trimmedRaw =
+    input.rawText.length > RAW_TEXT_MAX_CHARS
+      ? input.rawText.slice(0, RAW_TEXT_MAX_CHARS)
+      : input.rawText
+
+  const parts: string[] = [
+    `请重新给出结果，并且**只通过调用 ${STRUCTURED_TOOL_NAME} 函数**提交：函数参数必须符合随附的 JSON Schema。`,
+    '',
+    `[上次输出的问题] ${input.errorReason}`,
+  ]
+  if (trimmedRaw.trim() !== '') parts.push(`[上次的输出] ${trimmedRaw}`)
+  parts.push('', '[任务与材料]', input.prompt)
+
+  const args = await completeWithTransientRetry(input.completion, {
+    projectId: input.projectId,
+    messages: [{ role: 'user', content: parts.join('\n') }],
+    timeoutMs: input.timeoutMs ?? DEFAULT_REPAIR_TIMEOUT_MS,
+    forcedTool: buildForcedTool(input.schema),
+  })
+
+  const check = tryParseStructuredText(args, input.schema)
+  if (!check.ok) {
+    throw new Error(`强制工具调用返回的参数未通过校验: ${check.reason}`)
+  }
+  return check.text
 }
 
 const RAW_STRUCTURED_TEXT = Symbol('rawStructuredText')

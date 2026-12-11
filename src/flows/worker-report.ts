@@ -6,7 +6,7 @@
  */
 
 import { HarnessError } from '../domain/errors.js'
-import { callPlanner } from '../agents/planner.js'
+import { callPlanner, plannerSessionKey } from '../agents/planner.js'
 import {
   runWorker,
   workerSessionKey,
@@ -492,6 +492,13 @@ export interface AuditRoundInput {
    */
   fallbackDecision?: TaskDecision
   /**
+   * 本次审计开始前 `planner` 会话的最后一个回退点。
+   *
+   * 解析失败后要把出错那轮从会话里摘掉再重试，靠它与「本轮是否落下新回退点」比对 ——
+   * 相同说明本轮没落点，此时一步都不退（否则会退掉本轮的输入）。
+   */
+  plannerPrevEventId?: string
+  /**
    * 本棒增量改动（`runWorkerRound` 的返回值）。
    *
    * 播报卡「本轮修改」用它；缺省（重审旧轮次等场景）退回门禁统计的任务累计口径。
@@ -513,6 +520,51 @@ export function fallbackUncertainDecision(reason?: string): TaskDecision {
     to_agent: null,
     cited_fact_ids: [],
     reason: [...summary].slice(0, 80).join(''),
+  }
+}
+
+/**
+ * 解析失败重跑时追加的纠正指令：把「只出 JSON、别出任何工具调用标记」再说死一次。
+ *
+ * 不带它，重跑只是把同样的 prompt 再念一遍，模型很可能再犯同样的错。
+ */
+const FORMAT_RETRY_NOTE = [
+  '【格式纠正】你上一条回复不是合法的决策 JSON（可能混入了工具调用标记）。',
+  '你没有任何工具可用，不要尝试调用工具，也不要输出任何工具调用标记、代码围栏或解释文字。',
+  '请只输出一个合法的 JSON 对象。',
+].join('\n')
+
+/**
+ * 把 `planner` 会话里出错的那一轮摘出去（不换会话 id）。
+ *
+ * 为什么必须：解析失败后如果在同一会话里原样重发，上一轮泄漏的标记（如 DSML 工具调用）
+ * 仍留在上下文里，模型会对着自己的错误继续说，判出来的东西更脏。`abort` 只停本轮、
+ * 不清历史，所以要配合 `rewind`；`keepEventId` 是本轮开始前记录的最后一个回退点，
+ * 与它相同说明本轮没落下新回退点，此时**一步都不退**（否则会退掉本轮的输入）。
+ *
+ * 返回是否真的回退了 —— 调用方据此决定重试该补整包还是只补一句纠正。
+ */
+export async function discardPlannerRound(
+  runtime: AgentRuntimePort,
+  projectId: string,
+  taskId: string,
+  keepEventId?: string,
+): Promise<boolean> {
+  const sessionKey = plannerSessionKey(projectId, taskId)
+  try {
+    await runtime.abort(sessionKey)
+  } catch {
+    // abort 失败不阻塞回退
+  }
+  try {
+    const points = await runtime.listRewindPoints(projectId, sessionKey)
+    const last = points.points.at(-1)
+    if (!last || last.eventId === keepEventId) return false
+    await runtime.rewind(projectId, sessionKey, last.eventId, 'conversation')
+    return true
+  } catch {
+    // 拿不到回退点也照常重试，只是没把历史摘干净
+    return false
   }
 }
 
@@ -673,10 +725,10 @@ export async function auditRound(
   if (input.fallbackDecision) {
     decision = input.fallbackDecision
   } else {
-    const call = async (): Promise<TaskDecision> => {
+    const call = async (text: string): Promise<TaskDecision> => {
       const result = await callPlanner(deps.runtime, {
         mode,
-        prompt,
+        prompt: text,
         projectId: input.projectId,
         taskId: input.taskId,
         ...(input.tools ? { tools: input.tools } : {}),
@@ -686,11 +738,18 @@ export async function auditRound(
     }
 
     try {
-      decision = await call()
+      decision = await call(prompt)
     } catch (error) {
       if (!(error instanceof HarnessError)) throw error
-      // 非法 JSON：带错重试 1 次，仍失败由调用方转 R2
-      decision = await call()
+      // 非法 JSON：先把出错那轮从 planner 会话里摘干净（不然泄漏的标记会污染重试），
+      // 再带错重试 1 次；仍失败由调用方转 R2。摘干净了就只补一句纠正，否则补整包。
+      const cleaned = await discardPlannerRound(
+        deps.runtime,
+        input.projectId,
+        input.taskId,
+        input.plannerPrevEventId,
+      )
+      decision = await call(cleaned ? FORMAT_RETRY_NOTE : `${prompt}\n\n${FORMAT_RETRY_NOTE}`)
     }
 
     const currentRole = input.fromAgent ?? input.toAgent

@@ -20,7 +20,7 @@ import { loadWorkspaceConfig } from '../../src/config/global.js'
 import { buildInference } from '../../src/config/resolve.js'
 import { createHarnessClient } from '../../src/harness/copilot/index.js'
 import { RuntimeRouter } from '../../src/harness/router.js'
-import { repairJsonWithApi, type JsonRepairCompletion } from '../../src/harness/json-repair.js'
+import { repairJsonWithApi, type StructuredCompletion } from '../../src/harness/json-repair.js'
 import { TASK_DECISION_SCHEMA, plannerSessionKey } from '../../src/agents/planner.js'
 import { createMemoryAgent } from '../../src/agents/memory-agent.js'
 import { parseFactVerdict } from '../../src/memory/index.js'
@@ -37,12 +37,26 @@ async function main(): Promise<void> {
   const project = config.defaultProject
   const cwd = mkdtempSync(path.join(os.tmpdir(), 'jr-live-'))
 
-  // 与 src/index.ts 同源的裸 OpenAI /chat/completions 实现
-  const bareChatCompletion: JsonRepairCompletion = async ({ messages, timeoutMs }) => {
+  // 与 src/index.ts 同源的裸 OpenAI /chat/completions 实现（含方案 3 的强制工具调用）
+  const bareChatCompletion: StructuredCompletion = async ({ messages, timeoutMs, forcedTool }) => {
     const spec = buildInference(config.global, project, ['router'])
     const provider = spec.providers[0]
     const model = spec.models[0]
     if (!provider || !model) throw new Error(`项目 ${project.id} 未配置 router 模型`)
+    const body: Record<string, unknown> = { model: model.wireModel ?? model.id, messages }
+    if (forcedTool) {
+      body.tools = [
+        {
+          type: 'function',
+          function: {
+            name: forcedTool.name,
+            description: forcedTool.description,
+            parameters: forcedTool.parameters,
+          },
+        },
+      ]
+      body.tool_choice = { type: 'function', function: { name: forcedTool.name } }
+    }
     const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -50,12 +64,26 @@ async function main(): Promise<void> {
         ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}),
         ...provider.headers,
       },
-      body: JSON.stringify({ model: model.wireModel ?? model.id, messages }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     })
     if (!response.ok) throw new Error(`chat/completions 返回 ${response.status}: ${await response.text()}`)
     const payload = (await response.json()) as {
-      choices?: readonly { message?: { content?: string } }[]
+      choices?: readonly {
+        message?: {
+          content?: string
+          tool_calls?: readonly { function?: { name?: string; arguments?: string } }[]
+        }
+      }[]
+    }
+    if (forcedTool) {
+      const calls = payload.choices?.[0]?.message?.tool_calls ?? []
+      const call = calls.find((item) => item.function?.name === forcedTool.name) ?? calls[0]
+      const args = call?.function?.arguments
+      if (typeof args !== 'string' || args.trim() === '') {
+        throw new Error(`强制工具调用未返回 ${forcedTool.name} 的参数`)
+      }
+      return args
     }
     return payload.choices?.[0]?.message?.content ?? ''
   }
@@ -139,7 +167,7 @@ async function main(): Promise<void> {
     // -----------------------------------------------------------------------
     try {
       let repairCalls = 0
-      const trackedRepair: JsonRepairCompletion = async (input) => {
+      const trackedRepair: StructuredCompletion = async (input) => {
         repairCalls += 1
         return bareChatCompletion(input)
       }
@@ -157,7 +185,7 @@ async function main(): Promise<void> {
           availableTools: [],
           workingDirectory: cwd,
         }),
-        jsonRepair: trackedRepair,
+        structuredRecovery: () => trackedRepair,
       })
 
       const res = await router.run({
@@ -247,7 +275,7 @@ async function main(): Promise<void> {
           availableTools: [],
           workingDirectory: cwd,
         }),
-        jsonRepair: bareChatCompletion,
+        structuredRecovery: () => bareChatCompletion,
       })
 
       const sessionKey = plannerSessionKey(PROJECT, TASK)

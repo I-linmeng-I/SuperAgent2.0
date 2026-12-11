@@ -15,8 +15,58 @@ import {
   type MemoryAgentPort,
   type MemoryEntry,
 } from '../memory/index.js'
-import { repairJsonWithApi } from '../harness/json-repair.js'
+import { recoverStructuredWithApi } from '../harness/json-repair.js'
+import type { StructuredOutputSchema } from '../harness/types.js'
 import type { AgentRuntimePort } from './runtime.js'
+
+/**
+ * 记忆三类输出的顶层骨架（方案 3 的强制工具调用拿它当函数参数）。
+ *
+ * **只约束骨架，不做字段级校验**：记忆的语义把关在 `verdict.ts` 的解析器里（对非法项是
+ * 「丢弃」而非「报错」），这里的用途是「逼模型把结果填进函数参数」而不是替代它。
+ */
+function memoryShape(jsonSchema: Record<string, unknown>): StructuredOutputSchema {
+  return { toJSONSchema: () => jsonSchema, parse: (value) => value }
+}
+
+const FACTS_SHAPE = memoryShape({
+  type: 'object',
+  properties: {
+    facts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          fact_id: { type: 'string' },
+          about: { type: 'string' },
+          kind: { type: 'string' },
+          ops: { type: 'array', items: { type: 'object' } },
+        },
+      },
+    },
+  },
+  required: ['facts'],
+})
+
+const COMPACT_SHAPE = memoryShape({
+  type: 'object',
+  properties: {
+    merges: { type: 'array', items: { type: 'object' } },
+    obsolete: { type: 'array', items: { type: 'object' } },
+    off_scope: { type: 'array', items: { type: 'object' } },
+    need_context: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['merges', 'obsolete', 'off_scope'],
+})
+
+const DRILL_SHAPE = memoryShape({
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['keep', 'drop', 'need_more'] },
+    reason: { type: 'string' },
+  },
+  required: ['verdict', 'reason'],
+})
 
 export interface MemoryAgentOptions {
   runtime: AgentRuntimePort
@@ -248,21 +298,27 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
 
   async function repairIfInvalid(
     raw: string,
+    prompt: string,
+    shape: StructuredOutputSchema,
     validate: (text: string) => { ok: boolean; reason?: string },
     schemaHint: string,
   ): Promise<string> {
     const first = validate(raw)
     if (first.ok || !options.chatCompletion) return raw
     console.warn(
-      `[memory] 输出格式异常，触发一次性 OpenAI API 格式修复 project=${options.projectId}: ${first.reason ?? 'invalid JSON'}`,
+      `[memory] 输出格式异常，触发结构化恢复（强制工具调用）project=${options.projectId}: ${first.reason ?? 'invalid JSON'}`,
     )
     try {
-      return await repairJsonWithApi({
+      // 方案 3：带上原始提问走一次 `tools` + `tool_choice`，把 schema 变成硬约束重做判断 ——
+      // 只改格式的文本修复在原文根本没有 JSON 时无从下手（模型可能吐了工具调用标记/散文）。
+      return await recoverStructuredWithApi({
         projectId: options.projectId,
+        prompt: options.promptMarkdown ? `${options.promptMarkdown}\n\n${prompt}` : prompt,
         rawText: raw,
-        errorReason: first.reason ?? 'invalid JSON',
+        errorReason: `${first.reason ?? 'invalid JSON'}；目标格式：${schemaHint}`,
+        schema: shape,
         completion: options.chatCompletion,
-        schemaHint,
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       })
     } catch {
       // 记忆修复失败不抛错：交回原文本给 maintenance 按既有降级逻辑跳过本轮归纳
@@ -272,33 +328,45 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
 
   return {
     async consolidateL1(input) {
-      const raw = await call(buildConsolidateL1Prompt(input))
+      const prompt = buildConsolidateL1Prompt(input)
+      const raw = await call(prompt)
       return repairIfInvalid(
         raw,
+        prompt,
+        FACTS_SHAPE,
         (t) => parseFactVerdict(t),
         '{"facts": [{"fact_id": "...", "action": "add|repeats|changes|ends|ignore", ...}]}',
       )
     },
     async consolidateWorkflow(input) {
-      const raw = await call(buildConsolidateWorkflowPrompt(input))
+      const prompt = buildConsolidateWorkflowPrompt(input)
+      const raw = await call(prompt)
       return repairIfInvalid(
         raw,
+        prompt,
+        FACTS_SHAPE,
         (t) => parseFactVerdict(t),
         '{"facts": [{"fact_id": "...", "bucket": "workflow", "action": "add|repeats|changes|ends|ignore", ...}]}',
       )
     },
     async rollupL2(input) {
-      const raw = await call(buildRollupL2Prompt(input))
+      const prompt = buildRollupL2Prompt(input)
+      const raw = await call(prompt)
       return repairIfInvalid(
         raw,
+        prompt,
+        FACTS_SHAPE,
         (t) => parseFactVerdict(t),
         '{"facts": [{"fact_id": "...", "bucket": "user-preferences", "action": "add|repeats|changes|ends|ignore", ...}]}',
       )
     },
     async compactBucket(input) {
-      const raw = await call(buildCompactBucketPrompt(input))
+      const prompt = buildCompactBucketPrompt(input)
+      const raw = await call(prompt)
       return repairIfInvalid(
         raw,
+        prompt,
+        COMPACT_SHAPE,
         (t) => parseCompactBucket(t),
         '{"merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...]}',
       )
@@ -317,6 +385,8 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
         : await call(`${DRILL_VERIFY_SYSTEM_PROMPT}\n\n${userPrompt}`)
       return repairIfInvalid(
         raw,
+        `${DRILL_VERIFY_SYSTEM_PROMPT}\n\n${userPrompt}`,
+        DRILL_SHAPE,
         (t) => {
           const decision = parseDrillVerifyDecision(t, {
             allowNeedMore: input.drillRound < input.maxDrillRounds,

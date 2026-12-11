@@ -184,13 +184,43 @@
 | `tests/lark/failure-card.test.ts` | `header.template=red`、标题截断、四个正文块、`collapsible_panel` 默认收起、两个按钮、`retryKey` 自动生成、`redactUrl` 去凭据、成功卡片置灰 | 19 | 通过 |
 | `tests/domain/retry.test.ts` | `parseRetryPayload` 合法/非法/trim、`attemptNoOf` 含 taskId 带冒号、`RetryGate` 的 `accepted`/`duplicate`/`stale`/`forget`/`size`、`RETRY_MESSAGES` 三条中文文案 | 27 | 通过 |
 
+**DSML / 非 JSON 工具调用标记容错（2026-12-11）**：ZCode 下模型拿不到工具时会把调用意图当纯文本吐出，破坏决策 JSON 解析。
+
+| 编号 | 断言 | 结果 |
+| --- | --- | --- |
+| `DSML-01` | 纯 DSML 标记（ASCII `\|` 与全角 `｜` 两种竖线）被整段剥掉；`hasToolCallMarkers` 只对带标记文本为真 | 通过 |
+| `DSML-02` | 标记与决策 JSON 混排时先剥离再取 JSON，`tryParseStructuredText` 恢复成功 | 通过 |
+| `DSML-03` | 纯标记输出给出「工具调用标记（DSML）」这一可读原因，而非裸 `JSON.parse` 报错 | 通过 |
+| `DSML-04` | 该角色没有可用端点（`structuredRecovery(role)` 返回 `undefined`）时不调结构化恢复、直接抛原始解析错误 | 通过 |
+| `DSML-05` | `buildForcedTool` 把 schema 原样当强制工具的函数参数（`name` / `parameters.required`） | 通过 |
+| `DSML-06` | 恢复口**按角色**取：`RuntimeRouter` 用出错那一棒的 `role` 调用端口 | 通过 |
+| `DSML-07` | `memory` 归纳格式异常时走强制工具调用恢复，带记忆提问（`mode=consolidate_l1`）与 `facts` 骨架 | 通过 |
+| `DSML-RETRY-01` | 摘干净后：先 `abort` + `rewind` 出错那轮，再只补一句格式纠正重跑 | 通过 |
+| `DSML-RETRY-02` | 本轮回退点与开始前相同（本轮没落点）时一步都不退，重试补整包 | 通过 |
+| `DSML-RETRY-03` | 拿不到回退点时照常重试，不卡住 | 通过 |
+
+**方案 3 在线实测（`tests/live/structured-tool-probe.ts`，真实 BYOK 端点）**：
+
+| 编号 | 断言 | 结果 |
+| --- | --- | --- |
+| `ST-LIVE-01` | `tools` + `tool_choice: 'function'` 强制一次函数调用：不给任何 JSON 格式要求，仍从 `tool_calls[].function.arguments` 拿到 schema 合法参数 | PASS |
+| `ST-LIVE-02` | `recoverStructuredWithApi` 端到端：给 DSML 泄漏的坏原文 + 原始提问，恢复出符合 schema 的决策 JSON | PASS |
+| `ST-LIVE-03` | 记忆的 `facts[]` 嵌套骨架同样被强制工具调用接受（planner 与 memory 共用同一套机制） | PASS |
+
 命令与结果：
 
 ```text
 npx tsc --noEmit                                      → TSC_EXIT=0
-$env:HARNESS_LIVE=''; npx vitest run tests/harness tests/lark tests/domain
-  → Test Files 20 passed (20) / Tests 168 passed | 1 skipped (169) / Duration 4.31s
+npx vitest run tests/harness/json-repair.test.ts tests/flows/planner-format-retry.test.ts
+  → Test Files 2 passed (2) / Tests 17 passed (17)
+npx vitest run --exclude "tests/live/**"
+  → Test Files 155 passed (155) / Tests 1500 passed | 1 skipped (1501) / Duration 84.04s
+npx tsx <worktree>/tests/live/structured-tool-probe.ts   （cwd = 有 data/config.json 的仓库根）
+  → [PASS] ST-LIVE-01 / ST-LIVE-02 / ST-LIVE-03 / 汇总：PASS=3 FAIL=0 / EXIT=0
 ```
+
+文件：`tests/harness/json-repair.test.ts`（`DSML-01..07` + `repairJsonWithApi` 校验失败）、`tests/flows/planner-format-retry.test.ts`（`DSML-RETRY-01..03` + `discardPlannerRound` 退点判据）、`tests/live/structured-tool-probe.ts`（`ST-LIVE-01/02/03`）。**未验证**：真实 ZCode + `deepseek-flash` 下的端到端复现（离线用例只覆盖确定性与接线；`ST-LIVE-*` 验的是裸 HTTP 端点对 `tool_choice` 的支持）。另注：`ST-LIVE-01/02` 首跑曾出现一次 `fetch failed` 瞬态失败，复跑全绿（这正是 `completeWithTransientRetry` 存在的理由）。
+
 
 **失败必须通知到人，不能就地吞掉（2026-12-01 补）**：分类器只负责「这是什么错」，能不能被用户看见取决于编排层有没有把异常接上播报。`flows/inbound.ts` 原先在指令分支末尾挂 `.catch(() => undefined)` —— `commitOps` 被拒、`abort` 失败、`restart` 失败、`readCharter` 失败全部静默，用户看到的是「发了指令，bot 毫无反应」。现在统一收口到 `reportFailure`（`src/flows/inbound.ts:230`）→ `Notifier.sendFailure`（`src/flows/notify.ts:364`）：指纹 `projectId\0taskId\0scene\0kind\0message` 做 60 s TTL 抑制、上限 64 条、最多 3 行 markdown，**自身发送失败也不再抛**（否则会把原错误淹没在二次异常里）。测试：`tests/flows/notify-delivery.test.ts` 的 `FAILVIS-01..06`（用真实 `HarnessRuntimeError` / `HarnessTimeoutError` 构造，不能拿对象字面量冒充 —— `HarnessFailure` 是抽象类）。
 
