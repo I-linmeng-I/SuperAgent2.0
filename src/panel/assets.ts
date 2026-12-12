@@ -366,7 +366,7 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; appe
 .role-section { margin-top: 18px; }
 .role-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; }
 .role-row {
-  display: grid; grid-template-columns: 78px 96px 1fr 1.5fr 1fr; gap: 10px; align-items: center;
+  display: grid; grid-template-columns: 78px 1.1fr 1.5fr 1fr; gap: 10px; align-items: center;
   padding: 7px 0; border-top: 1px dashed rgba(48,54,61,.55);
 }
 .role-row .role-name { font-family: var(--mono); font-size: 12px; color: var(--text); }
@@ -982,6 +982,8 @@ function pickModelValue(selectValue, initial) {
 /** 按「供应商 + harness」刷新模型下拉，并在订阅拉取失败时如实提示。 */
 function wireModelPicker(options) {
   const { select, providerSelect, harnessSelect, view, note, initial } = options;
+  // harness 已改为项目级统一（观察页项目信息里换），这里没有 per-角色下拉时就取项目当前值
+  const harnessKind = () => (harnessSelect ? harnessSelect.value : (view.harness || 'copilot'));
   let loading = false;
 
   const registryModels = () => {
@@ -992,7 +994,7 @@ function wireModelPicker(options) {
       return mine.map((entry) => ({ id: entry.id, name: entry.displayName || entry.id }));
     }
     // 该供应商没登记模型时退回「本 harness 的登记表」，避免下拉空白
-    const fallback = (view.availableModelsByHarness || {})[harnessSelect.value] || [];
+    const fallback = (view.availableModelsByHarness || {})[harnessKind()] || [];
     return fallback.map((id) => ({ id }));
   };
 
@@ -1014,7 +1016,7 @@ function wireModelPicker(options) {
       note.className = 'sec-hint';
     }
     try {
-      const models = await loadSubscriptionModels(harnessSelect.value);
+      const models = await loadSubscriptionModels(harnessKind());
       fillModelSelect(select, models, current, keepMissing);
       if (note) {
         note.textContent = models.length > 0 ? '' : '该 harness 当前没有返回订阅模型';
@@ -1035,7 +1037,7 @@ function wireModelPicker(options) {
   select.addEventListener('focus', () => void refresh(true));
   select.addEventListener('mousedown', () => void refresh(true));
   providerSelect.addEventListener('change', () => void refresh(false));
-  harnessSelect.addEventListener('change', () => void refresh(false));
+  if (harnessSelect) harnessSelect.addEventListener('change', () => void refresh(false));
   void refresh(true);
   return refresh;
 }
@@ -1114,11 +1116,13 @@ async function openProjectEditor(row) {
   );
 
   const roleSection = el('section', 'role-section');
-  roleSection.append(el('h3', null, '各 agent 的 Harness、模型与思考强度'));
+  roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
+  roleSection.append(
+    el('div', 'sec-hint', '四个角色统一用同一个工具（harness），在观察页「项目信息」里换；这里只调每个角色的模型与思考强度。'),
+  );
   const roleHead = el('div', 'role-row role-head');
   roleHead.append(
     el('span', 'role-name', 'agent'),
-    el('span', null, 'harness'),
     el('span', null, 'provider'),
     el('span', null, '模型'),
     el('span', null, '思考强度'),
@@ -1150,7 +1154,6 @@ async function openProjectEditor(row) {
   }
 
   const providerSelects = {};
-  const harnessSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
   const roleNote = el('div', 'sec-hint', '');
@@ -1161,17 +1164,8 @@ async function openProjectEditor(row) {
       harness: view.harness || 'copilot',
       reasoning: '',
     };
-    const roleHarness = cfg.harness || view.harness || 'copilot';
     const roleRow = el('div', 'role-row');
     roleRow.append(el('span', 'role-name', role));
-
-    const hSel = el('select');
-    for (const pair of HARNESS_OPTIONS) {
-      const opt = el('option', null, pair[1]);
-      opt.value = pair[0];
-      if (pair[0] === roleHarness) opt.selected = true;
-      hSel.append(opt);
-    }
 
     const providerSel = providerSelectFor(cfg.provider || SUBSCRIPTION_PROVIDER, view.availableProviders);
     providerSel.disabled = hasRunningRound;
@@ -1184,7 +1178,6 @@ async function openProjectEditor(row) {
     wireModelPicker({
       select: modelInput,
       providerSelect: providerSel,
-      harnessSelect: hSel,
       view,
       note: roleNote,
       initial: cfg.model || '',
@@ -1199,10 +1192,9 @@ async function openProjectEditor(row) {
     }
 
     providerSelects[role] = providerSel;
-    harnessSelects[role] = hSel;
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
-    roleRow.append(hSel, providerSel, modelInput, sel);
+    roleRow.append(providerSel, modelInput, sel);
     roleSection.append(roleRow);
   }
   roleSection.append(roleNote);
@@ -1261,7 +1253,8 @@ async function openProjectEditor(row) {
     if (secret) patch.appSecret = secret;
     for (const role of PROJECT_ROLES) {
       patch.models[role] = {
-        harness: harnessSelects[role].value,
+        // harness 统一：跟项目级走（观察页项目信息里换），四角色不再各存一份
+        harness: view.harness || 'copilot',
         provider: providerSelects[role].value,
         model: modelInputs[role].value,
         reasoning: reasoningSelects[role].value,
@@ -1775,11 +1768,21 @@ async function openProjectCreator() {
   );
 
   const roleSection = el('section', 'role-section');
-  roleSection.append(el('h3', null, '各 agent 的 Harness、模型与思考强度'));
+  roleSection.append(el('h3', null, '四个角色统一用哪个工具'));
+  const harnessPick = el('select');
+  for (const pair of HARNESS_OPTIONS) {
+    const opt = el('option', null, pair[1]);
+    opt.value = pair[0];
+    harnessPick.append(opt);
+  }
+  harnessPick.value = defaults.harness || 'copilot';
+  roleSection.append(
+    formRow('工具', 'harness', harnessPick, '先把它装好并登录；四个角色统一用它，以后在观察页「项目信息」里换'),
+  );
+  roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
   const roleHead = el('div', 'role-row role-head');
   roleHead.append(
     el('span', 'role-name', 'agent'),
-    el('span', null, 'harness'),
     el('span', null, 'provider'),
     el('span', null, '模型'),
     el('span', null, '思考强度'),
@@ -1787,6 +1790,7 @@ async function openProjectCreator() {
   roleSection.append(roleHead);
 
   const pickerView = {
+    harness: harnessPick.value,
     availableModels: defaults.availableModels || [],
     modelEntries: defaults.modelEntries || [],
     availableModelsByHarness: defaults.availableModelsByHarness || {
@@ -1795,9 +1799,13 @@ async function openProjectCreator() {
       codex: defaults.availableModels || [],
     },
   };
+  const modelRefreshes = [];
+  harnessPick.addEventListener('change', () => {
+    pickerView.harness = harnessPick.value;
+    for (const refresh of modelRefreshes) void refresh(false);
+  });
 
   const providerSelects = {};
-  const harnessSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
   const roleNote = el('div', 'sec-hint', '');
@@ -1805,23 +1813,14 @@ async function openProjectCreator() {
     const roleRow = el('div', 'role-row');
     roleRow.append(el('span', 'role-name', role));
 
-    const hSel = el('select');
-    for (const pair of HARNESS_OPTIONS) {
-      const opt = el('option', null, pair[1]);
-      opt.value = pair[0];
-      if (pair[0] === 'copilot') opt.selected = true;
-      hSel.append(opt);
-    }
-
     const providerSel = providerSelectFor(SUBSCRIPTION_PROVIDER, defaults.availableProviders);
     const modelInput = el('select');
-    wireModelPicker({
+    modelRefreshes.push(wireModelPicker({
       select: modelInput,
       providerSelect: providerSel,
-      harnessSelect: hSel,
       view: pickerView,
       note: roleNote,
-    });
+    }));
 
     const sel = el('select');
     for (const pair of REASONING_OPTIONS) {
@@ -1832,10 +1831,9 @@ async function openProjectCreator() {
     }
 
     providerSelects[role] = providerSel;
-    harnessSelects[role] = hSel;
     modelInputs[role] = modelInput;
     reasoningSelects[role] = sel;
-    roleRow.append(hSel, providerSel, modelInput, sel);
+    roleRow.append(providerSel, modelInput, sel);
     roleSection.append(roleRow);
   }
   roleSection.append(roleNote);
@@ -1881,12 +1879,13 @@ async function openProjectCreator() {
       baseBranch: repo.getBaseBranch(),
       appId: appInput.value.trim(),
       appSecret: secretInput.value.trim(),
+      harness: harnessPick.value,
       ...(mcpValue === null ? {} : { workerMcpServers: mcpValue }),
       models: {},
     };
     for (const role of PROJECT_ROLES) {
       payload.models[role] = {
-        harness: harnessSelects[role].value,
+        harness: harnessPick.value,
         provider: providerSelects[role].value,
         model: modelInputs[role].value.trim(),
         reasoning: reasoningSelects[role].value,
@@ -2425,7 +2424,7 @@ function bootSettings() {
     const idInput = el('input');
     idInput.type = 'text';
     idInput.value = draft.id;
-    idInput.placeholder = 'model-id';
+    idInput.placeholder = '输入几个字母筛，或直接敲 model-id';
     idInput.addEventListener('input', () => {
       draft.id = idInput.value;
       entityTouched = true;
@@ -2464,6 +2463,42 @@ function bootSettings() {
       draft.provider = providerSel.value;
       entityTouched = true;
       updateSavebar();
+    });
+
+    // 带搜索的下拉：向该服务商要一次模型清单（datalist 原生按输入筛选），也可以直接手输
+    const listId = 'panel-ml-' + index + '-' + Math.random().toString(36).slice(2, 6);
+    idInput.setAttribute('list', listId);
+    const idList = document.createElement('datalist');
+    idList.id = listId;
+    // 不挂在 input 里（void 元素不能有子节点），也不占表格栅格
+    document.body.append(idList);
+    let loadedFor = '';
+    const loadProviderModels = async () => {
+      const provider = providerSel.value;
+      if (!provider || provider === loadedFor) return;
+      loadedFor = provider;
+      try {
+        const res = await fetch('/api/provider-models?provider=' + encodeURIComponent(provider), {
+          cache: 'no-store',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (loadedFor !== provider) return;
+        const list = Array.isArray(data.models) ? data.models : [];
+        idList.replaceChildren();
+        for (const id of list) {
+          const o = el('option');
+          o.value = id;
+          idList.append(o);
+        }
+      } catch {
+        loadedFor = '';
+      }
+    };
+    idInput.addEventListener('focus', () => void loadProviderModels());
+    idInput.addEventListener('mousedown', () => void loadProviderModels());
+    providerSel.addEventListener('change', () => {
+      loadedFor = '';
+      void loadProviderModels();
     });
 
     const tokensInput = el('input');
@@ -2708,6 +2743,13 @@ if (normalizedPath === '/settings') {
 } else {
   connect();
 }
+// 「🧭 引导」按钮：在观察面上随时起引导（引导浮层由 guide.js 提供）
+const onboardBtn = document.getElementById('onboard');
+if (onboardBtn) {
+  onboardBtn.addEventListener('click', () => {
+    if (window.__onboardGuide) window.__onboardGuide.start();
+  });
+}
 const searchInput = document.getElementById('project-search');
 if (searchInput) {
   searchInput.addEventListener('input', () => {
@@ -2725,6 +2767,7 @@ export const PANEL_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>SuperAgent 观察面</title>
 <link rel="stylesheet" href="/app.css" />
+<link rel="stylesheet" href="/guide.css" />
 </head>
 <body>
 <header>
@@ -2738,6 +2781,7 @@ export const PANEL_HTML = `<!doctype html>
     </div>
     <div class="header-actions">
       <button class="gear" id="restart" type="button" hidden>↻ 重启</button>
+      <button class="gear" id="onboard" type="button">🧭 引导</button>
       <a class="gear" id="help" href="/help">? 指令</a>
       <a class="gear" id="gear" href="/settings">⚙ 设置</a>
     </div>
@@ -2752,6 +2796,7 @@ export const PANEL_HTML = `<!doctype html>
 </main>
 <div id="settings-root" hidden></div>
 <script src="/app.js"></script>
+<script src="/guide.js"></script>
 </body>
 </html>
 `;

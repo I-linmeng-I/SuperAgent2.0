@@ -71,12 +71,104 @@ ensure_node() {
   }
 }
 
-ensure_git || exit 1
-ensure_node || exit 1
+mock_download() {
+  printf '  %s 下载中 ' "$1"
+  for _p in 1 2 3 4 5 6; do printf '.'; sleep 0.2 2>/dev/null || sleep 1; done
+  printf ' 完成\n'
+}
 
-if ! npm ls --depth=0 >/dev/null 2>&1; then
-  printf '项目依赖缺失或不完整。请在仓库目录执行 npm install 后重试。\n'
-  exit 1
+# 检测网址通不通：$1=网址 $2=主机名（没装 curl 时退回 ping）
+probe() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -o /dev/null --max-time 5 "$1" >/dev/null 2>&1
+  else
+    ping -c 1 -W 3 "$2" >/dev/null 2>&1
+  fi
+}
+
+# 打印「下载地址 / 手动下载地址」：$1 = Git | Node | 依赖
+show_source() {
+  case "$1" in
+    Git)  printf '      下载地址：%s%s\n      装不上时手动下载：%s\n' "$git_url" "$git_note" "$git_manual" ;;
+    Node) printf '      下载地址：%s%s\n      装不上时手动下载：%s\n' "$node_url" "$node_note" "$node_manual" ;;
+    依赖) printf '      从这里取包：%s%s\n      装不上时手动运行：npm install --registry=%s\n' "$npm_registry" "$npm_note" "$npm_registry" ;;
+  esac
+}
+
+# 安装阶段：检测到缺 Git / Node / 依赖就装（当前「装」的动作是模拟下载，不真装）。
+# 用法：./start.sh [-auto|-mock|-real]
+#   -auto（默认）只处理缺的 | -mock 预览，三项都走一遍 | -real 真实安装
+install_mode="auto"
+case "${1:-}" in
+  ""|-auto|auto) install_mode="auto" ;;
+  -mock|mock) install_mode="mock" ;;
+  -real|real) install_mode="real" ;;
+  -h|--help|-?)
+    printf '用法：./start.sh [-auto|-mock|-real]\n  -auto 默认，检测后只装缺的\n  -mock 预览，三项都走一遍模拟下载\n  -real 真实安装\n'
+    exit 0 ;;
+  *) printf '未知参数：%s（可用 -mock / -real；默认 -auto）\n' "$1" ;;
+esac
+
+need_git=0
+command -v git >/dev/null 2>&1 || need_git=1
+need_node=0
+if ! node_supported || ! command -v npm >/dev/null 2>&1; then need_node=1; fi
+need_deps=0
+if ! npm ls --depth=0 >/dev/null 2>&1; then need_deps=1; fi
+if [ "$install_mode" = "mock" ]; then
+  need_git=1
+  need_node=1
+  need_deps=1
+fi
+
+# --- 第一步：检查运行环境（先看有没有，再决定去哪下）---
+printf '检查运行环境：\n'
+if [ "$need_git" = "1" ]; then printf '    Git      未安装，需要下载\n'; else printf '    Git      已就绪\n'; fi
+if [ "$need_node" = "1" ]; then printf '    Node.js  未安装，需要下载\n'; else printf '    Node.js  已就绪\n'; fi
+if [ "$need_deps" = "1" ]; then printf '    依赖     不完整，需要下载\n'; else printf '    依赖     已就绪\n'; fi
+
+# --- 第二步：去哪下（官方优先，探测不通就自动换国内镜像）---
+node_url="https://nodejs.org/dist/"
+node_manual="https://nodejs.org/zh-cn/download"
+node_note=""
+git_url="https://git-scm.com/downloads"
+git_manual="https://git-scm.com/downloads"
+git_note=""
+npm_registry="https://registry.npmjs.org/"
+npm_note=""
+
+if [ "$need_git" = "1" ] || [ "$need_node" = "1" ] || [ "$need_deps" = "1" ]; then
+  printf '正在检测下载地址…\n'
+fi
+if [ "$need_node" = "1" ] && ! probe "https://nodejs.org/dist/" "nodejs.org"; then
+  node_url="https://registry.npmmirror.com/-/binary/node/"
+  node_note="（官方地址不通，已自动换国内镜像）"
+fi
+if [ "$need_git" = "1" ] && ! probe "https://git-scm.com/downloads" "git-scm.com"; then
+  git_url="https://registry.npmmirror.com/-/binary/git-for-windows/"
+  git_note="（官方地址不通，已自动换国内镜像）"
+fi
+if [ "$need_deps" = "1" ] && ! probe "https://registry.npmjs.org/" "registry.npmjs.org"; then
+  npm_registry="https://registry.npmmirror.com/"
+  npm_note="（官方地址不通，已自动换国内镜像）"
+fi
+
+if [ "$install_mode" = "real" ]; then
+  printf '开始安装（真实）：\n'
+  if [ "$need_git" = "1" ]; then show_source 'Git'; ensure_git || exit 1; fi
+  if [ "$need_node" = "1" ]; then show_source 'Node'; ensure_node || exit 1; fi
+  if [ "$need_deps" = "1" ]; then
+    show_source '依赖'
+    printf '依赖缺失或不完整，正在安装（npm install）...\n'
+    npm install --registry="$npm_registry" || { printf '依赖安装失败，请按上面的「手动下载」地址自查网络后重试。\n'; exit 1; }
+  fi
+else
+  if [ "$need_git" = "1" ] || [ "$need_node" = "1" ] || [ "$need_deps" = "1" ]; then
+    printf '开始下载（预览模式：只演示，不真的装）：\n'
+  fi
+  if [ "$need_git" = "1" ]; then mock_download 'Git'; show_source 'Git'; fi
+  if [ "$need_node" = "1" ]; then mock_download 'Node.js'; show_source 'Node'; fi
+  if [ "$need_deps" = "1" ]; then mock_download '依赖'; show_source '依赖'; fi
 fi
 
 # === ZCode 路径配置（macOS / Linux，start.command 复用本脚本） ===
@@ -210,5 +302,12 @@ for (const line of lines) {
 
 detect_codex_env
 
-printf 'Harness 需自行安装并完成配置。\n'
+printf '\n'
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  printf '\033[32m 目前支持的工具：codex、copilot(vs code)、zcode\033[0m\n'
+else
+  printf ' 目前支持的工具：codex、copilot(vs code)、zcode\n'
+fi
+printf '\n'
+printf '（用哪个请你先自己装好并登录，本工具会直接用你已装好的那个。）\n'
 exec npm start

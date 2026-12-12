@@ -12,7 +12,26 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import { PANEL_CSS, PANEL_HTML, PANEL_JS } from './assets.js'
+import { GUIDE_CSS, GUIDE_JS } from './guide.js'
+import {
+  AGENT_EXPLANATIONS,
+  ONBOARD_CALLBACKS,
+  ONBOARD_EVENTS,
+  ONBOARD_ROLES,
+  ONBOARD_SCREENSHOTS,
+  ONBOARD_SCOPES,
+  REASONING_INFO,
+  RECOMMENDED_REASONING,
+  deriveOnboardState,
+  normalizeStepId,
+  readOnboardAck,
+  writeOnboardAck,
+  type OnboardAck,
+  type OnboardSignals,
+} from './onboard.js'
 import { COMMANDS_HELP_MARKER, renderCommandsHelp } from './help.js'
 import {
   detectDirPicker,
@@ -53,6 +72,11 @@ export interface PanelServerOptions {
   inspectRepo?: (target: string) => Promise<RepoInspection>
   /** 初始化仓库（git init + 初始提交）。缺省走真 git */
   initRepo?: (input: { path: string; baseBranch?: string }) => Promise<RepoInitResult>
+  /**
+   * 新手引导的截图目录（`docs/assets/onboarding/`）。缺省按仓库根推导；
+   * 用户把截图丢进该目录后，`/onboard/asset/<file>` 即可直接呈现。
+   */
+  onboardAssetsDir?: string
 }
 
 export interface PanelServer {
@@ -73,6 +97,8 @@ export interface PanelServer {
 const ASSET_VERSION = createHash('sha1')
   .update(PANEL_JS)
   .update(PANEL_CSS)
+  .update(GUIDE_JS)
+  .update(GUIDE_CSS)
   .digest('hex')
   .slice(0, 10)
 
@@ -80,6 +106,25 @@ const VERSIONED_HTML = PANEL_HTML.replace('/app.css"', `/app.css?v=${ASSET_VERSI
   '/app.js"',
   `/app.js?v=${ASSET_VERSION}"`,
 )
+  .replace('/guide.css"', `/guide.css?v=${ASSET_VERSION}"`)
+  .replace('/guide.js"', `/guide.js?v=${ASSET_VERSION}"`)
+
+/**
+ * 旧的独立引导页 `/onboard`：现在是**面板上的浮层引导**（`guide.ts`），
+ * 这个地址只负责把人带回面板并自动起引导，避免旧链接 / 收藏失效。
+ */
+const ONBOARD_REDIRECT_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>SuperAgent 新手引导</title>
+<meta http-equiv="refresh" content="0;url=/?guide=1" />
+</head>
+<body style="font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;padding:40px;line-height:1.6">
+正在打开面板上的新手引导… 若没有自动跳转，点这里：<a style="color:#58a6ff" href="/?guide=1">打开新手引导</a>
+</body>
+</html>
+`
 
 /** 指令页：占位处换成注册表现算的表格（不手抄第二份清单） */
 const VERSIONED_HELP_HTML = VERSIONED_HTML.replace(COMMANDS_HELP_MARKER, renderCommandsHelp())
@@ -87,10 +132,13 @@ const VERSIONED_HELP_HTML = VERSIONED_HTML.replace(COMMANDS_HELP_MARKER, renderC
 const STATIC: Record<string, { type: string; body: string }> = {
   '/': { type: 'text/html; charset=utf-8', body: VERSIONED_HTML },
   '/index.html': { type: 'text/html; charset=utf-8', body: VERSIONED_HTML },
+  '/onboard': { type: 'text/html; charset=utf-8', body: ONBOARD_REDIRECT_HTML },
   '/settings': { type: 'text/html; charset=utf-8', body: VERSIONED_HTML },
   '/help': { type: 'text/html; charset=utf-8', body: VERSIONED_HELP_HTML },
   '/app.css': { type: 'text/css; charset=utf-8', body: PANEL_CSS },
   '/app.js': { type: 'text/javascript; charset=utf-8', body: PANEL_JS },
+  '/guide.css': { type: 'text/css; charset=utf-8', body: GUIDE_CSS },
+  '/guide.js': { type: 'text/javascript; charset=utf-8', body: GUIDE_JS },
 }
 
 /** 读请求体并解析 JSON；空体视为 `{}` */
@@ -167,10 +215,185 @@ function sendProjectError(res: ServerResponse, error: unknown): void {
   })
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** 读 JSON 文件；不存在 / 坏掉都返回 `undefined`（引导状态不该因半个坏文件打不开） */
+async function readJsonIfExists(filePath: string): Promise<unknown> {
+  try {
+    return JSON.parse((await fs.readFile(filePath, 'utf8')).replace(/^\uFEFF/, '')) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+/** 从磁盘配置里收集引导判定所需的「事实」（只读，不写任何东西） */
+async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
+  signals: OnboardSignals
+  providerNames: string[]
+  modelIds: string[]
+  projectIds: string[]
+}> {
+  const config = await readJsonIfExists(path.join(dataDir, 'config.json'))
+  const root = isPlainRecord(config) ? config : {}
+  const providersObj = isPlainRecord(root.providers) ? root.providers : {}
+  const providerNames = Object.keys(providersObj)
+  const modelIds: string[] = []
+  if (Array.isArray(root.models)) {
+    for (const item of root.models) {
+      if (isPlainRecord(item) && typeof item.id === 'string' && item.id.trim()) modelIds.push(item.id.trim())
+    }
+  }
+  const defaultProjectId = typeof root.defaultProjectId === 'string' ? root.defaultProjectId.trim() : ''
+
+  let projectIds: string[] = []
+  try {
+    const entries = await fs.readdir(path.join(dataDir, 'projects'), { withFileTypes: true })
+    projectIds = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+  } catch {
+    projectIds = []
+  }
+
+  let project: OnboardSignals['project']
+  if (defaultProjectId) {
+    const pj = await readJsonIfExists(path.join(dataDir, 'projects', defaultProjectId, 'project.json'))
+    if (isPlainRecord(pj)) {
+      const larkChatId = typeof pj.larkChatId === 'string' && pj.larkChatId.trim() ? pj.larkChatId.trim() : undefined
+      project = {
+        appId: typeof pj.appId === 'string' ? pj.appId : '',
+        hasSecret: typeof pj.appSecret === 'string' && pj.appSecret.trim() !== '',
+        larkChatId,
+      }
+    }
+  }
+
+  return {
+    signals: { ack, providers: providerNames.length, models: modelIds.length, projects: projectIds.length, defaultProjectId, project },
+    providerNames,
+    modelIds,
+    projectIds,
+  }
+}
+
+/** 取某个 BYOK 服务商的接口地址与密钥 */
+async function readProviderEndpoint(
+  dataDir: string,
+  name: string,
+): Promise<{ baseUrl: string; apiKey: string } | { error: string }> {
+  const config = await readJsonIfExists(path.join(dataDir, 'config.json'))
+  const root = isPlainRecord(config) ? config : {}
+  const providersObj = isPlainRecord(root.providers) ? root.providers : {}
+  const entry = isPlainRecord(providersObj[name]) ? (providersObj[name] as Record<string, unknown>) : undefined
+  if (!entry) return { error: `没找到名为 "${name}" 的服务商` }
+  const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.replace(/\/+$/, '') : ''
+  const apiKey = typeof entry.apiKey === 'string' ? entry.apiKey : ''
+  if (!baseUrl) return { error: '这个服务商没有填接口地址' }
+  return { baseUrl, apiKey }
+}
+
+/** `/models` 的候选地址（baseUrl 常自带 /v1，别重复拼） */
+function providerModelCandidates(baseUrl: string): string[] {
+  const list = [`${baseUrl}/models`]
+  if (!/\/v1$/.test(baseUrl)) list.push(`${baseUrl}/v1/models`)
+  return list
+}
+
+/**
+ * 向 BYOK 服务商要一次模型清单（顺带验证它连不连得上）。
+ *
+ * 给「加模型」的带搜索下拉栏用：用户输入几个字母就能筛，不用凭记忆敲全名。
+ */
+async function fetchProviderModels(
+  dataDir: string,
+  name: string,
+): Promise<{ ok: boolean; models: string[]; message: string }> {
+  const endpoint = await readProviderEndpoint(dataDir, name)
+  if ('error' in endpoint) return { ok: false, models: [], message: endpoint.error }
+
+  let lastError = ''
+  for (const target of providerModelCandidates(endpoint.baseUrl)) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8_000)
+    try {
+      const response = await fetch(target, {
+        headers: endpoint.apiKey ? { authorization: `Bearer ${endpoint.apiKey}` } : {},
+        signal: controller.signal,
+      })
+      clearTimeout(timer)
+      if (response.ok) {
+        const body = (await response.json().catch(() => undefined)) as unknown
+        const rows = Array.isArray((body as { data?: unknown })?.data)
+          ? ((body as { data: unknown[] }).data)
+          : Array.isArray((body as { models?: unknown })?.models)
+            ? ((body as { models: unknown[] }).models)
+            : []
+        const models = rows
+          .map((row) => {
+            if (typeof row === 'string') return row
+            if (isPlainRecord(row)) {
+              if (typeof row.id === 'string') return row.id
+              if (typeof row.name === 'string') return row.name
+            }
+            return ''
+          })
+          .filter((id): id is string => id !== '')
+        return {
+          ok: true,
+          models,
+          message: models.length > 0 ? `连通 ${target}` : `${target} 没返回模型清单`,
+        }
+      }
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, models: [], message: `接口拒绝了这个 API Key（HTTP ${response.status}）` }
+      }
+      lastError = `HTTP ${response.status} @ ${target}`
+    } catch (error) {
+      clearTimeout(timer)
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+  }
+  return { ok: false, models: [], message: `没能连上：${lastError || '无响应'}` }
+}
+
+/** 尽力而为地测一下 BYOK 服务商是否连通（拿它自己的 `/models` 探一次） */
+async function testProviderConnection(
+  dataDir: string,
+  name: string,
+): Promise<{ ok: boolean; message: string }> {
+  const endpoint = await readProviderEndpoint(dataDir, name)
+  if ('error' in endpoint) return { ok: false, message: endpoint.error }
+
+  let lastError = ''
+  for (const target of providerModelCandidates(endpoint.baseUrl)) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8_000)
+    try {
+      const response = await fetch(target, {
+        headers: endpoint.apiKey ? { authorization: `Bearer ${endpoint.apiKey}` } : {},
+        signal: controller.signal,
+      })
+      clearTimeout(timer)
+      if (response.ok) return { ok: true, message: `连通 ${target}` }
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, message: `接口拒绝了这个 API Key（HTTP ${response.status}）` }
+      }
+      lastError = `HTTP ${response.status} @ ${target}`
+    } catch (error) {
+      clearTimeout(timer)
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+  }
+  return { ok: false, message: `没能连上：${lastError || '无响应'}` }
+}
+
 export async function startPanelServer(options: PanelServerOptions): Promise<PanelServer> {
   const { source } = options
   const host = options.host ?? '127.0.0.1'
   const dataDir = options.dataDir ?? 'data'
+  /** 引导截图目录：缺省 `docs/assets/onboarding/`（用户把截图丢进去即可被向导读到） */
+  const onboardAssetsDir =
+    options.onboardAssetsDir ?? path.join(path.dirname(path.resolve(dataDir)), 'docs', 'assets', 'onboarding')
   const heartbeatMs = options.heartbeatMs ?? 25_000
   const minPushIntervalMs = options.minPushIntervalMs ?? 120
 
@@ -357,6 +580,170 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       sendJson(res, 405, { error: 'method_not_allowed' })
+      return
+    }
+
+    // ------------------------------------------------------------------
+    // 新手引导（docs/onboarding.md）：状态聚合、进度记账、模拟安装、服务商测试
+    // ------------------------------------------------------------------
+    if (url === '/api/onboard/state') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      try {
+        const ack = await readOnboardAck(dataDir)
+        const facts = await collectOnboardFacts(dataDir, ack)
+        const derived = deriveOnboardState(facts.signals)
+        const channel = source
+          .getChannelStates()
+          .find((state) => state.projectId === facts.signals.defaultProjectId)
+        sendJson(res, 200, {
+          generatedAt: Date.now(),
+          steps: derived.steps,
+          next: derived.next,
+          doneCount: derived.doneCount,
+          ack,
+          agents: ONBOARD_ROLES.map((role) => ({
+            ...AGENT_EXPLANATIONS[role],
+            recommendedReasoning: RECOMMENDED_REASONING[role],
+          })),
+          reasoning: REASONING_INFO,
+          harnessDefault: 'copilot',
+          screenshots: ONBOARD_SCREENSHOTS,
+          permissions: {
+            scopes: ONBOARD_SCOPES,
+            events: ONBOARD_EVENTS,
+            callbacks: ONBOARD_CALLBACKS,
+          },
+          providers: facts.providerNames,
+          models: facts.modelIds,
+          projects: facts.projectIds,
+          defaultProjectId: facts.signals.defaultProjectId,
+          selfPath: path.resolve('.'),
+          project: facts.signals.project ?? null,
+          permissionStatus: channel?.permissions ?? null,
+        })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          error: 'onboard_state_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return
+    }
+
+    if (url === '/api/onboard/ack') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      if (!isPlainRecord(body)) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '请求体必须是对象' })
+        return
+      }
+      const patch: Record<string, unknown> = { ...body }
+      const step = normalizeStepId(patch.lastStep)
+      if (step) patch.lastStep = step
+      else delete patch.lastStep
+      try {
+        const ack = await writeOnboardAck(dataDir, patch as Partial<OnboardAck>)
+        sendJson(res, 200, { ok: true, ack })
+      } catch (error: unknown) {
+        sendJson(res, 500, { ok: false, error: 'onboard_ack_failed', message: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 向 BYOK 服务商要模型清单：给「加模型」的带搜索下拉栏用（顺带验证连通性）
+    if (url === '/api/provider-models') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const provider = (requestUrl.searchParams.get('provider') ?? '').trim()
+      if (!provider) {
+        sendJson(res, 400, { ok: false, models: [], message: '缺少 provider' })
+        return
+      }
+      try {
+        sendJson(res, 200, await fetchProviderModels(dataDir, provider))
+      } catch (error: unknown) {
+        sendJson(res, 200, { ok: false, models: [], message: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    if (url === '/api/onboard/test-provider') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      const name = isPlainRecord(body) && typeof body.name === 'string' ? body.name.trim() : ''
+      if (!name) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: '缺少 name' })
+        return
+      }
+      try {
+        sendJson(res, 200, await testProviderConnection(dataDir, name))
+      } catch (error: unknown) {
+        sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 引导截图：只允许白名单里的文件名，只本机回环可读
+    const onboardAssetMatch = /^\/onboard\/asset\/(.+)$/.exec(url)
+    if (onboardAssetMatch) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      if (!isLoopbackAddress(req.socket.remoteAddress)) {
+        sendJson(res, 403, { ok: false, error: 'loopback_only' })
+        return
+      }
+      let file = ''
+      try {
+        file = decodeURIComponent(onboardAssetMatch[1] ?? '')
+      } catch {
+        file = ''
+      }
+      const allowed = ONBOARD_SCREENSHOTS.some((shot) => shot.file === file)
+      if (!allowed) {
+        sendJson(res, 404, { error: 'not_found' })
+        return
+      }
+      try {
+        const bytes = await fs.readFile(path.join(onboardAssetsDir, file))
+        const type = file.endsWith('.png')
+          ? 'image/png'
+          : file.endsWith('.jpg') || file.endsWith('.jpeg')
+            ? 'image/jpeg'
+            : file.endsWith('.webp')
+              ? 'image/webp'
+              : file.endsWith('.gif')
+                ? 'image/gif'
+                : 'application/octet-stream'
+        res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', 'content-length': bytes.length })
+        res.end(method === 'HEAD' ? undefined : bytes)
+      } catch {
+        sendJson(res, 404, { error: 'not_found' })
+      }
       return
     }
 
@@ -627,10 +1014,13 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
           models: await readModels.call(source, harness),
         })
       } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error)
+        // 引导页要区分「工具没装」（停在这一步）和「装了但没登录 / 取不到订阅模型」（按用户要求也算存在）
         sendJson(res, 502, {
           ok: false,
           error: 'harness_models_failed',
-          message: error instanceof Error ? error.message : String(error),
+          message,
+          kind: /ENOENT|not found|未找到|no such file|cannot find/i.test(message) ? 'not-installed' : 'unavailable',
           models: [],
         })
       }

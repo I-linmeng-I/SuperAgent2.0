@@ -359,6 +359,35 @@ describe('CARD renderVerify', () => {
     expect(out).toContain('**验证指令：`npm test`**')
     expect(out).not.toContain('### ')
   })
+
+  it('改动范围：越界时把文件摆出来并标红，全过时标绿', () => {
+    const failed = renderVerify([
+      gate({ type: 'git_diff', ok: false, violations: ['src/index.ts', 'docs/x.md'] }),
+    ])
+    expect(failed).toContain(`## 改动范围 <font color='${CARD_COLORS.removed}'>（0/1）</font>`)
+    expect(failed).toContain(
+      `- <font color='${CARD_COLORS.removed}'>✘</font> 有改动不在允许范围内：\`src/index.ts\`、\`docs/x.md\``,
+    )
+
+    const passed = renderVerify([gate({ type: 'git_diff', ok: true })])
+    expect(passed).toContain(`## 改动范围 <font color='${CARD_COLORS.added}'>（1/1）</font>`)
+    expect(passed).toContain(`- <font color='${CARD_COLORS.added}'>✔</font> 改动都在允许范围内`)
+  })
+
+  it('改动范围失败但没列出文件时不留空尾巴', () => {
+    const out = renderVerify([gate({ type: 'git_diff', ok: false })])
+    expect(out).toContain('有改动不在允许范围内：（未列出文件）')
+  })
+
+  it('三类都在时顺序为 文件 → 改动范围 → 命令', () => {
+    const out = renderVerify([
+      gate({ type: 'command_pass' }),
+      gate({ type: 'file_exists', path: 'a.ts' }),
+      gate({ type: 'git_diff', ok: true }),
+    ])!
+    expect(out.indexOf('## 文件验证')).toBeLessThan(out.indexOf('## 改动范围'))
+    expect(out.indexOf('## 改动范围')).toBeLessThan(out.indexOf('## 命令验证'))
+  })
 })
 
 describe('CARD renderVerdict', () => {

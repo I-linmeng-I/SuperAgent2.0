@@ -9,6 +9,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 import { buildRoleBlock, executorRoleBlock } from './agents/role-block.js'
 import { createMemoryAgent } from './agents/memory-agent.js'
@@ -88,6 +89,27 @@ import { getProcessLog, serializeError, type LogEntry, type LogSink } from './lo
 const DATA_DIR = 'data'
 const AGENTS_DIR = join('src', 'agents', 'prompts', '.github', 'agents')
 
+/** 启动横幅的框线 */
+const BANNER_RULE = '='.repeat(64)
+
+/** 终端里的一行，可给某几段上绿色。 */
+function printColoredLine(parts: readonly { text: string; green?: boolean }[]): void {
+  if (process.platform === 'win32') {
+    const script =
+      parts
+        .map((part) => `Write-Host -NoNewline '${part.text.replace(/'/g, "''")}'${part.green ? ' -ForegroundColor Green' : ''}`)
+        .join('; ') + '; Write-Host'
+    const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      stdio: 'inherit',
+    })
+    if (!result.error && result.status === 0) return
+  }
+  const colored = process.stdout.isTTY === true && !process.env.NO_COLOR
+  process.stdout.write(
+    parts.map((part) => (part.green && colored ? `\u001b[32m${part.text}\u001b[0m` : part.text)).join('') + '\n',
+  )
+}
+
 /**
  * 全局 Copilot home。
  *
@@ -150,10 +172,12 @@ const EMPTY_CHANNEL_SOURCE: PanelChannelSource = {
 }
 
 /**
- * 首次启动：只起面板，等用户按顺序配完再重启。
+ * 首次启动：只起面板，等用户在**新手引导**里按顺序配完再重启。
  *
- * 顺序不能倒：`createProjectConfig` 要求 `config.json` 的 `models[]` 已登记，
- * 所以指引固定为「服务商 → 模型 → 项目（首个自动设为默认）→ 重启」。
+ * 顺序不能倒：`createProjectConfig` 要求 `config.json` 的 `models[]` 已登记、
+ * 且项目必须带 `appId` / `appSecret`，所以引导固定为「环境 → 认识工具 → 服务商 → 模型 →
+ * 仓库 → 各角色选型 → 飞书（在这里创建项目）→ 拉群 → 重启」。分步向导见
+ * `docs/onboarding.md`，页面路由 `/onboard`。
  */
 async function startBootstrapMode(
   scaffold: ScaffoldResult,
@@ -169,28 +193,29 @@ async function startBootstrapMode(
     dataDir: scaffold.dataDir,
   })
 
-  console.log(
-    [
-      '',
-      '='.repeat(64),
-      '[superagent] 配置尚未就绪，已进入首次启动模式（只起面板，不连飞书）',
-      `[superagent] 原因：${reason.message}`,
-      `[superagent] 数据目录：${scaffold.dataDir}`,
-      `[superagent] 面板：${panel.url}`,
-      `[superagent] 设置：${panel.url}/settings`,
-      '[superagent] 请在面板里按顺序完成：',
-      '  1. 设置页 → 服务商：填接口地址与 API Key',
-      '  2. 设置页 → 模型：登记至少一个模型',
-      '  3. 观察面 → 添加仓库（新建项目配置；首个项目会自动设为默认项目）',
-      '  4. （可选）设置页 → 全局 → 默认项目 id：只在需要换默认项目时来改',
-      '  5. 重启服务（面板右上「↻ 重启」，或关掉进程重跑 npm start）',
-      '='.repeat(64),
-      '',
-    ].join('\n'),
-  )
+  // 失败原因只落进程日志，不在终端显示（用户看不懂，也不需要看懂）
+  writeProcessLog({
+    level: 'info',
+    source: 'process',
+    message: `配置尚未就绪（${reason.message}），进入首次启动模式`,
+  })
+  const guideUrl = `${panel.url}/onboard`
+  const programDir = process.cwd()
+  console.log('')
+  console.log(BANNER_RULE)
+  console.log('[superagent] 配置尚未就绪，已进入首次启动模式（只起面板，不连飞书）')
+  console.log(`[superagent] 本程序目录：${programDir}`)
+  printColoredLine([{ text: '[superagent] 面板：' }, { text: panel.url, green: true }])
+  printColoredLine([
+    { text: '[superagent] ' },
+    { text: '目前支持的工具：codex、copilot(vs code)、zcode', green: true },
+  ])
+  console.log('[superagent] 浏览器会自动打开「新手引导」，一步一步配置即可。')
+  console.log(BANNER_RULE)
+  console.log('')
 
-  if (!suppressBrowserOpen && shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(panel.url))) {
-    console.warn(`[superagent] 无法自动打开浏览器，请手动访问 ${panel.url}`)
+  if (!suppressBrowserOpen && shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(guideUrl))) {
+    console.warn(`[superagent] 无法自动打开浏览器，请手动访问 ${guideUrl}`)
   }
 
   return {
@@ -1008,7 +1033,18 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   })
 
   if (panel) {
-    console.log(`[panel] 面板已启动：${panel.url}`)
+    console.log('')
+    console.log(BANNER_RULE)
+    console.log('[superagent] 配置已就绪，启动完成')
+    console.log(`[superagent] 本程序目录：${process.cwd()}`)
+    printColoredLine([{ text: '[superagent] 面板：' }, { text: panel.url, green: true }])
+    printColoredLine([
+      { text: '[superagent] ' },
+      { text: '目前支持的工具：codex、copilot(vs code)、zcode', green: true },
+    ])
+    console.log('[superagent] 请在浏览器打开面板，确认程序运行情况。')
+    console.log(BANNER_RULE)
+    console.log('')
     if (
       !suppressBrowserOpen &&
       shouldOpenBrowser(config.global.web.openBrowser, false) &&

@@ -78,6 +78,23 @@ export type {
   OpenDirResult,
 } from './types.js'
 
+export { GUIDE_CSS, GUIDE_JS } from './guide.js'
+export {
+  AGENT_EXPLANATIONS,
+  ONBOARD_SCREENSHOTS,
+  ONBOARD_STEPS,
+  deriveOnboardState,
+  readOnboardAck,
+  writeOnboardAck,
+} from './onboard.js'
+export type {
+  OnboardAck,
+  OnboardSignals,
+  OnboardStateView,
+  OnboardStepId,
+  OnboardStepState,
+} from './onboard.js'
+
 /**
  * 白名单投影：只取面板需要的身份字段。
  *

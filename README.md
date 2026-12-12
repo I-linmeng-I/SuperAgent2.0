@@ -175,19 +175,37 @@ flowchart LR
 - **Node.js**：`^22.12.0 || ^24.0.0 || >=26.0.0`（使用内置 `node:sqlite`）
 - **Git**：支持 `git worktree`
 - **飞书应用凭证**：已开启机器人能力与长连接事件订阅的飞书自建应用（App ID / App Secret）
-- **执行层环境**：Copilot CLI（支持 BYOK 环境变量模式免登录调用）
+- **要自己先装好的工具**：工具目前支持 codex、copilot(vs code)、zcode —— 你自己装好并登录，本工具直接用你已装好的那个
 
 ### 安装与运行
 
-```bash
-# 1. 安装依赖
-npm install
+**Windows（PowerShell，复制粘贴即用）：**
 
-# 2. 启动系统（自动拉起飞书通道与本地 Web 观察/设置面板）
-npm start
+```powershell
+.\start.bat
 ```
 
-也可直接双击或运行平台启动脚本：`start.bat`（Windows）、`start.sh`（Linux）或 `start.command`（macOS）。
+脚本会先检测缺 Git / Node / 依赖，缺什么就装什么，然后启动系统并自动打开新手引导页。
+
+- 想先看一遍「下载安装」长什么样：`.\start.bat -mock`（三项都走一遍模拟下载，不真装）
+- 直接做真实安装：`.\start.bat -real`
+
+> 必须写 `.\start.bat`：PowerShell **不会**从当前目录加载命令，只写 `start.bat` 会报「无法将 … 识别为 cmdlet」。不需要设置任何环境变量。
+
+**macOS / Linux：**
+
+```bash
+./start.sh          # 或双击 start.command
+./start.sh -mock    # 预览安装过程
+./start.sh -real    # 真实安装
+```
+
+**手动（开发用）：**
+
+```bash
+npm install
+npm start
+```
 
 ### 常用开发与验证命令
 

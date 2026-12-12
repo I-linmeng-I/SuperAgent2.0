@@ -723,7 +723,9 @@ interface TranscriptPort {
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
 11. `charter` + `handoff_logs` + `flow_effects` 单事务落盘。
-12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 三个折叠面板（`## 命令验证` 内两条以上命令时每条再套子折叠面板）+ 可选内嵌启动服务区，`effectKey` 去重）。
+12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 折叠面板（`## 文件验证` / `## 改动范围` / `## 命令验证`，命令两条以上时每条再套子折叠面板）+ 可选内嵌启动服务区，`effectKey` 去重）。
+
+> **`## 改动范围` 是 2026-12-12 补上的（`t-mxjwycc5-001` 实机教训）**：`git_diff` 的结果原先**完全不进卡片**（`renderVerify` 只认 `file_exists` 与 `command_pass`）。于是那次门禁 `C5` 判 `fail`（`改动超出允许范围：src/index.ts`）、任务被交给用户处理，而卡面上文件验证与命令验证**一片全绿** —— 用户看到的是「都通过了，却要求我介入」，只能回一句「请你帮我修改好门禁」。现在 `git_diff` 独立成 `## 改动范围` 一节（带通过比例与三色），**失败时把越界的文件名逐个摆出来**，通过时一行「改动都在允许范围内」，绝不让范围检查的结论只活在流水里。
 13. `maintenance` 异步触发，释放锁。
 
 ### 6.1 结构化输出（`responseSchema`）—— 已实测生效，作为第一道防线
@@ -912,6 +914,8 @@ flowchart LR
 - **命令白名单不做**（§14.3-4）：命令类型无法穷举，挡不住参数层风险。`CommandPort` 保留 `rejected` 通道以备将来接入 `sandbox`，但 v0 不填白名单。
 - 改动范围由 `git_diff` 的 `allow` / `deny` 兜底，而非靠限制命令。
 - `gate_result.status = 'none'` 时，证据充分性**不构成**判决维度（`planner.md` §二.1 已定）。
+
+> **`allow` 漏写自己改过的文件，是这套机制最容易踩的坑（2026-12-12，`t-mxjwycc5-001`）**：`git_diff` 只认 `allow` 里列出的路径，而 `allow` 是**工人自己写的**。那次工人改了 `src/index.ts`（终端横幅着色）却忘了把它写进 `allow`，于是范围检查判 `改动超出允许范围：src/index.ts`、那一棒被交给用户处理 —— 门禁本身没坏，是声明写漏了。**定式：`allow` 按「本任务实际动过的顶层路径」写全（如 `src/panel/**` + `src/index.ts` + `tests/panel/**`），改完再回头对一遍 `git status`。** 判失败时的出口有三条：工人补一轮把该文件写进 `allow`（放宽了什么会写进下一张合并卡）、用户自己在任务目录里改好 `gates.json` 后重跑、或撤回越界改动（见 `settle.ts` 的 `runRepairRound`）。
 
 ### 8.2 执行
 
