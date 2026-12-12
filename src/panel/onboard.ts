@@ -37,9 +37,8 @@ export type OnboardStepId =
   | 'repo'
   | 'agents'
   | 'feishu'
+  | 'permissions'
   | 'group'
-  | 'finish'
-  | 'welcome'
 
 export interface OnboardStepDef {
   id: OnboardStepId
@@ -54,29 +53,33 @@ export const ONBOARD_STEPS: readonly OnboardStepDef[] = [
   {
     id: 'provider',
     title: '配置服务商与模型',
-    goal: 'AI 靠「模型」思考，模型来自「服务商」。已有的订阅直接用；自己填服务商的话，顺手把要用的模型也登记上。',
+    goal: '已在工具里订阅过计划的可以直接选择；如果选择填服务商的话，顺手也需要把要用的模型登记上。',
     optional: true,
   },
-  { id: 'repo', title: '选一个仓库', goal: '仓库就是被 Git 管起来、装着你的文件和历史的文件夹；AI 在里面干活。', optional: false },
   {
     id: 'agents',
-    title: '给四个角色配模型与思考强度',
-    goal: '这套工具用四个角色分工干活，给它们各配一个模型和「想多久」。用推荐配置即可。',
+    title: '给本软件的角色配置模型',
+    goal: '这套工具用四个角色分工干活，给它们各配一个模型和「想多久」。',
     optional: true,
   },
+  { id: 'repo', title: '选一个工作仓库', goal: '仓库就是装着你工作的文件，数据，AI 在里面干活的地方。', optional: false },
   {
     id: 'feishu',
     title: '创建飞书机器人',
-    goal: '这套工具在飞书里用，所以需要一个机器人。这一步要去飞书自己的后台操作，我一步步带你做。',
+    goal: '这套工具在飞书里用，所以需要一个机器人。这一步需要你有一个企业级飞书账号，并去飞书自己的后台把它建出来。',
     optional: true,
   },
-  { id: 'group', title: '把机器人拉进群', goal: '所有项目的机器人都拉进同一个群：群是你和 AI 团队待的地方。', optional: true },
-  { id: 'finish', title: '完成并开始使用', goal: '重启一下，然后就能在飞书里 @机器人 派活了。', optional: false },
   {
-    id: 'welcome',
-    title: '认识这套工具',
-    goal: '最后看一眼：这套工具怎么用，以及以后要改设置 / 加仓库 / 看指令去哪。',
-    optional: false,
+    id: 'permissions',
+    title: '给机器人开权限、订事件',
+    goal: '机器人要能收发消息、点按钮、被拉进群，得给它开好对应的权限和事件。',
+    optional: true,
+  },
+  {
+    id: 'group',
+    title: '把机器人拉进群',
+    goal: '所有创建的机器人只需要拉进同一个群：群是你和 AI 团队待的地方。',
+    optional: true,
   },
 ]
 
@@ -98,33 +101,32 @@ export const AGENT_EXPLANATIONS: Record<PanelRole, AgentExplanation> = {
     name: 'router',
     alias: '接待员',
     explain:
-      '你每发一句话，它先判断：这是新开一件活，还是接着之前某件继续聊。它只负责把话接到对的地方，不干活。',
+      '你每在群里@机器人发一句话，它先判断：这是一个新任务，还是接着旧任务继续聊。它只负责把话接到对的地方，不审计，不干活。',
   },
   planner: {
     name: 'planner',
     alias: '工头兼监理',
     explain:
-      '接到活以后，它把活拆成几步、安排谁去做、盯着进度；每做完一步由它验收成果，决定是收口交付还是打回重做。',
+      '接到任务以后，它把任务安排谁去做、盯着进度；每做完一步由它验收成果，决定是收口交付还是打回重做。但也不干活。',
   },
   worker: {
     name: 'worker',
     alias: '手艺人',
-    explain: '真正动手干活的那个：改文件、写代码、跑命令，都在一个隔离的工作区里进行。干了什么、做完没有都由它报。',
+    explain: '真正动手干活的那个：改文件、写代码、跑命令，都在一个隔离的工作区里进行。',
   },
   memory: {
     name: 'memory',
     alias: '账房',
-    explain: '专门负责记事：记住你的习惯、这个项目的背景，下次不用你重新交代。它不参与干活。',
+    explain: '专门负责记事：记住你的习惯、你的画像、这个项目的背景，下次不用你重新交代。它不参与干活。',
   },
 }
 
-/** 思考强度：数值越小越快越省，越大越慢越准 */
+/** 思考强度：只留四档 —— 别让用户读说明书（懂的人自己会调，不懂的人读多了只会被劝退） */
 export const REASONING_INFO: readonly { value: ReasoningLevel; label: string; hint: string }[] = [
-  { value: 'none', label: '不想', hint: '直接作答，最快最省，适合接待、记事这类轻活' },
-  { value: 'minimal', label: '极少', hint: '略想一下' },
-  { value: 'low', label: '少想', hint: '想一会儿' },
-  { value: 'medium', label: '正常', hint: '默认，兼顾速度与质量' },
-  { value: 'high', label: '深思', hint: '想得久、更准，也更慢更贵，适合动手干活这类难活' },
+  { value: 'none', label: '不思考', hint: '' },
+  { value: 'low', label: '低强度', hint: '' },
+  { value: 'medium', label: '中强度', hint: '' },
+  { value: 'high', label: '高强度', hint: '' },
 ]
 
 /** 向导「用推荐配置」时给四个角色的默认思考强度（一份建议，后续可迭代） */
@@ -176,12 +178,12 @@ export interface OnboardScreenshot {
 export const ONBOARD_SCREENSHOT_DIR = path.join('docs', 'assets', 'onboarding')
 
 export const ONBOARD_SCREENSHOTS: readonly OnboardScreenshot[] = [
-  { id: 'feishu-entry', file: 'feishu-1-entry.png', caption: '打开飞书开放平台 → 开发者后台 → 创建「企业自建应用」' },
-  { id: 'feishu-bot', file: 'feishu-2-bot.png', caption: '在「添加应用能力」里勾上「机器人」' },
+  { id: 'feishu-entry', file: 'feishu-1-entry.png', caption: '第一步：登录企业级账号，进「开发者后台」' },
+  { id: 'feishu-bot', file: 'feishu-2-bot.png', caption: '第二步：创建飞书「智能体」应用' },
   { id: 'feishu-scopes', file: 'feishu-3-scopes.png', caption: '进入「权限管理」，把下面列出的权限一次全部开通' },
   { id: 'feishu-events', file: 'feishu-4-events.png', caption: '进入「事件与回调」，订阅下面列出的事件与回调' },
   { id: 'feishu-publish', file: 'feishu-5-publish.png', caption: '创建版本并发布上线' },
-  { id: 'feishu-credentials', file: 'feishu-6-credentials.png', caption: '在「凭证与基础信息」里复制 App ID 与 App Secret' },
+  { id: 'feishu-credentials', file: 'feishu-6-credentials.png', caption: '第三步：复制 App ID 与 App Secret' },
   { id: 'feishu-group', file: 'feishu-7-group.png', caption: '在飞书里新建一个群' },
   { id: 'feishu-addbot', file: 'feishu-8-addbot.png', caption: '把刚才那个机器人拉进这个群' },
 ]
@@ -199,6 +201,10 @@ export interface OnboardAck {
   provider?: 'subscription' | 'byok'
   models?: boolean
   finish?: boolean
+  /** 权限那一步：用户点过「检测」且已通过（不可从配置推导，只能落这份小状态） */
+  permissionsOk?: boolean
+  /** 建群那一步：用户点过「我拉好了，开始初始化任务吧」（群绑定要重启后才确认得到） */
+  groupAck?: boolean
   /** 上次停留的步骤（用于「接着上次继续」） */
   lastStep?: OnboardStepId
 }
@@ -222,6 +228,11 @@ export interface OnboardSignals {
     /** 机器人已绑定的群（`larkChatId`） */
     larkChatId?: string
   }
+  /**
+   * 权限那一步是否已完成：用户点过「检测」且通过（ack），或通道侧实时检查已通过。
+   * 由服务端在调用前算好（ack 与服务端状态二者取或），本函数不碰 IO。
+   */
+  permissionsOk?: boolean
 }
 
 export interface OnboardStepState {
@@ -256,9 +267,6 @@ export function deriveOnboardState(signals: OnboardSignals): OnboardStateView {
   const steps: OnboardStepState[] = ONBOARD_STEPS.map((step) => {
     let done = false
     switch (step.id) {
-      case 'welcome':
-        done = signals.ack.welcome === true
-        break
       case 'provider':
         // 服务商与模型是同一步（`t19`）：选了订阅就算完成；自填服务商要「服务商 + 模型」都齐
         done =
@@ -272,11 +280,15 @@ export function deriveOnboardState(signals: OnboardSignals): OnboardStateView {
       case 'feishu':
         done = !!project && project.appId.trim() !== '' && project.hasSecret
         break
-      case 'group':
-        done = !!project && typeof project.larkChatId === 'string' && project.larkChatId.trim() !== ''
+      case 'permissions':
+        // 权限与事件无法从项目配置推导：靠「检测通过」的 ack（或通道侧实时检查）
+        done = signals.permissionsOk === true
         break
-      case 'finish':
-        done = signals.ack.finish === true
+      case 'group':
+        // 群绑定（`larkChatId`）要重启后通信层才会写；用户点过「我拉好了」也算过
+        done =
+          (!!project && typeof project.larkChatId === 'string' && project.larkChatId.trim() !== '') ||
+          signals.ack.groupAck === true
         break
     }
     return { id: step.id, title: step.title, goal: step.goal, optional: step.optional, done }
@@ -314,6 +326,8 @@ function sanitizeAck(raw: unknown): OnboardAck {
   if (source.welcome === true) ack.welcome = true
   if (source.models === true) ack.models = true
   if (source.finish === true) ack.finish = true
+  if (source.permissionsOk === true) ack.permissionsOk = true
+  if (source.groupAck === true) ack.groupAck = true
   if (source.provider === 'subscription' || source.provider === 'byok') ack.provider = source.provider
   const lastStep = normalizeStepId(source.lastStep)
   if (lastStep) ack.lastStep = lastStep

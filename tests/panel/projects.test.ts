@@ -332,6 +332,24 @@ describe('createProjectConfig', () => {
     await expect(fs.access(path.join(dataDir, 'projects', 'p3'))).rejects.toThrow()
   })
 
+  it('项目名称与其他项目重复报 conflict（同名两个项目认不出谁是谁）', async () => {
+    const existing = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { name: string }
+    await expect(
+      createProjectConfig(dataDir, { ...baseInput, name: existing.name }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+  })
+
+  it('改名撞上别的项目名称也报 conflict', async () => {
+    const existing = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { name: string }
+    await expect(saveProjectEdit(dataDir, 'p2', { name: existing.name })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+  })
+
   it('未配置 BYOK 服务商时仍可用「软件订阅」创建', async () => {
     await patchConfig({ providers: {} })
     const view = await createProjectConfig(dataDir, {

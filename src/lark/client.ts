@@ -18,7 +18,8 @@ import type {
 } from '../domain/message.js'
 import type { DownloadedAttachmentData } from './attachments.js'
 import type { InboundClientCapabilities } from './inbound.js'
-import type { AppSubscriptions } from './permissions.js'
+import { PermissionInspector, type AppSubscriptions } from './permissions.js'
+import type { PermissionCheckResult } from '../domain/channel-status.js'
 
 /**
  * 从 raw event payload 里取出撤回信息。
@@ -195,6 +196,240 @@ async function resolveMediaBuffer(filePath?: string, base64?: string): Promise<B
     return fs.readFile(filePath)
   }
   throw new Error('Outbound media requires either filePath or base64')
+}
+
+// ---------------------------------------------------------------------------
+// 凭据级权限查询（不依赖长连接）
+//
+// 引导第二步要在「刚填完 App ID / Secret、服务还没重启」时就检测权限，此时 Bot
+// 通道还没起来。这里把三个纯 HTTP 调用抽到模块级，`RealLarkBotClient` 与
+// `inspectCredentialsPermissions()` 共用同一份实现，避免两套逻辑慢慢走偏。
+// ---------------------------------------------------------------------------
+
+export interface LarkCredentialOptions {
+  appId: string
+  appSecret: string
+  /** 飞书域名，缺省 `https://open.feishu.cn` */
+  domain?: string
+}
+
+function credentialsBaseUrl(domain?: string): string {
+  return (domain ?? 'https://open.feishu.cn').replace(/\/$/, '')
+}
+
+async function fetchTenantAccessTokenHttp(
+  baseUrl: string,
+  appId: string,
+  appSecret: string,
+): Promise<string> {
+  const resp = await fetch(`${baseUrl}/open-apis/auth/v3/tenant_access_token/internal`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+  })
+  if (!resp.ok) {
+    throw new Error(`Feishu tenant_access_token failed: HTTP ${resp.status}`)
+  }
+  const data = (await resp.json()) as {
+    code?: number
+    msg?: string
+    tenant_access_token?: string
+  }
+  if (data.code !== 0 || !data.tenant_access_token) {
+    throw new Error(`Feishu tenant_access_token failed: code=${data.code} msg=${data.msg ?? ''}`)
+  }
+  return data.tenant_access_token
+}
+
+async function fetchGrantedScopesHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<string[]> {
+  const resp = await fetch(
+    `${baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(appId)}?lang=zh_cn`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  )
+  if (!resp.ok) {
+    throw new Error(`Feishu application.get failed: HTTP ${resp.status}`)
+  }
+  const data = (await resp.json()) as {
+    code?: number
+    msg?: string
+    data?: { app?: { scopes?: Array<{ scope?: string }> } }
+  }
+  if (data.code !== 0) {
+    throw new Error(`Feishu application.get failed: code=${data.code} msg=${data.msg ?? ''}`)
+  }
+  const scopes = data.data?.app?.scopes ?? []
+  return scopes.map((s) => s.scope).filter((s): s is string => typeof s === 'string' && s.length > 0)
+}
+
+async function fetchInstalledAppSubscriptionHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<AppSubscriptions | undefined> {
+  const resp = await fetch(
+    `${baseUrl}/open-apis/application/v6/applications?lang=zh_cn&page_size=50`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  )
+  if (!resp.ok) return undefined
+  const data = (await resp.json()) as {
+    code?: number
+    msg?: string
+    data?: {
+      items?: Array<{
+        app_id?: string
+        event?: { subscribed_events?: string[] }
+        callback?: { subscribed_callbacks?: string[] }
+        callback_info?: { subscribed_callbacks?: string[] }
+        event_infos?: Array<{ event_type?: string }>
+      }>
+    }
+  }
+  if (data.code !== 0) return undefined
+  const app = (data.data?.items ?? []).find((item) => item.app_id === appId)
+  if (!app) return undefined
+  return {
+    events: pickEvents(app.event?.subscribed_events, app.event_infos),
+    callbacks: pickStrings(
+      app.callback?.subscribed_callbacks ?? app.callback_info?.subscribed_callbacks,
+    ),
+    eventsChecked: true,
+    callbacksChecked: true,
+  }
+}
+
+async function fetchVersionEventsHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<string[]> {
+  const resp = await fetch(
+    `${baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(
+      appId,
+    )}/app_versions?lang=zh_cn&page_size=20&order=0`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  )
+  if (!resp.ok) throw new Error(`Feishu app_versions failed: HTTP ${resp.status}`)
+  const data = (await resp.json()) as {
+    code?: number
+    msg?: string
+    data?: {
+      items?: Array<{
+        events?: string[]
+        status?: number
+        event_infos?: Array<{ event_type?: string }>
+      }>
+    }
+  }
+  if (data.code !== 0) {
+    throw new Error(`Feishu app_versions failed: code=${data.code} msg=${data.msg ?? ''}`)
+  }
+  const items = data.data?.items ?? []
+  // 只认审核通过（status=1）的版本；没有则退回列表首个（与开发者后台看到的顺序一致）
+  const latest = items.find((item) => item.status === 1) ?? items[0]
+  return pickEvents(latest?.events, latest?.event_infos)
+}
+
+async function fetchAppSubscriptionsHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<AppSubscriptions> {
+  try {
+    const installed = await fetchInstalledAppSubscriptionHttp(baseUrl, appId, token)
+    if (installed) return installed
+  } catch {
+    // 权限不足 / 非自建应用：继续走应用版本兜底
+  }
+
+  try {
+    const events = await fetchVersionEventsHttp(baseUrl, appId, token)
+    return { events, callbacks: [], eventsChecked: true, callbacksChecked: false }
+  } catch {
+    return { events: [], callbacks: [], eventsChecked: false, callbacksChecked: false }
+  }
+}
+
+/**
+ * 用一组 App ID / Secret 直接预检权限，**不依赖已连接的 Bot 通道**。
+ *
+ * 供新手引导第二步使用：项目刚建好、服务还没重启时，用填进来的凭据打一次飞书
+ * 三个只读接口，就能知道「哪些权限 / 事件还缺」，从而只让用户补缺的那几项。
+ * 失败（凭据错 / 网络不通）不抛，交给 `PermissionInspector` 归一成 `ok:false` + 原因。
+ */
+export async function inspectCredentialsPermissions(
+  opts: LarkCredentialOptions,
+): Promise<PermissionCheckResult> {
+  const baseUrl = credentialsBaseUrl(opts.domain)
+  let tokenPromise: Promise<string> | undefined
+  const token = (): Promise<string> =>
+    (tokenPromise ??= fetchTenantAccessTokenHttp(baseUrl, opts.appId, opts.appSecret))
+  const inspector = new PermissionInspector({
+    fetchScopes: async () => fetchGrantedScopesHttp(baseUrl, opts.appId, await token()),
+    fetchSubscriptions: async () => fetchAppSubscriptionsHttp(baseUrl, opts.appId, await token()),
+  })
+  return inspector.check('', opts.appId, opts.appSecret)
+}
+
+export interface BotCredentialInfo {
+  appId: string
+  /** 机器人（应用）名称；拿不到时为空串 */
+  name: string
+}
+
+/** `bot/v3/info` 与 `application.get` 都认的字段：拿到名字优先用前者 */
+async function fetchBotNameHttp(baseUrl: string, token: string): Promise<string | undefined> {
+  try {
+    const resp = await fetch(`${baseUrl}/open-apis/bot/v3/info`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!resp.ok) return undefined
+    const data = (await resp.json()) as {
+      code?: number
+      bot?: { app_name?: string }
+      data?: { bot?: { app_name?: string } }
+    }
+    const name = data.bot?.app_name ?? data.data?.bot?.app_name
+    return typeof name === 'string' && name.trim() ? name.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function fetchAppNameHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<string | undefined> {
+  try {
+    const resp = await fetch(
+      `${baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(appId)}?lang=zh_cn`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    )
+    if (!resp.ok) return undefined
+    const data = (await resp.json()) as { code?: number; data?: { app?: { app_name?: string } } }
+    const name = data.data?.app?.app_name
+    return typeof name === 'string' && name.trim() ? name.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 用一组凭据探一次「机器人信息」，只回报应用名 —— 兼作凭据校验。
+ *
+ * 飞书专门给「机器人信息」的接口是 `bot/v3/info`（返回 `app_name`）；应用没开机器人能力
+ * 而拿不到时，退回 `application.get` 的 `app_name`。两者都取不到名字也不算失败（凭据本身
+ * 已被 token 校验过），只是名字留空。凭据错 / 网络不通会抛，由调用方归一成 `ok:false`。
+ */
+export async function checkBotCredentials(opts: LarkCredentialOptions): Promise<BotCredentialInfo> {
+  const baseUrl = credentialsBaseUrl(opts.domain)
+  const token = await fetchTenantAccessTokenHttp(baseUrl, opts.appId, opts.appSecret)
+  const name = (await fetchBotNameHttp(baseUrl, token)) ?? (await fetchAppNameHttp(baseUrl, opts.appId, token)) ?? ''
+  return { appId: opts.appId, name }
 }
 
 export interface RealLarkBotClientOptions {
@@ -671,25 +906,7 @@ export class RealLarkBotClient implements LarkBotClient {
 
   async fetchGrantedScopes(): Promise<string[]> {
     const token = await this.fetchTenantAccessToken()
-    const resp = await fetch(
-      `${this.baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(this.appId)}?lang=zh_cn`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-      },
-    )
-    if (!resp.ok) {
-      throw new Error(`Feishu application.get failed: HTTP ${resp.status}`)
-    }
-    const data = (await resp.json()) as {
-      code?: number
-      msg?: string
-      data?: { app?: { scopes?: Array<{ scope?: string }> } }
-    }
-    if (data.code !== 0) {
-      throw new Error(`Feishu application.get failed: code=${data.code} msg=${data.msg ?? ''}`)
-    }
-    const scopes = data.data?.app?.scopes ?? []
-    return scopes.map((s) => s.scope).filter((s): s is string => typeof s === 'string' && s.length > 0)
+    return fetchGrantedScopesHttp(this.baseUrl, this.appId, token)
   }
 
   /**
@@ -704,99 +921,10 @@ export class RealLarkBotClient implements LarkBotClient {
    */
   async fetchSubscriptions(): Promise<AppSubscriptions> {
     const token = await this.fetchTenantAccessToken()
-
-    try {
-      const installed = await this.fetchInstalledAppSubscription(token)
-      if (installed) return installed
-    } catch {
-      // 权限不足 / 非自建应用：继续走应用版本兜底
-    }
-
-    try {
-      const events = await this.fetchVersionEvents(token)
-      return { events, callbacks: [], eventsChecked: true, callbacksChecked: false }
-    } catch {
-      return { events: [], callbacks: [], eventsChecked: false, callbacksChecked: false }
-    }
-  }
-
-  private async fetchInstalledAppSubscription(token: string): Promise<AppSubscriptions | undefined> {
-    const resp = await fetch(
-      `${this.baseUrl}/open-apis/application/v6/applications?lang=zh_cn&page_size=50`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    )
-    if (!resp.ok) return undefined
-    const data = (await resp.json()) as {
-      code?: number
-      msg?: string
-      data?: {
-        items?: Array<{
-          app_id?: string
-          event?: { subscribed_events?: string[] }
-          callback?: { subscribed_callbacks?: string[] }
-          callback_info?: { subscribed_callbacks?: string[] }
-          event_infos?: Array<{ event_type?: string }>
-        }>
-      }
-    }
-    if (data.code !== 0) return undefined
-    const app = (data.data?.items ?? []).find((item) => item.app_id === this.appId)
-    if (!app) return undefined
-    return {
-      events: pickEvents(app.event?.subscribed_events, app.event_infos),
-      callbacks: pickStrings(
-        app.callback?.subscribed_callbacks ?? app.callback_info?.subscribed_callbacks,
-      ),
-      eventsChecked: true,
-      callbacksChecked: true,
-    }
-  }
-
-  private async fetchVersionEvents(token: string): Promise<string[]> {
-    const resp = await fetch(
-      `${this.baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(
-        this.appId,
-      )}/app_versions?lang=zh_cn&page_size=20&order=0`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    )
-    if (!resp.ok) throw new Error(`Feishu app_versions failed: HTTP ${resp.status}`)
-    const data = (await resp.json()) as {
-      code?: number
-      msg?: string
-      data?: {
-        items?: Array<{
-          events?: string[]
-          status?: number
-          event_infos?: Array<{ event_type?: string }>
-        }>
-      }
-    }
-    if (data.code !== 0) {
-      throw new Error(`Feishu app_versions failed: code=${data.code} msg=${data.msg ?? ''}`)
-    }
-    const items = data.data?.items ?? []
-    // 只认审核通过（status=1）的版本；没有则退回列表首个（与开发者后台看到的顺序一致）
-    const latest = items.find((item) => item.status === 1) ?? items[0]
-    return pickEvents(latest?.events, latest?.event_infos)
+    return fetchAppSubscriptionsHttp(this.baseUrl, this.appId, token)
   }
 
   private async fetchTenantAccessToken(): Promise<string> {
-    const resp = await fetch(`${this.baseUrl}/open-apis/auth/v3/tenant_access_token/internal`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
-    })
-    if (!resp.ok) {
-      throw new Error(`Feishu tenant_access_token failed: HTTP ${resp.status}`)
-    }
-    const data = (await resp.json()) as {
-      code?: number
-      msg?: string
-      tenant_access_token?: string
-    }
-    if (data.code !== 0 || !data.tenant_access_token) {
-      throw new Error(`Feishu tenant_access_token failed: code=${data.code} msg=${data.msg ?? ''}`)
-    }
-    return data.tenant_access_token
+    return fetchTenantAccessTokenHttp(this.baseUrl, this.appId, this.appSecret)
   }
 }

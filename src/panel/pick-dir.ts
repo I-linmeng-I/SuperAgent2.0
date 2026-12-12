@@ -153,8 +153,11 @@ function decodeBase64Utf8(raw: string): string {
 }
 
 function buildWindowsSpec(initialDir?: string): DirPickerSpec {
-  // 1x1 置顶窗体当 owner：不给 owner 时对话框会弹到浏览器窗口后面，
-  // 用户以为「点了没反应」。
+  // 优先用「现代文件浏览器」形态（OpenFileDialog 选文件夹的通行做法）：带面包屑、左侧
+  // 侧栏、搜索框，比 FolderBrowserDialog 那棵老树直观得多（用户 2026-12-12 要求）。
+  // 1x1 置顶窗体当 owner：不给 owner 时对话框会弹到浏览器窗口后面，用户以为「点了没反应」。
+  const title = escapePowerShell(LINUX_TITLE)
+  const placeholder = '选择这个文件夹'
   const lines = [
     'Add-Type -AssemblyName System.Windows.Forms | Out-Null',
     '$owner = New-Object System.Windows.Forms.Form',
@@ -164,14 +167,21 @@ function buildWindowsSpec(initialDir?: string): DirPickerSpec {
     '$owner.Width = 1',
     '$owner.Height = 1',
     '$owner.Show()',
-    '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
-    `$d.Description = '${escapePowerShell(LINUX_TITLE)}'`,
-    '$d.ShowNewFolderButton = $true',
+    '$d = New-Object System.Windows.Forms.OpenFileDialog',
+    `$d.Title = '${title}'`,
+    '$d.ValidateNames = $false',
+    '$d.CheckFileExists = $false',
+    '$d.CheckPathExists = $true',
+    `$d.FileName = '${placeholder}'`,
+    `$d.Filter = '文件夹|*.${'none'}'`,
   ]
-  if (initialDir) lines.push(`$d.SelectedPath = '${escapePowerShell(initialDir)}'`)
+  if (initialDir) lines.push(`$d.InitialDirectory = '${escapePowerShell(initialDir)}'`)
   lines.push(
+    "$p = ''",
+    'if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $p = $d.FileName }',
+    // 用户在某个文件夹里点了「打开」→ FileName 是「<该文件夹>\选择这个文件夹」，去掉末段
     "$picked = ''",
-    'if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { $picked = $d.SelectedPath }',
+    'if ($p -and (Test-Path -LiteralPath $p -PathType Container)) { $picked = $p } elseif ($p) { $picked = Split-Path -Parent $p }',
     '$owner.Close()',
     // base64(UTF-8) 回传：绕开控制台代码页对中文路径的破坏
     '[Console]::Out.Write([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($picked)))',

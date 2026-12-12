@@ -78,7 +78,9 @@ describe('permissions', () => {
     const res = await inspector.check('proj1', 'app1', 'secret')
 
     expect(res.ok).toBe(false)
-    expect(res.missingEvents?.map((e) => e.event)).toEqual(['im.chat.member.bot.added_v1'])
+    expect(res.missingEvents?.map((e) => e.event)).toEqual(
+      REQUIRED_EVENTS.map((e) => e.event).filter((e) => e !== 'im.message.receive_v1'),
+    )
     expect(res.missingCallbacks?.map((e) => e.event)).toEqual(
       REQUIRED_CALLBACKS.map((e) => e.event),
     )
@@ -137,9 +139,10 @@ describe('permissions', () => {
     const fetcher = {
       fetchScopes: vi.fn().mockResolvedValue(REQUIRED_SCOPES.map((s) => s.scope)),
       fetchSubscriptions: vi.fn().mockResolvedValue({
-        events: pickEvents(['接收消息', '机器人进群'], [
+        events: pickEvents(['接收消息', '机器人进群', '消息被撤回'], [
           { event_type: 'im.message.receive_v1' },
           { event_type: 'im.chat.member.bot.added_v1' },
+          { event_type: 'im.message.recalled_v1' },
         ]),
         callbacks: [],
         eventsChecked: true,

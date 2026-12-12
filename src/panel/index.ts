@@ -31,10 +31,12 @@ import type {
   OpenDirResult,
   PanelChannelSource,
   PanelDataSource,
+  PanelBotInfo,
   PanelHarnessModel,
   PanelMcpServer,
   PanelProjectInfo,
 } from './types.js'
+import type { PermissionCheckResult } from '../domain/channel-status.js'
 
 export { startPanelServer } from './server.js'
 export type { PanelServer, PanelServerOptions } from './server.js'
@@ -120,6 +122,10 @@ export function createPanelDataSource(
     readMcpServers?: () => Promise<PanelMcpServer[]>
     /** 某个 harness 的软件订阅模型（模型下拉现问） */
     readHarnessModels?: (harness: HarnessKind) => Promise<PanelHarnessModel[]>
+    /** 用一组凭据直接预检飞书权限（引导第二步用，不依赖已连接的通道） */
+    checkPermissionsByCredentials?: (appId: string, appSecret: string) => Promise<PermissionCheckResult>
+    /** 用一组凭据探「机器人信息」（应用名），兼作凭据校验 */
+    checkBotCredentials?: (appId: string, appSecret: string) => Promise<PanelBotInfo>
     listActiveTasks?: (projectId: string) => Promise<FlowTask[]>
     settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
     /**
@@ -280,6 +286,10 @@ export function createPanelDataSource(
     // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
     ...(options.readHarnessModels ? { readHarnessModels: options.readHarnessModels } : {}),
+    ...(options.checkPermissionsByCredentials
+      ? { checkPermissionsByCredentials: options.checkPermissionsByCredentials }
+      : {}),
+    ...(options.checkBotCredentials ? { checkBotCredentials: options.checkBotCredentials } : {}),
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
     ...(options.settleTask ? { settleTask: options.settleTask } : {}),
     ...(options.openPath ? { openPath: options.openPath } : {}),

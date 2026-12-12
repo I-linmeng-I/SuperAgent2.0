@@ -1,4 +1,4 @@
-#!/bin/sh
+﻿#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 
 confirm() {
@@ -72,9 +72,11 @@ ensure_node() {
 }
 
 mock_download() {
-  printf '  %s 下载中 ' "$1"
-  for _p in 1 2 3 4 5 6; do printf '.'; sleep 0.2 2>/dev/null || sleep 1; done
-  printf ' 完成\n'
+  printf '  %s 准备中…\n' "$1"
+  sleep 0.2 2>/dev/null || sleep 1
+  printf '  %s 下载中 [==========    ] 80%%\n' "$1"
+  sleep 0.2 2>/dev/null || sleep 1
+  printf '  %s 下载完成（模拟）\n' "$1"
 }
 
 # 检测网址通不通：$1=网址 $2=主机名（没装 curl 时退回 ping）
@@ -303,11 +305,4 @@ for (const line of lines) {
 detect_codex_env
 
 printf '\n'
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-  printf '\033[32m 目前支持的工具：codex、copilot(vs code)、zcode\033[0m\n'
-else
-  printf ' 目前支持的工具：codex、copilot(vs code)、zcode\n'
-fi
-printf '\n'
-printf '（用哪个请你先自己装好并登录，本工具会直接用你已装好的那个。）\n'
 exec npm start

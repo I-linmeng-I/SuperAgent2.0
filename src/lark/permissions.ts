@@ -14,6 +14,7 @@ export const REQUIRED_SCOPES: PermissionScopeSpec[] = [
   { scope: 'im:resource', description: '获取与上传图片或文件资源', required: true },
   { scope: 'im:message:send_as_bot', description: '以应用的身份发消息', required: true },
   { scope: 'im:message:update', description: '更新消息', required: true },
+  { scope: 'im:message:recall', description: '撤回消息（撤回机器人自己发出的消息，/stop 回退要用）', required: true },
   { scope: 'cardkit:card:read', description: '获取卡片信息', required: true },
   { scope: 'cardkit:card:write', description: '创建与更新卡片', required: true },
 ]
@@ -38,6 +39,11 @@ export const REQUIRED_EVENTS: PermissionEventSpec[] = [
   {
     event: 'im.chat.member.bot.added_v1',
     description: '机器人被拉进群（首次绑定项目群依赖它）',
+    required: true,
+  },
+  {
+    event: 'im.message.recalled_v1',
+    description: '消息被撤回（用户撤回首条消息 = 回滚本任务）',
     required: true,
   },
 ]

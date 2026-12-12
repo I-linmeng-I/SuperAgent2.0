@@ -385,6 +385,15 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; appe
 }
 .modal-note { color: var(--text-dim); font-size: 11px; margin-top: 6px; }
 .modal-note.ok { color: var(--ok); }
+.modal-note.bad { color: var(--down); }
+.modal-botrow { display: flex; align-items: center; gap: 10px; margin: 2px 0 4px; }
+.combo-wrap { position: relative; display: flex; align-items: center; gap: 4px; }
+.combo-toggle { flex: none; width: 24px; height: 26px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elev-2); color: var(--text-dim); cursor: pointer; }
+.combo-toggle:hover { border-color: var(--accent); color: var(--accent); }
+.combo-list { position: absolute; left: 0; top: 100%; z-index: 5; max-height: 220px; overflow: auto; min-width: 200px; background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+.combo-item { padding: 5px 10px; font-size: 12px; cursor: pointer; }
+.combo-item:hover { background: rgba(88,166,255,.18); color: var(--accent); }
+.combo-item.dim { color: var(--text-dim); cursor: default; }
 .modal-error .fix-hint { margin-top: 8px; font-size: 11px; color: #ffb3ab; }
 .modal-error pre.fix-cmds {
   margin: 6px 0 8px; padding: 8px 10px; border-radius: 6px; overflow-x: auto;
@@ -727,8 +736,17 @@ async function pickIntoDir(input, btn, note, onPicked) {
  * 下拉里选一个；不是仓库 / 没有提交时，直接在这里补 git init 与初始提交 ——
  * 否则用户填完路径点保存，只会拿到「不是 git 仓库」四个字。
  */
-function repoSection(initial) {
+function repoSection(initial, onValid) {
   const initialBranch = (initial && initial.baseBranch) || '';
+  /** 仓库校验结果回调：给「校验通过才展开下面设置」这类用法用（缺省无操作） */
+  const report = (ok) => {
+    if (typeof onValid !== 'function') return;
+    try {
+      onValid(ok === true);
+    } catch (err) {
+      /* 回调出错不影响主流程 */
+    }
+  };
 
   const input = textInput((initial && initial.repoPath) || '', '仓库绝对路径，例如 D:/SourceCode/foo');
   const pickNote = el('span', 'btn-note', '');
@@ -832,30 +850,36 @@ function repoSection(initial) {
   const apply = (info) => {
     actions.replaceChildren();
     if (!info.exists) {
+      report(false);
       setStatus('目录不存在，请重新选择', 'bad');
       branchRow.hidden = true;
       return;
     }
     if (!info.gitAvailable) {
+      report(false);
       setStatus('找不到可用的 git（git --version 执行失败），任务隔离依赖 git', 'bad');
       branchRow.hidden = true;
       return;
     }
     if (!info.isGit) {
+      report(false);
       setStatus('这个目录还不是 git 仓库', 'warn');
       showFix('初始化 git 仓库并做初始提交');
       return;
     }
     if (!info.isRoot) {
+      report(false);
       setStatus('该目录在另一个 git 仓库内（外层：' + (info.outerRoot || '未知') + '），请改选仓库根目录', 'bad');
       branchRow.hidden = true;
       return;
     }
     if (!info.hasCommit) {
+      report(false);
       setStatus('仓库还没有任何提交，补一个初始提交后才能切出任务分支', 'warn');
       showFix('创建初始提交');
       return;
     }
+    report(true);
     setStatus('git 仓库 · 本地分支 ' + info.branches.length + ' 个', 'ok');
     fillBranches(info);
   };
@@ -868,6 +892,7 @@ function repoSection(initial) {
       actions.replaceChildren();
       branchRow.hidden = true;
       setStatus('', '');
+      report(false);
       return Promise.resolve();
     }
     setStatus('读取仓库信息…', '');
@@ -886,6 +911,7 @@ function repoSection(initial) {
         setStatus('读取失败：' + err.message, 'bad');
         branchRow.hidden = true;
         actions.replaceChildren();
+        report(false);
       });
   }
 
@@ -1756,10 +1782,73 @@ async function openProjectCreator() {
 
   const idInput = textInput('', '英文 / 数字 / . _ -，作为目录名');
   const nameInput = textInput('', '项目名称');
-  const repo = repoSection({});
   const appInput = textInput('', 'cli_xxx');
   const secretInput = textInput('', '飞书应用 appSecret');
   secretInput.autocomplete = 'off';
+
+  // 校验门（2026-12-13）：机器人检测 + 仓库 git 校验都过了，才展开下面的 harness 与各 agent 设置
+  let botOk = false;
+  let repoOk = false;
+  let roleSection = null;
+  const roleGate = el(
+    'div',
+    'modal-note',
+    '把项目 id / 名称 / 仓库路径 / 机器人信息填好，机器人检测与仓库 git 校验都通过之后，下面这里才会展开。',
+  );
+  const gateRole = () => {
+    const ready = botOk && repoOk;
+    if (roleSection) roleSection.hidden = !ready;
+    roleGate.hidden = ready;
+  };
+  const repo = repoSection({}, (ok) => {
+    repoOk = ok;
+    gateRole();
+  });
+
+  // 「检测机器人信息」：先在浏览器这侧确认凭据有效、这个机器人没被别的项目用过（2026-12-13 用户要求）
+  const botRow = el('div', 'modal-botrow');
+  const botBtn = el('button', 'btn', '检测机器人信息');
+  const botNote = el('span', 'modal-note', '');
+  botRow.append(botBtn, botNote);
+  botBtn.addEventListener('click', async () => {
+    const appId = appInput.value.trim();
+    const appSecret = secretInput.value.trim();
+    if (!appId || !appSecret) {
+      botNote.className = 'modal-note bad';
+      botNote.textContent = 'App ID 与 appSecret 都要填。';
+      return;
+    }
+    botBtn.disabled = true;
+    botNote.className = 'modal-note';
+    botNote.textContent = '正在检测…';
+    try {
+      const res = await fetch('/api/onboard/bot-info', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ appId, appSecret }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!data.ok) {
+        botNote.className = 'modal-note bad';
+        botNote.textContent = data.message || '没检测到，请核对 App ID 与 appSecret。';
+        return;
+      }
+      if (data.duplicate) {
+        botNote.className = 'modal-note bad';
+        botNote.textContent = '这个机器人已经用在项目「' + data.duplicate + '」上了，换一个吧。';
+        return;
+      }
+      botNote.className = 'modal-note ok';
+      botNote.textContent = '✓ 机器人：' + (data.name || '（没拿到名字）');
+      botOk = true;
+      gateRole();
+    } catch (err) {
+      botNote.className = 'modal-note bad';
+      botNote.textContent = '检测失败：' + err.message;
+    } finally {
+      botBtn.disabled = false;
+    }
+  });
 
   const form = el('div');
   form.append(
@@ -1768,10 +1857,12 @@ async function openProjectCreator() {
     repo.node,
     formRow('机器人 appId', 'appId', appInput, '同一 appId 不能绑定两个项目'),
     formRow('机器人 appSecret', 'appSecret', secretInput, '启动时要能连上飞书；仅测试可填占位值'),
+    botRow,
+    roleGate,
   );
 
-  const roleSection = el('section', 'role-section');
-  roleSection.append(el('h3', null, '四个角色统一用哪个工具'));
+  roleSection = el('section', 'role-section');
+  roleSection.hidden = true;
   const harnessPick = el('select');
   for (const pair of HARNESS_OPTIONS) {
     const opt = el('option', null, pair[1]);
@@ -2424,14 +2515,28 @@ function bootSettings() {
     const draft = modelDraft[index];
     const row = el('div', 'entity-row model-row');
 
+    // 既可手输也可下拉（2026-12-13）：文本框 + 右侧一个小箭头，点开的列表来自该服务商的 /models
     const idInput = el('input');
     idInput.type = 'text';
     idInput.value = draft.id;
-    idInput.placeholder = '输入几个字母筛，或直接敲 model-id';
+    idInput.placeholder = '输入或点右边选一个';
     idInput.addEventListener('input', () => {
       draft.id = idInput.value;
       entityTouched = true;
       updateSavebar();
+    });
+    const idList = el('div', 'combo-list');
+    idList.hidden = true;
+    const idToggle = el('button', 'combo-toggle', '▾');
+    idToggle.type = 'button';
+    idToggle.title = '从服务商的模型清单里选一个';
+    idToggle.addEventListener('click', () => {
+      idList.hidden = !idList.hidden;
+    });
+    const idWrap = el('span', 'combo-wrap');
+    idWrap.append(idInput, idToggle, idList);
+    document.addEventListener('click', (ev) => {
+      if (!idWrap.contains(ev.target)) idList.hidden = true;
     });
 
     const nameInput = el('input');
@@ -2468,13 +2573,6 @@ function bootSettings() {
       updateSavebar();
     });
 
-    // 带搜索的下拉：向该服务商要一次模型清单（datalist 原生按输入筛选），也可以直接手输
-    const listId = 'panel-ml-' + index + '-' + Math.random().toString(36).slice(2, 6);
-    idInput.setAttribute('list', listId);
-    const idList = document.createElement('datalist');
-    idList.id = listId;
-    // 不挂在 input 里（void 元素不能有子节点），也不占表格栅格
-    document.body.append(idList);
     let loadedFor = '';
     const loadProviderModels = async () => {
       const provider = providerSel.value;
@@ -2489,20 +2587,27 @@ function bootSettings() {
         const list = Array.isArray(data.models) ? data.models : [];
         idList.replaceChildren();
         for (const id of list) {
-          const o = el('option');
-          o.value = id;
-          idList.append(o);
+          const item = el('div', 'combo-item', id);
+          item.addEventListener('click', () => {
+            idInput.value = id;
+            draft.id = id;
+            idList.hidden = true;
+            entityTouched = true;
+            updateSavebar();
+          });
+          idList.append(item);
         }
+        if (!idList.children.length) idList.append(el('div', 'combo-item dim', '（这个服务商没给模型清单，直接手输吧）'));
       } catch {
         loadedFor = '';
       }
     };
-    idInput.addEventListener('focus', () => void loadProviderModels());
-    idInput.addEventListener('mousedown', () => void loadProviderModels());
     providerSel.addEventListener('change', () => {
       loadedFor = '';
       void loadProviderModels();
     });
+    // 一进设置页就把清单拉好（2026-12-13）：下拉框要有选项才点得开
+    void loadProviderModels();
 
     const tokensInput = el('input');
     tokensInput.type = 'number';
@@ -2524,7 +2629,7 @@ function bootSettings() {
     });
     actions.append(del);
 
-    row.append(idInput, nameInput, providerSel, tokensInput, actions);
+    row.append(idWrap, nameInput, providerSel, tokensInput, actions);
     return row;
   };
 
@@ -2577,13 +2682,6 @@ function bootSettings() {
     addWrap.append(addBtn);
     head.append(addWrap);
     panel.append(head);
-    panel.append(
-      el(
-        'div',
-        'empty-small',
-        '上下文窗口 = contextLength（prompt + 输出总容量），留空则不声明、用服务商默认值。单轮输出上限不在此设置，全由服务商决定。同一个模型 ID 可以在不同服务商各登记一行（各自的显示名），同一个服务商下不能重复。',
-      ),
-    );
     if (nonSubProviders.length === 0) {
       panel.append(
         el(

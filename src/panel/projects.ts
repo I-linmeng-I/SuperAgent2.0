@@ -365,10 +365,11 @@ async function adoptAsDefaultWhenUnset(dataDir: string, id: string): Promise<voi
   await writeJsonAtomic(configPath, { ...root, defaultProjectId: id })
 }
 
-/** 跨项目检查 `appId` 唯一（`loadWorkspaceConfig` 启动时会强制这一条） */
-async function findProjectUsingAppId(
+/** 跨项目查找某个字段等于给定值的项目（`appId` 唯一 / 项目名称不重名都用它） */
+async function findProjectByField(
   dataDir: string,
-  appId: string,
+  field: 'appId' | 'name',
+  value: string,
   exceptId: string,
 ): Promise<string | undefined> {
   let entries
@@ -383,14 +384,32 @@ async function findProjectUsingAppId(
       const raw = JSON.parse(
         await fs.readFile(path.join(projectsDirOf(dataDir), entry.name, 'project.json'), 'utf8'),
       ) as unknown
-      if (isRecord(raw) && typeof raw.appId === 'string' && raw.appId.trim() === appId) {
-        return entry.name
-      }
+      if (!isRecord(raw)) continue
+      const candidate = raw[field]
+      if (typeof candidate === 'string' && candidate.trim() === value) return entry.name
     } catch {
       continue
     }
   }
   return undefined
+}
+
+/** 跨项目检查 `appId` 唯一（`loadWorkspaceConfig` 启动时会强制这一条） */
+export async function findProjectUsingAppId(
+  dataDir: string,
+  appId: string,
+  exceptId: string,
+): Promise<string | undefined> {
+  return findProjectByField(dataDir, 'appId', appId, exceptId)
+}
+
+/** 跨项目检查项目**名称**不重名（同名两个项目在飞书里认不出谁是谁） */
+export async function findProjectUsingName(
+  dataDir: string,
+  name: string,
+  exceptId: string,
+): Promise<string | undefined> {
+  return findProjectByField(dataDir, 'name', name, exceptId)
 }
 
 // ---------------------------------------------------------------------------
@@ -508,7 +527,14 @@ export async function saveProjectEdit(
   let nextRepoPath = prevRepoPath
   let nextBaseBranch = prevBaseBranch
 
-  if (patch.name !== undefined) raw.name = assertNonEmpty(patch.name, '项目名称')
+  if (patch.name !== undefined) {
+    const name = assertNonEmpty(patch.name, '项目名称')
+    const nameClash = await findProjectUsingName(dataDir, name, id)
+    if (nameClash) {
+      throw new ProjectEditError('conflict', `项目名称「${name}」已被项目「${nameClash}」使用，换一个吧`)
+    }
+    raw.name = name
+  }
   if (patch.repoPath !== undefined) {
     nextRepoPath = assertNonEmpty(patch.repoPath, '仓库路径')
     raw.repoPath = nextRepoPath
@@ -763,6 +789,11 @@ export async function createProjectConfig(
   const clash = await findProjectUsingAppId(dataDir, appId, id)
   if (clash) {
     throw new ProjectEditError('conflict', `appId "${appId}" 已被项目 "${clash}" 使用`)
+  }
+
+  const nameClash = await findProjectUsingName(dataDir, name, id)
+  if (nameClash) {
+    throw new ProjectEditError('conflict', `项目名称「${name}」已被项目「${nameClash}」使用，换一个吧`)
   }
 
   const registry = await readModelRegistry(dataDir)

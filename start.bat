@@ -152,9 +152,8 @@ if not defined CODEX_CLI_PATH (
 )
 
 echo.
-powershell -NoProfile -NonInteractive -Command "Write-Host ' 目前支持的工具：codex、copilot(vs code)、zcode' -ForegroundColor Green"
 echo.
-echo （用哪个请你先自己装好并登录，本工具会直接用你已装好的那个。）
+
 call npm start
 set "exitCode=%errorlevel%"
 if not "%exitCode%"=="0" (
