@@ -152,9 +152,11 @@ if not defined CODEX_CLI_PATH (
 )
 
 echo.
-powershell -NoProfile -NonInteractive -Command "Write-Host ' 目前支持的工具：codex、copilot(vs code)、zcode' -ForegroundColor Green"
 echo.
-echo （用哪个请你先自己装好并登录，本工具会直接用你已装好的那个。）
+rem 临时（本任务测试用）：面板端口改用编排层分配的端口，避开真机占用的 4321。
+rem 测完请删掉下面这一行（面板端口默认取 data/config.json 的 web.port，缺省 4321）。
+if not defined PANEL_PORT set "PANEL_PORT=4401"
+
 call npm start
 set "exitCode=%errorlevel%"
 if not "%exitCode%"=="0" (

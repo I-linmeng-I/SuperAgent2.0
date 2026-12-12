@@ -80,11 +80,14 @@ describe('buildDirPickerSpec', () => {
     expect(spec?.args.join(' ')).toContain('a\\"b')
   })
 
-  it('Windows 用 powershell FolderBrowserDialog', () => {
+  it('Windows 用 powershell 现代文件浏览器（OpenFileDialog 选文件夹）', () => {
     const spec = buildDirPickerSpec('win32')
     expect(spec?.command).toBe('powershell')
     expect(spec?.args).toContain('-STA')
-    expect(spec?.args.join(' ')).toContain('FolderBrowserDialog')
+    const script = spec?.args.join(' ')
+    // 用户要的是「高级」那个：OpenFileDialog 形态（面包屑 / 侧栏 / 搜索），不是老的树
+    expect(script).toContain('OpenFileDialog')
+    expect(script).not.toContain('FolderBrowserDialog')
     expect(spec?.cancelOnNonZero).toBe(false)
   })
 

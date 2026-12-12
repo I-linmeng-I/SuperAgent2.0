@@ -1,0 +1,24 @@
+{
+  "changes": [
+    { "path": "src/panel/guide.ts", "summary": "引导浮层本体（步骤、高亮挖洞、卡片）。这轮改两处：只有「还没有任何项目」时才自动弹开场卡（已有项目不再盖住你在干的活）；点顶栏「引导」= 清掉上一遍填的信息、从第 1 步重新走，方便再建一个项目" },
+    { "path": "src/panel/server.ts", "summary": "面板 HTTP 层：新增按凭据做的权限预检与机器人信息检测端点；旧的 /onboard 地址改成只把人带回面板，不再强制拉起引导（首启没项目时面板自己会弹）" },
+    { "path": "src/index.ts", "summary": "启动入口：首启（配置未就绪）时给面板补齐订阅模型 / MCP 清单 / 机器人检测 / 权限预检四个能力——之前只有正常模式接了，首启下面板全是「不支持」，这就是「查不到模型」「检测机器人失败」的根因" },
+    { "path": "src/panel/assets.ts", "summary": "面板页面本体：新建项目弹层改成先填 id/名称/路径/机器人信息、校验过了才展开其余设置；设置页「模型 ID」改成可手输也可下拉" },
+    { "path": "src/panel/onboard.ts", "summary": "引导的步骤定义、四个角色的中文解释、思考强度四档、截图说明文案" },
+    { "path": "src/panel/projects.ts", "summary": "项目配置读写：新建与改名时项目同名、机器人 appId 重复都当场拦下" },
+    { "path": "src/panel/pick-dir.ts", "summary": "Windows 选文件夹改用系统自带的现代文件浏览器（面包屑 / 侧栏 / 搜索框）" },
+    { "path": "src/panel/types.ts", "summary": "面板数据源接口补两个凭据检测能力（引导与新建项目弹层共用）" },
+    { "path": "src/panel/index.ts", "summary": "面板数据源装配处透传上面两个新能力" },
+    { "path": "src/panel/dev-preview.ts", "summary": "本地预览用的假数据补齐新端点" },
+    { "path": "src/lark/client.ts", "summary": "飞书客户端：按 appId/appSecret 直接预检权限与探测机器人名称（bot 接口优先，退回 application.get）" },
+    { "path": "src/lark/permissions.ts", "summary": "必检清单加上「撤回消息」权限与对应事件" },
+    { "path": "start.bat", "summary": "删掉启动时那两行重复的工具提示（只在程序横幅里留一次）；临时把面板端口钉到 4401，避开你占用中的 4321" },
+    { "path": "start.sh", "summary": "同上：删掉重复两行，模拟下载的输出格式与 bat 对齐" },
+    { "path": "docs/onboarding-copy.md", "summary": "引导里所有面向用户的文字集中在这一份，你直接改字就行；这轮补了一条「开场不乱弹 / 点引导重新走一遍」的行为说明" },
+    { "path": "docs/onboarding.md", "summary": "引导的设计与行为规则：自动弹条件（有项目就不弹）、点引导重新开始、每步校验、截图清单" },
+    { "path": "docs/framework.md", "summary": "端口表与面板路由说明同步（/onboard 只回面板、面板端口可用环境变量覆盖）" },
+    { "path": "tests/panel/guide-render.test.ts", "summary": "用真实 DOM 跑引导那段 JS 的回归测试，专盯运行期才暴露的界面问题（这轮加了「有项目不弹」「点引导回到第 1 步」两例）" },
+    { "path": "tests/panel/onboard-route.test.ts", "summary": "/onboard 重定向行为与机器人信息端点的用例" },
+    { "path": "package.json", "summary": "新增一个纯前端的 DOM 测试依赖（happy-dom），只为让引导界面能被自动测到" }
+  ]
+}

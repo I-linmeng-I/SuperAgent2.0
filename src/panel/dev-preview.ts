@@ -198,6 +198,31 @@ const source: PanelDataSource = {
           { id: 'gpt-5', name: 'GPT-5' },
         ]
       : [{ id: 'GLM-5.4', name: 'GLM-5.4' }, { id: 'GLM-5.3', name: 'GLM-5.3' }],
+  // 假机器人信息：只为证明「检测 → 绿字显示名字」这条通路
+  checkBotCredentials: async (appId: string) => ({ appId, name: '演示机器人' }),
+  // 假权限预检：故意缺「撤回消息」权限与「消息被撤回」事件，演示「只让用户补缺的」
+  checkPermissionsByCredentials: async () => {
+    const granted = REQUIRED_SCOPES.map((spec) => spec.scope).filter((s) => s !== 'im:message:recall')
+    const events = REQUIRED_EVENTS.map((spec) => spec.event).filter((e) => e !== 'im.message.recalled_v1')
+    const callbacks = REQUIRED_CALLBACKS.map((spec) => spec.event)
+    const scopes = previewScopes(granted)
+    return {
+      projectId: 'default-assistant',
+      appId: 'cli_demo_preview',
+      ok: false,
+      checkedAt: Date.now(),
+      grantedScopes: granted,
+      missingRequired: scopes.filter((s) => s.required && !s.granted),
+      missingOptional: scopes.filter((s) => !s.required && !s.granted),
+      scopes,
+      events: previewEvents(events),
+      callbacks: previewCallbacks(callbacks),
+      missingEvents: REQUIRED_EVENTS.filter((spec) => !events.includes(spec.event)),
+      missingCallbacks: [],
+      eventsChecked: true,
+      callbacksChecked: true,
+    }
+  },
 }
 
 const previewModels = () => ({

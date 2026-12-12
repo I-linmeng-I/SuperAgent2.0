@@ -71,7 +71,7 @@ import { killPortOwner } from './flows/port-alloc.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
 import { createDeadWorktreeSweeper } from './flows/worktree-sweep.js'
 import type { GitPort, MemoryPort } from './flows/ports.js'
-import { LarkCommLayer } from './lark/index.js'
+import { LarkCommLayer, checkBotCredentials, inspectCredentialsPermissions } from './lark/index.js'
 import {
   createPanelDataSource,
   startPanelServer,
@@ -172,6 +172,58 @@ const EMPTY_CHANNEL_SOURCE: PanelChannelSource = {
 }
 
 /**
+ * 面板监听端口：环境变量优先（`PANEL_PORT` > `SUPERAGENT_PORT` > `PORT`），否则用配置里的
+ * `web.port`。
+ *
+ * 覆盖机制是为了同一台机器上能并行跑多个实例 —— 例如在任务工作区里测新手引导时，
+ * 真机那份 superagent 正占着默认的 4321（`start.bat` 在测试期会设 `PANEL_PORT`）。
+ * 值与 dev-preview（`src/panel/dev-preview.ts`）同一套口径。
+ */
+function resolvePanelPort(configured: number): number {
+  const raw = process.env.PANEL_PORT ?? process.env.SUPERAGENT_PORT ?? process.env.PORT
+  const parsed = raw === undefined ? Number.NaN : Number(raw)
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : configured
+}
+
+/**
+ * 面板要的 harness 订阅模型（**bootstrap 与正常模式共用**）：现问一次，成功结果缓存 60 秒。
+ *
+ * 从前只在「正常模式」的装配里接了它 —— 首启（bootstrap）下面板的模型下拉、
+ * 引导里的「重试读订阅模型」全都拿不到数据，用户看到的就是「没有模型 / 读不到」。
+ */
+const subscriptionModelCache = new Map<string, { at: number; models: Array<{ id: string; name?: string }> }>()
+
+async function readHarnessSubscriptionModels(
+  harness: HarnessKind,
+): Promise<Array<{ id: string; name?: string }>> {
+  const cached = subscriptionModelCache.get(harness)
+  if (cached && Date.now() - cached.at < 60_000) return cached.models
+  const client = createHarnessClientByKind(harness, { baseDirectory: COPILOT_HOME, mode: 'empty' })
+  try {
+    const models = client.listSubscriptionModels ? await client.listSubscriptionModels() : []
+    subscriptionModelCache.set(harness, { at: Date.now(), models })
+    return models
+  } finally {
+    await client.stop().catch(() => [])
+  }
+}
+
+/**
+ * 面板要的 MCP 清单（**bootstrap 模式**用）：这时还没有运行中的项目，临时起一个空配置的客户端问一次。
+ * 正常模式仍走 `refreshMcpCatalog(primary.worker)` —— 那份顺带刷新「包工头 MCP 全禁用」用的缓存。
+ */
+async function listMcpServersWithTempClient(): Promise<
+  Array<{ name: string; source?: string; type?: string; enabled?: boolean }>
+> {
+  const client = createHarnessClientByKind('copilot', { baseDirectory: COPILOT_HOME, mode: 'empty' })
+  try {
+    return await client.listMcpServers()
+  } finally {
+    await client.stop().catch(() => [])
+  }
+}
+
+/**
  * 首次启动：只起面板，等用户在**新手引导**里按顺序配完再重启。
  *
  * 顺序不能倒：`createProjectConfig` 要求 `config.json` 的 `models[]` 已登记、
@@ -188,8 +240,15 @@ async function startBootstrapMode(
     source: createPanelDataSource(EMPTY_CHANNEL_SOURCE, [], {
       dataDir: scaffold.dataDir,
       restartService,
+      // 首启也要能查：订阅模型 / MCP 清单 / 机器人信息 / 权限预检
+      //（引导里的「检测机器人信息」「重新检测」和设置页的模型下拉全依赖这几个）
+      readHarnessModels: readHarnessSubscriptionModels,
+      readMcpServers: listMcpServersWithTempClient,
+      checkPermissionsByCredentials: (appId, appSecret) =>
+        inspectCredentialsPermissions({ appId, appSecret }),
+      checkBotCredentials: (appId, appSecret) => checkBotCredentials({ appId, appSecret }),
     }),
-    port: web.port,
+    port: resolvePanelPort(web.port),
     dataDir: scaffold.dataDir,
   })
 
@@ -199,7 +258,7 @@ async function startBootstrapMode(
     source: 'process',
     message: `配置尚未就绪（${reason.message}），进入首次启动模式`,
   })
-  const guideUrl = `${panel.url}/onboard`
+  const openUrl = `${panel.url}/onboard`
   const programDir = process.cwd()
   console.log('')
   console.log(BANNER_RULE)
@@ -210,12 +269,12 @@ async function startBootstrapMode(
     { text: '[superagent] ' },
     { text: '目前支持的工具：codex、copilot(vs code)、zcode', green: true },
   ])
-  console.log('[superagent] 浏览器会自动打开「新手引导」，一步一步配置即可。')
+  console.log('[superagent] 浏览器会自动打开面板；还没有项目时会自动弹出新手引导，跟着走一遍即可。')
   console.log(BANNER_RULE)
   console.log('')
 
-  if (!suppressBrowserOpen && shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(guideUrl))) {
-    console.warn(`[superagent] 无法自动打开浏览器，请手动访问 ${guideUrl}`)
+  if (!suppressBrowserOpen && shouldOpenBrowser(web.openBrowser, true) && !(await openBrowser(openUrl))) {
+    console.warn(`[superagent] 无法自动打开浏览器，请手动访问 ${openUrl}`)
   }
 
   return {
@@ -578,12 +637,6 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     removeWorktree: (projectId, taskId) => gitPort.removeWorktree(projectId, taskId),
   })
 
-  /** harness 订阅模型清单缓存（面板模型下拉用；成功才缓存） */
-  const subscriptionModelCache = new Map<
-    HarnessKind,
-    { at: number; models: HarnessModelInfo[] }
-  >()
-
   // 启动即问一次 MCP 清单：包工头的 MCP 全禁依赖它。失败只告警（不阻塞启动）。
   await refreshMcpCatalog(primary.worker).catch(() => undefined)
 
@@ -935,28 +988,17 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const panel = await startPanelServer({
     source: createPanelDataSource(lark, config.projects, {
       dataDir,
+      // 引导第二步：项目刚建好、服务还没重启时，也能用凭据直接预检权限（不依赖已连接的通道）
+      checkPermissionsByCredentials: (appId, appSecret) =>
+        inspectCredentialsPermissions({ appId, appSecret }),
+      // 引导第四步「检测机器人信息」：凭据探一次应用名，兼作凭据校验
+      checkBotCredentials: (appId, appSecret) => checkBotCredentials({ appId, appSecret }),
       // 面板右上「重启服务」→ 进程内 shutdown → start()，重读 data/*.json 与角色提示词
       restartService,
       // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
       readMcpServers: () => refreshMcpCatalog(primary.worker),
-      // 模型下拉：现问该 harness 的软件订阅，成功结果缓存 60 秒（避免每次展开都冷启运行时）
-      readHarnessModels: async (harness) => {
-        const cached = subscriptionModelCache.get(harness)
-        if (cached && Date.now() - cached.at < 60_000) return cached.models
-        const client = createHarnessClientByKind(harness, {
-          baseDirectory: COPILOT_HOME,
-          mode: 'empty',
-        })
-        try {
-          const models = client.listSubscriptionModels
-            ? await client.listSubscriptionModels()
-            : []
-          subscriptionModelCache.set(harness, { at: Date.now(), models })
-          return models
-        } finally {
-          await client.stop().catch(() => [])
-        }
-      },
+      // 模型下拉：现问该 harness 的软件订阅（与 bootstrap 模式共用同一份实现与缓存）
+      readHarnessModels: readHarnessSubscriptionModels,
       // 面板要能区分「任务在跑」和「任务在等用户」：只有前者才该拦住换供应商/模型
       listActiveTasks: async (projectId) => {
         const tasks = await flows.listActiveTasks(projectId)
@@ -1025,7 +1067,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         }
       },
     }),
-    port: config.global.web.port,
+    port: resolvePanelPort(config.global.web.port),
     dataDir,
   }).catch((error: unknown) => {
     console.warn('[panel] 启动失败（继续运行）：', error)

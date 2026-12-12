@@ -18,6 +18,7 @@ import { PANEL_CSS, PANEL_HTML, PANEL_JS } from './assets.js'
 import { GUIDE_CSS, GUIDE_JS } from './guide.js'
 import {
   AGENT_EXPLANATIONS,
+  FEISHU_OPEN_PLATFORM_URL,
   ONBOARD_CALLBACKS,
   ONBOARD_EVENTS,
   ONBOARD_ROLES,
@@ -40,7 +41,7 @@ import {
   type DirPickResult,
   type DirPickerStatus,
 } from './pick-dir.js'
-import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
+import { ProjectEditError, findProjectUsingAppId, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
 import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
 import {
@@ -111,17 +112,20 @@ const VERSIONED_HTML = PANEL_HTML.replace('/app.css"', `/app.css?v=${ASSET_VERSI
 
 /**
  * 旧的独立引导页 `/onboard`：现在是**面板上的浮层引导**（`guide.ts`），
- * 这个地址只负责把人带回面板并自动起引导，避免旧链接 / 收藏失效。
+ * 这个地址只负责把人带回面板，避免旧链接 / 收藏失效。
+ *
+ * 这里**不再**带 `?guide=1`：首启时面板自己就会弹引导（没有项目才弹），
+ * 而已经建好项目的机器再被这个地址强制弹一次开场卡，等于在人家干活时盖一层（F70/F71）。
  */
 const ONBOARD_REDIRECT_HTML = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>SuperAgent 新手引导</title>
-<meta http-equiv="refresh" content="0;url=/?guide=1" />
+<title>SuperAgent 面板</title>
+<meta http-equiv="refresh" content="0;url=/" />
 </head>
 <body style="font-family:system-ui,sans-serif;background:#0d1117;color:#e6edf3;padding:40px;line-height:1.6">
-正在打开面板上的新手引导… 若没有自动跳转，点这里：<a style="color:#58a6ff" href="/?guide=1">打开新手引导</a>
+正在打开面板… 若没有自动跳转，点这里：<a style="color:#58a6ff" href="/">打开面板</a>
 </body>
 </html>
 `
@@ -233,6 +237,7 @@ async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
   signals: OnboardSignals
   providerNames: string[]
   modelIds: string[]
+  modelIdsByProvider: Record<string, string[]>
   projectIds: string[]
 }> {
   const config = await readJsonIfExists(path.join(dataDir, 'config.json'))
@@ -240,9 +245,14 @@ async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
   const providersObj = isPlainRecord(root.providers) ? root.providers : {}
   const providerNames = Object.keys(providersObj)
   const modelIds: string[] = []
+  const modelIdsByProvider: Record<string, string[]> = {}
   if (Array.isArray(root.models)) {
     for (const item of root.models) {
-      if (isPlainRecord(item) && typeof item.id === 'string' && item.id.trim()) modelIds.push(item.id.trim())
+      if (!isPlainRecord(item) || typeof item.id !== 'string' || !item.id.trim()) continue
+      const id = item.id.trim()
+      modelIds.push(id)
+      const owner = typeof item.provider === 'string' ? item.provider.trim() : ''
+      if (owner) (modelIdsByProvider[owner] ??= []).push(id)
     }
   }
   const defaultProjectId = typeof root.defaultProjectId === 'string' ? root.defaultProjectId.trim() : ''
@@ -272,8 +282,29 @@ async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
     signals: { ack, providers: providerNames.length, models: modelIds.length, projects: projectIds.length, defaultProjectId, project },
     providerNames,
     modelIds,
+    modelIdsByProvider,
     projectIds,
   }
+}
+
+/**
+ * 读默认项目的飞书凭据（`appId` / `appSecret`）。
+ *
+ * 只给引导第二步的「权限预检」用：凭据不出服务端，只把预检结果交给前端。
+ */
+async function readDefaultProjectCredentials(
+  dataDir: string,
+): Promise<{ appId: string; appSecret: string } | undefined> {
+  const config = await readJsonIfExists(path.join(dataDir, 'config.json'))
+  const root = isPlainRecord(config) ? config : {}
+  const projectId = typeof root.defaultProjectId === 'string' ? root.defaultProjectId.trim() : ''
+  if (!projectId) return undefined
+  const pj = await readJsonIfExists(path.join(dataDir, 'projects', projectId, 'project.json'))
+  if (!isPlainRecord(pj)) return undefined
+  const appId = typeof pj.appId === 'string' ? pj.appId.trim() : ''
+  const appSecret = typeof pj.appSecret === 'string' ? pj.appSecret.trim() : ''
+  if (!appId || !appSecret) return undefined
+  return { appId, appSecret }
 }
 
 /** 取某个 BYOK 服务商的接口地址与密钥 */
@@ -594,10 +625,12 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       try {
         const ack = await readOnboardAck(dataDir)
         const facts = await collectOnboardFacts(dataDir, ack)
-        const derived = deriveOnboardState(facts.signals)
         const channel = source
           .getChannelStates()
           .find((state) => state.projectId === facts.signals.defaultProjectId)
+        // 权限那一步「做完没有」：用户点过检测通过（ack）或通道侧实时检查已通过，两者取或
+        const permissionsOk = ack.permissionsOk === true || channel?.permissions?.ok === true
+        const derived = deriveOnboardState({ ...facts.signals, permissionsOk })
         sendJson(res, 200, {
           generatedAt: Date.now(),
           steps: derived.steps,
@@ -611,6 +644,7 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
           reasoning: REASONING_INFO,
           harnessDefault: 'copilot',
           screenshots: ONBOARD_SCREENSHOTS,
+          feishuUrl: FEISHU_OPEN_PLATFORM_URL,
           permissions: {
             scopes: ONBOARD_SCOPES,
             events: ONBOARD_EVENTS,
@@ -618,6 +652,7 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
           },
           providers: facts.providerNames,
           models: facts.modelIds,
+          modelsByProvider: facts.modelIdsByProvider,
           projects: facts.projectIds,
           defaultProjectId: facts.signals.defaultProjectId,
           selfPath: path.resolve('.'),
@@ -700,6 +735,69 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       }
       try {
         sendJson(res, 200, await testProviderConnection(dataDir, name))
+      } catch (error: unknown) {
+        sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 引导第二步：用项目凭据直接预检飞书权限，只把「还缺的」告诉用户（凭据不出服务端）
+    if (url === '/api/onboard/check-permissions') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const check = source.checkPermissionsByCredentials
+      if (!check) {
+        sendJson(res, 501, { ok: false, error: 'not_supported', message: '当前数据源不支持权限预检' })
+        return
+      }
+      const creds = await readDefaultProjectCredentials(dataDir)
+      if (!creds) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'no_credentials',
+          message: '还没填好 App ID 与 App Secret，请先在上一步创建机器人。',
+        })
+        return
+      }
+      try {
+        sendJson(res, 200, { ok: true, result: await check(creds.appId, creds.appSecret) })
+      } catch (error: unknown) {
+        sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+
+    // 引导第 4 步「检测机器人信息」：用填进来的凭据探一次应用名，兼作凭据校验与「同机器人查重」
+    if (url === '/api/onboard/bot-info') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      let body: unknown
+      try {
+        body = await readJsonBody(req)
+      } catch (error: unknown) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      const record = isPlainRecord(body) ? body : {}
+      const appId = typeof record.appId === 'string' ? record.appId.trim() : ''
+      const appSecret = typeof record.appSecret === 'string' ? record.appSecret.trim() : ''
+      if (!appId || !appSecret) {
+        sendJson(res, 400, { ok: false, error: 'invalid_body', message: 'App ID 与 App Secret 都要填。' })
+        return
+      }
+      const check = source.checkBotCredentials
+      if (!check) {
+        sendJson(res, 501, { ok: false, error: 'not_supported', message: '当前数据源不支持机器人信息检测' })
+        return
+      }
+      try {
+        const info = await check(appId, appSecret)
+        const duplicate = await findProjectUsingAppId(dataDir, appId, '')
+        sendJson(res, 200, { ok: true, name: info.name, duplicate: duplicate ?? null })
       } catch (error: unknown) {
         sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
       }

@@ -7,7 +7,7 @@
 
 import type { SettleTaskInput, SettleTaskResult } from '../flows/settle.js'
 import type { FlowTask } from '../flows/index.js'
-import type { ChannelStateSnapshot, ChannelStatusEvent } from '../domain/channel-status.js'
+import type { ChannelStateSnapshot, ChannelStatusEvent, PermissionCheckResult } from '../domain/channel-status.js'
 import type { HarnessKind } from '../harness/types.js'
 import type {
   ProjectCreateDefaults,
@@ -120,6 +120,18 @@ export interface PanelDataSource {
   readProjectDefaults?(): Promise<ProjectCreateDefaults>
   /** 读取某个 harness 的软件订阅可用模型（模型下拉用） */
   readHarnessModels?(harness: HarnessKind): Promise<PanelHarnessModel[]>
+  /**
+   * 用一组凭据（App ID / Secret）直接预检飞书权限，**不依赖已连接的通道**。
+   *
+   * 新手引导第二步用：项目刚建好、服务还没重启时，也能告诉用户「还缺哪些权限 / 事件」，
+   * 从而只让他补缺的那几项。未提供时接口返回 501，前端退回「按完整清单自查」。
+   */
+  checkPermissionsByCredentials?(appId: string, appSecret: string): Promise<PermissionCheckResult>
+  /**
+   * 用一组凭据探一次「机器人信息」（应用名），兼作凭据校验 —— 引导第 4 步
+   * 「检测机器人信息」用。未提供时接口返回 501。
+   */
+  checkBotCredentials?(appId: string, appSecret: string): Promise<PanelBotInfo>
   /** 新建项目配置（只写 `project.json`，需重启生效；不动仓库） */
   createProject?(input: ProjectCreateInput): Promise<ProjectEditView>
   /** 无活跃任务时切换项目绑定的 harness（写盘并热切换生效） */
@@ -158,6 +170,13 @@ export interface PanelHarnessModel {
   id: string
   /** 显示名；缺省显示 id */
   name?: string
+}
+
+/** 「检测机器人信息」的结果：应用名兼作凭据校验 */
+export interface PanelBotInfo {
+  appId: string
+  /** 机器人（应用）名称；拿不到时为空串 */
+  name: string
 }
 
 /** 面板服务需要的通信层最小子集（结构化类型，`LarkPort` 天然满足） */

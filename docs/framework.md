@@ -190,6 +190,8 @@ SuperAgent2.0/
 | `config/project.ts` | 解析 `data/projects/<id>/project.json`：强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四角色；`githubToken` 可缺省 | 不碰全局配置             |
 | `config/resolve.ts` | 角色名 → `{provider, model, reasoningEffort, maxTokens}`；provider 不存在时报错退出                 | 不调 DSH、不调飞书       |
 
+> **面板端口可被环境变量覆盖**：`src/index.ts` 的 `resolvePanelPort()` 按 `PANEL_PORT` > `SUPERAGENT_PORT` > `PORT` 覆盖 `web.port`（非法值忽略），便于同一台机器并行跑多个实例 —— 例如在任务工作区里测新手引导时，避开真机占着的 4321。与 `src/panel/dev-preview.ts` 同一套口径。
+
 ### 4.2 domain（纯类型）
 
 | 文件               | 实现内容                                                                                                               | 边界                                      |
@@ -323,12 +325,12 @@ SuperAgent2.0/
 
 ### 4.9 panel（Web 观察面 / 设置页 / 指令页）
 
-三个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）；**新手引导是叠在观察面上的一层浮层**（`guide.ts` → `/guide.css` + `/guide.js`，顶栏「🧭 引导」起，`/?guide=1` 自动起）：
+三个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）；**新手引导是叠在观察面上的一层浮层**（`guide.ts` → `/guide.css` + `/guide.js`，顶栏「🧭 引导」起（= 重新走一遍），URL 带 `?guide=1` 也起；**自动弹只在「这台机器还没有任何项目」时发生**）：
 
 | 入口 | 接口 | 边界 |
 | --- | --- | --- |
 | `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect`、`GET/POST/PUT/DELETE /api/projects*`、`GET/POST /api/pick-dir`、`GET /api/repo-info`、`POST /api/repo-init`、`POST /api/open-path`、`POST /api/restart` | 写操作只有六类：手动重连（运维例外）、项目新建/编辑/删除（只写 `data/projects/*`）、系统目录对话框代选仓库路径（不读写配置）、仓库初始化（`git init` + 初始提交，仅本机回环、仅对非仓库/无提交目录生效）、在文件管理器打开任务 worktree（仅本机回环、仅绝对路径且存在的目录）、一键重启进程（重读 `data/*.json` 与角色提示词） |
-| `/onboard` + 引导浮层 | `GET /api/onboard/state`、`POST /api/onboard/ack`、`POST /api/onboard/test-provider`、`GET /api/provider-models?provider=名字`、`GET /onboard/asset/<file>`；静态资源 `/guide.css`、`/guide.js` | 引导是**观察面上的一层浮层**（`src/panel/guide.ts`），**不是独立页面**：遮罩只压暗、目标控件处挖洞（不模糊、可点），手写抖动框 + 弯箭头指过去，配色沿用面板深色变量。`/onboard` 只做重定向到 `/?guide=1`。状态端点只读配置、**不把 `appSecret` 带出服务端**（只给 `hasSecret`）；`ack` 只写 `data/onboard.json`；截图只认白名单文件名且只本机回环。`provider-models` 向该服务商要一次 `/models`（**加模型时用来做带搜索的下拉，顺带验证连通性**；失败只回 `ok:false`，不抛错），设置页的「模型 ID」也用它。**安装不在引导里**，由 `start.bat`/`start.sh` 承担。见 [onboarding.md](onboarding.md) |
+| `/onboard` + 引导浮层 | `GET /api/onboard/state`、`POST /api/onboard/ack`、`POST /api/onboard/test-provider`、`GET /api/provider-models?provider=名字`、`GET /onboard/asset/<file>`；静态资源 `/guide.css`、`/guide.js` | 引导是**观察面上的一层浮层**（`src/panel/guide.ts`），**不是独立页面**：遮罩只压暗、目标控件处挖洞（不模糊、可点），手写抖动框 + 弯箭头指过去，配色沿用面板深色变量。`/onboard` 只把人**带回面板**（不带 `?guide=1`）；**要不要起引导由面板判断：只有「还没有任何项目」时才自动弹**（已有项目不弹，点顶栏「🧭 引导」重新走一遍，F70/F71/F72）。状态端点只读配置、**不把 `appSecret` 带出服务端**（只给 `hasSecret`）；`ack` 只写 `data/onboard.json`；截图只认白名单文件名且只本机回环。`provider-models` 向该服务商要一次 `/models`（**加模型时用来做带搜索的下拉，顺带验证连通性**；失败只回 `ok:false`，不抛错），设置页的「模型 ID」也用它。**安装不在引导里**，由 `start.bat`/`start.sh` 承担。见 [onboarding.md](onboarding.md) |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
 

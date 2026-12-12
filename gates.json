@@ -1,0 +1,8 @@
+{
+  "gates": [
+    { "type": "command_pass", "cmd": "npx", "args": ["tsc", "--noEmit"], "timeoutMs": 600000 },
+    { "type": "command_pass", "cmd": "npx", "args": ["vitest", "run", "tests/panel", "tests/lark/credential-permissions.test.ts", "tests/lark/permissions.test.ts"], "timeoutMs": 600000 },
+    { "type": "file_exists", "path": "docs/onboarding-copy.md" },
+    { "type": "git_diff", "allow": ["src/**", "tests/**", "docs/**", "start.bat", "start.sh", "start.command", "package.json", "package-lock.json"] }
+  ]
+}

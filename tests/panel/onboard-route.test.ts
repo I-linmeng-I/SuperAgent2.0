@@ -61,12 +61,12 @@ async function boot(options: { dataDir?: string; assetsDir?: string } = {}): Pro
 describe('/onboard 引导与状态', () => {
   it('引导挂在面板上：/onboard 只做重定向，面板页带 guide 资源', async () => {
     await boot()
-    // 旧的独立引导页 → 重定向到面板并自动起引导
+    // 旧的独立引导页 → 只把人带回面板；起不起引导由面板自己判断（已经有项目就不弹，F70/F71）
     const redirect = await fetch(`${server!.url}/onboard`)
     expect(redirect.status).toBe(200)
     const redirectHtml = await redirect.text()
-    expect(redirectHtml).toContain('SuperAgent 新手引导')
-    expect(redirectHtml).toContain('/?guide=1')
+    expect(redirectHtml).toContain('url=/')
+    expect(redirectHtml).not.toContain('guide=1')
 
     // 面板页引入引导的样式与脚本，并保留入口按钮
     const panelHtml = await (await fetch(`${server!.url}/`)).text()
@@ -74,10 +74,20 @@ describe('/onboard 引导与状态', () => {
     expect(panelHtml).toContain('/guide.js')
     expect(panelHtml).toContain('id="onboard"')
 
-    // 引导本体（浮层）里带「这里需要一张截图」提示与状态接口
+    // 引导本体（浮层）里带每张图的说明与状态接口
     const js = await (await fetch(`${server!.url}/guide.js`)).text()
     expect(js).toContain('这里需要一张截图')
     expect(js).toContain('/api/onboard/state')
+    // 中止按钮叫「取消」（不是「收起」）；必填设置没做完时「下一步」被禁用
+    expect(js).toContain('>取消<')
+    expect(js).not.toContain('>收起<')
+    expect(js).toContain('syncNext')
+    // 指路提示显示在卡片里
+    expect(js).toContain('onb-point')
+    // 一步都不给跳过；机器人信息走新端点检测；角色介绍收在问号提示里
+    expect(js).not.toContain('跳过这一步')
+    expect(js).toContain('/api/onboard/bot-info')
+    expect(js).toContain('onb-q')
 
     const css = await fetch(`${server!.url}/guide.css`)
     expect(css.status).toBe(200)
@@ -97,12 +107,11 @@ describe('/onboard 引导与状态', () => {
     }
     expect(body.steps.map((item) => item.id)).toEqual([
       'provider',
-      'repo',
       'agents',
+      'repo',
       'feishu',
+      'permissions',
       'group',
-      'finish',
-      'welcome',
     ])
     expect(body.next).toBe('provider')
     expect(body.doneCount).toBe(0)
@@ -129,8 +138,8 @@ describe('/onboard 引导与状态', () => {
     }
     expect(body.ack.provider).toBe('subscription')
     expect(body.ack.lastStep).toBeUndefined()
-    expect(body.next).toBe('repo')
-    expect(body.doneCount).toBeGreaterThanOrEqual(2)
+    expect(body.next).toBe('agents')
+    expect(body.doneCount).toBeGreaterThanOrEqual(1)
   })
 
   it('不再提供 /api/onboard/install（安装归启动脚本）', async () => {
@@ -162,6 +171,118 @@ describe('/onboard 引导与状态', () => {
     expect(unknown.status).toBe(200)
     const body = (await unknown.json()) as { ok: boolean; message: string }
     expect(body.ok).toBe(false)
+  })
+
+  it('check-permissions：数据源不支持返回 501', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await boot({ dataDir: dir })
+    const res = await fetch(`${server!.url}/api/onboard/check-permissions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(res.status).toBe(501)
+  })
+
+  it('check-permissions：无凭据 400；有凭据时回预检结果且不透出密钥', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    const result = {
+      projectId: 'p1',
+      appId: 'cli_x',
+      ok: false,
+      checkedAt: 0,
+      grantedScopes: [],
+      missingRequired: [],
+      missingOptional: [],
+      scopes: [],
+      missingEvents: [],
+      missingCallbacks: [],
+      eventsChecked: true,
+      callbacksChecked: true,
+    }
+    server = await startPanelServer({
+      source: { ...baseSource(), checkPermissionsByCredentials: async () => result },
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+      dataDir: dir,
+    })
+
+    const noCreds = await fetch(`${server.url}/api/onboard/check-permissions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(noCreds.status).toBe(400)
+
+    await mkdir(path.join(dir, 'projects', 'p1'), { recursive: true })
+    await writeFile(path.join(dir, 'config.json'), JSON.stringify({ defaultProjectId: 'p1' }), 'utf8')
+    await writeFile(
+      path.join(dir, 'projects', 'p1', 'project.json'),
+      JSON.stringify({ id: 'p1', appId: 'cli_x', appSecret: 'SECRET_PROBE' }),
+      'utf8',
+    )
+    const ok = await fetch(`${server.url}/api/onboard/check-permissions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(ok.status).toBe(200)
+    const text = await ok.text()
+    expect(text).not.toContain('SECRET_PROBE')
+    expect(JSON.parse(text)).toMatchObject({ ok: true, result: { appId: 'cli_x' } })
+  })
+
+  it('bot-info：数据源不支持 501；缺参数 400；带凭据回名字并查重', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await boot({ dataDir: dir })
+    const json = { 'content-type': 'application/json' }
+    const unsupported = await fetch(`${server!.url}/api/onboard/bot-info`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ appId: 'cli_x', appSecret: 's' }),
+    })
+    expect(unsupported.status).toBe(501)
+
+    server = await startPanelServer({
+      source: {
+        ...baseSource(),
+        checkBotCredentials: async (appId: string) => ({ appId, name: '我的机器人' }),
+      },
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+      dataDir: dir,
+    })
+
+    const missing = await fetch(`${server.url}/api/onboard/bot-info`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ appId: 'cli_x' }),
+    })
+    expect(missing.status).toBe(400)
+
+    const ok = await fetch(`${server.url}/api/onboard/bot-info`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ appId: 'cli_x', appSecret: 's' }),
+    })
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toMatchObject({ ok: true, name: '我的机器人', duplicate: null })
+
+    // 同一个 appId 已经被别的项目用了 → 回 duplicate，前端据此拦住
+    await mkdir(path.join(dir, 'projects', 'p1'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'projects', 'p1', 'project.json'),
+      JSON.stringify({ id: 'p1', appId: 'cli_x' }),
+      'utf8',
+    )
+    const dup = await fetch(`${server.url}/api/onboard/bot-info`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ appId: 'cli_x', appSecret: 's' }),
+    })
+    expect(await dup.json()).toMatchObject({ ok: true, duplicate: 'p1' })
   })
 
   it('provider-models：缺参数 400，服务商不存在返回 ok:false 而不是抛错', async () => {
@@ -215,9 +336,10 @@ describe('/onboard 引导与状态', () => {
     expect(js).toContain('/api/provider-models?provider=')
     expect(js).toContain('datalist')
     expect(js).toContain('直接手输')
-    // 四个角色统一一个工具：先选、检测存在、再展开
-    expect(js).toContain('四个角色统一用同一个工具')
-    expect(js).toContain('not-installed')
+    // 四个角色统一一个工具：先选、读不到订阅模型就给高亮提示 + 刷新标
+    expect(js).toContain('四个角色统一用同一个AI工具')
+    expect(js).toContain('onb-refresh')
+    expect(js).toContain('得启动并登录才读得到模型')
     // 工具卡上不再重复「四个角色都用它」（一处说明就够，重复三遍反而糊）
     expect(js).not.toContain('四个角色都用它')
     // 不再有 per-agent 的「工具」下拉
