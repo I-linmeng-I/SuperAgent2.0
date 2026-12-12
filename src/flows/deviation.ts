@@ -43,7 +43,7 @@ export function resolveCaseOneRewind(input: {
   }
   return {
     kind: 'ask_user',
-    reason: '审计给出的回退点不在可回退列表内，且上一棒起点也不可用',
+    reason: '判定给出的回退点不在可回退列表内，且上一轮起点也不可用',
   }
 }
 
@@ -69,10 +69,10 @@ export function buildRestartPrompt(input: {
   return [
     '[重开上下文]',
     `上次偏离：${pattern}`,
-    ...(reason ? [`planner 的交接说明：${reason}`] : []),
+    ...(reason ? [`判定的人的交接说明：${reason}`] : []),
     `从入口角色 ${input.entryAgent} 重新开始。`,
     ...(input.workspaceReset
-      ? ['被判偏离那一棒的文件改动已撤销，工作区已回退到它开始前的状态。']
+      ? ['被判偏离那一轮的文件改动已撤销，工作区已回退到它开始前的状态。']
       : []),
     '本轮只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行。',
   ].join('\n')

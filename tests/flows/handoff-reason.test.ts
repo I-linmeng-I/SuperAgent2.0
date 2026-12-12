@@ -48,7 +48,7 @@ describe('HANDOFF-REASON planner 的说明随下一棒投递', () => {
 
     expect(h.workerPrompts).toHaveLength(2)
     expect(h.workerPrompts[1]).toContain('第 1 棒完成')
-    expect(h.workerPrompts[1]).toContain('planner 的交接说明：我替你按推荐选了第 1 档')
+    expect(h.workerPrompts[1]).toContain('判定的人的交接说明：我替你按推荐选了第 1 档')
   })
 
   it('RESTART 的重开包带上 planner 判偏离的说法', async () => {
@@ -58,7 +58,7 @@ describe('HANDOFF-REASON planner 的说明随下一棒投递', () => {
           verdict: 'RESTART',
           action: '偏离重开',
           to_agent: 'worker',
-          reason: '它把改个按钮做成了重写整页',
+          reason: '工人把改个按钮做成了重写整页',
           deviation_pattern: '禁止重写无关页面',
         }),
         decisionFixture({ to_agent: null, action: '结单', reason: '做完' }),
@@ -69,6 +69,6 @@ describe('HANDOFF-REASON planner 的说明随下一棒投递', () => {
 
     // 第 1 棒是被判偏离的那一棒；重开后的复述短轮是第 2 棒
     expect(h.workerPrompts[1]).toContain('上次偏离：禁止重写无关页面')
-    expect(h.workerPrompts[1]).toContain('planner 的交接说明：它把改个按钮做成了重写整页')
+    expect(h.workerPrompts[1]).toContain('判定的人的交接说明：工人把改个按钮做成了重写整页')
   })
 })

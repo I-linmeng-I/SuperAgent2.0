@@ -54,7 +54,7 @@ describe('inbound-formats', () => {
     expect(resCard?.cardAction?.value).toEqual({ action: 'approve' })
   })
 
-  it('start-service 按钮允许同一张卡反复点（重开），合并审批仍只处理一次', async () => {
+  it('start-service / open-worktree 按钮允许同一张卡反复点，合并审批仍只处理一次', async () => {
     const dedup = new Dedup(1000)
     const attachments = { processAttachments: vi.fn().mockResolvedValue({ files: [] }) } as any
     const burstBuffer = {
@@ -86,6 +86,18 @@ describe('inbound-formats', () => {
     // 记账后仍然放行：启动服务 = 重开，点多少次都要能用
     const second = await handler.handleCardAction(startEvt, client)
     expect(second?.kind).toBe('card_action')
+
+    // 「打开工作目录」同理：不改任何状态，随时想再开一次
+    const openEvt = {
+      messageId: 'm5',
+      chatId: 'c1',
+      operator: { openId: 'u1', name: 'User1' },
+      action: { value: { action: 'open-worktree', taskId: 't1', projectId: 'proj1' } },
+    } as unknown as CardActionEvent
+    const openedFirst = await handler.handleCardAction(openEvt, client)
+    expect(openedFirst?.kind).toBe('card_action')
+    handler.markProcessed(openedFirst!)
+    expect((await handler.handleCardAction(openEvt, client))?.kind).toBe('card_action')
 
     const approveEvt = {
       messageId: 'm4',

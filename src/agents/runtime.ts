@@ -10,6 +10,7 @@
 import type {
   ActivityEvent,
   ContextUsage,
+  HarnessKind,
   RewindMode,
   RewindPoints,
   RewindResult,
@@ -23,7 +24,7 @@ export type Role = 'router' | 'planner' | 'worker' | 'memory'
 
 /** 角色选型：harness + provider + model（`project.json models.<role>`） */
 export interface AgentModelRef {
-  harness: 'copilot' | 'dsh'
+  harness: HarnessKind
   provider: string
   model: string
   contextLength?: number

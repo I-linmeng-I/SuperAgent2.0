@@ -15,6 +15,7 @@ import type {
 } from '../domain/message.js'
 import type { RawTurnAttachment } from '../session/transcript.js'
 import type {
+  MergeCardInput,
   RecallTaskMessagesInput,
   RecallTaskMessagesResult,
   ReplyTarget,
@@ -155,7 +156,10 @@ export interface InboundDeps {
       taskId: string
       chatId: string
       triggerMessageId: string
+      /** 卡片发送失败后用它降级重发 */
       initialText: string
+      /** 建单开场卡（「打开工作目录」按钮）；缺省则只发 `initialText` */
+      initialCard?: MergeCardInput
       title?: string
     }): Promise<{ topicId: string; rootMessageId: string }>
     relay(input: { projectId: string; taskId: string; text: string }): Promise<void>
@@ -572,8 +576,8 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
       : false
     const plannerNote = plannerInFlight
       ? plannerLast
-        ? '审计会话也退回到这一轮之前。'
-        : '审计会话没能回退，下次审计可能仍带着被打断的那一轮，必要时用 /reset。'
+        ? '判定会话也退回到这一轮之前。'
+        : '判定会话没能回退，下次判定可能仍带着被打断的那一轮，必要时用 /reset。'
       : undefined
 
     // 撤回本轮飞书消息（播报卡 / 服务启动卡 / 合并卡 / 产物图文件）。
@@ -1060,7 +1064,7 @@ async function handleCommand(
         projectId: msg.projectId,
         taskId,
         sourceId: `force-settle-ack:${msg.messageId}`,
-        text: '收到 /force-settle，正在中止当前轮、重跑门禁并对齐基线…',
+        text: '收到 /force-settle，正在中止当前轮、重跑检查项并对齐基线…',
         ...mentionField(msg),
       })
       .catch(reportFailure(deps, msg, taskId, '/force-settle 回执'))
@@ -1115,7 +1119,7 @@ async function handleCommand(
           taskId,
           sourceId: `force-settle-card:${msg.messageId}`,
           text: withWorktreeNotice(
-            '✅ 基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回 / 驳回。门禁没过的话，卡片提醒区会写明是哪一条。',
+            '✅ 基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回 / 驳回。检查项没过的话，卡片提醒区会写明是哪一条。',
             deps.worktreePathFor(msg.projectId, taskId),
           ),
           ...mentionField(msg),
@@ -1249,7 +1253,7 @@ async function handleCommand(
         projectId: msg.projectId,
         taskId,
         userId: msg.userId,
-        text: '用法：/verbose on|off（on = 每棒完整播报；off = 每棒只发工人行 + 判定词）',
+        text: '用法：/verbose on|off（on = 每轮完整播报；off = 每轮只发工人行 + 判定词）',
       })
       return
     }
@@ -1261,8 +1265,8 @@ async function handleCommand(
       sourceId: `verbose:${msg.messageId}`,
       text:
         detail === 'full'
-          ? '已切到完整播报（每棒附门禁摘要与章程变更）。'
-          : '已切到精简播报（每棒只发工人行 + 判定词；仍每棒都发）。',
+          ? '已切到完整播报（每轮附检查项摘要与任务要求变更）。'
+          : '已切到精简播报（每轮只发工人行 + 判定词；仍每轮都发）。',
       ...mentionField(msg),
     })
     return
@@ -1325,7 +1329,7 @@ export async function describeStatus(
   lines.push(
     charter
       ? `[planner] 阶段 ${charter.phase} · 当前 ${charter.current_agent || '-'} · 计数器 restart ${charter.counters.auto_restart} / reject ${charter.counters.reject_streak} / gate ${charter.counters.gate_fail_streak}`
-      : '[planner] 该任务还没有章程。',
+      : '[planner] 该任务还没有任务要求。',
   )
 
   const workerProgress = deps.runtime.progress(`worker:${projectId}/${taskId}`)
@@ -1336,7 +1340,7 @@ export async function describeStatus(
     )
   } else if (reviewProgress) {
     lines.push(
-      `运行：审计进行中（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）`,
+      `运行：判定进行中（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）`,
     )
   } else {
     lines.push('运行：空闲（没有在跑的会话）')
@@ -1572,7 +1576,7 @@ async function rewindWorkerRound(
   if (problems.length === 0 && (conversation === 'ok' || files === 'restored')) {
     const parts = [
       conversation === 'ok' ? '会话已回退' : '会话未动（在飞轮次不可确认）',
-      files === 'restored' ? '文件已还原到本棒开始前' : '没有可用的工作区快照',
+      files === 'restored' ? '文件已还原到这一轮开始前' : '没有可用的工作区快照',
     ]
     return {
       rewound: true,
@@ -1728,7 +1732,7 @@ async function switchTaskToDefaultWorkflow(
       projectId: msg.projectId,
       taskId,
       userId: msg.userId,
-      text: '这个任务没有章程（建单时写入失败），改不了工作流。请在话题之外重新发一条消息开新任务。',
+      text: '这个任务没有任务要求（建单时写入失败），改不了工作流。请在话题之外重新发一条消息开新任务。',
     })
     return false
   }
@@ -1954,21 +1958,24 @@ async function createTask(
   const taskId = deps.newTaskId()
   const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
   // 先建话题：后续所有 handoff 都靠 (projectId, taskId) 定位话题（sendToTask）
+  const rawOpening = bootstrap
+    ? BOOTSTRAP_OPENING
+    : options.workflowOverride
+      ? '[planner] 收到，这条任务用默认单角色流程处理。'
+      : '[planner] 收到，开始拆解这条任务。'
   const topic = await deps.taskTopic.open({
     projectId: msg.projectId,
     taskId,
     chatId: msg.chatId,
     triggerMessageId: msg.messageId,
-    // 开场就把 worktree 摆出来（纯文本消息，不加反引号）：用户随时能进去看 / 改
-    initialText: withWorktreeNotice(
-      bootstrap
-        ? BOOTSTRAP_OPENING
-        : options.workflowOverride
-          ? '[planner] 收到，这条任务用默认单角色流程处理。'
-          : '[planner] 收到，开始拆解这条任务。',
-      worktreePath,
-      { markdown: false },
-    ),
+    // 卡片发不出去时 `openTaskTopic` 拿这句降级重发 —— 建话题不能因为卡片格式失败而失败
+    initialText: withWorktreeNotice(rawOpening, worktreePath, { markdown: false }),
+    initialCard: {
+      projectId: msg.projectId,
+      taskId,
+      body: withWorktreeNotice(rawOpening, worktreePath),
+      buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
+    },
     title: toTaskTitle(title),
   })
   // 建 worktree 是任务的地基：失败必须通知到人，否则用户只看到「开始拆解」然后永远没下文。
@@ -2209,7 +2216,7 @@ async function loadSnapshotOrExplain(
       projectId: msg.projectId,
       taskId,
       userId: msg.userId,
-      text: '这个任务没建成（建单时任务章程写入失败），在本话题里继续发消息也没用。请**在这个话题之外**重新发一条消息，我会开一个新任务。',
+      text: '这个任务没建成（建单时任务要求写入失败），在本话题里继续发消息也没用。请**在这个话题之外**重新发一条消息，我会开一个新任务。',
     })
     return undefined
   }
@@ -2442,7 +2449,7 @@ async function runTaskRounds(
     const baseOutput =
       snapshot.charter.bootstrap === true
         ? BOOTSTRAP_SCRIPT
-        : (snapshot.workflow.find((role) => role.role === current)?.expectedOutput ?? '完成本棒')
+        : (snapshot.workflow.find((role) => role.role === current)?.expectedOutput ?? '完成这一轮')
     // 本地端口已在建单时分配好（避开其他任务与已监听端口），这里注入给工人，
     // 任何需要监听端口的服务（网页、API、游戏服或带端口的测试）都应绑定它。
     const webPort = snapshot.charter.web_port
@@ -2454,7 +2461,7 @@ async function runTaskRounds(
     const withScope = scope ? `${baseOutput}\n\n${scope}` : baseOutput
     const expectedOutput =
       webPort !== undefined
-        ? `${withScope}\n本任务已分配本地端口 ${webPort}：凡本棒启动的本地服务（网页、API、游戏服等，含 TCP/UDP）或需要绑定端口的测试，必须监听 127.0.0.1:${webPort}（门禁命令也会自动注入 PORT=${webPort} / SUPERAGENT_PORT=${webPort}），并在产出里写出该地址。`
+        ? `${withScope}\n本任务已分配本地端口 ${webPort}：凡这一轮启动的本地服务（网页、API、游戏服等，含 TCP/UDP）或需要绑定端口的测试，必须监听 127.0.0.1:${webPort}（检查命令也会自动注入 PORT=${webPort} / SUPERAGENT_PORT=${webPort}），并在产出里写出该地址。`
         : withScope
 
     const turnAttachmentsBlock =
@@ -2465,8 +2472,8 @@ async function runTaskRounds(
           ? `${payload}\n\n${turnAttachmentsBlock}`
           : payload
         : input === 'reject'
-          ? `审计打回要求修改：\n${payload}`
-          : `上一棒产出：\n${payload}${handoffNote.trim() ? `\n\nplanner 的交接说明：${handoffNote.trim()}` : ''}`
+          ? `判定打回，要求修改：\n${payload}`
+          : `上一轮交回来的内容：\n${payload}${handoffNote.trim() ? `\n\n判定的人的交接说明：${handoffNote.trim()}` : ''}`
 
     // 长轮进度播报（§9.2.1）：一轮动辄一小时，用户在此之前完全看不到过程。
     // 只读执行层快照，不落库；`worker.progressEveryMinutes = 0` 即关闭。
@@ -2726,7 +2733,7 @@ async function runTaskRounds(
         const selfHandoff = audit.decision.to_agent === current
         const stuckSelfLoop = selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF
         if (stuckSelfLoop) {
-          const reason = `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一棒只会拿到工人自己的上一次产出`
+          const reason = `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一轮只会拿到工人自己的上一次产出`
           deps.transcript.appendHandoff(msg.projectId, taskId, {
             sessionId: snapshot.charter.worker_session_id,
             fromAgent: current,
@@ -2846,10 +2853,10 @@ async function runTaskRounds(
         if (audit.summary.status === 'fail') {
           const failedGate = audit.summary.gates?.find((g) => !g.ok)
           parts.push(
-            `门禁失败：${audit.summary.failedId ?? ''}${audit.summary.detail ? `（${audit.summary.detail}）` : ''}`,
+            `检查项失败：${audit.summary.failedId ?? ''}${audit.summary.detail ? `（${audit.summary.detail}）` : ''}`,
           )
           if (failedGate?.outputTail) {
-            parts.push(`门禁输出尾部：\n${failedGate.outputTail.slice(-1200)}`)
+            parts.push(`检查项输出尾部：\n${failedGate.outputTail.slice(-1200)}`)
           }
         }
         payload = parts.join('\n')
@@ -2890,7 +2897,7 @@ async function runTaskRounds(
                 taskId,
                 sourceId: `deviation-restore:${msg.messageId}`,
                 text: withWorktreeNotice(
-                  `偏离重开：没能把工作区回退到本棒开始前（${reason}）。` +
+                  `偏离重开：没能把工作区回退到这一轮开始前（${reason}）。` +
                     '重开的工人会直接在现有文件上继续，合并前请确认。',
                   deps.worktreePathFor(msg.projectId, taskId),
                 ),

@@ -7,9 +7,9 @@
  * 追加同一句话（不另发一条消息，避免刷屏）。
  *
  * 注意两种投递格式：
- * - `sendText` / 卡片正文是 markdown，可以给路径加反引号；
- * - 建单开场走 `replyInThread` 的 `msg_type: 'text'`，反引号会原样露出来 ——
- *   调用方传 `{ markdown: false }`。
+ * - `sendText` / 卡片正文是 markdown，可以给路径加反引号（缺省）；
+ * - 建单开场的**纯文本降级文案**（卡片被飞书拒后 `openTaskTopic` 用它重发）走
+ *   `msg_type: 'text'`，反引号会原样露出来 —— 传 `{ markdown: false }`。
  */
 
 export interface WorktreeNoticeOptions {

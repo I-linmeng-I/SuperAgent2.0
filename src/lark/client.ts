@@ -117,8 +117,17 @@ export interface LarkBotClient extends InboundClientCapabilities, LarkBotClientE
   sendMessage(message: OutboundMessage): Promise<{ messageId: string }>
   /** 撤回机器人自己发出的一条消息（飞书 `im.v1.message.delete`） */
   recallMessage(messageId: string): Promise<RecallMessageResult>
-  /** 对指定消息以话题模式回复（reply_in_thread: true），用于开新任务建话题并获取真实 thread_id */
-  replyInThread(params: { replyToMessageId: string; text: string }): Promise<ReplyInThreadResult>
+  /**
+   * 对指定消息以话题模式回复（reply_in_thread: true），用于开新任务建话题并获取真实 thread_id。
+   *
+   * `card` 优先于 `text`：开场消息要带按钮（如「打开工作目录」），但建话题与拿
+   * thread_id 只能走 `im.v1.message.reply`，而 `sendMessage` 的 `{card}` 走的是 create。
+   */
+  replyInThread(params: {
+    replyToMessageId: string
+    text?: string
+    card?: object
+  }): Promise<ReplyInThreadResult>
   fetchGrantedScopes(): Promise<string[]>
   /** 已订阅事件 / 卡片回调；拿不到的维度用 checked=false 标未知（Fake 客户端可不实现） */
   fetchSubscriptions?(): Promise<AppSubscriptions>
@@ -561,15 +570,22 @@ export class RealLarkBotClient implements LarkBotClient {
 
   async replyInThread(params: {
     replyToMessageId: string
-    text: string
+    text?: string
+    card?: object
   }): Promise<ReplyInThreadResult> {
     const resp = await this.channel.rawClient.im.v1.message.reply({
       path: { message_id: params.replyToMessageId },
-      data: {
-        msg_type: 'text',
-        content: JSON.stringify({ text: params.text }),
-        reply_in_thread: true,
-      },
+      data: params.card
+        ? {
+            msg_type: 'interactive',
+            content: JSON.stringify(params.card),
+            reply_in_thread: true,
+          }
+        : {
+            msg_type: 'text',
+            content: JSON.stringify({ text: params.text ?? '' }),
+            reply_in_thread: true,
+          },
     })
     if (resp.code !== undefined && resp.code !== 0) {
       throw new Error(`Feishu im.v1.message.reply failed: code=${resp.code} msg=${resp.msg ?? ''}`)

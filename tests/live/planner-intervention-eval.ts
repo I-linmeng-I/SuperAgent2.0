@@ -388,7 +388,7 @@ async function main() {
             expectedOutput: c.expectedOutput,
             ...(c.userMessage ? { userMessage: c.userMessage } : {}),
             workerOutput: c.workerOutput,
-            instruction: '本轮是每一棒交回来的常规审计；gate_result=none',
+            instruction: '这一轮是工人干完交回来的常规判定；gate_result=none',
             roleBlock,
           })
           const repMarks: string[] = []

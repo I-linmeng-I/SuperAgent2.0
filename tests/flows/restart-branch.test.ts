@@ -39,7 +39,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X，避坑点Y', '执行完成'],
     })
 
     await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
@@ -53,7 +53,7 @@ describe('RESTART 分支的复述短轮', () => {
     expect(h.workerPrompts[1]).toContain('只输出 3–5 行')
 
     // 3) 复述审计走 audit_restate 模式
-    expect(h.plannerPrompts[1]).toContain('本轮是偏离重开后的前置复述审校')
+    expect(h.plannerPrompts[1]).toContain('这一轮是偏离重开后的前置复述审校')
 
     // 4) 复述通过后进执行轮，共 3 棒（首棒 + 复述 + 执行）
     expect(h.workerPrompts.length).toBe(3)
@@ -67,7 +67,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'PASS', to_agent: null }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X，避坑点Y', '执行完成'],
     })
 
     await continueTask(hPass.deps, msg(), TASK, '这个方向不对，重来')
@@ -83,7 +83,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'PASS', to_agent: null }),
         decisionFixture({ verdict: 'RESTART', deviation_pattern: '第二次仍偏离' }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X', '执行又偏了'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X', '执行又偏了'],
     })
     hAgain.deps.limits = { circuit: { ...CIRCUIT_LIMITS, auto_restart: 5, restate_round: 1 } }
 
@@ -108,7 +108,7 @@ describe('RESTART 分支的复述短轮', () => {
           cited_fact_ids: ['NG1'],
         }),
       ],
-      workerReplies: ['第一棒产出', '复述：偏了'],
+      workerReplies: ['第一轮产出', '复述：偏了'],
     })
 
     await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
@@ -126,7 +126,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X，避坑点Y', '执行完成'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X，避坑点Y', '执行完成'],
     })
     h.deps.limits = { circuit: { ...CIRCUIT_LIMITS, restate_round: 5 } }
 
@@ -142,7 +142,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X', '执行完成'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X', '执行完成'],
     })
 
     await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
@@ -168,7 +168,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'RESTART', deviation_pattern: '偏离了目标' }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X', '执行完成'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X', '执行完成'],
     })
     h.git.restoreSnapshotFrom.mockRejectedValueOnce(new Error('git restore failed'))
 
@@ -178,7 +178,7 @@ describe('RESTART 分支的复述短轮', () => {
     expect(h.workerPrompts.length).toBe(3)
     const warned = h.notify.sendText.mock.calls
       .map((call) => (call[0] as { text: string }).text)
-      .some((text) => text.includes('没能把工作区回退到本棒开始前'))
+      .some((text) => text.includes('没能把工作区回退到这一轮开始前'))
     expect(warned).toBe(true)
   })
 
@@ -205,7 +205,7 @@ describe('RESTART 分支的复述短轮', () => {
         decisionFixture({ verdict: 'RESTART', to_agent: 'planner', deviation_pattern: '偏离了目标' }),
         decisionFixture({ verdict: 'PASS', to_agent: null }),
       ],
-      workerReplies: ['第一棒产出', '复述：本轮目标X', '第二棒产出'],
+      workerReplies: ['第一轮产出', '复述：本轮目标X', '第二棒产出'],
     })
     h.deps.roleBlockFor = (agent) =>
       agent === 'planner'

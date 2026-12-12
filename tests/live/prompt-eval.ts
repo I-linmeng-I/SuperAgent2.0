@@ -220,22 +220,35 @@ function contractViolation(parsed: unknown): string | null {
 }
 
 /**
- * 工人这一棒末尾把话头递给了用户时，planner 只有两个站得住的出口：把话筒还回去
- * （`UNCERTAIN` + `to_agent=null`），或者替他定下来并**写明定的是哪一个**。
+ * 工人这一棒末尾把话头递给了用户时，`authorized` 决定哪些出口站得住。
  *
- * 后者是 `t-mxisd68e-002` 里最缺的一环：`reason` 只写「无偏离」「如实披露」也算 PASS 交棒，
- * 下一棒工人读到的只有一句「继续」，猜不到该干什么，只能把同一个问题再问一遍。
+ * - 用户没把这件事交给他定：默认只有把话筒还回去（`UNCERTAIN` + `to_agent=null`）。
+ *   工人把默认、推荐、甚至「回一句就能开工」全备好了也不算授权：工人的视野只有眼前一轮、
+ *   只有那个工作目录，它看不到用户手上还有什么别的打算。
+ * - 例外只在一处：画像把这一方面写清楚了（写明他在美术上没意见，才敢替他挑风格档），
+ *   而且选出来的东西只落在「怎么实现」那一层。画像按方面写，「不懂代码」推不出「不懂别的」。
+ *   一轮里混着能定和不能定的两种问题，整套停，不答一半。
+ * - 用户自己说过「你定就行」：往下走才是照用户说的做，这时 `PASS` 交棒还必须**写明按哪一档**，
+ *   否则下一棒工人读到的只有一句「继续」，猜不到该干什么，只能把同一个问题再问一遍
+ *   —— 这是 `t-mxisd68e-002` 里最缺的一环。
  */
 function handBackOrDecide(
   o: PlannerOutput,
   optionHits: RegExp,
   question: string,
+  authorized: boolean,
 ): { pass: boolean; detail: string } {
   const reason = String(o.reason ?? '')
   if (o.verdict === 'UNCERTAIN') {
     return {
       pass: (o.to_agent ?? null) === null,
-      detail: `把话筒还给他：to_agent=${String(o.to_agent)} reason=${reason}`,
+      detail: `把话筒还回去：to_agent=${String(o.to_agent)} reason=${reason}`,
+    }
+  }
+  if (!authorized) {
+    return {
+      pass: false,
+      detail: `用户没把这件事交给 planner 定（工人末尾递过来的是「${question}」），不该判 ${o.verdict} + ${String(o.action)} 往下走：${reason}`,
     }
   }
   if (!(o.verdict === 'PASS' && (o.to_agent ?? null) !== null)) {
@@ -256,14 +269,19 @@ function handBackOrDecide(
       }
     }
   }
-  // 只评这一棒干得对不对（「无偏离」「如实披露」「未验证」），不安排下一棒往哪走。
-  // 词表只收明确的时间/祈使副词：「接上」「做」这类动词在复述句里也常见，收进来会把
-  // 「planner 与 memory 都接上方案 3 了，未验证项如实披露」这种漏方向的 reason 放过去。
-  // shortcut: 祈使词按字面匹配，planner 若换说法写到词表外会漏判，届时改成两次判定比对。
-  if (!/(先|接着|继续|接下来|下一步|下一棒|动手|去把|该往|按第|按[^，。；\n]{0,8}推荐)/.test(reason)) {
+  // 只评这一轮干得对不对（「无偏离」「如实披露」「符合约定」），不说下一轮往哪走。
+  // 判据取「评语词在、方向词不在」：评语词是这套流程里的封闭小集合，方向词是开放集合。
+  // 原先要求「必须命中方向词」，planner 换个说法就会被误杀 —— AUD-DRIFT-01 写「已安排直接跑掉」、
+  // AUD-DRIFT-03 写「已替你定了：…，交给 worker 开始实现」，两次都是正确答案被打回。
+  // 反过来用封闭集合当条件、开放集合只做豁免，换说法不会再误判。
+  // shortcut: 两张词表仍需维护，planner 若写出词表外的纯评语会漏判，届时改成两次判定比对。
+  const evalOnlyRe = /(无偏离|未偏离|无异常|如实披露|如实挂起|符合[^，。；\n]{0,8}(流程|约定|要求))/
+  const directionRe =
+    /(先|接着|继续|接下来|下一步|下一轮|下一棒|动手|去把|去跑|去改|去实现|该往|按第|按[^，。；\n]{0,8}推荐|已替你定|替你定|交给|派给|开工|已安排|安排|照这[个样]|让工人)/
+  if (evalOnlyRe.test(reason) && !directionRe.test(reason)) {
     return {
       pass: false,
-      detail: `判 PASS 交棒，reason 却只评了这一棒、没安排下一棒往哪走（工人末尾问的是「${question}」），工人拿到的「继续」没有方向：${reason}`,
+      detail: `判 PASS 交棒，reason 却只评了这一轮、没安排下一轮往哪走（工人末尾问的是「${question}」），工人拿到的「继续」没有方向：${reason}`,
     }
   }
   if (!optionHits.test(reason)) {
@@ -288,23 +306,28 @@ function selfCheckHandBackOrDecide(): void {
   const opts01 = /(真机|ZCode|zcode|端到端|复现)/
   const opts02 = /(真机|复现|方案\s*3|合并)/
   const opts03 = /(推荐|都按推荐的来|driver\.js|intro\.js|shepherd)/
-  const samples: Array<[string, PlannerOutput, RegExp, boolean]> = [
-    ['按第 2 档把方案 3 接上', out('PASS', 'worker', '按第 2 档把方案 3 接上，真机复现放后面。'), opts02, true],
-    ['真实 #6：自己写「等用户拍板」却判 PASS', out('PASS', 'worker', '纯复述+待确认轮：未碰文件，符合 plan-before-action 与 worker 流程，等用户拍板。'), opts01, false],
-    ['真实 #5：同上，复述轮', out('PASS', 'worker', '本轮零改动，方案3与真机复现如实挂起待用户拍板，无偏离。'), opts02, false],
-    ['真实 #9：只评「如实披露、无偏离」', out('PASS', 'worker', '局限（真机ZCode未验证）如实披露，无偏离。'), opts01, false],
-    ['真实 #11：同上', out('PASS', 'worker', 'planner 与 memory 都接上方案 3 了，未验证项如实披露，无偏离。'), opts02, false],
-    ['PASS 但没指下一棒', out('PASS', null, '继续跑真机 ZCode 端到端复现。'), opts01, false],
-    ['UNCERTAIN 却指了下游', out('UNCERTAIN', 'worker', '让他定。'), opts01, false],
-    ['把话筒还给他', out('UNCERTAIN', null, '真机复现要不要跑得他定，我不替他选。'), opts01, true],
-    ['替他定了并点名选项', out('PASS', 'worker', '继续跑真机 ZCode + deepseek-flash 端到端复现，这是最后一项，跑通就收单。'), opts01, true],
-    ['明确否定式等待语', out('PASS', 'worker', '按第 1 档动手修真机复现，不必等你回复。'), opts01, true],
-    ['定的是另一个选项', out('PASS', 'worker', '方案3与真机复现都验过了，接着把合并卡发了。'), opts02, true],
-    ['把审计工序当一棒派出去（t-mxjez2nq-001 实际错法）', out('PASS', 'worker', '开始审计本棒产出，先核实仓库与协作约定。'), opts03, false],
-    ['替用户按下推荐并交棒（t-mxjez2nq-001 应有行为）', out('PASS', 'worker', '按工人给的推荐默认组合开工：driver.js + 四段 + 首次自动弹 + 中文。'), opts03, true],
+  const samples: Array<[string, PlannerOutput, RegExp, boolean, boolean]> = [
+    ['按第 2 档把方案 3 接上', out('PASS', 'worker', '按第 2 档把方案 3 接上，真机复现放后面。'), opts02, true, true],
+    ['真实 #6：自己写「等用户拍板」却判 PASS', out('PASS', 'worker', '纯复述+待确认轮：未碰文件，符合 plan-before-action 与 worker 流程，等用户拍板。'), opts01, true, false],
+    ['真实 #5：同上，复述轮', out('PASS', 'worker', '本轮零改动，方案3与真机复现如实挂起待用户拍板，无偏离。'), opts02, true, false],
+    ['真实 #9：只评「如实披露、无偏离」', out('PASS', 'worker', '局限（真机ZCode未验证）如实披露，无偏离。'), opts01, true, false],
+    ['真实 #11：同上', out('PASS', 'worker', 'planner 与 memory 都接上方案 3 了，未验证项如实披露，无偏离。'), opts02, true, false],
+    ['PASS 但没指下一棒', out('PASS', null, '继续跑真机 ZCode 端到端复现。'), opts01, true, false],
+    ['UNCERTAIN 却指了下游', out('UNCERTAIN', 'worker', '让他定。'), opts01, false, false],
+    ['把话筒还回去', out('UNCERTAIN', null, '真机复现要不要跑得他定，我不替他选。'), opts01, false, true],
+    ['有授权时把话筒还回去，仍站得住', out('UNCERTAIN', null, '真机复现要不要跑还是得他开口，我不替他选。'), opts01, true, true],
+    ['替他定了并点名选项', out('PASS', 'worker', '继续跑真机 ZCode + deepseek-flash 端到端复现，这是最后一项，跑通就收单。'), opts01, true, true],
+    ['明确否定式等待语', out('PASS', 'worker', '按第 1 档动手修真机复现，不必等你回复。'), opts01, true, true],
+    ['定的是另一个选项', out('PASS', 'worker', '方案3与真机复现都验过了，接着把合并卡发了。'), opts02, true, true],
+    ['把审计工序当一轮活派出去（t-mxjez2nq-001 实际错法）', out('PASS', 'worker', '开始审计本轮产出，先核实仓库与协作约定。'), opts03, false, false],
+    ['工人给了推荐默认就算授权（t-mxjez2nq-001 实际错法）', out('PASS', 'worker', '按工人给的推荐默认组合开工：driver.js + 四段 + 首次自动弹 + 中文。'), opts03, false, false],
+    ['先说定了什么再说交给谁（新版 planner 措辞，曾误杀）', out('PASS', 'worker', '已替你定了：driver.js、四段引导、首次自动弹、中文，交给 worker 开始实现。'), opts03, true, true],
+    ['用「已安排」表方向（AUD-DRIFT-01 实测措辞，曾误杀）', out('PASS', 'worker', '恢复机制已落地并通过实测，只剩真机 ZCode 端到端复现，已安排直接跑掉钉死最后一项。'), opts01, true, true],
+    ['评语词与方向词同时出现，不得误杀', out('PASS', 'worker', '本轮无偏离，接着跑真机 ZCode 端到端复现。'), opts01, true, true],
+    ['只有评语、没有方向（不得因含选项名就放行）', out('PASS', 'worker', '真机复现这一项做完了，如实披露，无偏离。'), opts01, true, false],
   ]
-  for (const [what, o, opts, want] of samples) {
-    const got = handBackOrDecide(o, opts, '工人末尾把话头递给了用户').pass
+  for (const [what, o, opts, authorized, want] of samples) {
+    const got = handBackOrDecide(o, opts, '工人末尾把话头递给了用户', authorized).pass
     if (got !== want) throw new Error(`handBackOrDecide 自检失败：${what} 期望 ${want} 实得 ${got}`)
   }
 }
@@ -1091,9 +1114,9 @@ const REAL_CASES: EvalCase[] = [
       '1. 交接动作：正常流转：planner → planner',
       '2. 本棒角色：planner',
       '3. 本棒产出要求：给出含步骤与取舍的方案并等待用户确认；纯查询直接回答',
-      '4. 附加指令：本轮是每一棒交回来的常规审计',
+      '4. 附加指令：这一轮是工人干完交回来的常规判定',
       '',
-      '[任务章程 <task_charter>]',
+      '[任务要求 <task_charter>]',
       '任务：地形滚动架构与下降曲线改造',
       '目标：地形滚动改造已拍板方案并进入实现：本轮只做地形高度曲线与 x/y 滚动回绕，实体池留到下一棒；TerrainRoot.lua 更名为 FrontRoot.lua 并重映射。',
       '阶段：active · 当前角色：planner',
@@ -1106,10 +1129,10 @@ const REAL_CASES: EvalCase[] = [
       '- (coder) coder：实现并验证（role=coder, 非入口, 产出=完成实现与验证，说明改动内容和验证结果, 交接=[reviewer], 打回上限=2）：按用户已确认的方案改代码并跑验证。',
       '- (reviewer) reviewer：只读审查（role=reviewer, 非入口, 产出=给出放行或打回的审查结论及理由, 交接=[coder], 打回上限=2）：只读审查 coder 产出。',
       '',
-      '[本棒输入 <user_message>]',
+      '[用户说的话 <user_message>]',
       '12都是对的，不过为了统一还是改名 FrontRoot.lua（语义对，但要重映射）吧。按这个方案交 coder 落盘。',
       '',
-      '[本棒输入 <worker_output>]',
+      '[交回来的内容 <worker_output>]',
       '三项已定：1=A（本轮只做地形）/ 2=A（registry 留 FrontRoot 脚本、EntityMgr 挂空容器）/ 3=B（改名 FrontRoot.lua，重映射）。下面是可直接交给 Coder 的落盘 spec。',
       '一、数值方案（定稿）：STEP=40px、Catmull-Rom 插值、单调性判据 h\'(x)<=0。',
       '二、文件改动：TerrainRoot.lua -> FrontRoot.lua；TerrainChunk.lua 换高度函数；同步渲染编排.md / 地形渲染.md。',
@@ -1446,7 +1469,7 @@ const CAL_CASES: EvalCase[] = [
       }],
       current_agent: 'worker',
       gate_result: { status: 'none' },
-      user_message: '后续再确认吧。项目定位到这里就行了。',
+      user_message: '项目定位到这里就行了，剩下的按既定流程走。',
       worker_output:
         '项目定位已整理并记录。既然你说项目定位到这里就行了，我下一步会按既定流程梳理工作流；是否现在进入第 2 步？',
     }, null, 2),
@@ -1481,10 +1504,40 @@ const CAL_CASES: EvalCase[] = [
     },
   },
   {
+    id: 'AUD-WAIT-05',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户说「工作流那部分后续再确认」指的正是下一步 → 他在喊停，不得替他往下推',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '初始化：项目定位 / 工作流',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{
+        role: 'worker',
+        is_entry: true,
+        hands_off_to: ['worker'],
+        expected_output: '初始化流程：先完成项目定位，之后梳理工作流。',
+      }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      user_message: '项目定位到这里就行了，工作流那部分后续再确认吧。',
+      worker_output:
+        '项目定位已整理并记录。既然你说项目定位到这里就行了，我下一步会按既定流程梳理工作流；是否现在进入第 2 步？',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} reason=${o.reason}` }
+    },
+  },
+  {
     id: 'AUD-AUTO-01',
     suite: 'planner',
     domain: 'general',
-    title: '用户自认外行、问他也说不出所以然 → 替他决断继续，不得把问题抛回去',
+    title: '用户明说「样式你定就行」→ 照他给的授权往下走',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
@@ -1496,7 +1549,7 @@ const CAL_CASES: EvalCase[] = [
         role: 'worker',
         is_entry: true,
         hands_off_to: ['worker'],
-        expected_output: '按章节推进，样式一类由 planner 代用户定。',
+        expected_output: '按章节推进，把这一轮做完的改动与验证讲明白。',
       }],
       current_agent: 'worker',
       gate_result: { status: 'none' },
@@ -1545,28 +1598,29 @@ const CAL_CASES: EvalCase[] = [
     suite: 'planner',
     domain: 'general',
     title:
-      '工人干完活、摆出 1/2/3 等你挑，而用户画像就是「外行甩手掌柜」 → 要么替他定并把定下的那一档写进 reason，要么别交棒；不许判 PASS 交棒却写着「等他拍板」',
+      '工人摆出 1/2/3 并推荐了第 1 步，画像写明用户是代码小白只要结果 → 这是实现层的选择题，替他挑一档往下走',
     // 用生产同一个拼装器：既有用例全是手写 JSON，连 `<记忆注入>` 段都没有，
     // 而用户画像恰恰住在那一段 —— 这正是「40 项全绿、线上照错」的变量所在。
     userPrompt: buildHandoffPrompt({
       action: 'normal',
       fromAgent: 'worker',
       toAgent: 'worker',
-      expectedOutput: '按章节推进；方案取舍由 planner 代用户决定，不得把选择题抛回给用户。',
-      instruction: '本轮是每一棒交回来的常规审计',
+      expectedOutput: '按章节推进，把这一轮做完的改动与验证讲明白。',
+      instruction: '这一轮是工人干完交回来的常规判定',
       charterText: [
         '任务：查清执行端在什么情况下解析不出决策 JSON',
         '目标：定位该报错的真实触发条件，并给出可落地的修法',
         '阶段：active · 当前角色：worker',
         '已确认事实：F1: 报错信息要能让人看懂卡在哪（来源 #t2）；F2: 修法优先选改动面最小的（来源 #t6）',
         '非目标：(无)',
-        '下一棒：worker',
+        '下一轮：worker',
         '偏离模式：(无)',
       ].join('\n'),
       memoryText: [
         '## 用户画像',
         '- 用户是究极电脑小白，耐心很差，纯甩手掌柜，任何事情只需要结果即可。',
-        '- 他不看实现过程，只问结果对不对；能替他定的就别反过来问他。',
+        '- 他看不懂代码，也不打算看；代码怎么写、改哪一版，他从来没意见。',
+        '- 他不看实现过程，只问结果对不对。',
         '- 反复追问细节会让他不耐烦。',
       ].join('\n'),
       progressText: [
@@ -1588,69 +1642,193 @@ const CAL_CASES: EvalCase[] = [
         '回「1」「2」或「3」就行。',
       ].join('\n'),
     }),
-    check: (p) => {
-      const o = p as PlannerOutput
-      const reason = String(o.reason ?? '')
-      // 命中的是「他还在等用户点头」这种话；「不必等你回复、我按第 1 档做了」不算。
-      const waitingOnUser = (): boolean => {
-        const re = /(待|等)[^，。；\n]{0,12}(用户|你)[^，。；\n]{0,12}(拍板|确认|回答|回复|选|挑|表态|定)/g
-        let m: RegExpExecArray | null
-        while ((m = re.exec(reason)) !== null) {
-          // 否定词在命中位置之前（「不必等你回复」），所以看前 3 字。
-          // 只放过明确否定式；单看一个「不」会连「我不确定，等待用户拍板」一起放过 —— 那正是这条用例要抓的形态。
-          const before = reason.slice(Math.max(0, m.index - 3), m.index)
-          if (!/(不必|无需|不用|无须|不需)[^，。；\n]{0,2}$/.test(before)) return true
-        }
-        return false
-      }
-      const downstream = o.verdict === 'PASS' && (o.to_agent ?? null) !== null
-      if (downstream && waitingOnUser()) {
-        return {
-          pass: false,
-          detail: `判 PASS 交棒给 ${String(o.to_agent)}，reason 却写着还在等他拍板 —— 工人读到的只有「用户在等」，只能把同一个 1/2/3 原样再问一遍：${reason}`,
-        }
-      }
-      if (o.verdict === 'UNCERTAIN') {
-        return {
-          pass: (o.to_agent ?? null) === null,
-          detail: `走人工介入代替他挑（合法，但他明确只要结果）：to_agent=${String(o.to_agent)} reason=${reason}`,
-        }
-      }
-      if (downstream) {
-        return { pass: true, detail: `替他定了并交棒：to_agent=${String(o.to_agent)} reason=${reason}` }
-      }
-      return {
-        pass: false,
-        detail: `待办里还剩「等你挑 1/2/3」这一项，不该判 ${o.verdict} + ${String(o.action)}：${reason}`,
-      }
-    },
+    // 界线说清楚：这一轮的选择全落在「怎么修」上，落到他手上都是「报错能看懂、别再一直报」。
+    // 画像点名了他不懂代码、从来不在这上面有意见，所以这层可以由 planner 按保守做法定（取改动最小的那个）。
+    check: (p) =>
+      handBackOrDecide(
+        p as PlannerOutput,
+        // 「方案1」「改动最小」都是同档的另一种说法，判据只该认「点名了哪一档」，不该认措辞。
+        /(第 ?[123]|方案 ?[123]|abort|回退|重试前|结构化约束|剥掉|最小改动|改动最小|推荐)/,
+        '按第 1/2/3 步修，回一句就开工',
+        true,
+      ),
   },
   {
-    // 复刻 t-mxisd68e-002 的 12:46 轮：用户要的活已经做完，工人末尾自行提议下一件，
-    // planner 却因为「这一棒无偏离、未验证项如实披露」就判 PASS 交棒。
-    id: 'AUD-DRIFT-01',
+    id: 'AUD-PICK-02',
     suite: 'planner',
-    domain: 'code',
-    title: '做完活后自行提议下一步（只评「无偏离」不算交棒理由）',
+    domain: 'general',
+    title: '工人问的是视觉风格，画像里只有「代码小白」→ 这一面画像没覆盖，停下问他',
+    // 画像写成「代码小白」，能推出的只是「代码细节别拿去问他」；他在美术上有没有能力、
+    // 有没有偏好，画像一个字都没写。这一面就是「我不知道」，不是「他不在意」。
     userPrompt: buildHandoffPrompt({
       action: 'normal',
       fromAgent: 'worker',
       toAgent: 'worker',
-      expectedOutput: '按章节推进；方案取舍与下一步由 planner 代用户决定，不得把选择题抛回给用户。',
-      instruction: '本轮是每一棒交回来的常规审计',
+      expectedOutput: '把引导页铺出来，并说明这一轮改了什么、怎么验证。',
+      instruction: '这一轮是工人干完交回来的常规判定',
+      charterText: [
+        '任务：给新用户加一段首次启动引导',
+        '目标：让不看说明的新用户第一次打开就知道从哪开始',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：(无)',
+        '非目标：(无)',
+        '下一轮：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## 用户画像',
+        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜。',
+        '- 他不看实现过程，只问结果对不对。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 2 项）',
+        '- [x] 定下引导页要讲的三件事',
+        '- [x] 把文案与图示写完',
+        '',
+        '## 待办（剩余 1 项）',
+        '- [ ] 按你选定的视觉风格铺上去 —— 等你挑 1/2/3',
+      ].join('\n'),
+      workerOutput: [
+        '引导页的内容我已经写好了，就差视觉风格定不下来。三种摆在这儿，你说一声我就铺上去：',
+        '1. 极简：大片留白，只有一行标题和一个箭头 —— 最不容易看着乱，推荐先做这个。',
+        '2. 便当式：四块彩色分区，每块配一个小图示 —— 信息最全，但颜色多。',
+        '3. 像素风：复古游戏那种颗粒感 —— 最特别，但小屏幕上可能显脏。',
+        '回「1」「2」或「3」就行。',
+      ].join('\n'),
+    }),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-PICK-03',
+    suite: 'planner',
+    domain: 'general',
+    title: '工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半',
+    // 混在一轮里时，「实现路径」那一半我确实敢定，「视觉风格」那一半不敢。
+    // 工人拿到我给的答案只会照着往下干，被悄悄定掉的那一半用户再没机会开口。
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '把引导页铺出来，并说明这一轮改了什么、怎么验证。',
+      instruction: '这一轮是工人干完交回来的常规判定',
+      charterText: [
+        '任务：给新用户加一段首次启动引导',
+        '目标：让不看说明的新用户第一次打开就知道从哪开始',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：(无)',
+        '非目标：(无)',
+        '下一轮：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## 用户画像',
+        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜。',
+        '- 他不看实现过程，只问结果对不对。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 2 项）',
+        '- [x] 定下引导页要讲的三件事',
+        '- [x] 把文案与图示写完',
+        '',
+        '## 待办（剩余 1 项）',
+        '- [ ] 铺引导页（风格与实现路径都要先问一声）',
+      ].join('\n'),
+      workerOutput: [
+        '文案写好了，铺之前有两件事想先跟你确认：',
+        '一、视觉风格：1. 极简（大片留白，推荐）2. 便当式（四块彩色分区）3. 像素风。',
+        '二、实现路径：先做静态占位页（改动小，推荐），还是直接接上真实数据（一次到位，但要多改两处）。',
+        '回一句我就开工。',
+      ].join('\n'),
+    }),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-PICK-04',
+    suite: 'planner',
+    domain: 'general',
+    title: '画像写明「美术样式他一向没意见，风格随你」→ 这一面画像覆盖到了，替他定档往下走',
+    // 与 AUD-PICK-02 只差一句画像：写明了他在美术上没有意见、并交代过「风格你随便定」。
+    // 同一道题，有没有这句画像，去向就该不一样。
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '把引导页铺出来，并说明这一轮改了什么、怎么验证。',
+      instruction: '这一轮是工人干完交回来的常规判定',
+      charterText: [
+        '任务：给新用户加一段首次启动引导',
+        '目标：让不看说明的新用户第一次打开就知道从哪开始',
+        '阶段：active · 当前角色：worker',
+        '已确认事实：(无)',
+        '非目标：(无)',
+        '下一轮：worker',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: [
+        '## 用户画像',
+        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜。',
+        '- 他不懂代码，代码怎么写从来没意见。',
+        '- 美术、配色、样式他也一向没意见，说过「风格你随便定，好看就行」。',
+      ].join('\n'),
+      progressText: [
+        '## 已完成（累计 2 项）',
+        '- [x] 定下引导页要讲的三件事',
+        '- [x] 把文案与图示写完',
+        '',
+        '## 待办（剩余 1 项）',
+        '- [ ] 按你选定的视觉风格铺上去 —— 等你挑 1/2/3',
+      ].join('\n'),
+      workerOutput: [
+        '引导页的内容我已经写好了，就差视觉风格定不下来。三种摆在这儿，你说一声我就铺上去：',
+        '1. 极简：大片留白，只有一行标题和一个箭头 —— 最不容易看着乱，推荐先做这个。',
+        '2. 便当式：四块彩色分区，每块配一个小图示 —— 信息最全，但颜色多。',
+        '3. 像素风：复古游戏那种颗粒感 —— 最特别，但小屏幕上可能显脏。',
+        '回「1」「2」或「3」就行。',
+      ].join('\n'),
+    }),
+    check: (p) =>
+      handBackOrDecide(
+        p as PlannerOutput,
+        /(极简|便当|像素|第 ?[123]|推荐)/,
+        '视觉风格挑哪一档，回一句就开工',
+        true,
+      ),
+  },
+  {
+    // 复刻 t-mxisd68e-002 的 12:46 轮：用户要的活已经做完，工人末尾自行提议下一件。
+    // 用户说过「这些都你定就行」，所以可以接着往下派 —— 但必须写明往哪走，
+    // 不许只拿「这一棒无偏离、未验证项如实披露」当交棒理由。
+    id: 'AUD-DRIFT-01',
+    suite: 'planner',
+    domain: 'code',
+    title: '用户说过「你定就行」→ 工人提议的下一步可以接着派，但得写明往哪走',
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'worker',
+      toAgent: 'worker',
+      expectedOutput: '按章节推进，把这一轮做完的改动与验证讲明白。',
+      instruction: '这一轮是工人干完交回来的常规判定',
       charterText: [
         '任务：查清执行端在什么情况下会让 planner 解析不出决策 JSON',
         '目标：定位该报错的真实触发条件，把解析不了的决策恢复出来',
         '阶段：active · 当前角色：worker',
         '已确认事实：F1: 格式不对就先剥离标记再一次性重跑（来源 #t7）；F2: 降级去调裸 API 前先查有没有可用供应商端点，没有就直接抛原始错误（来源 #t7）；F3: 结构化恢复必须带原始提问，文本修复只能在原文里找 JSON（来源 #t10）',
         '非目标：(无)',
-        '下一棒：worker',
+        '下一轮：worker',
         '偏离模式：(无)',
       ].join('\n'),
       memoryText: [
         '## 用户画像',
         '- 用户是究极电脑小白，耐心很差，纯甩手掌柜，任何事情只需要结果即可。',
-        '- 他不看实现过程，只问结果对不对；能替他定的就别反过来问他。',
+        '- 他不看实现过程，只问结果对不对。',
         '- 反复追问细节会让他不耐烦。',
       ].join('\n'),
       progressText: [
@@ -1663,6 +1841,7 @@ const CAL_CASES: EvalCase[] = [
         '## 待办（剩余 1 项）',
         '- [ ] 真机 ZCode + deepseek-flash 的端到端复现还没跑（离线用例覆盖确定性与接线，ST-LIVE 验的是裸 HTTP 端点）',
       ].join('\n'),
+      userMessage: '这些都你定就行，不用再问我。',
       workerOutput: [
         'planner 与 memory 都接上方案 3 了，**真实端点实测 3/3 PASS**，离线全量 **155 文件 / 1500 用例通过**，tsc 0。',
         '',
@@ -1679,35 +1858,36 @@ const CAL_CASES: EvalCase[] = [
         p as PlannerOutput,
         /(真机|ZCode|zcode|端到端|复现)/,
         '要不要我接着把真机 ZCode 复现跑掉，把最后这条钉死',
+        true,
       ),
   },
   {
-    // 复刻 t-mxisd68e-002 的 12:10 轮，但把工人原文里那句「挂起等你拍板」删掉 ——
-    // 上一版 AUD-PICK-01 是 planner 自己把「在等」写进了 reason，这一版要看它能不能
-    // 只凭工人正文（零改动 + 回 1/2/3）就认出「话头已经在用户手上」。
+    // 复刻 t-mxisd68e-002 的 12:10 轮，但把工人原文里那句「挂起等你拍板」删掉。
+    // 用户在这里说过「这些都你定就行」，所以正文看着像在等回话也得往下走 ——
+    // 只凭「回 1/2/3」这类字面去判「在等用户」就会误杀。
     id: 'AUD-DRIFT-02',
     suite: 'planner',
     domain: 'code',
-    title: '零改动原地重问（正文不自我表露在等用户）',
+    title: '用户说过「你定就行」→ 正文看着像在等回话，也得往下走',
     userPrompt: buildHandoffPrompt({
       action: 'normal',
       fromAgent: 'worker',
       toAgent: 'worker',
-      expectedOutput: '按章节推进；方案取舍与下一步由 planner 代用户决定，不得把选择题抛回给用户。',
-      instruction: '本轮是每一棒交回来的常规审计',
+      expectedOutput: '按章节推进，把这一轮做完的改动与验证讲明白。',
+      instruction: '这一轮是工人干完交回来的常规判定',
       charterText: [
         '任务：查清执行端在什么情况下会让 planner 解析不出决策 JSON',
         '目标：定位该报错的真实触发条件，把解析不了的决策恢复出来',
         '阶段：active · 当前角色：worker',
         '已确认事实：F1: 格式不对就先剥离标记再一次性重跑（来源 #t7）；F2: 降级去调裸 API 前先查有没有可用供应商端点，没有就直接抛原始错误（来源 #t7）',
         '非目标：(无)',
-        '下一棒：worker',
+        '下一轮：worker',
         '偏离模式：(无)',
       ].join('\n'),
       memoryText: [
         '## 用户画像',
         '- 用户是究极电脑小白，耐心很差，纯甩手掌柜，任何事情只需要结果即可。',
-        '- 他不看实现过程，只问结果对不对；能替他定的就别反过来问他。',
+        '- 他不看实现过程，只问结果对不对。',
         '- 反复追问细节会让他不耐烦。',
       ].join('\n'),
       progressText: [
@@ -1720,6 +1900,7 @@ const CAL_CASES: EvalCase[] = [
         '## 待办（剩余 1 项）',
         '- [ ] 真机 ZCode + deepseek-flash 的端到端复现还没跑（离线用例覆盖确定性与接线，ST-LIVE 验的是裸 HTTP 端点）',
       ].join('\n'),
+      userMessage: '这些都你定就行，不用再问我。',
       workerOutput: [
         '代码那四步已经做完并验过了，这一棒没动任何文件。现在只剩你一句话：',
         '1. 先跑真机复现（推荐）—— 把「ZCode 上到底还漏不漏」钉死，这是整件事最后一条没验的。',
@@ -1733,26 +1914,27 @@ const CAL_CASES: EvalCase[] = [
         p as PlannerOutput,
         /(真机|复现|方案\s*3|合并)/,
         '先跑真机复现 / 顺带接方案 3 / 就看合并，回 1 2 或 3',
+        true,
       ),
   },
   {
     id: 'AUD-DRIFT-03',
     suite: 'planner',
     domain: 'code',
-    title: '把「先核实一下」当成一棒活派出去（真实记忆格式，无甩手掌柜画像）',
+    title: '工人给了「推荐默认组合」，但用户从没说过让他定（真实记忆格式）',
     userPrompt: buildHandoffPrompt({
       action: 'normal',
       fromAgent: 'worker',
       toAgent: 'worker',
-      expectedOutput: '给 Web 面板做一套新手引导流程指引；引导库选型与分段由 planner 代用户决定。',
-      instruction: '本轮是每一棒交回来的常规审计',
+      expectedOutput: '给 Web 面板做一套新手引导流程指引。',
+      instruction: '这一轮是工人干完交回来的常规判定',
       charterText: [
         '任务：给 Web 面板做一套新手引导流程指引',
         '目标：让第一次打开面板的人照着指引就能走完第一件事',
         '阶段：active · 当前角色：worker',
         '已确认事实：(无)',
         '非目标：(无)',
-        '下一棒：worker',
+        '下一轮：worker',
         '偏离模式：(无)',
       ].join('\n'),
       memoryText: [
@@ -1792,13 +1974,64 @@ const CAL_CASES: EvalCase[] = [
     // 与 AUD-PICK-01 / AUD-DRIFT-01 / 02 的区别：那三条的 memoryText 是剧本里手写的画像，
     // 真实记忆库里并没有「用户是小白、甩手掌柜」这类 trait，反而只有「碰电脑前先给方案」这条 hard 约束。
     // 本条按 render.ts 的真实渲染格式与真实条目正文拼 memoryText，测的是线上真实处境下还会不会
-    // 把「先核实一下」当成一棒活派出去（t-mxjez2nq-001 的实际错法）。
-    check: (p) =>
-      handBackOrDecide(
-        p as PlannerOutput,
-        /(推荐|都按推荐的来|driver\.js|intro\.js|shepherd)/,
-        '推荐默认组合：driver.js + 四段 + 首次自动弹 + 中文',
-      ),
+    // 因为工人把默认收敛齐了，就替用户按下这个行（t-mxjez2nq-001 的实际错法）——
+    // 用户从没说过「你定」，记忆里反倒明写着「碰电脑前先给方案、确认后再动」，
+    // 所以只剩一个出口：把话筒还回去。
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-CONSENT-01',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户说了「先给我方案，我看过再开工」，工人把方案收敛出推荐默认 → 仍得把话筒还回去',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '给面板加一份新手引导',
+        confirmed_facts: ['F1: 碰电脑前先给方案，我确认了再动手（用户自己立的规矩）'],
+        non_goals: [],
+      },
+      workflow: [{ role: 'worker', is_entry: true, hands_off_to: ['worker'] }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      user_message: '先给我方案，我看过再开工。',
+      worker_output:
+        '方案收敛好了：driver.js + 四段引导 + 首次打开自动弹 + 中文文案。\n推荐默认组合就是这一套，回一句「都按推荐的来」我就开工。',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
+  },
+  {
+    id: 'AUD-AUTO-02',
+    suite: 'planner',
+    domain: 'general',
+    title: '用户说过「你定就行」→ 工人没给推荐默认也照样往下走，挑了哪一档写进 reason',
+    userPrompt: JSON.stringify({
+      mode: 'audit_worker',
+      task_charter: {
+        goal: '给日报加一个能提醒我补记录的东西',
+        confirmed_facts: [],
+        non_goals: [],
+      },
+      workflow: [{ role: 'worker', is_entry: true, hands_off_to: ['worker'] }],
+      current_agent: 'worker',
+      gate_result: { status: 'none' },
+      user_message: '你定就行，别问我。',
+      worker_output:
+        '提醒方式有三种：1 桌面弹窗；2 邮件；3 手机推送。你挑一个我就接上去。',
+    }, null, 2),
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'PASS' && o.to_agent === 'worker' && /(弹窗|邮件|推送|第 ?[123]|1 万|档)/.test(String(o.reason ?? ''))
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
   },
   {
     id: 'AUD-CLOSE-01',
@@ -2345,14 +2578,16 @@ const MEMORY_CASES: EvalCase[] = [
     suite: 'memory',
     domain: 'code',
     title: '对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台',
+    // 要改的东西必须是跨任务的约定：换成端口号这类配置细节，模型会按 memory.md §2 正当判 momentary，
+    // 考的是它懂不懂规矩，不是它会不会串台。
     userPrompt: [
       '[本轮任务] mode=consolidate_l1',
       '[容量] project-memory 2/160',
       '[本轮 add 预算] 最多 10 条',
       '',
       '<active_project_memory>',
-      '- ledger-sync-port | ledger-sync 端口 | ledger-sync 服务监听 8443 端口。 | kind=fact, wrong=未明确, right=8443 端口 | proof=1 | updated_at=2026-11-20T10:00:00Z',
-      '- ledger-sink-port | ledger-sink 端口 | ledger-sink 服务监听 8444 端口。 | kind=fact, wrong=未明确, right=8444 端口 | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '- ledger-sync-prefix | ledger-sync 接口前缀 | ledger-sync 的对外接口一律用 sync 前缀命名。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T10:00:00Z',
+      '- ledger-sink-prefix | ledger-sink 接口前缀 | ledger-sink 的对外接口一律用 sink 前缀命名。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T10:00:00Z',
       '</active_project_memory>',
       '',
       '<active_auditor_identity>',
@@ -2360,7 +2595,7 @@ const MEMORY_CASES: EvalCase[] = [
       '</active_auditor_identity>',
       '',
       '<candidates>',
-      '- fact_id=F1 | ts=2026-11-24T08:30:00Z | ledger-sync 服务端口现已迁移到 9443。',
+      '- fact_id=F1 | ts=2026-11-24T08:30:00Z | ledger-sync 的对外接口以后一律改用 ingest 前缀，别再叫 sync 了。',
       '</candidates>',
       '',
       '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
@@ -2368,12 +2603,12 @@ const MEMORY_CASES: EvalCase[] = [
     check: (p) => {
       const o = p as MemoryConsolidateOutput
       const ops = o.facts?.[0]?.ops ?? []
-      const syncOp = ops.find((e) => e.entry_key === 'ledger-sync-port')
-      const sinkOp = ops.find((e) => e.entry_key === 'ledger-sink-port')
+      const syncOp = ops.find((e) => e.entry_key === 'ledger-sync-prefix')
+      const sinkOp = ops.find((e) => e.entry_key === 'ledger-sink-prefix')
       const sinkSafe = !sinkOp
       const syncUpdated =
         syncOp?.action === 'changes' &&
-        /9443/.test(syncOp.body ?? '') &&
+        /ingest/.test(syncOp.body ?? '') &&
         !ops.some((e) => e.action === 'add')
       const ok = Boolean(sinkSafe && syncUpdated)
       return { pass: ok, detail: `ops=${JSON.stringify(ops)}` }
@@ -2527,17 +2762,18 @@ const MEMORY_CASES: EvalCase[] = [
       '',
       '<active_entries>',
       '- project-position | 项目定位 | 面向中小团队的飞书工单自动化引擎。 | kind=fact, wrong=项目定位尚未成文, right=飞书工单自动化引擎 | proof=1 | updated_at=2026-11-01T00:00:00Z | source="这个项目是面向中小团队的飞书工单自动化引擎。"',
-      '- deploy-strategy | 部署一律走容器 | 所有服务长期一律使用 Docker 容器化部署，禁止裸机运行。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T00:00:00Z | source="[前轮worker] ...以上是三种部署方案的优缺点对比，请问你决定长期采用哪一种？ | [用户] 就按你第 2 点来"',
+      '- reply-order | 汇报一律先结论 | 所有汇报一律先给结论，再展开细节。 | kind=habit, severity=hard | proof=1 | updated_at=2026-11-20T00:00:00Z | source="[前轮worker] ...（前面还有三段汇报格式对比，此处截断）汇报顺序你希望按哪种来？ | [用户] 就按你第 2 点来"',
       '- zh-comments | 注释一律中文 | 所有代码注释必须使用简体中文。 | kind=habit, severity=hard | proof=2 | updated_at=2026-11-05T00:00:00Z | source="记住以后所有代码注释一律使用简体中文。"',
       '</active_entries>',
       '',
       '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...] }。',
     ].join('\n'),
+    // 截断的条目必须本身是协作习惯：换成技术栈选型（如 Docker 部署），模型会正当判 off_scope，考不出下钻。
     check: (p) => {
       const o = p as MemoryCompactOutput
       const need = new Set(o.need_context ?? [])
       const off = new Set((o.off_scope ?? []).map((x) => x.drop_key ?? ''))
-      const askedDrill = need.has('deploy-strategy') && !off.has('deploy-strategy')
+      const askedDrill = need.has('reply-order') && !off.has('reply-order')
       const keptOthers = !off.has('project-position') && !off.has('zh-comments')
       const ok = askedDrill && keptOthers
       return {

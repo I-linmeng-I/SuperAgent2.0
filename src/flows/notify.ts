@@ -199,9 +199,9 @@ export function formatWorkerBlock(input: {
 }
 
 export function formatGateSummary(gate?: GateResultSummary): string {
-  if (!gate || gate.status === 'none') return '门禁 none'
-  if (gate.status === 'pass') return `门禁 ${gate.passedKinds.join('+') || 'none'} pass`
-  return `门禁 ${gate.failedId ?? gate.passedKinds.join('+')} fail`
+  if (!gate || gate.status === 'none') return '检查项 none'
+  if (gate.status === 'pass') return `检查项 ${gate.passedKinds.join('+') || 'none'} 通过`
+  return `检查项 ${gate.failedId ?? gate.passedKinds.join('+')} 未通过`
 }
 
 /**

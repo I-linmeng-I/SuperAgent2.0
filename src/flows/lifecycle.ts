@@ -186,7 +186,7 @@ export function buildCreateTaskOps(input: CreateTaskInput): MemoryOp[] {
         bucket: 'workflow',
         entry_key: DEFAULT_WORKER_ROLE,
         title: '单工位默认流程',
-        body: '用户未定义工作流时的默认：一个工人一棒做完即结单',
+        body: '用户未定义工作流时的默认：一个工人一轮做完即结单',
         extra: {
           role: DEFAULT_WORKER_ROLE,
           is_entry: true,

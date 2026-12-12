@@ -6,7 +6,7 @@
  */
 
 import type { InboundMessage } from '../domain/message.js'
-import type { MergeAction, ReplyTarget } from '../domain/ports.js'
+import type { MergeAction, MergeCardInput, ReplyTarget } from '../domain/ports.js'
 
 import { createMaintenanceScheduler, type MaintenanceScheduler } from './maintenance.js'
 import {
@@ -116,6 +116,7 @@ export interface FlowsOptions {
       chatId: string
       triggerMessageId: string
       initialText: string
+      initialCard?: MergeCardInput
       title?: string
     }): Promise<{ topicId: string; rootMessageId: string }>
     relay(input: { projectId: string; taskId: string; text: string }): Promise<void>

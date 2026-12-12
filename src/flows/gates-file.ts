@@ -175,7 +175,7 @@ export function parseGatesFile(raw: string | undefined): GatesReadResult {
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { gates: [], problems: ['gates.json 不是合法 JSON，按无门禁处理'] }
+    return { gates: [], problems: ['gates.json 不是合法 JSON，按没有检查项处理'] }
   }
 
   const list = Array.isArray(parsed)
@@ -185,7 +185,7 @@ export function parseGatesFile(raw: string | undefined): GatesReadResult {
       : undefined
 
   if (!Array.isArray(list)) {
-    return { gates: [], problems: ['gates.json 缺少 gates 数组，按无门禁处理'] }
+    return { gates: [], problems: ['gates.json 缺少 gates 数组，按没有检查项处理'] }
   }
 
   const gates: GateSpec[] = []

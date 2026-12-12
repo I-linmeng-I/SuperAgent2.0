@@ -131,7 +131,7 @@ export function createPanelDataSource(
     closeProjectDb?: (projectId: string) => void
     /** 无活跃任务时热切换项目 harness 后的运行时同步钩子 */
     onHarnessSwitched?: (projectId: string, harness: HarnessKind) => Promise<void>
-    /** 无活跃任务时供应商/模型改动后的运行时同步钩子（重读配置并释放旧会话） */
+    /** 无活跃任务时运行期配置（供应商/模型/思考强度/工人 MCP）改动后的同步钩子（重读配置并释放旧会话） */
     onModelsChanged?: (projectId: string) => Promise<void>
     /** 一键重启后端服务（进程内 shutdown → start）；未提供时面板按钮报 501 */
     restartService?: () => Promise<void>
@@ -168,12 +168,13 @@ export function createPanelDataSource(
     // 项目编辑/删除：只写 project.json，需重启生效；内存清单同步更新，避免面板留着已删的行。
     readProject: (projectId: string) => readProjectEditView(dataDir, projectId),
     saveProject: async (projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView> => {
-      // 换供应商/模型只有在「没有轮次在跑」时才允许热生效；这里先算出「模型配置有没有变」
+      // 换供应商/模型/思考强度/工人 MCP 只有在「没有轮次在跑」时才允许热生效：
+      // 这里先算出「运行时会话构造参数有没有变」
       const active = options.listActiveTasks
         ? await options.listActiveTasks(projectId).catch(() => undefined)
         : undefined
       const before = await readProjectEditView(dataDir, projectId).catch(() => undefined)
-      let modelsChanged = false
+      let runtimeChanged = false
       let providerChanged = false
       if (patch.models && before) {
         for (const [role, entry] of Object.entries(patch.models)) {
@@ -181,17 +182,26 @@ export function createPanelDataSource(
           const current = before.models[role as keyof typeof before.models]
           if (typeof entry.provider === 'string' && entry.provider !== current?.provider) {
             providerChanged = true
-            modelsChanged = true
+            runtimeChanged = true
           }
           if (
             typeof entry.model === 'string' && entry.model !== current?.model
           ) {
-            modelsChanged = true
+            runtimeChanged = true
           }
           if (entry.harness !== undefined && entry.harness !== current?.harness) {
-            modelsChanged = true
+            runtimeChanged = true
+          }
+          // 思考强度也只在建会话时用一次，不同步就真的不生效
+          if (entry.reasoning != null && entry.reasoning !== current?.reasoning) {
+            runtimeChanged = true
           }
         }
+      }
+      if (patch.workerMcpServers !== undefined && before) {
+        const beforeMcp = [...(before.workerMcpServers ?? [])].sort().join('\u0000')
+        const nextMcp = [...(patch.workerMcpServers ?? [])].sort().join('\u0000')
+        if (beforeMcp !== nextMcp) runtimeChanged = true
       }
       // 拦的判据是「有轮次正在跑」，不是「有活跃任务」：等用户回话 / 停在 blocked 的
       // 任务没在跑，不该把人锁死（中转商挂掉时正是靠换供应商把任务救回来）。
@@ -199,7 +209,7 @@ export function createPanelDataSource(
       if (providerChanged && busy) {
         throw new ProjectEditError(
           'conflict',
-          `项目 "${projectId}" 有正在执行的轮次，等这一棒跑完（或先发 /stop）后再切换供应商`,
+          `项目 "${projectId}" 有正在执行的轮次，等这一轮跑完（或先发 /stop）后再切换供应商`,
         )
       }
       const view = await saveProjectEdit(dataDir, projectId, patch)
@@ -218,8 +228,9 @@ export function createPanelDataSource(
           harness: view.harness,
         })
       }
-      // 供应商/模型（含每个 agent 的 harness）在没有轮次在跑时热生效：同步内存配置并释放旧会话
-      if (modelsChanged && !busy) {
+      // 供应商/模型/思考强度/工人 MCP（含每个 agent 的 harness）在没有轮次在跑时热生效：
+      // 同步内存配置并释放旧会话
+      if (runtimeChanged && !busy) {
         await options.onModelsChanged?.(projectId)
       }
       return view

@@ -42,7 +42,7 @@ import { DEFAULT_LARK_CONFIG } from '../config/defaults.js'
 import { Dedup } from './dedup.js'
 import { InboundHandler } from './inbound.js'
 import { Outbox } from './outbox.js'
-import { OutboundHandler } from './outbound.js'
+import { OutboundHandler, buildMergeCard } from './outbound.js'
 import { PermissionInspector } from './permissions.js'
 import { Router } from './routing.js'
 import { SentMessageLog } from './sent-log.js'
@@ -723,6 +723,26 @@ export class LarkCommLayer implements LarkPort {
       throw new Error(`Unknown projectId "${projectId}"`)
     }
     await this.recoverRuntime(rt)
+    await this.recheckPermissionsAfterReconnect(rt)
+  }
+
+  /**
+   * 重连成功后重查权限。
+   *
+   * 用户点「重连」十有八九是刚去开放平台补完权限，若还复用旧结果就得重启进程才更新，
+   * 所以这里丢掉缓存重查一次。连不上就不查，省一次飞书 API。
+   */
+  private async recheckPermissionsAfterReconnect(rt: ProjectRuntime): Promise<void> {
+    if (this.statusHub.getStatus(rt.project.id)?.status !== 'connected') return
+    this.invalidatePermissionCache(rt.project.id)
+    try {
+      await this.checkPermissions(rt.project.id)
+    } catch (error: unknown) {
+      console.warn(
+        `[lark] 项目 ${rt.project.id} 重连后权限复查失败：`,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
   }
 
   private applyWsSnapshot(rt: ProjectRuntime): void {
@@ -753,10 +773,28 @@ export class LarkCommLayer implements LarkPort {
     if (!rt) {
       throw new Error(`Unknown projectId "${input.projectId}"`)
     }
-    const replyRes = await rt.client.replyInThread({
-      replyToMessageId: input.triggerMessageId,
-      text: input.initialText,
-    })
+    const replyRes = input.initialCard
+      ? await rt.client
+          .replyInThread({
+            replyToMessageId: input.triggerMessageId,
+            card: buildMergeCard(input.initialCard),
+          })
+          .catch(async (error: unknown) => {
+            // 建话题是任务的地基：卡片被飞书拒（格式 / 卡片权限）不该让任务建不起来
+            console.warn(
+              `[lark] 开场卡片发送失败，降级为纯文本 project=${input.projectId} task=${input.taskId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            )
+            return rt.client.replyInThread({
+              replyToMessageId: input.triggerMessageId,
+              text: input.initialText,
+            })
+          })
+      : await rt.client.replyInThread({
+          replyToMessageId: input.triggerMessageId,
+          text: input.initialText,
+        })
     if (replyRes.messageId) {
       rt.inbound.recordSentMessageId(replyRes.messageId)
     }
@@ -1337,7 +1375,13 @@ export class LarkCommLayer implements LarkPort {
     // 事件已经照常处理。所以这里只回一个即时 toast，业务整条链路转后台跑。
     const unsubCard = rt.client.onCardAction((evt: CardActionEvent) => {
       void this.processCardAction(rt, evt)
-      return { toast: { type: 'info', content: '已收到' } }
+      const action = (evt.action?.value as { action?: unknown } | undefined)?.action
+      return {
+        toast: {
+          type: 'info',
+          content: action === 'open-worktree' ? '正在打开工作目录…' : '已收到',
+        },
+      }
     })
 
     const unsubBotAdded = rt.client.onBotAdded(async (evt) => {

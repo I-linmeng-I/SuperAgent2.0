@@ -540,8 +540,15 @@ function restartControls() {
       })
       .then(waitRestartDone)
       .then((done) => {
-        btn.textContent = done ? '已重启' : '重启超时';
-        btn.title = done ? '服务已重新拉起' : '40 秒内未等到面板恢复，请看 data/logs/app.log';
+        if (done) {
+          btn.textContent = '已重启，正在刷新页面…';
+          btn.title = '服务已重新拉起';
+          // 不刷新的话用户会继续在旧页面上点，还以为重启没生效
+          setTimeout(() => window.location.reload(), 800);
+          return;
+        }
+        btn.textContent = '重启超时';
+        btn.title = '40 秒内未等到面板恢复，请看 data/logs/app.log';
         setTimeout(() => {
           btn.textContent = RESTART_LABEL;
           btn.title = RESTART_TITLE;
@@ -1130,7 +1137,7 @@ async function openProjectEditor(row) {
   roleSection.append(roleHead);
   if (hasRunningRound) {
     roleSection.append(
-      el('div', 'sec-hint', '当前有轮次正在执行：供应商暂时锁定，等这一棒跑完或先发 /stop 再切换。'),
+      el('div', 'sec-hint', '当前有轮次正在执行：供应商暂时锁定，等这一轮跑完或先发 /stop 再切换。'),
     );
   }
   // 供应商被删掉的角色：提示已退化（列表里已改为「软件订阅」，直接保存即写回盘）
@@ -1172,7 +1179,7 @@ async function openProjectEditor(row) {
     if (providerSel.dataset.invalidProvider) {
       missingProviders[role] = providerSel.dataset.invalidProvider;
     }
-    if (hasRunningRound) providerSel.title = '当前有轮次在跑，等这一棒跑完或先发 /stop 再切换供应商';
+    if (hasRunningRound) providerSel.title = '当前有轮次在跑，等这一轮跑完或先发 /stop 再切换供应商';
 
     const modelInput = el('select');
     wireModelPicker({
@@ -1222,7 +1229,7 @@ async function openProjectEditor(row) {
     el(
       'div',
       'modal-warn',
-      '供应商/模型（含每个 agent 的 harness）在没有轮次在跑时保存即生效；名称、仓库、appId 等改动需重启进程生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
+      '供应商/模型/思考强度/工人 MCP 在没有轮次在跑时保存即生效；名称、仓库、appId/密钥等连接相关改动需重启进程生效。' + (view.isDefault ? ' 该项目是默认项目（defaultProjectId），配置不可删除。' : ''),
     ),
   );
 
@@ -1274,7 +1281,17 @@ async function openProjectEditor(row) {
         throw failure;
       }
       note.className = 'modal-note ok';
-      note.textContent = '已保存 · 供应商/模型已生效，其余字段需重启进程';
+      // 只有连接相关字段（名称/仓库/appId/密钥）真变了才值得提重启；模型类改动已热生效
+      const after = data.project || {};
+      const connectionChanged =
+        after.name !== view.name ||
+        after.repoPath !== view.repoPath ||
+        after.baseBranch !== view.baseBranch ||
+        after.appId !== view.appId ||
+        !!secret;
+      note.textContent = connectionChanged
+        ? '已保存 · 连接相关字段需重启进程生效'
+        : '已保存 · 已生效';
       await refreshSnapshot();
       setTimeout(handle.destroy, 900);
     } catch (err) {
@@ -1656,20 +1673,6 @@ function renderCard(row) {
         card.append(el('div', 'scopes', '权限预检未通过，但没拿到缺失清单，请点「重连」或刷新重试。'));
       }
 
-      const unknown = [];
-      if (perms.eventsChecked === false) unknown.push('事件');
-      if (perms.callbacksChecked === false) unknown.push('回调');
-      if (unknown.length > 0) {
-        card.append(
-          el(
-            'div',
-            'scopes',
-            '事件/回调订阅状态未自动确认（' + unknown.join('、') + '）' +
-              (perms.subscriptionsError ? '：' + perms.subscriptionsError : '') +
-              '。不影响建任务，可到开放平台人工核对。',
-          ),
-        );
-      }
       const optional = perms.missingOptional || [];
       if (optional.length > 0) {
         card.append(el('div', 'scopes', '可选权限未开通：' + optional.map((s) => s.scope).join('、')));
@@ -2208,7 +2211,7 @@ function bootSettings() {
   const h1 = document.querySelector('header h1');
   if (h1) h1.textContent = 'SuperAgent 设置';
   const sub = document.querySelector('header .sub');
-  if (sub) sub.textContent = '写入 data/*.json · 保存后需重启进程生效';
+  if (sub) sub.textContent = '写入 data/*.json · 服务商与模型保存即生效，运行参数需重启进程生效';
   const searchBar = document.getElementById('search-bar');
   if (searchBar) searchBar.hidden = true;
   const projects = document.getElementById('projects');
@@ -2578,7 +2581,7 @@ function bootSettings() {
       el(
         'div',
         'empty-small',
-        '上下文窗口 = contextLength（prompt + 输出总容量），留空则不声明、用服务商默认值。单轮输出上限不在此设置，全由服务商决定。同一个模型 ID 可以在不同服务商各登记一行（各自的显示名），同一个服务商下不能重复。保存后重启进程生效。',
+        '上下文窗口 = contextLength（prompt + 输出总容量），留空则不声明、用服务商默认值。单轮输出上限不在此设置，全由服务商决定。同一个模型 ID 可以在不同服务商各登记一行（各自的显示名），同一个服务商下不能重复。',
       ),
     );
     if (nonSubProviders.length === 0) {
@@ -2696,7 +2699,12 @@ function bootSettings() {
       if (!res.ok) throw new Error(data.message || data.error || 'HTTP ' + res.status);
       await load();
       hint.className = 'save-hint ok';
-      hint.textContent = '已保存 · 需重启进程生效';
+      // 服务商与模型是进程内现读的，保存即生效；其它运行参数在启动时就读进了内存
+      hint.textContent =
+        '已保存 · ' +
+        [payload.providers ? '服务商与模型已生效' : '', payload.sections ? '运行参数需重启进程生效' : '']
+          .filter(Boolean)
+          .join('，');
     } catch (err) {
       hint.className = 'save-hint bad';
       hint.textContent = '保存失败：' + err.message;

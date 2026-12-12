@@ -17,6 +17,7 @@ import type { AgentRuntimePort, Role } from './agents/runtime.js'
 import { openBrowser, shouldOpenBrowser } from './cli/browser.js'
 import {
   ConfigNotInitializedError,
+  loadGlobalConfig,
   loadWorkspaceConfig,
   type LoadedWorkspaceConfig,
 } from './config/global.js'
@@ -893,6 +894,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           chatId: input.chatId,
           triggerMessageId: input.triggerMessageId,
           initialText: input.initialText,
+          ...(input.initialCard ? { initialCard: input.initialCard } : {}),
           ...(input.title ? { title: input.title } : {}),
         })
         return {
@@ -1025,6 +1027,37 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         }
       },
     }),
+    // 设置页保存后热生效：服务商与模型是每次推理现读的，重新装载 global 就够了。
+    // 刻意不动各项目 runtime —— 设置页可能在轮次运行中保存，dispose 会打断工人。
+    onSettingsSaved: async (saved) => {
+      if (saved.written.includes('config.json')) {
+        try {
+          config.global = await loadGlobalConfig(join(dataDir, 'config.json'))
+        } catch (error) {
+          console.warn(
+            '[panel] 全局配置热生效失败（已保存，重启后生效）：',
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      }
+      // 服务商改名会连带改写 project.json：内存里的 rt.project 不跟上，下一轮就按旧名查不到供应商
+      for (const rel of saved.written) {
+        const matched = /^projects[\\/]([^\\/]+)[\\/]project\.json$/.exec(rel)
+        if (!matched) continue
+        const projectId = matched[1]
+        if (!projectId) continue
+        const rt = runtimes.get(projectId)
+        if (!rt) continue
+        try {
+          rt.project = await loadProjectConfig(projectId, join(dataDir, 'projects'))
+        } catch (error) {
+          console.warn(
+            `[panel] 项目 ${projectId} 配置热生效失败（已保存，重启后生效）：`,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      }
+    },
     port: config.global.web.port,
     dataDir,
   }).catch((error: unknown) => {
@@ -1176,6 +1209,32 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
             })
             // 失败必须上抛：否则去重表记账后用户再也点不动
             throw error
+          }
+          return
+        }
+        /*
+         * 「打开工作目录」按钮：本机拉起资源管理器，落在该任务的 worktree 上。
+         * 路径由本进程现算（不信回调里的任何路径）；目录已被清掉时如实回一句。
+         */
+        if (action === 'open-worktree' && typeof value?.taskId === 'string') {
+          const worktreePath = join(dataDir, '..', '.worktrees', message.projectId, value.taskId)
+          const result = await openDirectoryInSystem(worktreePath).catch((error: unknown) => ({
+            ok: false as const,
+            reason: error instanceof Error ? error.message : String(error),
+          }))
+          if (!result.ok) {
+            console.warn(`[open-worktree] project=${message.projectId} path=${worktreePath} ${result.reason}`)
+            // 任务刚结单时 worktree 已删、话题里发不出话；回执失败本身就无需再报
+            await lark
+              .sendToTask({
+                projectId: message.projectId,
+                taskId: value.taskId,
+                format: 'text',
+                content: `打不开工作目录 \`${worktreePath}\`：${result.reason}。可以从网页面板的「Active 任务」里打开。`,
+              })
+              .catch(() => undefined)
+          } else {
+            console.log(`[open-worktree] project=${message.projectId} path=${worktreePath} opened`)
           }
           return
         }

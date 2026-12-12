@@ -3,7 +3,7 @@
  *
  * 覆盖：
  * - `/undo`、`/回退` 归一为 `/stop`（同一 Handler，回执里保留用户实际输入）；
- * - 回退后按「本棒快照时间 → 当前」撤回本轮消息，并排除自己的回执；
+ * - 回退后按「这一轮快照时间 → 当前」撤回本轮消息，并排除自己的回执；
  * - 撤回失败 / 未接入 / 拿不到本轮起点都如实播报，不推翻回退结论。
  */
 
@@ -142,7 +142,7 @@ describe('ORC-CMD-10 回退指令别名', () => {
 })
 
 describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
-  it('按本棒快照时间撤回，并排除自己的回执', async () => {
+  it('按这一轮快照时间撤回，并排除自己的回执', async () => {
     const recall = vi.fn(async () => recallResult({ recalled: 2 }))
     const h = harness(recall)
 
@@ -159,7 +159,7 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
     expect(text).toContain('已撤回 2 条本轮消息')
     expect(text).toContain('请把要重做的需求重新发送一遍')
     // 回退本身没有被撤回失败拖累
-    expect(text).toContain('文件已还原到本棒开始前')
+    expect(text).toContain('文件已还原到这一轮开始前')
   })
 
   it('/回退 走同一条 Handler，回执保留用户实际输入', async () => {
@@ -216,7 +216,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
     await handleInbound(h.deps, msg('/stop'))
 
     const text = resultText(h)
-    expect(text).toContain('文件已还原到本棒开始前')
+    expect(text).toContain('文件已还原到这一轮开始前')
     expect(text).toContain('本轮消息撤回失败')
     expect(text).toContain('feishu down')
   })

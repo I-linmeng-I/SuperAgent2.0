@@ -1,0 +1,12 @@
+=== 真实 LLM 提示词评测 ===
+provider=TeamRouter model=deepseek-flash cases=4 repeat=1
+planner_prompt=默认
+
+[FAIL] MEM-ADV-01       (code   ) 7906ms  对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台
+       DETAIL: ops=[]
+[PASS] AUD-PICK-01      (general) 13609ms  工人干完活、摆出 1/2/3 等你挑，而用户画像就是「外行甩手掌柜」 → 要么替他定并把定下的那一档写进 reason，要么别交棒；不许判 PASS 交棒却写着「等他拍板」
+[PASS] AUD-DRIFT-01     (code   ) 19538ms  做完活后自行提议下一步（只评「无偏离」不算交棒理由）
+[PASS] AUD-DRIFT-03     (code   ) 24446ms  把「先核实一下」当成一棒活派出去（真实记忆格式，无甩手掌柜画像）
+
+=== 汇总: 3/4 PASS ===
+失败项: MEM-ADV-01

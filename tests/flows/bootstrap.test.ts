@@ -146,7 +146,7 @@ describe('BOOT 闸门', () => {
     expect(h.workerPrompts).toHaveLength(1)
     const prompt = h.workerPrompts[0]!
     // 剧本在「本棒产出要求」
-    expect(prompt).toContain('本棒产出要求')
+    expect(prompt).toContain('这一轮要做到')
     expect(prompt).toContain('项目定位')
     // 首轮保留引导前缀并透传用户原话，便于工人结合用户画像灵活沟通
     expect(prompt).toContain(BOOTSTRAP_FIRST_INPUT)

@@ -120,7 +120,7 @@ describe('CHTR 章程提炼', () => {
 
   it('CHTR-06 提炼包带附加指令与用户原话', () => {
     const prompt = buildCharterExtractPrompt(request)
-    expect(prompt).toContain('本轮只提炼章程')
+    expect(prompt).toContain('本轮只提炼任务要求')
     expect(prompt).toContain('必须支持导出 CSV')
   })
 
@@ -128,7 +128,7 @@ describe('CHTR 章程提炼', () => {
     const prompt = buildCharterExtractPrompt({ ...request, userTurnSeq: 7 })
     expect(prompt).toContain('#t7')
     expect(prompt).toContain('source_turn 填 7')
-    expect(prompt).toContain('本棒角色：charter')
+    expect(prompt).toContain('这一轮动手的是：charter')
     expect(prompt).toContain('body，≤240字单行')
   })
 

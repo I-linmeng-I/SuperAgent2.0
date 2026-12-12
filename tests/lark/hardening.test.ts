@@ -321,6 +321,68 @@ describe('L9 开任务话题', () => {
 
     await comm.stop()
   })
+
+  it('开场卡片照常建话题：按钮载荷只带定位坐标，不带路径', async () => {
+    const { comm, fake } = await createComm()
+    await comm.start(async () => {})
+
+    const sent: Array<{ card?: object; text?: string }> = []
+    fake.replyInThread = async (params) => {
+      sent.push(params)
+      return { messageId: 'om_reply', threadId: 'omt_real', rootId: 'om_trigger' }
+    }
+
+    const opened = await comm.openTaskTopic({
+      projectId: 'proj-a',
+      taskId: 't1',
+      chatId: 'oc_chat',
+      triggerMessageId: 'om_trigger',
+      initialText: '收到\n本次任务的实际目录：D:\\wt',
+      initialCard: {
+        projectId: 'proj-a',
+        taskId: 't1',
+        body: '收到',
+        buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
+      },
+    })
+
+    expect(opened.binding.topicId).toBe('omt_real')
+    expect(sent.length).toBe(1)
+    const json = JSON.stringify(sent[0]?.card)
+    expect(json).toContain('"action":"open-worktree"')
+    expect(json).toContain('"taskId":"t1"')
+    expect(json).toContain('"projectId":"proj-a"')
+    // 路径由服务端按 (projectId, taskId) 现算，卡片里不搬运可被伪造的路径
+    expect(json).not.toContain('D:\\\\wt')
+
+    await comm.stop()
+  })
+
+  it('开场卡片被拒时降级为纯文本，任务照常建话题', async () => {
+    const { comm, fake } = await createComm()
+    await comm.start(async () => {})
+
+    const formats: string[] = []
+    fake.replyInThread = async (params) => {
+      formats.push(params.card ? 'card' : 'text')
+      if (params.card) throw new Error('card rejected: 230001')
+      return { messageId: 'om_reply', threadId: 'omt_real', rootId: 'om_trigger' }
+    }
+
+    const opened = await comm.openTaskTopic({
+      projectId: 'proj-a',
+      taskId: 't1',
+      chatId: 'oc_chat',
+      triggerMessageId: 'om_trigger',
+      initialText: '收到',
+      initialCard: { projectId: 'proj-a', taskId: 't1', body: '收到' },
+    })
+
+    expect(formats).toEqual(['card', 'text'])
+    expect(opened.binding.topicId).toBe('omt_real')
+
+    await comm.stop()
+  })
 })
 
 describe('L10 飞书侧入站报错双层提示', () => {

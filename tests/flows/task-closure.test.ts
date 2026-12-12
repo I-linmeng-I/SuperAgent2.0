@@ -56,9 +56,9 @@ describe('CLOSE 审计包内容', () => {
     await continueTask(h.deps, msg(), TASK, '这个任务就算完成了')
 
     const prompt = h.plannerPrompts[0] ?? ''
-    expect(prompt).toContain('[本棒输入 <user_message>]')
+    expect(prompt).toContain('[用户说的话 <user_message>]')
     expect(prompt).toContain('这个任务就算完成了')
-    expect(prompt).toContain('[本棒输入 <worker_output>]')
+    expect(prompt).toContain('[交回来的内容 <worker_output>]')
     expect(prompt).toContain('本轮无新增改动')
     // 用户在工人产出**之前**：段序固定，越靠前越静态
     expect(prompt.indexOf('<user_message>')).toBeLessThan(prompt.indexOf('<worker_output>'))

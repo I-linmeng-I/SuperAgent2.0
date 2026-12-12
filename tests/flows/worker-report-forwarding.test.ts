@@ -135,7 +135,7 @@ describe('auditRound 的复述模式与熔断', () => {
       },
     )
 
-    expect(d.runtime.requests[0]?.prompt).toContain('本轮是偏离重开后的前置复述审校')
+    expect(d.runtime.requests[0]?.prompt).toContain('这一轮是偏离重开后的前置复述审校')
   })
 
   it('RESTATE-04 restateRound=1 达默认上限 → halted', async () => {

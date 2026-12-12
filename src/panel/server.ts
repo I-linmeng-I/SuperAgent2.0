@@ -41,7 +41,7 @@ import {
   type DirPickerStatus,
 } from './pick-dir.js'
 import { ProjectEditError, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
-import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
+import { readSettings, saveSettings, type SaveSettingsResult, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
 import {
   createGitRunner,
@@ -77,6 +77,13 @@ export interface PanelServerOptions {
    * 用户把截图丢进该目录后，`/onboard/asset/<file>` 即可直接呈现。
    */
   onboardAssetsDir?: string
+  /**
+   * 设置页保存后的热生效钩子（可选）。
+   *
+   * 服务商与模型是进程内现读的，保存后重新装载即可生效；其它运行参数启动时已进内存，
+   * 仍需重启。所以钩子只负责「要不要重读」，由调用方按 `written` 自行判断。
+   */
+  onSettingsSaved?: (saved: SaveSettingsResult) => Promise<void> | void
 }
 
 export interface PanelServer {
@@ -569,6 +576,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
             return
           }
           const result = await saveSettings(dataDir, body as SettingsPatch)
+          // 服务商/模型已落盘，先在进程内热生效再把回执给前端（钩子内部自己兜错）
+          await options.onSettingsSaved?.(result)
           sendJson(res, 200, result)
         } catch (error: unknown) {
           sendJson(res, 400, {

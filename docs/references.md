@@ -175,3 +175,30 @@
 | 只标记不删除（2611.14889） | `UNCERTAIN` → 路由至话题内 `@用户` | — |
 
 **建议路线：只做事实型经验的「候选 + 门禁 + 可回滚」，且仅在该任务存在验证器时开启；不做全自动方法论总结。** 该路线与本项目「保留人工介入余地」的设计一致。相关设计讨论见 [memory.md](memory.md)。
+
+### 5.6 多智能体拆分与角色扮演：同质条件下没有能力增益
+
+本项目「不靠角色分工变强」的直接依据。以下工作从不同角度指向同一结论：**当基座模型相同、推理预算相同时，把一个模型拆成多个角色不会提升能力。**
+
+| 论文 | 出处 | 结论（原文摘录译文） |
+| :--- | :--- | :--- |
+| *Single-Agent LLMs Outperform Multi-Agent Systems on Multi-Hop Reasoning Under Equal Thinking Token Budgets* | 2026-04，arXiv:2604.02460（preprint） | 固定推理 token 预算时，单智能体**持续追平或超过**多智能体；并用数据处理不等式（DPI）给出「拆分不增加信息」的形式化论证 |
+| *Rethinking the Value of Multi-Agent Workflow: A Strong Single Agent Baseline* | 2026-01，arXiv:2601.12307（preprint） | 多数多智能体框架是**同质**的：所有 agent 共用同一基座、只在 prompt／工具／流程位置上不同；7 个基准上单 agent 用多轮对话即可追平，且因 KV cache 复用更省 |
+| *Beyond Symmetric Agents: Cognitive Diversity and Multi-Agent Debate in Small Language Models* | 2026-09，arXiv:2609.35875（preprint，注明 Submitted to ICLR 2027） | 5,500+ 次运行、生成预算对齐的投票对照：**persona 提示降低准确率**（「persona 税，而非多样性税」）；把已发表的辩论收益重新解释为**集成采样效应** |
+| *Towards a Science of Scaling Agent Systems* | 2025-12，arXiv:2512.08296（preprint） | 260 个配置 / 5 种架构：**能力饱和效应** —— 单 agent 基线一旦过线，协调收益递减；相对单 agent 的变化从 +80.8%（可分解任务）到 −70.0%（顺序规划） |
+| *Shared Item-Level Error Limits the Aggregation of Small Language Models in Fermi Estimation* | 2026-11，arXiv:2611.16315（preprint） | 30 个 agent 组队仅把单 agent 误差降低**中位数 1.7%**（逐题无偏的采样本应降 74–79%）；三轮辩论压掉 93% 队内离散度，**题目级共同误差分量丝毫未动**；5 个模型混合只比各自同质团队好 6.6%，且**无任何混合能超过其中最强的单个模型** |
+| *Does Multi-Agent Debate Beat Sampling? Correction, Dependence and Measurement Error* | 2026-12，arXiv:2612.04570（preprint） | 等调用次数对照下 debate 仅在单一格子里胜出 +3.1 分，且打不过「各自私下修订」；复跑既有流程发现解析器／seed／chat-template 误差可凭空造出几分「增益」 |
+| *When Does Persona Prompting Actually Help? A Retrieval and Metric Analysis of Expert Role Injection in LLMs* | 2026-05，arXiv:2605.29420（preprint） | 1,140 题 / 38 角色：persona 主要**改变回答风格**而非普遍提升能力；仅在建议型、医学、心理学等局部场景有收益 |
+| *More Agents Is All You Need* | 2024，**TMLR（已发表）**，arXiv:2402.05120 | 仅靠「采样 + 投票」，性能随实例化的 agent **数量**提升 —— 这里的「agents」是同一模型的 N 个副本，与角色分工无关 |
+| *Voting or Consensus? Decision-Making in Multi-Agent Debate* | 2025，**ACL 2025 Findings（已发表）**，arXiv:2502.19130 | 增加 agent 数量能提升性能，而投票前增加讨论轮数**反而降低** |
+| *Why Do Multi-Agent LLM Systems Fail?*（MAST） | 2025-03 / v3 2025-10，arXiv:2503.13657（preprint） | 14 个失败模式 / 1,600+ 标注 trace / 7 个框架：绝大多数失败源于系统设计与验证缺失，不是模型不够强 |
+
+**必须保留的限定条件（对外材料不得删）：**
+
+- 「同质、等算力、基座够强」三个条件同时成立时，拆分才无增益。文献同时给出 MAS 的真实有效区间：**可分解任务**（2512.08296 的 +80.8%）、上下文严重受损导致信息交流丢失、以及个别 3–7 分的头部余量（2609.35875）。
+- MAST 的「提升相对单 agent 微小」是对既有文献的**归纳性判断**，它自己没跑等算力单 agent 对照；等预算对照应引 2604.02460 与 2601.12307。MAST 同时报告「重写 role / prompt 能降低失败率」，但收益不稳定：GPT-4o 上 p=0.03，GPT-4 上 p=0.4。
+- 「一个模型一轮做得到就不必拆」「做不到则拆也做不到」两条是本项目的**设计判断**，没有直接检验它们的论文；只能引 DPI（2604.02460）与能力饱和（2512.08296）作为「拆分不创造信息」的近似支撑。
+- 上表中除 *More Agents Is All You Need*（TMLR）与 *Voting or Consensus?*（ACL 2025 Findings）外均为 arXiv preprint。
+- Anthropic《How we built our multi-agent research system》(2025) 是工程博客而非论文，且方向为「MAS 有效」，不作为证据链成员。
+
+**本项目落地**：README「它不敢糊弄你」一节里「我们不认为全自动能成」的论证依据。[orchestration.md](orchestration.md) 与 [planner.md](../src/agents/prompts/.github/agents/planner.md) 中「验收不审主观判断」同样源于此处 —— 角色分工换不来能力，所以验收只能查机械可核对的东西。

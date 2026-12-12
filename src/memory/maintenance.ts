@@ -1,5 +1,5 @@
 /**
- * 记忆维护管道（v2 架构，docs/memory-v2-draft.md §4）。
+ * 记忆维护管道（v2 架构，docs/memory.md §8）。
  *
  * 三个核心能力：
  * 1. `consolidateL1`：读新增 user 轮次（worker 轮次仅作上下文），当场做去重与冲突覆盖，
