@@ -50,7 +50,11 @@ export interface SettleTaskInput {
 }
 
 export interface SettleTaskResult {
-  status: 'card' | 'merged' | 'rejected' | 'failed'
+  /**
+   * blocked = 基线工作区有未提交改动，git 拒绝合并；已发「提交 / 丢弃基线」卡。
+   * 与 failed 分开：这不是错误，用户点一下卡就能继续。
+   */
+  status: 'card' | 'merged' | 'rejected' | 'blocked' | 'failed'
   message: string
   decision?: MergeDecisionResult
 }
@@ -85,6 +89,10 @@ export type SettleTaskDeps = Pick<
 
 function failed(message: string): SettleTaskResult {
   return { status: 'failed', message }
+}
+
+function blocked(message: string): SettleTaskResult {
+  return { status: 'blocked', message }
 }
 
 function errorMessage(error: unknown): string {
@@ -256,7 +264,8 @@ async function finishDecision(
     return failed('提交时基线再次变化并产生冲突，请重试；未结单。')
   }
   if (decision.outcome === 'blocked') {
-    return failed('基线工作区有未提交改动，git 拒绝合并；请到合并卡片处理后再试。')
+    // 基线处理卡已由 merge-decision 的 announceBlocked 发出，这里只说去哪点。
+    return blocked('基线工作区有未提交改动，git 拒绝合并；已在话题里发「基线处理」卡，请在上面选择提交或丢弃后合并。')
   }
   return failed('最终决定未完成，请检查任务状态。')
 }
@@ -459,9 +468,17 @@ export function createSettleTask(
           }
         }
         if (checked.status === 'blocked') {
-          // 基线脏不是冲突：重跑一轮工人修复解决不了，如实说明由用户处理。
-          return failed(
-            `基线工作区有未提交改动（${checked.files.join('、') || '未列出文件'}），git 拒绝合并，未发卡、未结单。`,
+          // 基线脏不是冲突：重跑一轮工人修复解决不了，也不是用户点错了。git 只说
+          // 「Your local changes would be overwritten」，用户看不懂该动哪里；这里
+          // 换成两个能点的选项（提交 / 丢弃基线改动后合并），点完递归回批准流程。
+          await deps.notify.sendBaselineCard({
+            projectId: input.projectId,
+            taskId: input.taskId,
+            files: checked.files,
+            detail: checked.detail,
+          })
+          return blocked(
+            `基线工作区有未提交改动（${checked.files.join('、') || '未列出文件'}），git 拒绝合并；已发「基线处理」卡，请在上面选择提交或丢弃后合并。`,
           )
         }
 

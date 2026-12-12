@@ -81,7 +81,7 @@ describe('/force-settle', () => {
     expect(h.workerPrompts).toHaveLength(0)
   })
 
-  it('失败建议按原因分流：网络不通不再说「文件冲突」', async () => {
+  it('失败建议按原因分流：网络不通只说网络，其余不再教用户覆盖文件', async () => {
     const send = async (message: string) => {
       const h = makeInboundHarness({ decisions: [] })
       h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({ status: 'failed', message }))
@@ -98,8 +98,31 @@ describe('/force-settle', () => {
     expect(network).toContain('网络不通')
     expect(network).not.toContain('文件冲突')
 
+    // 真冲突有工人修复轮，基线脏有自助卡 —— 剩下的失败没有一条靠手工覆盖文件能解决
     const conflict = await send('最终合并检查仍有冲突（src/a.ts）')
-    expect(conflict).toContain('文件冲突')
+    expect(conflict).toContain('任务产出没有丢')
+    expect(conflict).not.toContain('覆盖')
+  })
+
+  it('基线脏不再是失败播报：只说去卡上选，不教用户覆盖文件', async () => {
+    const h = makeInboundHarness({ decisions: [] })
+    h.deps.settleTask = vi.fn(
+      async (): Promise<SettleTaskResult> => ({
+        status: 'blocked',
+        message:
+          '基线工作区有未提交改动（AGENTS.md），git 拒绝合并；已发「基线处理」卡，请在上面选择提交或丢弃后合并。',
+      }),
+    )
+
+    await handleInbound(h.deps, msg())
+
+    const texts = h.notify.sendText.mock.calls.map((c) => c[0] as { sourceId: string; text: string })
+    const blocked = texts.find((p) => p.sourceId.startsWith('force-settle-blocked:'))
+    expect(blocked?.text).toContain('未结单')
+    expect(blocked?.text).toContain('基线处理')
+    expect(blocked?.text).not.toContain('覆盖')
+    // 不再走失败播报
+    expect(texts.some((p) => p.sourceId.startsWith('force-settle:'))).toBe(false)
   })
 
   it('发卡回执不谎称门禁通过：门禁说明只在卡片提醒区里', async () => {

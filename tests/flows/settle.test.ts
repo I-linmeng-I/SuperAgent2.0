@@ -683,3 +683,64 @@ describe('SETTLE-09 门禁只提醒不拦路：失败照样出合并卡（2026-1
     expect(card.warnings?.[0]).toContain('门禁 `diff` 未通过')
   })
 })
+describe('SETTLE-10 基线脏不是失败：发基线自助卡（2026-12-12）', () => {
+  const DIRTY = { status: 'blocked' as const, files: ['AGENTS.md'], detail: 'Your local changes would be overwritten' }
+
+  it('探针说基线脏：发「提交 / 丢弃基线」卡，不 failed、不发合并卡、不结单', async () => {
+    const { harness, decide, settle } = fixture()
+    harness.git.probeMerge.mockResolvedValue(DIRTY)
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_force_settle',
+    })
+
+    expect(result.status).toBe('blocked')
+    expect(result.message).toContain('AGENTS.md')
+    expect(harness.notify.sendBaselineCard).toHaveBeenCalledWith({
+      projectId: PROJECT,
+      taskId: TASK,
+      files: ['AGENTS.md'],
+      detail: 'Your local changes would be overwritten',
+    })
+    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('面板「提交」遇到基线脏：同样发卡，返回 blocked 而不是失败', async () => {
+    const { harness, decide, settle } = fixture()
+    harness.git.probeMerge.mockResolvedValue(DIRTY)
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'approve',
+      sourceId: 'panel:approve',
+    })
+
+    // 卡片在 settle 这一层就发了，不必等到 merge-decision
+    expect(result.status).toBe('blocked')
+    expect(harness.notify.sendBaselineCard).toHaveBeenCalledTimes(1)
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('对齐与探针之间基线又脏了（merge-decision 已发卡）：返回 blocked，不再报失败文案', async () => {
+    const { harness, settle } = fixture()
+    harness.git.probeMerge.mockResolvedValue({ status: 'clean' as const })
+    const decide = vi.fn(async () => ({ outcome: 'blocked' as const, taskClosed: false }))
+
+    const result = await createSettleTask({ ...harness.deps, decide })({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'approve',
+      sourceId: 'panel:approve',
+    })
+
+    expect(result.status).toBe('blocked')
+    expect(result.message).toContain('基线处理')
+    // 卡由 merge-decision 的 announceBlocked 发，settle 不重复发
+    expect(harness.notify.sendBaselineCard).not.toHaveBeenCalled()
+  })
+})

@@ -189,6 +189,7 @@ export interface InboundHarness {
     sendText: ReturnType<typeof vi.fn>
     askUser: ReturnType<typeof vi.fn>
     sendMergeCard: ReturnType<typeof vi.fn>
+    sendBaselineCard: ReturnType<typeof vi.fn>
     sendPermissionCard: ReturnType<typeof vi.fn>
     sendFailureCard: ReturnType<typeof vi.fn>
     sendServiceCard: ReturnType<typeof vi.fn>
@@ -392,6 +393,8 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     }),
     askUser: vi.fn(async () => undefined),
     sendMergeCard: vi.fn(async () => undefined),
+    /** 基线脏的自助卡：提交 / 丢弃基线改动后合并 */
+    sendBaselineCard: vi.fn(async () => undefined),
     sendPermissionCard: vi.fn(async () => undefined),
     sendFailureCard: vi.fn(async () => undefined),
     sendServiceCard: vi.fn(async () => undefined),

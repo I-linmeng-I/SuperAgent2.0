@@ -943,12 +943,18 @@ export async function handleInbound(
   return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
 }
 
-/** 失败原因不同，建议操作不同：断网时让用户去覆盖文件，只会把人带偏。 */
+/**
+ * 失败原因不同，建议操作不同：断网时让用户去覆盖文件，只会把人带偏。
+ *
+ * 「把原目录修改的新文件覆盖掉任务工作区的旧文件」这条兜底话已删：基线脏与
+ * 真冲突现在各有出路（基线处理卡 / 工人修复轮），剩下的失败里没有一条靠手工
+ * 覆盖文件能解决，那句话只会把人引到反向操作上。
+ */
 function settleFailureAdvice(message: string): string {
   if (/unable to access|Could not resolve host|Connection (refused|timed out)/i.test(message)) {
     return '👉 建议操作：这次是拉取远端基线时网络不通，任务产出没丢。恢复网络后重新发 `/force-settle` 即可。'
   }
-  return '👉 建议操作：如果原因是任务工作区和原目录有文件冲突，请把原目录修改的新文件覆盖掉任务工作区的旧文件后再用 `/force-settle` 重试。看不懂或反复失败，请把这条消息截图发给管理员。'
+  return '👉 建议操作：任务产出没有丢，可以重发 `/force-settle` 再试一次；如果还是同样的失败，请把这条消息截图发给管理员。'
 }
 
 async function handleCommand(
@@ -1084,6 +1090,22 @@ async function handleCommand(
         ...mentionField(msg),
       })
       // 门禁越界不再拦结算，也不再补卡：失败详情已经写在合并卡的提醒区里
+    }
+    if (result.status === 'blocked') {
+      // 基线脏不是失败：卡已经在上面发出去了，这里只说去哪点，别再把用户往
+      // 「覆盖文件」那条岔路上引。
+      await deps.notify
+        .sendText({
+          projectId: msg.projectId,
+          taskId,
+          sourceId: `force-settle-blocked:${msg.messageId}`,
+          text: withWorktreeNotice(
+            `⚠️ 未结单：${result.message}`,
+            deps.worktreePathFor(msg.projectId, taskId),
+          ),
+          ...mentionField(msg),
+        })
+        .catch(reportFailure(deps, msg, taskId, '/force-settle 基线脏回执'))
     }
     // merged / rejected 由 merge-decision 自己播报结单，这里只补「卡已发出」这一种
     if (result.status === 'card') {

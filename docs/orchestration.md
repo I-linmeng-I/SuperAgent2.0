@@ -1189,8 +1189,17 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 基线已干净时跳过提交直接合并 —— 用户自己处理过也能点）/「丢弃基线改动并合并」
 （`discardBaselineChanges`，只恢复已跟踪文件，未跟踪文件保留）。两个动作都先处理基线、
 再回到标准批准流程，真冲突仍走自动修复轮；`blocked` 不是终态、不写 `flow_effects`。
+**`/force-settle` 与面板「提交」原先不接这张卡**（2026-12-12 补）：它们走共享的 `settleTask`，
+在探针拿到 `blocked` 时直接 `failed`，用户只看到一句「基线工作区有未提交改动（…），git 拒绝
+合并，未发卡、未结单」外加一条误导性的「请把原目录修改的新文件覆盖掉任务工作区的旧文件」，
+而卡片的「提交 / 丢弃基线改动并合并」按钮早就存在。现在 `settle.ts` 在同一个出口
+`notify.sendBaselineCard` 并返回 `SettleTaskResult.status = 'blocked'`（新增，与 `failed` 分开：
+这不是错误，点一下卡就能继续），`/force-settle` 据此播报「⚠️ 未结单：…已发「基线处理」卡」，
+不再走失败建议；面板拿到同一句话当回执。`settleFailureAdvice` 里那句「覆盖旧文件」一并删掉
+—— 基线脏有自助卡、真冲突有修复轮，剩下的失败没有一条靠手工覆盖文件能解决。
 测试：`tests/git/merge-base-into-worktree.test.ts`、`tests/flows/merge-decision.test.ts`（`MD-11`）、
-`tests/lark/merge-card.test.ts`（`MERGE-CARD-09`）。
+`tests/lark/merge-card.test.ts`（`MERGE-CARD-09`）、`tests/flows/settle.test.ts`（`SETTLE-10`）、
+`tests/flows/force-settle-command.test.ts`。
 
 **最终检查阶段的冲突也有工人修复轮**（2026-12-12）。同一份冲突，三条入口原先两种结果：
 飞书卡片点「批准」在 `probeMerge` 冲突时走 `reworkForConflict` 起修复轮，而面板「提交」与
