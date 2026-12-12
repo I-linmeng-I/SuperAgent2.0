@@ -90,7 +90,7 @@ export function evaluateCircuit(
     return { halt: true, reason: `门禁连续失败 ${limits.gate_fail_streak} 次` }
   }
   if (state.nudgeCount >= limits.nudge_count) {
-    return { halt: true, reason: `同一棒已自动续跑 ${limits.nudge_count} 次仍未收敛` }
+    return { halt: true, reason: `同一轮已自动续跑 ${limits.nudge_count} 次仍未收敛` }
   }
   if (state.restateRound >= limits.restate_round) {
     return { halt: true, reason: `复述轮已用尽（上限 ${limits.restate_round} 次）` }

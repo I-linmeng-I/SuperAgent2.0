@@ -143,11 +143,12 @@ input.onb-in:disabled { background: var(--bg-elev-2); color: var(--text-dim); }
 .onb-msg.bad { color: var(--down); }
 .onb-point { font-size: 13px; color: var(--accent); margin: 2px 0 8px; line-height: 1.5; }
 .onb-prov { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
-.onb-prov-row { display: flex; align-items: center; border: 1.5px solid var(--border); border-radius: 999px; padding: 5px 13px; cursor: pointer; background: var(--bg); color: var(--text-dim); font-size: 12.5px; }
+.onb-prov-row { display: flex; align-items: center; border: 2px solid var(--border); border-radius: 999px; padding: 9px 18px; cursor: pointer; background: var(--bg); color: var(--text); font-size: 14px; font-weight: 600; }
 .onb-prov-row:hover { border-color: var(--accent); color: var(--text); }
 .onb-prov-row.sel { border-color: var(--accent); background: rgba(88,166,255,.22); color: #fff; font-weight: 700; box-shadow: 0 0 0 3px rgba(88,166,255,.28); }
 .onb-prov-row.sel::after { content: '✓ 用它'; font-weight: 400; font-size: 11px; margin-left: 6px; color: var(--accent); }
-.onb-prov-row.adding { opacity: .55; }
+.onb-prov-row:not(.sel)::after { content: '· 点一下选用'; font-weight: 400; font-size: 11px; margin-left: 6px; color: var(--text-dim); }
+.onb-prov-row.adding { opacity: .9; border-style: dashed; }
 .onb-add-prov { width: 28px; height: 28px; border-radius: 50%; border: 1px dashed var(--accent); background: transparent; color: var(--accent); font-size: 15px; line-height: 1; cursor: pointer; padding: 0; }
 .onb-add-prov:hover { background: rgba(88,166,255,.14); }
 `
@@ -157,12 +158,11 @@ export const GUIDE_JS = `
   if (window.__onboardGuide) return;
 
   var STEPS = ['provider', 'agents', 'repo', 'feishu', 'permissions', 'group'];
-  var TARGETS = { provider: '#gear', repo: '.add-card', agents: '.card', group: '#help' };
+  var TARGETS = { provider: '#gear', repo: '.add-card', group: '#help' };
   // 指路的那句话：直接显示在卡片里（不再浮在面板上，免得压住卡片本身）
   var POINTERS = {
     provider: '👉 服务商与模型，也可以在面板右上「⚙ 设置」里改。',
-    repo: '👉 也可以在面板上高亮的「＋ 添加仓库」处选文件夹。',
-    agents: '👉 面板上的项目卡片，就是你刚建的那个项目。',
+    repo: '👉 也可以在面板上高亮的「＋ 添加仓库」处来新建仓库。',
     group: '👉 忘了指令？就点面板右上「? 指令」。'
   };
   // 「下一步」要到什么程度才放行：不满足就禁用（一步都不给跳过 —— 想退出就点右上「取消」）
@@ -473,8 +473,11 @@ export const GUIDE_JS = `
       case 'provider': return step.done === true;
       case 'repo': return !!(DRAFT.repoPath && DRAFT.baseBranch);
       case 'agents': return !!DRAFT.harnessPicked && (!useByokProvider() || byokModels().length > 0);
-      case 'feishu': return step.done === true || DRAFT.projectReady === true;
-      case 'permissions': return DRAFT.permsOk === true || step.done === true;
+      // 只认「这一遍引导里当场检测成功并建好项目」：step.done 是拿默认项目推导的，
+      // 上次建的项目会让重开引导时第 4 步什么都没填就能点下一步。
+      case 'feishu': return DRAFT.projectReady === true;
+      // 同理：只认这一遍当场查过且通过（DRAFT.permsOk 由 showResult 置位）
+      case 'permissions': return DRAFT.permsOk === true;
       default: return true;
     }
   }
@@ -604,7 +607,7 @@ export const GUIDE_JS = `
         // 正在加新服务商时，一个都不高亮（免得用户以为「测试」还是当前选中的那个）
         var on = !DRAFT.addingProvider && name === DRAFT.providerName;
         var row = el('div', 'onb-prov-row' + (on ? ' sel' : '') + (DRAFT.addingProvider ? ' adding' : ''));
-        row.title = on ? '第二步就用这个服务商' : '点一下改用它';
+        row.title = on ? '第二步就用这个服务商' : '点一下，第二步就用它';
         row.append(el('span', 'onb-prov-name', name));
         row.addEventListener('click', function () {
           DRAFT.providerName = name;
@@ -624,7 +627,7 @@ export const GUIDE_JS = `
       bar.append(addProv);
       ctx.body.append(bar);
       if (DRAFT.addingProvider) {
-        ctx.body.append(el('div', 'onb-note', '正在加一个新服务商 —— 想回去用已经设好的那个，点上面标签里的「' + selectedProvider() + '」。'));
+        ctx.body.append(el('div', 'onb-note', '正在加一个新服务商 —— 想回去用已经设好的那个，点上面写着「点一下选用」的「' + selectedProvider() + '」那一块。'));
       } else {
         ctx.body.append(el('div', 'onb-note', '要修改请去右上「⚙ 设置」→「服务商」。'));
       }
@@ -785,6 +788,12 @@ export const GUIDE_JS = `
       api('/api/repo-info?path=' + encodeURIComponent(p), { cache: 'no-store' }).then(function (d) {
         var repo = d.repo || {};
         if (!repo.exists) { info.replaceChildren(el('div', 'onb-warn', '这个文件夹不存在。')); return; }
+        // 已被别的项目占用的文件夹不许重复添加（DRAFT.baseBranch 保持空 → 「下一步」自然是灰的）
+        if (repo.occupiedBy) {
+          info.replaceChildren(el('div', 'onb-warn', '这个文件夹已经作为项目「' + (repo.occupiedBy.name || repo.occupiedBy.id) + '」添加过了，换一个吧。'));
+          syncNext(ctx.step);
+          return;
+        }
         if (!repo.isGit) {
           var init = el('button', 'onb-btn', '帮我把它初始化成仓库');
           init.type = 'button';
@@ -1069,7 +1078,9 @@ export const GUIDE_JS = `
     // 截图一行一张（F60）
     ctx.body.append(shotGrid(shotsById('feishu-scopes', 'feishu-events', 'feishu-publish'), true));
 
-    if (DRAFT.permsOk || S.ack.permissionsOk === true) { renderDone(); return; }
+    // 只认这一遍当场查过的结果：S.ack.permissionsOk 是上一遍的记账，
+    // 拿它放行会让重开引导一进这一步就显示「✓ 权限都齐了」而根本没查。
+    if (DRAFT.permsOk) { renderDone(); return; }
     rerun();
 
     function retryBar() {
@@ -1181,7 +1192,7 @@ export const GUIDE_JS = `
     if (DRAFT.restarted) {
       ctx.body.append(el('div', 'onb-ok-line', '在群里 @ 你的机器人发一句话让他开始了解你的项目。'));
       ctx.body.append(el('div', 'onb-tips-strong', '我们帮你把一个「项目」交给一个对应机器人，你在群内@哪个机器人发消息，就是跟哪个项目说话。'));
-      ctx.body.append(el('div', 'onb-tips-strong', '一个「话题」就是一个任务会话，在话题内发消息，就等于在这个任务会话里发消息。想要把改动合并进原本的文件夹，可以用指令也可以直接告诉机器人想合并结单了。'));
+      ctx.body.append(el('div', 'onb-tips-strong', '一个「话题」就是一个任务会话，在话题内发消息，就等于在这个任务会话里发消息。'));
       ctx.body.append(el('div', 'onb-tips-strong', '想要把完成的改动合并进原本的文件夹，可以用「指令」也可以直接告诉机器人想合并结单了。'));
       ctx.body.append(el('div', 'onb-note', '以后这些事都回面板做：'));
       var tipsDone = el('ul', 'onb-tips-dim');
@@ -1283,12 +1294,15 @@ export const GUIDE_JS = `
   /**
    * 打开引导。回到面板时**按当前进度落步**：没做完的那一步接着做，做完的自动跳过。
    * 所以「点了设置去加服务商，回来就该在选仓库；没加成就还停在服务商」是状态驱动的。
+   *
+   * 兜底用**第一步**而不是最后一步：next 为 null 表示「该做的都做完了」，
+   * 这时再有人把引导打开（点了按钮 / 老书签带 ?guide=1），落在第 6 步毫无意义（F73）。
    */
   function open(data, step) {
     layer.hidden = false;
     S = data;
     if (step && STEPS.indexOf(step) >= 0) CUR = step;
-    else if (!CUR) CUR = data.next || STEPS[STEPS.length - 1];
+    else if (!CUR) CUR = data.next || STEPS[0];
     render();
   }
 
@@ -1330,16 +1344,23 @@ export const GUIDE_JS = `
     if (!document.querySelector('.modal-backdrop')) resumeIfNeeded();
   }).observe(document.body, { childList: true, subtree: true });
 
-  // 回到面板：**只有「还没有项目」时**才自动弹引导（F70/F71）。
-  // 已经有项目了还弹开场卡，就是在人家干活时突然盖一层 —— 想再建一个项目，点顶栏「🧭 引导」即可（F72）。
+  // 回到面板时的自动弹（F70/F71/F73）：
+  // - URL 带 ?guide=1 = 有人明说要起引导（老书签、旧的 /onboard 跳转都可能是它）——
+  //   和点顶栏「🧭 引导」同一个意思：**从第 1 步重新走一遍**，不是「接着上次那一步」；
+  // - 没带参数时，**只有「这台机器上还没有任何项目」**才自动弹：已经有项目还弹开场卡，
+  //   就是在人家干活时突然盖一层；想再建一个项目，点顶栏「🧭 引导」即可。
   api('/api/onboard/state', { cache: 'no-store' }).then(function (data) {
     S = data;
+    if (/[?&]guide=1/.test(location.search)) {
+      void start();
+      return;
+    }
     var dismissed = data.ack.guideOpen === false;
     var unfinished = data.next !== null;
     // 「有项目」只看项目列表本身：配置没就绪（bootstrap）时 defaultProjectId 可能还是空，
-    // 但项目已经建好了 —— 那就够了，不该再弹（F70）
+    // 但项目已经建好了 —— 那就够了，不该再弹
     var noProject = !(data.projects || []).length;
-    if (/[?&]guide=1/.test(location.search) || (!dismissed && noProject && unfinished)) {
+    if (!dismissed && noProject && unfinished) {
       open(data, null);
       void ack({ guideOpen: true });
     }

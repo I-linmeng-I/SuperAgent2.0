@@ -166,8 +166,10 @@ export class FakeLarkBotClient implements LarkBotClient {
 
   async replyInThread(params: {
     replyToMessageId: string
-    text: string
-  }): Promise<ReplyInThreadResult> {    if (!this.connected) {
+    text?: string
+    card?: object
+  }): Promise<ReplyInThreadResult> {
+    if (!this.connected) {
       throw new Error('Bot disconnected')
     }
     const threadId = this.messageThreads.get(params.replyToMessageId) ?? `omt_fake_${params.replyToMessageId}`
@@ -180,8 +182,8 @@ export class FakeLarkBotClient implements LarkBotClient {
       topicId: threadId,
       replyToMessageId: params.replyToMessageId,
       replyInThread: true,
-      format: 'text',
-      content: params.text,
+      format: params.card ? 'card' : 'text',
+      content: params.card ?? params.text ?? '',
     })
     return {
       messageId,

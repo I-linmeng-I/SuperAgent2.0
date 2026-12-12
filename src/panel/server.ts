@@ -42,7 +42,7 @@ import {
   type DirPickerStatus,
 } from './pick-dir.js'
 import { ProjectEditError, findProjectUsingAppId, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
-import { readSettings, saveSettings, type SettingsPatch } from './settings.js'
+import { readSettings, saveSettings, type SaveSettingsResult, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
 import {
   createGitRunner,
@@ -78,6 +78,13 @@ export interface PanelServerOptions {
    * 用户把截图丢进该目录后，`/onboard/asset/<file>` 即可直接呈现。
    */
   onboardAssetsDir?: string
+  /**
+   * 设置页保存后的热生效钩子（可选）。
+   *
+   * 服务商与模型是进程内现读的，保存后重新装载即可生效；其它运行参数启动时已进内存，
+   * 仍需重启。所以钩子只负责「要不要重读」，由调用方按 `written` 自行判断。
+   */
+  onSettingsSaved?: (saved: SaveSettingsResult) => Promise<void> | void
 }
 
 export interface PanelServer {
@@ -443,6 +450,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
     options.initRepo ??
     ((input: { path: string; baseBranch?: string }): Promise<RepoInitResult> =>
       initRepo(createGitRunner(), { ...input, probeCwd: dataDir }))
+  /** 比对路径用：Windows 大小写不敏感，尾斜杠不算区别 */
+  const pathKey = (p: string): string => path.resolve(p).replace(/[\\/]+$/, '').toLowerCase()
   /** 同时只允许一次初始化动作（git init + 初始提交不该并发） */
   let repoInitializing = false
 
@@ -600,6 +609,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
             return
           }
           const result = await saveSettings(dataDir, body as SettingsPatch)
+          // 服务商/模型已落盘，先在进程内热生效再把回执给前端（钩子内部自己兜错）
+          await options.onSettingsSaved?.(result)
           sendJson(res, 200, result)
         } catch (error: unknown) {
           sendJson(res, 400, {
@@ -993,7 +1004,14 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       try {
-        sendJson(res, 200, { ok: true, repo: await inspectRepoImpl(target) })
+        const repo = await inspectRepoImpl(target)
+        // 已经作为某个项目的工作仓库用着了，就别让第二个项目再挂同一个文件夹
+        const key = pathKey(target)
+        const hit = source.listProjects().find((project) => project.repoPath && pathKey(project.repoPath) === key)
+        sendJson(res, 200, {
+          ok: true,
+          repo: hit ? { ...repo, occupiedBy: { id: hit.id, name: hit.name } } : repo,
+        })
       } catch (error: unknown) {
         sendJson(res, 500, {
           ok: false,

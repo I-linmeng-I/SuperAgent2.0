@@ -2,7 +2,7 @@
 
 # 代码框架与目录设计
 
-状态：设计已确认；**通信层（`src/lark/` + `src/config/` + `src/domain/`）、执行层 Copilot 封装（`src/harness/`）、记忆层与原版会话（`src/memory/` + `src/session/`）及智能体基础/提示词（`src/agents/{capability,role-block}.ts` + `planner.md`/`memory.md`）已落地并验证**，其余层未实现。
+状态：**各层均已落地**；离线套件 161 文件 / 1562 用例（2026-12-13 实测）。逐层数字见 §0。
 
 本文件描述 SuperAgent 2.0 的代码分层、目录结构、每个文件的职责与边界。实现前以本文件与 [architecture.md](architecture.md)、[memory.md](memory.md) 为准；三者冲突时先改文档。
 
@@ -10,14 +10,17 @@
 
 | 层 | 状态 | 证据 |
 | --- | --- | --- |
-| `src/lark/` 通信层 | 已完成、已验证 | 单测 11 文件 / 53 用例；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
-| `src/config/` 配置解析 | 已完成、已验证 | `tests/lark/config.test.ts` 5 用例 |
-| `src/domain/` 纯类型 | 部分完成 | 已有：`errors.ts`（含 `HarnessError`）、`coordinates.ts`、`message.ts`、`channel-status.ts`、`retry.ts`、通信层端口（`ports.ts`）；未建：`decision.ts`、`task-state.ts`、编排层端口 |
-| `src/agents/` 四个智能体 | 部分完成、已验证（基础与提示词） | `capability.ts` + `role-block.ts` 单测通过；`planner.md` / `memory.md` 真实 LLM 评测 36/36 PASS（[test/audit-handoff.md](test/audit-handoff.md)）；业务壳（`router/planner/worker/memory-agent`）未建 |
-| `src/harness/` 执行层 | 部分完成、已验证 | `npx tsc --noEmit` → `EXIT=0`；已含 `src/harness/{types,failures}.ts` + `src/harness/copilot/{index,client,session,options,home,errors}.ts`（含 Rewind 封装）；单测 `tests/harness/` 9 个文件 / 97 用例通过（`harness/router.ts` 未建）；失败分类与卡片见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4；能力面继承矩阵见 [harness-capabilities.md](harness-capabilities.md) §3.5（探针 `tests/live/home-probe.ts` 10/10 PASS，2026-11-26） |
-| `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（待 `flows/` 接入） | `npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` 10 文件 / 60 用例全绿（含 P0/P1/P2 与 6 类扩展高对抗回归），见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层、`src/git/` | 未开始 | — |
-| `src/panel/` Web 面板 | 未开始（接口已预留） | 通信层已提供 `getChannelStates()` / `onChannelStateChange()` / `reconnectProject()` |
+| `src/lark/` 通信层 | 已完成、已验证 | `tests/lark/` 27 文件 / 150 用例；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
+| `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 5 文件 / 55 用例 |
+| `src/domain/` 纯类型 | 已完成、已验证 | `tests/domain/` 4 文件 / 58 用例。任务状态机在编排层 `src/flows/task-state.ts`，不在 `domain/` |
+| `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘，`planner` 题库真实模型 45/45 PASS（`tests/live/prompt-eval.ts`） |
+| `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 21 文件 / 212 用例，含 `harness/router.ts`；能力面见 [harness-capabilities.md](harness-capabilities.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
+| `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 5 文件 / 35 用例全绿，见 [test/memory.md](test/memory.md) |
+| `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 67 文件 / 737 用例 |
+| `src/git/` | 已完成、已验证 | `tests/git/` 9 文件 / 85 用例 |
+| `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 18 文件 / 205 用例 |
+
+**合计（2026-12-13 实跑 `npx vitest run --exclude 'tests/live/**'`）：161 文件 / 1562 用例，1561 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
 
 ## 1. 总原则
 
@@ -31,130 +34,115 @@
 
 ## 2. 目录结构
 
-> 标注「已实现」的目录是当前真实代码；其余为计划目标。运行时产物（`attachfile/`、`outbox.jsonl`、`_staging/`）由通信层实际生成。
+> 下面是 2026-12-13 的真实清单（`ls` 得来，不是设想）。唯一还没建的目录是 `harness/dsh/`（v3 才做）；运行时产物（`attachments/`、`outbox.jsonl`、`_staging/`、`.worktrees/`）由代码实际生成。
+
+### 2.1 仓库根
 
 ```
 SuperAgent2.0/
-├─ AGENTS.md
-├─ docs/
-│  ├─ architecture.md
-│  ├─ memory.md
-│  ├─ collaboration.md
-│  ├─ framework.md            本文件
-│  ├─ harness-capabilities.md 执行层能力面与按轮回退说明
-│  ├─ references.md           研究参考与前沿论文索引
-│  └─ test/                   各模块测试清单与实测证据
-├─ package.json
-├─ tsconfig.json
-├─ src/
-│  ├─ index.ts                进程入口，装配依赖，订阅飞书事件
-│  ├─ config/                 两份配置的解析（已实现）
-│  │  ├─ global.ts            data/config.json → GlobalConfig
-│  │  ├─ project.ts           data/projects/<id>/project.json → ProjectConfig
-│  │  └─ resolve.ts           角色选型解析：provider + model → 可调用目标（未建）
-│  │
-│  ├─ domain/                 纯类型与词汇，零 IO、零依赖（已实现）
-│  │  ├─ errors.ts            跨层错误基类 HarnessError + 错误码（形状，不含文案）
-│  │  ├─ coordinates.ts       Project / Task / Site 坐标
-│  │  ├─ message.ts           三类消息模型 + 附件清单 + 工人产出格式
-│  │  ├─ channel-status.ts    连接状态 / 权限预检 / 状态事件模型
-│  │  ├─ retry.ts             失败卡片重试载荷 + 幂等门（纯逻辑）
-│  │  ├─ decision.ts          决策联合类型（未建）
-│  │  ├─ task-state.ts        任务状态机（未建）
-│  │  └─ ports.ts             通信层端口（已实现）；AgentRuntime / Git / MemoryStore / Transcript 端口（未建）
-│  │
-│  ├─ lark/                   通信层（已实现）
-│  │  ├─ index.ts             LarkCommLayer 总装配：多 Bot 连接、重连、权限、路由、队列
-│  │  ├─ client.ts            飞书 SDK 薄封装（含 keepalive）
-│  │  ├─ inbound.ts           原始事件 → InboundMessage（归一化 + 附件抽取）
-│  │  ├─ outbound.ts          代发工人产出 / 话题内 @用户 / 合并审批卡片
-│  │  ├─ routing.ts           (bot, topicId) → 坐标解析
-│  │  ├─ attachments.ts       附件下载屏障 / 校验 / ZIP 安全 / 暂存迁入 / 突发聚合
-│  │  ├─ outbox.ts            持久化 FIFO 离线出站队列
-│  │  ├─ dedup.ts             事件去重（消息 + 卡片回调）
-│  │  ├─ permissions.ts       应用权限预检（10 必检 + 2 可选）
-│  │  ├─ status-hub.ts        通道状态中心（快照 + 变更事件）
-│  │  ├─ failure-card.ts      执行层失败卡片渲染（消费 harness/failures.ts 的类型与常量）
-│  │  └─ topic-binding-file.ts 话题绑定 ↔ L1 active-tasks.md 双向索引
-│  │
-│  ├─ agents/                 四个智能体（基础模块与 planner/memory 提示词已实现）
-│  │  ├─ capability.ts        角色能力面声明与校验（已实现）
-│  │  ├─ role-block.ts        角色 Markdown → 末尾祈使句角色块（已实现）
-│  │  ├─ router.ts            项目包工头：新开 vs 并入（未建）
-│  │  ├─ planner.ts           任务包工头：下一棒 / 提议合并（未建）
-│  │  ├─ worker.ts            工人：在 worktree 里产出（未建）
-│  │  ├─ memory-agent.ts      记忆归纳：会话 → L1，L1 → L2（未建）
-│  │  └─ prompts/.github/agents/
-│  │     ├─ router.md         未建
-│  │     ├─ planner.md        已实现并实测校准
-│  │     ├─ worker.md         未建
-│  │     └─ memory.md         已实现并实测校准
-│  ├─ harness/                 执行层：按角色选 harness，再选实例
-  │  ├─ types.ts              SessionEvent / 会话规格与回退类型（error 事件已含 errorType/errorCode/statusCode/url）
-  │  ├─ failures.ts           FailureKind / 7 个具体错误类 / toFailure（含 hint 重分类）/ messageOf
-  │  ├─ copilot/              Copilot CLI 子进程（v0 主力，已实现）
-  │  │  ├─ index.ts           对外出口
-  │  │  ├─ client.ts          CopilotClient 构造与生命周期
-  │  │  ├─ session.ts         建/恢复会话、`--session-id` 复用、`normalizeEvent`（补齐 session.error 字段）、角色块
-  │  │  ├─ options.ts         SessionOptions 解析与校验（mode/availableTools/filesystem 等）
-  │  │  ├─ home.ts            每角色 `COPILOT_HOME` 工具函数（v0 不接线，见 §7.3）
-  │  │  └─ errors.ts          `classifyError` 16 步分类 + 中止 / 模型不可用 / 上游不可用识别
-  │  └─ dsh/                  DeepSeek Harness（后续，v0 不建）
-  │
-  │  待建：`harness/router.ts`（role + provider/model/cwd → runtime 实例；sessionKey → sessionId）
-│  │
-│  ├─ git/
-│  │  ├─ branch.ts            任务分支命名
-│  │  ├─ worktree.ts          建 / 删任务 worktree
-│  │  └─ merge.ts             --no-ff 预演、commit、abort
-│  │
-│  ├─ memory/                 记忆的写通道、存储与维护管道（已实现）
-│  │  ├─ index.ts             统一对外出口
-│  │  ├─ types.ts             MemoryOp / SourceRef / FactVerdict / DedupDecision / Watermark 类型
-│  │  ├─ schema.ts            L1/L2 SQLite 建表（WAL + FK + busy_timeout + bucket CHECK + memory_schema_meta + memory_watermarks）
-│  │  ├─ verdict.ts           LLM 判决清洗（去 <think>）+ Fail-Closed 翻译为 MemoryOp[]（纯函数）
-│  │  ├─ apply.ts             全批原子硬校验 + 全写操作防重/防倒灌/分权校验 → 变更计划（纯函数）
-│  │  ├─ render.ts            按角色注入矩阵确定性拼装内存 prompt 文本（含 extra 判据字段，不落盘 .md）
-│  │  ├─ store.ts             L1/L2 SQLite 单事务落库 + 审计流水 + 水位游标 + 只读不建库 + 路径校验
-│  │  ├─ read.ts              读通道：按 SourceRef 下钻 raw_turn.db 原文
-│  │  └─ maintenance.ts       维护管道：update（分批截断）/ dedup（预算上限）/ rollup（游标紧凑化）
-│  │
-│  ├─ session/                原版会话存储（已实现）
-│  │  └─ transcript.ts        任务原版会话与交接记录（SQLite raw_turn.db）追加、只读不建库与路径校验
-│  │
-│  ├─ flows/                  编排层，唯一有副作用的胶水
-│  │  ├─ commands.ts          斜杠指令解析与注册表（控制面短路，不进 LLM）
-│  │  ├─ handle-inbound.ts    入口消息全链路
-│  │  ├─ handle-worker-report.ts   工人产出回路上链路
-│  │  └─ handle-merge-decision.ts  审批卡片回调
-│  │
-│  └─ panel/                  v2 才建，Web 面板
-│
-├─ tests/
-│  ├─ domain/                retry 等纯逻辑测试
-│  ├─ harness/               执行层封装测试（client/session/options/home/errors/failures/rewind/capability/role-block）
-│  ├─ memory/                op→state→render 快照测试 + 高对抗回归
-│  ├─ lark/                  通信层单测（inbound / routing / outbox / 附件 / 重连等）
-│  ├─ agents/                决策表驱动测试（未建）
-│  ├─ git/                   worktree / merge 场景（未建）
-│  └─ live/                  真实环境探针（飞书 / SDK / rewind / 提示词评测）
-│
-└─ data/                      运行时，全部 gitignore
-   ├─ memory.db               L2 全局记忆真源（SQLite，3 个分区，见 memory.md）
-   ├─ skills/*.md             包工头技能（标准 Markdown）
-   ├─ config.json             全局设置：web + defaultProjectId + providers
-   ├─ harness-homes/          **v0 不使用**（方案改为单一全局 home，见 §7.3）
-   └─ projects/<projectId>/
-      ├─ project.json         项目设置
-      ├─ outbox.jsonl         持久化 FIFO 离线出站队列（通信层生成）
-      ├─ memory.db            L1 项目记忆真源（SQLite，4 个分区；当前通信层临时写 memory/active-tasks.md）
-      ├─ _staging/attachfile/<hash>/   新任务尚未分配 taskId 时的附件暂存
-      └─ <taskId>/
-         ├─ raw_turn.db       原始会话与交接记录（SQLite，追加写，见 memory.md §6.2）
-         ├─ checklist.md      动态验收/测试清单（由 flows/ 锁定写入，对工人只读，机械门禁唯一真源）
-         ├─ attachfile/<hash>/ 入站附件 + manifest.json
-         └─ worktree/         该任务的 git worktree
+├─ AGENTS.md                       给 AI 协作者的规矩与入口
+├─ README.md
+├─ LICENSE                         Apache-2.0
+├─ package.json                    0.12.13
+├─ start.bat / start.sh / start.command    三平台启动脚本（装依赖 + 起进程）
+├─ .mcp.json                       本仓库自带的 MCP 配置（自迭代时用得上）
+├─ docs/                           文档，见 §2.2
+├─ src/                            全部实现，见 §2.3
+├─ tests/                          离线用例 + 真实模型评测，见 §2.4
+├─ data/                           运行时数据，不提交，见 §2.5
+└─ .worktrees/<projectId>/<taskId>/    任务代码副本（git worktree），结单即删
 ```
+
+### 2.2 docs/
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `architecture.md` | 体系分层与飞书消息模型 |
+| `framework.md` | 本文件：分层、目录、端口、执行层约束 |
+| `orchestration.md` | 编排层：一个任务从建单到合并怎么走完 |
+| `memory.md` | 记忆系统 v2（现行规范） |
+| `onboarding.md` | 新手引导：首装向导与权限自检 |
+| `collaboration.md` | 协作习惯与用户画像 |
+| `references.md` | 研究参考与论文索引 |
+| `harness-capabilities.md` | 三种 AI 工具的能力面与按轮回退 |
+| `harness-adapter-pitfalls.md` | 适配三种 AI 工具踩过的坑 |
+| `test/` | 各模块测试清单与实测证据（15 个文件） |
+| `private/` | 不外发的工作笔记 |
+| `assets/` | 文档配图 |
+
+### 2.3 src/：12 个分层 + 进程入口
+
+| 目录 | 文件数 | 干什么 | 主要文件 |
+| :--- | :-: | :--- | :--- |
+| `src/index.ts` | 1 | 进程入口：读两份配置 → 实例化各层 → 注入端口 → 订阅 Bot 事件 → 转 `flows/` | — |
+| `cli/` | 1 | 打开系统默认浏览器（跨平台，失败不致命） | `browser.ts` |
+| `log/` | 2 | 诊断日志落盘 `data/logs/app.log` | `sink.ts`、`index.ts` |
+| `config/` | 7 | 两份配置的解析与校验、角色选型、数据目录初始化 | `global.ts`、`project.ts`、`resolve.ts`、`defaults.ts`、`modules.ts`、`scaffold.ts`、`task-verbose.ts` |
+| `domain/` | 14 | 纯类型与词汇，零 IO、零依赖 | 见 §4.2 |
+| `lark/` | 16 | 与飞书的通信层：收发、附件、路由、去重、权限、通道状态、各类卡片 | 见 §4.3 |
+| `agents/` | 9 + 5 | 四个智能体 + 能力面 + 角色块 + 决策类型 + 结构化输出 schema | 见 §4.4 |
+| `harness/` | 6 + 20 | 三种 AI 工具的适配：`copilot/` `codex/` `zcode/` 各一套，外加路由、失败分类、MCP 计算、JSON 兜底 | 见 §4.5 |
+| `git/` | 3 | 任务分支、worktree、合并预演、工作区快照与回退、残留进程回收 | `index.ts`、`snapshot.ts`、`reap.ts` |
+| `memory/` | 10 | 常驻记忆的读写、渲染、判决清洗、维护管道、单写者队列 | 见 §4.7 |
+| `session/` | 2 | 原始会话与交接流水（永久留档）、会话 id 持久化 | `transcript.ts`、`session-registry.ts` |
+| `flows/` | 43 | 编排层：把上面各层装成一条完整流水线 | 见下 |
+| `panel/` | 13 | Web 面板：项目增删改、设置页、新手引导、任务一键开目录、本地预览 | `server.ts`、`projects.ts`、`settings.ts`、`onboard.ts`、`guide.ts`、`snapshot.ts` … |
+
+`flows/` 按流水线的阶段分组（43 个文件）：
+
+| 阶段 | 文件 |
+| :--- | :--- |
+| 入口与调度 | `inbound.ts` 入口全链路 · `commands.ts` 斜杠指令 · `director.ts` 任务级串行 · `effect-key.ts` 副作用幂等键 · `pending-create.ts` 被权限闸门挡下的建单意图暂存 |
+| 建单与章程 | `bootstrap.ts` 初始化任务 · `lifecycle.ts` 建单／结单／打回／重开 · `task-state.ts` 阶段状态机 · `charter.ts` 章程写入与事实校验 · `charter-sync.ts` 章程可维护字段提炼 · `spec.ts` 会话规格编译 · `role-scope.ts` 本轮角色边界 · `workflow-resolve.ts` workflow 可用性判定与降级 · `project-position.ts` 重置初始化状态 |
+| 一轮之内 | `worker-report.ts` 工人的一轮与整条回路 · `handoff.ts` 交接包拼装 · `worktree-notice.ts` 「本次任务目录」提示 · `thinking-stream.ts` 思考过程流式控制 · `status-file.ts` · `changes-file.ts` · `gates-file.ts` · `artifacts-file.ts` · `service-file.ts` · `conflict-resolution.ts` · `settle.ts` 结算 |
+| 门禁与审计 | `gate.ts` 机械门禁执行与汇总 · `circuit.ts` 熔断计数与三情况分流 · `deviation.ts` 偏离处置 · `retry.ts` 可重试失败与失败卡片 · `merge-decision.ts` 合并卡片的三个出口 |
+| 记忆 | `memory-port.ts` 记忆端口的实现 · `maintenance.ts` 记忆维护的触发调度 |
+| 投递 | `notify.ts` 用户可见文案与卡片的唯一出口 · `render-card.ts` 卡片排版（纯函数） |
+| 进程与端口 | `port-alloc.ts` 任务本地端口分配与回收 · `exec.ts` 命令执行 · `service-action.ts` 「启动服务」卡片回调 · `service-run.ts` 起进程／探端口／回收旧进程 |
+| 进度与提交 | `progress-file.ts` 跨轮累计进度 · `commit-message.ts` 提交信息 |
+| 清扫与装配 | `worktree-sweep.ts` 清扫过期死 worktree · `ports.ts` 编排层端口 · `index.ts` 编排层装配 |
+
+### 2.4 tests/
+
+| 目录 | 文件数 | 干什么 |
+| :--- | :-: | :--- |
+| `tests/flows/` | 69 | 编排层：建单、门禁、交接、结算、偏离、合并……最大的一块 |
+| `tests/live/` | 46 | 真实模型评测与探针（要花钱、要 key，不进 `npm test`）＋ `logs/` 实测日志 |
+| `tests/lark/` | 28 | 通信层：路由、附件、去重、outbox、卡片 |
+| `tests/harness/` | 22 | 执行层三种适配的封装、失败分类、按轮回退 |
+| `tests/panel/` | 18 | 面板快照、引导、设置页 |
+| `tests/git/` | 9 | worktree、合并预演、快照回退 |
+| `tests/config/` | 5 | 配置解析与校验 |
+| `tests/memory/` | 5 | 记忆读写、判决、维护管道 |
+| `tests/domain/` | 4 | 纯类型与机械上限 |
+| `tests/agents/` | 3 | 决策表驱动的路由与规划用例 |
+| `tests/cli/`、`tests/log/` | 各 1 | 浏览器打开、日志落盘 |
+
+### 2.5 data/
+
+```
+data/
+├─ config.json                     全局设置（默认项目、Web 端口、providers）
+├─ memory.db                       L2 全局记忆真源（SQLite，2 桶：user-preferences / auditor-identity）
+├─ dedup.jsonl                     入站事件去重（飞书至少投一次，重启后不重复建单）
+├─ backups/  logs/
+└─ projects/<projectId>/
+   ├─ project.json                 项目配置（仓库路径、飞书凭据、四角色选型……）
+   ├─ sessions.db                  会话 id 持久化（重启／升级后接着跑）
+   ├─ memory.db                    L1 项目记忆真源（SQLite，3 桶：active-tasks / workflow / project-memory）
+   ├─ memory/active-tasks.md       L1 过渡期 markdown（通信层写，话题绑定用）
+   ├─ pending-create.json          被权限闸门挡下的建单意图
+   ├─ outbox.jsonl                 出站队列（断连持久化，按需创建；死信另落 outbox.dead.jsonl）
+   ├─ _staging/attachments/<hash>/ 还没分配任务号的附件暂存
+   └─ <taskId>/
+      ├─ raw_turn.db               原始会话与交接流水（追加写、永久留档）
+      ├─ progress.json             跨轮累计进度（在 worktree 之外）
+      ├─ sent-messages.jsonl       本任务已发消息台账
+      └─ attachments/              入站附件：<hash>/ + manifest.json，清单落 attachments-index.jsonl
+```
+
+任务 worktree 在仓库根的 `.worktrees/<projectId>/<taskId>/`，不落在 `data/` 里，也不碰原仓库。工人每轮在里面写 `status.json` / `changes.json` / `gates.json` / `artifacts.json`（`gates.json` 即门禁唯一真源，不再落 `checklist.md`）。
+
 
 ## 3. 依赖规则（硬约束）
 
@@ -163,13 +151,13 @@ SuperAgent2.0/
 | `domain/` | 无                            | 任何东西                    |
 | `config/` | domain                        | 其余全部                    |
 | `harness/` | domain                        | agents、flows               |
-| `lark/`   | domain、`harness/failures.ts` 的纯类型与常量 | agents、dsh、git、harness 的具体实现（`harness/copilot/` 等） |
+| `lark/`   | domain、`harness/failures.ts` 的纯类型与常量 | agents、git、harness 的具体实现（`harness/copilot/` 等） |
 | `git/`    | domain                        | lark、agents                |
 | `memory/` | domain、session 的读接口      | lark、agents                |
-| `agents/` | domain、config、memory 读接口 | lark、git 与 dsh 的具体实现 |
+| `agents/` | domain、config、memory 读接口 | lark、git 与 harness 的具体实现 |
 | `flows/`  | 全部                          | —                          |
 
-单向：`flows → {agents, lark, dsh, git, memory} → domain ← config`。
+单向：`flows → {agents, lark, harness, git, memory} → domain ← config`。`session/` 只被上层读，自身只依赖 domain。
 
 智能体看不到 `lark/` 与 `git/`，决策与投递、产出与合并在类型层面就被隔开。
 
@@ -190,27 +178,37 @@ SuperAgent2.0/
 | `config/project.ts` | 解析 `data/projects/<id>/project.json`：强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四角色；`githubToken` 可缺省 | 不碰全局配置             |
 | `config/resolve.ts` | 角色名 → `{provider, model, reasoningEffort, maxTokens}`；provider 不存在时报错退出                 | 不调 DSH、不调飞书       |
 
-> **面板端口可被环境变量覆盖**：`src/index.ts` 的 `resolvePanelPort()` 按 `PANEL_PORT` > `SUPERAGENT_PORT` > `PORT` 覆盖 `web.port`（非法值忽略），便于同一台机器并行跑多个实例 —— 例如在任务工作区里测新手引导时，避开真机占着的 4321。与 `src/panel/dev-preview.ts` 同一套口径。
-
 ### 4.2 domain（纯类型）
 
-| 文件               | 实现内容                                                                                                               | 边界                                      |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 文件 | 实现内容 | 边界 |
+| --- | --- | --- |
 | `errors.ts` | `HarnessError`（`code` + `message` + `cause`）与 `HarnessErrorCode`；**只统一形状，不含任何文案** | 不 import 任何东西；不管分类、不管重试 |
-| `coordinates.ts` | `Project{id,name,botId}`、`Task{id,projectId,topicId,title}`、`Site{chatId}`；`Coordinates = {project, task?}` | 不含校验逻辑                              |
-| `message.ts`     | `InboundMessage{projectId,topicId?,text,userId,at,attachments,quoted}`；`WorkerReport{agent,nextAgent,summary}`；附件清单类型 | 不负责解析原始事件（那是 `inbound.ts`） |
+| `message.ts` | `InboundMessage{projectId,topicId?,text,userId,at,attachments,quoted}`；`WorkerReport{agent,nextAgent,summary}`；附件清单与 `OutboundMessage` 类型 | 不负责解析原始事件（那是 `lark/inbound.ts`） |
 | `channel-status.ts` | `BotConnectionStatus`、`BotWsState`、`ChannelHealth`、`ProjectChannelStatus`、`ChannelStateSnapshot`、`ChannelStatusEvent`、`PermissionCheckResult` | 零 IO；只描述形状 |
-| `retry.ts`（已有） | `RetryAction`、`RetryPayload{action,taskId,projectId,retryKey}`、`parseRetryPayload`：失败卡片重试载荷与幂等门 | 纯逻辑；不 import 飞书 SDK、不做 IO；重试动作由调用方执行 |
-| `decision.ts`（**未建**） | `ProjectDecision = attach \| create`；`TaskDecision = assign \| askUser \| restartWorker \| proposeMerge`（含审计三态 `PASS \| REJECT \| UNCERTAIN`，见 [architecture.md](architecture.md) §6） | 不含 side effect 描述 |
-| `task-state.ts`（**未建**） | 任务状态：`active → reviewing → merged \| rejected \| rework`                                                        | 无 IO                                     |
-| `ports.ts`（部分） | 已实现：通信层端口（`LarkPort` / `TopicBindingPort` / `SessionDispatchPort` / `ChannelStatusHubPort` / `PermissionInspectorPort` 等）。**未建**：`AgentRuntimePort` / `GitPort` / `MemoryStorePort` / `TranscriptPort`（随 `flows/` 落地） | 不写实现 |
+| `artifacts.ts` | `artifacts.json` 的纯类型与机械上限：≤8 条、单文件 ≤30 MB | 零 IO；不判断产物有没有用 |
+| `changes.ts` | `changes.json` 的纯类型与机械上限：≤25 条、单条简介 ≤160 字、问题条目 ≤12 | 零 IO |
+| `gates.ts` | `gates.json` 的纯类型与机械上限：≤8 条、单条超时 1 s ~ 10 min | 零 IO；不执行命令（执行在 `flows/gate.ts`） |
+| `status.ts` | `status.json` 的纯类型与机械上限：待办 ≤20、本轮完成 ≤20、风险 ≤8 | 零 IO |
+| `progress.ts` | 任务级进度快照的纯类型与上限（累计 >20 条触发合并，合并后 ≤5 条），另含注入 prompt 的条数上限 | 零 IO |
+| `progress-note.ts` | 长轮进度播报的文案渲染 | 纯函数，不落盘 |
+| `service.ts` | `service.json` 的纯类型与机械上限 —— 「一键启动本地服务」卡片 | 零 IO |
+| `conflict-resolution.ts` | `conflict-resolution.md` 的纯类型与机械上限 —— 冲突处置说明（见 [orchestration.md](orchestration.md) §7.1） | 零 IO |
+| `orchestration-files.ts` | 编排层自己的中间文件清单：这些文件永远不混进「本轮修改」与提交 | 零 IO、零依赖业务概念 |
+| `retry.ts` | `RetryAction`、`RetryPayload{action,taskId,projectId,retryKey}`、`parseRetryPayload`：失败卡片重试载荷与幂等门 | 纯逻辑；不 import 飞书 SDK、不做 IO |
+| `ports.ts` | 通信层端口：`LarkPort`（= `ChannelStatusHubPort` + `PermissionInspectorPort`）、`TopicBindingPort`、`SessionDispatchPort`，以及合并卡／提问卡／话题打开的载荷类型 | 不写实现 |
+
+**不在 `domain/` 的三类东西（早期设想的 `coordinates.ts` / `decision.ts` / `task-state.ts` 已分别搬家或取消）：**
+
+- 决策联合类型 `ProjectDecision` / `TaskDecision` 在 `agents/decision.ts` —— 它带领域判断，不算纯词汇。
+- 任务阶段状态机在 `flows/task-state.ts`：`active → reviewing → merged | rejected | rework`。
+- 其余端口在各自的使用方：`AgentRuntimePort` 在 `agents/runtime.ts`；`CommandPort` / `GitPort` / `MemoryPort` / `TranscriptPort` 在 `flows/ports.ts`（见 §5）。
 
 ### 4.3 lark（通信层）
 
 | 文件 | 实现内容 | 边界 |
 | --- | --- | --- |
 | `index.ts` | `LarkCommLayer` 总装配：多项目 Bot 并发连接（两阶段：先全部 connect，再绑事件/权限/排空队列）、连接监督器（指数退避重连 + `reconnecting` 超时看门狗）、`getChannelStates` / `onChannelStateChange` / `reconnectProject`、`openTaskTopic`、`relayUserMessageToTask`、`sendToTask` | 不含业务判定，不认识任务语义 |
-| `client.ts` | 包飞书 SDK：`connect` / `disconnect` / `sendMessage`（文本·Markdown·卡片+原地更新·文件·图片）/ `replyInThread` / `downloadResource` / `downloadDriveFile` / `fetchRawMessage` / `lookupMessageThreadId` / `fetchGrantedScopes`；`keepalive` 探活；每 Bot 独立缓存 | 不做消息格式编排、不做路由 |
+| `client.ts` | 包飞书 SDK：`connect` / `disconnect` / `sendMessage`（文本·Markdown·卡片+原地更新·文件·图片）/ `replyInThread`（文本或卡片，`card` 优先）/ `downloadResource` / `downloadDriveFile` / `fetchRawMessage` / `lookupMessageThreadId` / `fetchGrantedScopes`；`keepalive` 探活；每 Bot 独立缓存 | 不做消息格式编排、不做路由 |
 | `inbound.ts` | 原始事件 → `InboundMessage`；过滤 bot / 应用 / `cli_` 发送者；去重；突发附件聚合；路由；卡片展开；剥离 `@_user_N` | 不判定新任务 / 旧任务 |
 | `outbound.ts` | `send`、`sendToTask`（按 `(projectId,taskId)` 定位话题）、`sendWorkerReport`（`[agentX] 我完成了，交给 agentY。`）、`askUser`、`sendMergeCard`（批准 / 驳回 / 打回） | 不做聚合、不做限流；重试由 outbox 承担 |
 | `routing.ts` | 三条确定性规则：① 已绑定话题 → 只归该绑定项目（带 taskId）；② 被本 Bot 自身 @（`mentionedBot` 或 mentions 命中自身 openId）→ 本项目，@ 他人一律返回 null；③ 无 @ 且未绑定 → 仅 `defaultProjectId` 接管 | 不读记忆、不建任务、无跨 Bot 猜测 |
@@ -241,7 +239,7 @@ SuperAgent2.0/
 | SDK keepalive 探活 | `RealLarkBotClient` 构造时 `keepalive:{enabled,intervalMs:15000,onUnrecoverable}`，不可恢复时上报连接失败 |
 | 指数退避重连 | 1s → 2s → 4s → … → 30s 上限（`reconnect.baseDelayMs` / `maxDelayMs`）；成功后计数归零并自动排空 outbox |
 | 停滞看门狗 | 处于 `reconnecting` 超过 `staleTimeoutMs`（默认 60s）未恢复 → 主动断开重连 |
-| 手动重连 | `reconnectProject(projectId)`，供面板按钮与运维脚本 |
+| 手动重连 | `reconnectProject(projectId)`，供面板按钮与运维脚本；重连成功后丢弃权限缓存重查一次（用户点重连多半是刚补完权限，不必重启进程） |
 | 状态拉取 | `getChannelStates(): ChannelStateSnapshot[]`，含 `status` / `wsState` / `health` / `reconnectAttempts` / `nextReconnectAt` / `lastInboundAt` / `pendingOutboxCount` / `lastError` / `permissions` |
 | 状态推送 | `onChannelStateChange(listener)`，事件类型 `status_changed` / `outbox_changed` / `permission_alert`，可直接做 SSE / WebSocket 数据源 |
 
@@ -249,42 +247,43 @@ SuperAgent2.0/
 
 ### 4.4 agents（四个智能体）
 
-| 文件                            | 实现内容                                                                                           | 边界                                 |
-| ------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `router.ts`（**未建**） | 输入入口消息 + 活跃任务清单 → `ProjectDecision`。有 topicId 直接 attach，无 topicId 走 LLM 判定 | 不执行、不建实体、不发消息、不写记忆 |
-| `planner.ts`（**未建**） | 输入任务 + 工人产出或用户消息 + L1 工作流 → `TaskDecision`。判定完成时产出 `proposeMerge`     | 不亲自产出、不直接调 harness             |
-| `worker.ts`（**未建**） | 输入指令 + worktree 路径 → 在 worktree 内跑 Copilot CLI，收集产出为 `WorkerReport`              | 不合并、不改记忆                     |
-| `memory-agent.ts`（**未建**） | 会话 → `MemoryOp[]`；L1 → L2 `MemoryOp[]`。有工具，走 Copilot CLI                            | **不直接写 Markdown**          |
-| `capability.ts`（已有） | 角色能力面声明 → `ToolSet`：`builtIn` / `custom` / `mcp` 三类，顺序固定；未声明时返回空集（fail closed） | 不自实现任何工具；不建会话、不发消息 |
-| `role-block.ts`（已有） | 角色 Markdown → 末尾角色块：剥 frontmatter + 剥名字行 + 前置祈使标记；**不改写身份陈述正文**。零 LLM、纯确定变换，由编排层每次 handoff 现算，不缓存 | 不写入 `systemMessage`；不碰 SDK |
-| `prompts/.github/agents/*.md` | 四段角色块，注入当轮 prompt 末尾（见 AGENTS.md「会话模型」）               | 不放凭据、不放渠道信息               |
+| 文件 | 实现内容 | 边界 |
+| --- | --- | --- |
+| `router.ts` | 项目包工头：新开任务 vs 并入已有任务 → `ProjectDecision`。有 topicId 直接 attach，无 topicId 走 LLM 判定 | 不执行、不建实体、不发消息、不写记忆 |
+| `planner.ts` | 任务包工头：任务 + 工人产出或用户消息 + L1 工作流 → `TaskDecision`。判定完成时产出 `proposeMerge` | 不亲自产出、不直接调执行层 |
+| `worker.ts` | 工人：指令 + worktree 路径 → 在 worktree 内跑一轮，收成 `WorkerReport` | 不合并、不改记忆 |
+| `memory-agent.ts` | 记忆归纳智能体：会话 → `MemoryOp[]`；L1 → L2 `MemoryOp[]` | **不写 Markdown、不直接写库** |
+| `decision.ts` | `ProjectDecision` / `TaskDecision` 联合类型与合法性校验（见 [orchestration.md](orchestration.md) §6） | 纯类型与校验，零 IO |
+| `capability.ts` | 角色能力面声明 → 工具集：`builtIn` / `custom` / `mcp` 三类，顺序固定；未声明时返回空集（fail closed） | 不自实现任何工具；不建会话、不发消息 |
+| `runtime.ts` | `AgentRuntimePort`：agents 层对执行层的最小依赖 | 不碰具体执行层实现 |
+| `schema.ts` | 手写结构化输出 schema（见 [orchestration.md](orchestration.md) §6.1） | 不调 LLM |
+| `role-block.ts` | 角色 Markdown → 末尾角色块：剥 frontmatter + 剥名字行 + 前置祈使标记；**不改写身份陈述正文**。零 LLM、纯确定变换，每次交接现算，不缓存 | 不写入 system prompt；不碰 SDK |
+| `prompts/.github/agents/*.md` | 四段角色块，注入当轮 prompt 末尾（见 AGENTS.md「会话模型」） | 不放凭据、不放渠道信息 |
 
 ### 4.5 harness（执行层）
 
 | 文件 | 实现内容 | 边界 |
 | --- | --- | --- |
-| `router.ts`（**未建**） | 按 `models.<role>.harness` + provider/model/cwd 复用或新建 runtime；`sessionKey → sessionId` | 不做业务判断 |
-| `types.ts`（已有） | `ProviderSpec` / `ModelSpec` / `InferenceSpec`；`SystemMessageSpec` / `PermissionMode`；`TurnOptions` / `TurnResult`；`HarnessEvent` 联合；`SessionSpec` / `SessionHandle`；`HarnessClientOptions` / `HarnessClient`；回退类型 `RewindMode` / `RewindOutcome` / `RewindPoint` / `RewindPoints` / `RewindPreview` / `RewindResult` / `TruncateResult`；错误基类从 `domain/errors.ts` 重导出 | 不做分类、不做重试 |
-| `failures.ts`（已有） | `FailureKind` + 7 个具体错误类 + `FailureHint` + `toFailure`（第三参 `hint`，仅 4xx 参与重分类）+ `FAILURE_KIND_LABELS` | 不做重试 |
-| `copilot/index.ts`（已有） | 对外出口 `createHarnessClient` | — |
-| `copilot/client.ts`（已有） | `CopilotClientHandle` + `createClient`：CopilotClient 构造与生命周期 | 不做业务判断 |
-| `copilot/session.ts`（已有） | `createSession` / `resumeSession` / `normalizeEvent`、`--session-id` 复用、事件归一（补齐 `session.error` 的结构化字段）、噪声事件过滤；**按轮回退封装** `listRewindPoints` / `previewRewind` / `rewind` / `truncate`（透传 `session.rpc.history.*`，不做偏离判定） | 不做增量续接；不做「该不该回退」的判定 |
-| `copilot/options.ts`（已有） | `buildSessionOptions` / `toToolArray` / `validateInference` / `validateSessionName`：把 `SessionSpec` 编译成 SDK 的 `SessionOptions`；`additionalDirectories` 与 `trackFileChanges` 合并进同一 `filesystem` 块 | — |
-| `copilot/home.ts`（已有） | `resolveHomePath` / `validateHomePath` / `ensureHome` / `writeSettings` / `readSettings` / `cleanHome`：`COPILOT_HOME` 目录工具函数。**v0 不接线**（方案改为单一全局 home，见 §7.3） | 不装插件 |
-| `copilot/errors.ts`（已有） | `classifyError` / `toHarnessError` / `messageOf` / `ErrorHint`：错误分类与中止、模型不可用、上游不可用识别 | 不做重试 |
-| `dsh/`（**未建**） | v0 不建，见 §7.4 | — |
+| `factory.ts` | 客户端工厂：按 `HarnessKind`（`copilot` / `codex` / `zcode`）构造对应客户端 | 不做角色路由 |
+| `router.ts` | 角色 → 运行时实例的路由：按 `models.<role>.harness` + provider/model/cwd 复用或新建，维护 `sessionKey → sessionId` | 不做业务判断 |
+| `types.ts` | `ProviderSpec` / `ModelSpec` / `InferenceSpec`；`SystemMessageSpec` / `PermissionMode`；`TurnOptions` / `TurnResult`；`HarnessEvent` 联合；`SessionSpec` / `SessionHandle`；`HarnessClientOptions` / `HarnessClient`；回退类型 `RewindMode` / `RewindOutcome` / `RewindPoint` / `RewindPoints` / `RewindPreview` / `RewindResult` / `TruncateResult`；错误基类从 `domain/errors.ts` 重导出 | 不做分类、不做重试 |
+| `failures.ts` | `FailureKind` + 7 个具体错误类 + `FailureHint` + `toFailure`（第三参 `hint`，仅 4xx 参与重分类）+ `FAILURE_KIND_LABELS` | 不做重试 |
+| `json-repair.ts` | 结构化 JSON 的三级兜底：确定性剥离（零 LLM）→ 一次裸 `chat/completions` 格式修复 → `tools` + `tool_choice` 硬约束重做。三套执行层与四个角色共用 | 不绕过 schema 校验 |
+| `mcp.ts` | MCP server 清单与「本会话禁用哪些」的确定性计算 | 不改用户自己的 MCP 配置 |
+| `copilot/`（6 文件） | 对外入口 `index.ts`、客户端生命周期 `client.ts`、会话与事件归一 + 按轮回退 `session.ts`、会话选项装配 `options.ts`、`COPILOT_HOME` 工具 `home.ts`、错误映射 `errors.ts` | v0 唯一接线的执行层 |
+| `codex/`（7 文件） | 跨平台 CLI 定位 `locate.ts`、会话选项与隔离 `CODEX_HOME` `options.ts`、会话包装 + 事件归一 + 看门狗 `session.ts`、本地 rollout 轮次解析（支持按轮回退）`rollout.ts`、错误映射 `errors.ts` | — |
+| `zcode/`（7 文件） | `app-server --stdio` 的 NDJSON JSON-RPC 传输 `transport.ts`、会话包装 + 事件归一 + 看门狗 + fork 回退 `session.ts`、临时 Personal Provider 配置生成 `options.ts`、错误映射 `errors.ts` | — |
+| `dsh/`（**未建**） | v3 才接，见 §7.4 | — |
 
-环境变量注入（`COPILOT_PROVIDER_*` / `COPILOT_MODEL`，见 §7.2）、prompt 走 stdin、流式输出解析：**未实现**。早期设想的单一 `copilot/harness.ts` 已按职责拆成上述文件。
-
-> **实现状态：** `src/harness/` 已实现并通过 `npx tsc --noEmit`（`EXIT=0`）与 `tests/harness/` 9 个用例文件（含 `rewind.test.ts`，见 §0）。`harness/router.ts` 未建。
+三套执行层共用同一套接口与同一套 JSON 兜底。provider 走 provider 级配置、prompt 走 SDK 会话 API，**不通过环境变量注入**。
 
 ### 4.6 git（工作区与合并）
 
-| 文件            | 实现内容                                                                                                                                      | 边界               |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| `branch.ts`   | 任务分支命名 `task/<taskId>`                                                                                                                | 不做合并           |
-| `worktree.ts` | `add`：从 `baseBranch` 切到 `data/projects/<id>/<taskId>/worktree`；`remove`：只删 `worktree/`，保留 `<taskId>/raw_turn.db`     | 不合并不改分支内容 |
-| `merge.ts`    | `merge --no-ff --no-commit` 预演；干净则挂起等审批；冲突则 `merge --abort` 并返回冲突文件清单；批准后 `commit`；驳回 / 打回时 `abort` | 不自行决定冲突解法 |
+| 文件 | 实现内容 | 边界 |
+| --- | --- | --- |
+| `index.ts` | git 层的全部业务：任务分支命名 `task/<taskId>`、`addWorktree` / `removeWorktree`、`commitWorktree`、合并预演 `probeMerge`、把主线拉进 worktree `mergeBaseIntoWorktree`、审批后的 `commitMerge` / 驳回时 `abortMerge`、改动清单 `listChangedFiles` / `diffNumstat`、`createGitPort`（`GitPort` 的生产实现）、仓库体检 `checkRepoReady` / `inspectRepo`、**非 git 目录自动 `initRepo`** | 冲突解法不自己决定；合并一律本地，不走 PR |
+| `snapshot.ts` | 工作区快照与回退：`createWorktreeSnapshot` / `restoreWorktreeSnapshot`，另有一轮一份的 `saveRoundSnapshot` / `readRoundSnapshot` / `clearRoundSnapshot` / `restoreLatestSnapshot` | 纯 git，执行层中立 |
+| `reap.ts` | `reapProcessesUnder`：删 worktree 前按目录回收残留进程（Windows 文件占用兜底） | 只杀该目录下的进程 |
 
 ### 4.7 memory（记忆的写通道、存储与维护管道，已实现）
 
@@ -294,9 +293,10 @@ SuperAgent2.0/
 | `types.ts` | `MemoryOp` / `MemoryOpBatch` / `SourceRef` / `FactVerdict` / `DedupDecision` / `BucketMission` / `Watermark` 与 `MemoryAgentPort` | 纯类型，零 IO |
 | `schema.ts` | L1/L2 SQLite 初始化（`WAL` + `foreign_keys` + `busy_timeout=5000` + `memory_schema_meta` + 按库附加 `bucket CHECK` + `memory_watermarks`） | 只负责 DDL，不含业务逻辑 |
 | `verdict.ts` | 剥离 `<think>` 与代码围栏、解析 `FactVerdict` / `DedupDecision`、`kind` Fail-Closed（仅 `'lasting'` 放行）、近似名校验、同批多证据保留、1-by-1 仲裁 Fail-Closed 默认 `keep` | 纯函数，不碰磁盘、不调 LLM |
-| `apply.ts` | 全批原子硬校验（槽位唯一、7 分区 `extra_json` 与深层契约、原型污染防护、NFKC+零宽归一化全写操作防重、引用池白名单、时间戳防倒灌、`maintenance` 禁 `add`、`active-tasks` 三方分权与键序无关深比较）→ 确定性变更计划 | 纯函数，不碰磁盘、不调 LLM |
-| `render.ts` | 确定性内存拼装（按 3 角色注入矩阵过滤、输出 6 桶 `extra` 判据字段、`active-tasks` 按 UTC epoch 排序与消费者裁切、`checklistMarkdown` 数据边界隔离、`ref:` 取真实最新、容量水位提示） | 纯函数，不落盘 `.md`、不调 LLM |
+| `apply.ts` | 全批原子硬校验（槽位唯一、按桶校验 `extra_json` 契约、原型污染防护、NFKC+零宽归一化全写操作防重、引用池白名单、时间戳防倒灌、`maintenance` 禁 `add`、`active-tasks` 三方分权与键序无关深比较）→ 确定性变更计划 | 纯函数，不碰磁盘、不调 LLM |
+| `render.ts` | 确定性内存拼装（按 3 角色 × 5 桶注入矩阵过滤、输出各桶 `extra` 判据字段、`active-tasks` 按 UTC epoch 排序与消费者裁切、`checklistMarkdown` 数据边界隔离、`ref:` 取真实最新、容量水位提示） | 纯函数，不落盘 `.md`、不调 LLM |
 | `store.ts` | 唯一碰 `memory.db` 的 IO 层：异常全收敛、初始化失败关句柄、`BEGIN IMMEDIATE` 内读快照、单事务写入条目+审计+游标、只读不建库、路径穿越拦截、L1 真实时间戳核验、L2 `active` 状态与来源桶校验、`listOpLogs` 分页 | 不判断语义对错、不调 LLM |
+| `queue.ts` | 进程级单写者异步队列：同一时刻只有一个写者碰库，批不丢（见 [memory.md](memory.md) §8.1） | 不判断语义对错 |
 | `read.ts` | 按 `SourceRef` 下钻 `raw_turn.db` / L1 条目返回原文与上下文窗口 | 只读不写、不返回摘要、不引入向量库 |
 | `maintenance.ts` | 编排 `update`（分批 + 截断 + 损坏游标不归零）/ `dedup`（禁 `active-tasks` + `maxLlmCalls` 预算 + `extra` 合并 + 0-edits 早停）/ `rollup(L1→L2)`（仅读 L1 + 游标紧凑化）；同桶串行防重入且 `processing` 后新增量不丢 | 不碰飞书/git，LLM 通过注入端口调用 |
 
@@ -334,7 +334,7 @@ SuperAgent2.0/
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
 
-顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。
+顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。顶栏还有个 `↻ 重启`（`POST /api/restart`，进程内 shutdown → start，重读 `data/*.json` 与角色提示词，**不重读已 import 的模块代码**）：**重启成功后页面自动刷新**（等到 `/api/state` 连续两次探通后 `location.reload()`），因为旧标签页跑的是旧 JS、界面上看不出差异，用户会以为按钮没生效；探不通时按钮还原并提示「重启超时」。用户从终端重启时没有这一步，页面顶栏仍会显示「面板已更新，当前页面仍是旧版」的兜底横幅。
 
 **内建「软件订阅」让添加仓库不再依赖 BYOK 登记**：服务商列表恒带内建项「软件订阅」（使用 Copilot / ZCode / Codex 自己登录的订阅，不落 `config.json`），模型下拉在展开时现问对应 harness 的订阅清单（Copilot 恒含 `auto`；Codex 走 `codex debug models`）。因此 `providers` / `models[]` 为空也能创建项目；只有用户选择 BYOK 服务商时才要求该服务商与模型已登记（后端 `createProjectConfig` 返回 `invalid` 并说明原因）。
 
@@ -353,7 +353,7 @@ SuperAgent2.0/
 
 **harness 是项目级、四个角色统一（2026-12-12）**：同一个项目的四个角色共用 `project.json` 顶层 `harness`，**不再允许分 agent 单独换**（`t23`）。换工具的唯一入口是**观察页「项目信息」**那一处的「绑定 Harness」下拉（`POST /api/projects/<id>/harness` → `switchProjectHarnessConfig`），它会把顶层 `harness` 与四个角色的 `models.<role>.harness` **一起改写**，不会出现半新半旧。因此项目**新建**弹层只有一个「工具（四个角色统一）」选择项，**编辑**弹层只留各角色的 provider / 模型 / 思考强度（`models.<role>.harness` 由项目级值决定，保存时按项目级写回）。设置页「模型」表里新增一行的模型 ID 是**带搜索的输入框**：点开即 `GET /api/provider-models?provider=名字` 拉一次该服务商的模型清单填进 `datalist`（输入即筛，也可直接手输）—— 顺带验证服务商是否真连得上。
 
-**供应商/模型改动热生效（无需重启）**：保存项目且模型配置确有变化、又**没有轮次在跑**时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄；切换 harness 走同一条路。名称、仓库路径、appId 等其它字段仍要重启进程生效。
+**运行期配置改动热生效（无需重启）**：保存项目且**供应商 / 模型 / 思考强度 / 工人 MCP 白名单**确有变化、又**没有轮次在跑**时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄（`onModelsChanged`；四者都只在建会话时取一次，不同步就真的不生效）；切换 harness 走同一条路（`onHarnessSwitched`）。名称、仓库路径、appId/密钥、baseBranch 等连接相关字段仍要重启进程生效 —— 项目编辑弹层保存后按「连接字段有没有真变」分别回执「已生效」/「需重启进程生效」，不再无差别提示重启。
 
 写入规则：
 
@@ -362,49 +362,24 @@ SuperAgent2.0/
 3. **密钥打码**：`GET /api/settings` 返回首尾各 4 位的打码值；提交值等于打码串时视为未修改，不覆盖真实密钥。
 4. **原子写**：`<file>.<rand>.tmp` + `rename`，不留残文件。
 5. **`null` 删除键**：设置页的「恢复默认」与清空输入框都发 `null`，即从文件里删掉该键、回到代码默认。
-6. **设置页写入不热重载**：设置页配置只在进程启动时读一次，保存后页面提示「需重启进程生效」。（项目弹层里的供应商/模型是例外，见 §4.6：没有轮次在跑时保存即生效。）
+6. **设置页写入热重载全局配置**：保存后 `panel/server.ts` 调 `onSettingsSaved`，入口重读 `data/config.json` 并替换内存 `config.global` —— 服务商与模型因此**保存即生效**（推理调用每次现读 `config.global`）；服务商改名会连带改写 `data/projects/*/project.json` 里的 `provider` 引用，这些文件也在 `written` 里，故同一个钩子按文件路径把对应项目的 `rt.project` 一并重载（**不**释放会话，设置页可能在轮次运行中保存）。`data/{orchestration,lark,harness}.json` 的模块参数在启动时已解构进 `flows` / `lark`，仍须重启进程，故页面按 payload 分别回执「服务商与模型已生效」/「运行参数需重启进程生效」。（项目弹层里的供应商/模型/思考强度/工人 MCP 是另一条路，见 §4.9：没有轮次在跑时保存即生效。）
 
 默认值单一来源是 `config/defaults.ts`：`memory/types.ts`、`flows/circuit.ts`、`agents/worker.ts`、`lark/*` 等处的 `export const` 都从它派生，`tests/config/modules.test.ts` 断言两者一致。
 
 ## 5. 核心端口
 
-```ts
-/** 角色选型：harness + provider + model；provider 指向 data/config.json 的 providers 目录 */
-type ModelRef = { harness: 'copilot' | 'dsh'; provider: string; model: string; maxTokens?: number }
+**四个角色**：`router`（项目包工头）、`planner`（任务包工头）、`worker`（工人）、`memory`（记忆归纳）。端口只写契约，不写实现；测试全换 fake。
 
-interface AgentRuntimePort {
-  run(req: {
-    role: 'router' | 'planner' | 'worker' | 'memory'
-    /** 会话键：任务 id 或项目 id；同一键复用同一 sessionId */
-    sessionKey: string
-    cwd: string
-    instruction: string
-    model: ModelRef
-  }): Promise<AgentRunResult>
-}
+| 端口 | 唯一真源 | 干什么 |
+| --- | --- | --- |
+| `AgentRuntimePort` | `src/agents/runtime.ts` | 跑一轮：角色 + 会话键 + 工作目录 + prompt + 结构化 schema + 看门狗 → 结果。执行层的 router 结构上即满足它 |
+| `AgentModelRef` | `src/agents/runtime.ts` | 角色选型：执行层种类（`copilot` / `zcode` / `codex`）+ 供应商 + 模型 + 上下文长度 + 思考强度 |
+| `GitPort` | `src/git/index.ts`（生产实现 `createGitPort`） | 建 / 删 worktree、合并预演（干净 / 已合过 / 冲突 / 基线有脏改动）、审批后提交、驳回时中止、一轮一份快照与回退、改动清单 |
+| `MemoryPort` | `src/flows/ports.ts` | 按角色渲染注入文本、统一写闸门 `commitBatch`、开单 / 结单、归纳与整桶整理（后台单写者队列） |
+| `TranscriptPort` | `src/session/transcript.ts` | 任务原版会话与副作用流水：追加轮次、取最新一轮、幂等副作用登记、未完成任务清单 |
+| `CommandPort` | `src/flows/ports.ts` | 跑命令：超时 + 白名单，只回尾部输出 |
 
-interface GitPort {
-  createWorktree(project: ProjectConfig, taskId: string): Promise<void>
-  probeMerge(project: ProjectConfig, taskId: string): Promise<MergeProbe>
-  commitMerge(project: ProjectConfig, taskId: string): Promise<void>
-  abortMerge(project: ProjectConfig): Promise<void>
-  removeWorktree(project: ProjectConfig, taskId: string): Promise<void>
-}
-
-type MergeProbe = { status: 'clean' } | { status: 'conflict'; files: string[] }
-
-interface MemoryStorePort {
-  activeTasks(projectId: string): Promise<TaskSummary[]>
-  workflow(projectId: string): Promise<AgentSpec[]>
-}
-
-interface TranscriptPort {
-  append(projectId: string, taskId: string, entry: Entry): Promise<void>
-  read(projectId: string, taskId: string, query?: string): Promise<TranscriptHit[]>
-}
-```
-
-端口在 `index.ts` 装配、注入 `flows/`。测试时全换 fake。
+`MemoryPort` / `CommandPort` 为什么不放 `domain/`：domain 层禁止依赖 `memory/` / `harness/`，而它们要引用那边的类型（见 §3）。端口在 `index.ts` 装配、注入 `flows/`。
 
 ### 5.1 通信层端口（已实现，`src/domain/ports.ts`）
 
@@ -452,38 +427,34 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 以上文件都可缺失：四个模块文件缺失时用 `src/config/defaults.ts` 的默认值，不报错。`config.json` 缺失、`defaultProjectId` 为空、或它指向的 `project.json` 不存在时，入口先建好 `data/` 与最小 `config.json`，再进 **bootstrap 模式**（只起面板、自动打印/打开面板），用户可直接用「软件订阅」新建项目（**首个项目会自动成为默认项目**；纯订阅时会补最小 `config.json`），也可按「服务商 → 模型 → 新建项目」顺序配 BYOK；配好后点面板右上「↻ 重启」即可；期间不会因为没有配置文件而退出。本文档里的 key 全是占位符，真实密钥不进文档。
 
 ```jsonc
-// data/config.json —— 全局唯一设置：供应商目录
+// data/config.json —— 全局唯一设置：服务商连接 + 模型登记
 {
-  "web": { "port": 4321 },
+  "web": { "port": 4321, "openBrowser": "bootstrap" },
   "defaultProjectId": "<无 @ 时接管消息的项目>",
   "providers": {
-    "teamorouter": {
-      "baseUrl": "https://api.teamorouter.com/v1",
+    "my-provider": {
+      "baseUrl": "https://api.example.com/v1",
       "type": "openai",
-      "apiKey": "<REDACTED>",
-      "models": {
-        "deepseek-flash": { "contextTokens": 128000, "maxOutputTokens": 16384 },
-        "deepseek-pro":   { "contextTokens": 200000, "maxOutputTokens": 32768 }
-      }
+      "apiKey": "<REDACTED>"
     }
-  }
+  },
+  "models": [
+    { "id": "deepseek-flash", "displayName": "DeepSeek Flash", "provider": "my-provider", "contextLength": 128000 }
+  ]
 }
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
 - `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
 - `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
-  - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
-  - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：
-    1. `config.json` 顶层 `models[].contextLength` —— 模型级默认；
-    2. `project.json models.<role>.contextLength` —— 角色级覆盖。
-    两级都没写时不声明这两个字段，**用服务商 / SDK 自己的默认值**。
-  - **为什么必须同值写两个字段**：Copilot CLI 的上下文压缩阈值取 `max_prompt_tokens ?? max_context_window_tokens`，`max_prompt_tokens` 的默认值是 128K。只写 `maxContextWindowTokens` 的话，用户填的百万级毫无作用，压缩仍在 128K 触发。
-  - **单轮输出上限不可设置**，`inference.models[].maxOutputTokens` 恒不写，全交服务商决定。
-  - 旧键 `maxTokens` 静默忽略，不做迁移。
-- 旧格式 `providers.<name>.models`（字符串数组）仍可读：面板打开时派生为模型行，保存后写成新的顶层 `models`。
-
-> **实现状态（勿误读）：** 以上 `providers` 形态是 harness 落地时的目标形态。当前 `src/config/global.ts` 只强校验 `defaultProjectId`（必须存在且指向合法项目），`web.port` 缺省 4321，`providers` 原样透传**未做校验**；实际 `data/config.json` 里 `providers.teamorouter.models` 现在是字符串数组。`contextTokens` / `maxOutputTokens` 的映射（`BYOK-03`）未实现。
+- `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
+- **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：
+  1. `config.json` 顶层 `models[].contextLength` —— 模型级默认；
+  2. `project.json models.<role>.contextLength` —— 角色级覆盖。
+  两级都没写时不声明这两个字段，**用服务商 / SDK 自己的默认值**。
+- **为什么必须同值写两个字段**：Copilot CLI 的上下文压缩阈值取 `max_prompt_tokens ?? max_context_window_tokens`，`max_prompt_tokens` 的默认值是 128K。只写 `maxContextWindowTokens` 的话，用户填的百万级毫无作用，压缩仍在 128K 触发。
+- **单轮输出上限不可设置**，`inference.models[].maxOutputTokens` 恒不写，全交服务商决定。
+- 旧键 `maxTokens` 静默忽略，不做迁移。
 
 ```jsonc
 // data/projects/<id>/project.json —— 项目选型
@@ -494,30 +465,27 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
   "appId": "<飞书 app id>",
   "appSecret": "<飞书 app secret>",
   "baseBranch": "main",
+  "larkChatId": "<首次 bot 被拉进群时自动写入>",
+  "harness": "copilot",
+  "orchestration": { "detail": "full" },
+  "workerMcpServers": ["<MCP server 名>"],
   "models": {
-    "router":  { "harness": "copilot", "provider": "teamorouter", "model": "deepseek-flash", "reasoning": "low" },
-    "planner": { "harness": "copilot", "provider": "teamorouter", "model": "deepseek-flash", "reasoning": "medium" },
-    "worker":  { "harness": "copilot", "provider": "teamorouter", "model": "deepseek-pro",   "reasoning": "medium" },
-    "memory":  { "harness": "copilot", "provider": "teamorouter", "model": "deepseek-flash", "reasoning": "minimal" }
-  },
-  "capabilities": {
-    "copilot": {
-      "router":  { "tools": { "allow": ["read_file", "grep_search"] }, "mcp": { "allow": [] }, "plugins": { "allow": [] } },
-      "planner": { "tools": { "allow": ["read_file", "grep_search"] }, "mcp": { "allow": [] }, "plugins": { "allow": [] } },
-      "worker":  { "tools": { "allow": ["*"] }, "mcp": { "allow": [] }, "plugins": { "allow": [] } },
-      "memory":  { "tools": { "allow": ["read_file", "write"] }, "mcp": { "allow": [] }, "plugins": { "allow": [] } }
-    }
+    "router":  { "provider": "my-provider", "model": "deepseek-flash", "reasoning": "low",    "tools": [] },
+    "planner": { "provider": "my-provider", "model": "deepseek-flash", "reasoning": "medium", "tools": [] },
+    "worker":  { "provider": "my-provider", "model": "deepseek-pro",   "reasoning": "medium", "contextLength": 200000 },
+    "memory":  { "provider": "my-provider", "model": "deepseek-flash", "reasoning": "minimal" }
   }
 }
 ```
 
-- `providers` 全局定义一次，项目按名字引用。`type` 目前只有 `openai`（OpenAI 兼容协议）。
-- `models.<role>.harness` 决定走哪个执行层；换 harness 不改项目结构。
-- `reasoning`：Copilot CLI 支持 7 档（`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，实际可用档位取决于模型），映射到 `--reasoning-effort`。`project.json` 默认只开放 `minimal` / `low` / `medium`。
-- `capabilities`：per harness × per role 的**全 allow-list**（未列出 = 禁用，`["*"]` 才全放，角色缺省 fail closed）。各 harness 能否兑现、不支持时如何降级，见 [harness-capabilities.md](harness-capabilities.md)。
-- `memory` 角色**有工具**，与其它三个角色一致；差别只是它必须产出 op。
-
-> **实现状态（勿误读）：** 当前 `src/config/project.ts` 只强校验 `id` / `name` / `repoPath` / `appId` / `appSecret` / `baseBranch` 与四个角色存在；`models.<role>` 实际只用 `provider` / `model` / `reasoning` / `maxTokens` / `tools`（`RoleConfig`）。**`harness` 字段与上文的 `capabilities` 块都未实现**；`reasoning` 与 `tools` 已落地。`tools` 现为字符串数组，实际 `data/projects/html-tools/project.json` 中四个角色均为 `[]`。执行层选型目前由 `harness/router` 的默认逻辑决定，不在配置里。
+- `providers` 全局定义一次，项目按名字引用。`type` 目前只有 `openai`（OpenAI 兼容协议）。角色引用的服务商被删掉时，启动时该角色就地退化为「软件订阅」并写回本文件 —— 一个服务商没了不该让整个项目报废。
+- `harness`：项目级默认执行层，角色可用 `models.<role>.harness` 单独覆盖；换执行层不改项目结构。
+- `reasoning`：5 档 `none` / `minimal` / `low` / `medium` / `high`，映射 SDK 的 `reasoningEffort`；不写则不发送，交服务商默认。
+- `contextLength`：角色级覆盖全局模型登记里的值（见上）。
+- `tools`：角色级工具白名单，原样下发给执行层。
+- `workerMcpServers`：只有**工人**会话吃这份名单（`undefined` = 除全局禁用清单外全开；`[]` = 全禁）。包工头与记忆归纳的 MCP 恒为全禁，与此无关。
+- `larkChatId`：一个项目只服务一个群，首次 bot 被拉进群时写入，之后再被拉进别的群不覆盖。
+- `orchestration.detail`：播报详细度，缺省 `full`。
 
 ## 7. 执行层：Copilot CLI（v0 主力）
 
@@ -656,12 +624,12 @@ stateDiagram-v2
 
 v0 不含 `memory/` 与 `memory-agent`，L1 先用两份手写 md。
 
-> **已完成的子集：** ① 通信层「@bot → 归一化 → 路由 → 话题绑定 → 代发 / 附件」已实现并真实联调（[test/feishu-IO.md](test/feishu-IO.md)）；② 执行层 `src/harness/copilot/`（含失败分类与 Rewind 封装）与 `src/agents/{capability,role-block}.ts` 已实现并通过 9 个单测文件；③ 记忆层 `src/memory/` 与原版会话 `src/session/transcript.ts` 已实现并通过 10 文件 / 60 用例测试（[test/memory.md](test/memory.md)）；④ `planner.md` / `memory.md` 提示词已落盘并通过 36/36 真实 LLM 评测（[test/audit-handoff.md](test/audit-handoff.md)）。尚未开始的是 `harness/router.ts`、`router` / `planner` / `worker` / `memory-agent` 业务壳、`flows/` 编排、worktree 与合并预演。
+> 上表是设计期的交付顺序，v0–v2 均已完成，当前实现进度只看 §0。
 
 ## 10. 待决定
 
-1. **`providers.json` 模式是否同样免登录** —— 若免登录，一个 Copilot 进程可服务多角色，实例池 key 可不含 provider；若必须登录，则一律走 env 模式、池 key 含 provider（[test/harness-byok.md](test/harness-byok.md) `BYOK-02`）。
-2. **`contextTokens` 与 `MAX_PROMPT_TOKENS` 的换算** —— 是否需扣掉输出额度（`BYOK-03`）。
+1. **`providers.json` + `COPILOT_PROVIDERS_CONFIG` 模式是否同样免登录** —— 若免登录，一个 Copilot 进程可服务多角色，实例池 key 可不含 provider；若必须登录，则一律走 env 模式、池 key 含 provider（[test/harness-byok.md](test/harness-byok.md) `BYOK-02`，未开始）。v0 生产路径已改用 SDK 的 `inference` per-session 配置，此条只影响是否需要实例池。
+2. **`contextLength` 映射到 `maxPromptTokens` 时是否需扣掉输出额度** —— 现已同值写入 `maxContextWindowTokens` / `maxPromptTokens`，是否该为输出预留额度仍未验证（`BYOK-03`）。
 3. ~~`data/harness-homes/` 是否 gitignore、角色 home 是否跨项目共享~~ —— **已定：不需要 home 隔离**（单一全局 home + per-role `availableTools`，见 §7.3）。
 4. **打回后是否自动 rebase** —— 推荐 `planner` 打回时先让 `worker` 把 `task/<taskId>` rebase 到最新 `baseBranch`，再返工。
 5. **`raw_turn.db` 粒度** —— 已确认原始对话落 `raw_turns` 表、交接与审计决策落 `handoff_logs` 表（见 [memory.md](memory.md) §6.2）；worker 内部每轮工具调用是否入库 **未确认**（推荐不入库，只记对话原文 + 交接决策）。

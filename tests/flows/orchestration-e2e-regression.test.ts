@@ -309,7 +309,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '创建目标文件' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({
             verdict: 'PASS',
             action: '更新章程',
@@ -356,7 +356,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     const workerRuns = sb.runs.filter((r) => r.role === 'worker')
     expect(workerRuns[0]?.prompt).toContain('F1: 必须创建 app.txt 且不改 README.md')
     // 第二棒工人收到的是打回指令而非「上一棒产出」
-    expect(workerRuns[1]?.prompt).toContain('审计打回要求修改')
+    expect(workerRuns[1]?.prompt).toContain('判定打回，要求修改')
     expect(workerRuns[1]?.prompt).toContain('违反 F1')
   })
 
@@ -365,7 +365,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '门禁修复' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({ verdict: 'PASS', action: '更新章程', to_agent: null, cited_fact_ids: [], reason: 'ok' })
         }
         if (req.role === 'worker') {
@@ -402,7 +402,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(workerCall).toBe(2)
     expect(sb.cards).toHaveLength(1)
     const workerRuns = sb.runs.filter((r) => r.role === 'worker')
-    expect(workerRuns[1]?.prompt).toContain('门禁失败：C1')
+    expect(workerRuns[1]?.prompt).toContain('检查项失败：C1')
   })
 
   it('REG-03 多角色拓扑校验：PASS 越级跳转被拒，合法流转并合并进基线', async () => {
@@ -417,7 +417,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
       workflow,
       handler: async (req) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '拓扑越级测试' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({ verdict: 'PASS', action: '更新章程', to_agent: null, cited_fact_ids: [], reason: 'ok' })
         }
         if (req.role === 'worker') return '设计完成'
@@ -438,7 +438,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
       workflow,
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '三角色串联' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({ verdict: 'PASS', action: '更新章程', to_agent: null, cited_fact_ids: [], reason: 'ok' })
         }
         if (req.role === 'worker') {
@@ -474,7 +474,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '偏离恢复' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({ verdict: 'PASS', action: '更新章程', to_agent: null, cited_fact_ids: [], reason: 'ok' })
         }
         if (req.role === 'worker') {
@@ -484,7 +484,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
           writeFileSync(join(wt, 'helper.ts'), 'export const h = 1\n', 'utf8')
           return '已建 helper.ts'
         }
-        if (req.prompt.includes('本轮是偏离重开后的前置复述审校')) {
+        if (req.prompt.includes('这一轮是偏离重开后的前置复述审校')) {
           return JSON.stringify({ verdict: 'PASS', action: '复述通过', to_agent: 'worker', cited_fact_ids: [], reason: '复述准确' })
         }
         if (workerStep === 1) {
@@ -513,7 +513,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '卡片打回' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({ verdict: 'PASS', action: '更新章程', to_agent: null, cited_fact_ids: [], reason: 'ok' })
         }
         if (req.role === 'worker') {
@@ -622,7 +622,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
       },
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '正式需求' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({ verdict: 'PASS', action: '更新章程', to_agent: null, cited_fact_ids: [], reason: 'ok' })
         }
         if (req.role === 'worker') {
@@ -664,7 +664,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(normal.kind).toBe('created')
     const newRuns = sb.runs.slice(runsBefore)
     const workerRun = newRuns.find((r) => r.role === 'worker')
-    const plannerRun = newRuns.find((r) => r.role === 'planner' && !r.prompt.includes('本轮只提炼章程'))
+    const plannerRun = newRuns.find((r) => r.role === 'planner' && !r.prompt.includes('本轮只提炼任务要求'))
     expect(workerRun?.prompt).toContain('面向电商的订单系统')
     expect(workerRun?.prompt).toContain('no-console-log')
     expect(workerRun?.prompt).not.toContain('strict-code-review')
@@ -681,7 +681,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
       handler: async (req, wt) => {
         // 不给 title：路由层会拿整段用户原文当标题，验证建单不被换行/代码块炸掉
         if (req.role === 'router') return JSON.stringify({ decision: 'create' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           charterCall += 1
           if (charterCall === 1) {
             return JSON.stringify({
@@ -756,7 +756,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '附件隔离测试' })
-        if (req.prompt.includes('本轮只提炼章程')) {
+        if (req.prompt.includes('本轮只提炼任务要求')) {
           return JSON.stringify({
             verdict: 'PASS',
             action: '更新章程',

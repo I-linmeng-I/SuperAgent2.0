@@ -1,0 +1,13 @@
+
+ ❯ tests/flows/worktree-notice.test.ts (9 tests | 1 failed) 749ms
+     × WTN-09 建单开场卡片带「打开工作目录」按钮，路径按 markdown 形态加反引号 421ms
+ ✓ tests/harness/session.test.ts (17 tests | 1 skipped) 20693ms
+ ❯ tests/flows/port-alloc.test.ts (18 tests | 1 failed) 28874ms
+     × 对抗 2：工人按分配端口起 UDP 服务（模拟 MC 基岩版 / 联机服）→ 探测命中、分配跳过、killPortOwner 彻底回收 13116ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/flows/port-alloc.test.ts > PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / 无路径 cwd 锁） > 对抗 2：工人按分配端口起 UDP 服务（模拟 MC 基岩版 / 联机服）→ 探测命中、分配跳过、killPortOwner 彻底回收
+ FAIL  tests/flows/worktree-notice.test.ts > WTN 目录提示句 > WTN-09 建单开场卡片带「打开工作目录」按钮，路径按 markdown 形态加反引号
+ Test Files  2 failed | 159 passed (161)
+      Tests  2 failed | 1559 passed | 1 skipped (1562)
+   Duration  90.61s (tests 78%, import 19%, worker 2%, transform 1%)
+

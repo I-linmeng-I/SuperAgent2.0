@@ -84,7 +84,7 @@ export function buildCharterExtractPrompt(input: CharterExtractRequest): string 
       turnHint +
       '；已有条款原样返回（被新目标推翻的改 status=superseded），不要因为本轮没提到就删掉',
     userMessage: input.userMessage,
-    instruction: '本轮只提炼章程，不审工人产出',
+    instruction: '本轮只提炼任务要求，不审工人产出',
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
 }

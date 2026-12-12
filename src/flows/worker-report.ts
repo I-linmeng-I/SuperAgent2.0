@@ -129,7 +129,7 @@ export function progressReportFromLimits(
 export function emptyOutputNote(nudgeCount: number): string {
   return (
     `（本轮被看门狗中止并自动续跑 ${nudgeCount} 次，工人未输出总结；` +
-    '工作区已有改动，请结合门禁结果与「本轮修改」判断，不要当成什么都没做）'
+    '工作区已有改动，结合检查项结果与「本轮修改」就能判，不必当成什么都没做）'
   )
 }
 
@@ -534,8 +534,8 @@ export function fallbackUncertainDecision(reason?: string): TaskDecision {
  * 不带它，重跑只是把同样的 prompt 再念一遍，模型很可能再犯同样的错。
  */
 const FORMAT_RETRY_NOTE = [
-  '【格式纠正】你上一条回复不是合法的决策 JSON（可能混入了工具调用标记）。',
-  '你没有任何工具可用，不要尝试调用工具，也不要输出任何工具调用标记、代码围栏或解释文字。',
+  '【格式纠正】我上一条回复不是合法的决策 JSON（可能混入了工具调用标记）。',
+  '我没有任何工具可用，不要尝试调用工具，也不要输出任何工具调用标记、代码围栏或解释文字。',
   '请只输出一个合法的 JSON 对象。',
 ].join('\n')
 
@@ -608,7 +608,7 @@ export function renderCharterText(snapshot: TaskSnapshot): string {
     `阶段：${c.phase} · 当前角色：${c.current_agent || '(未定)'}`,
     `已确认事实：${facts.length > 0 ? facts.join('；') : '(无)'}`,
     `非目标：${c.non_goals.length > 0 ? c.non_goals.join('；') : '(无)'}`,
-    `下一棒：${c.next_step || '(未定)'}`,
+    `下一轮：${c.next_step || '(未定)'}`,
     `偏离模式：${c.deviation_patterns.length > 0 ? c.deviation_patterns.join('；') : '(无)'}`,
   ]
   return lines.join('\n')
@@ -656,8 +656,8 @@ function allowedAgentsForVerdict(
  */
 function modeNote(mode: AuditRoundInput['mode']): string {
   return mode === 'audit_restate'
-    ? '本轮是偏离重开后的前置复述审校'
-    : '本轮是每一棒交回来的常规审计'
+    ? '这一轮是偏离重开后的前置复述审校'
+    : '这一轮是工人干完交回来的常规判定'
 }
 
 /** 每个 verdict 只对应一个 action；两侧都是模型自己写的，对不上就是它自相矛盾 */
@@ -733,6 +733,7 @@ export async function auditRound(
 
   const prompt = buildHandoffPrompt({
     action: input.action === 'worker' ? 'normal' : 'user',
+    audience: 'audit',
     fromAgent: input.fromAgent ?? null,
     toAgent: input.toAgent,
     charterText,

@@ -1,5 +1,5 @@
 /**
- * 记忆层核心类型定义（v2：5 桶 = 2 运行态 + 3 记忆桶，docs/memory-v2-draft.md）。
+ * 记忆层核心类型定义（v2：5 桶 = 2 运行态 + 3 记忆桶，docs/memory.md §2）。
  *
  * 边界：纯类型、常量与端口契约，零 IO。
  */
@@ -296,7 +296,7 @@ export const BUCKET_MISSIONS: Record<MemoryBucket, BucketMission> = {
 }
 
 /**
- * 消费者角色 → 可见分区矩阵（docs/memory-v2-draft.md §5.1）。
+ * 消费者角色 → 可见分区矩阵（docs/memory.md §4.1）。
  * 细粒度子类型裁切在 `render.ts` 执行（如 router 仅看 project-position，worker 不看 trait）。
  */
 export const ROLE_VISIBLE_BUCKETS: Record<ConsumerRole, ReadonlySet<MemoryBucket>> = {

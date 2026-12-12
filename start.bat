@@ -153,9 +153,6 @@ if not defined CODEX_CLI_PATH (
 
 echo.
 echo.
-rem 临时（本任务测试用）：面板端口改用编排层分配的端口，避开真机占用的 4321。
-rem 测完请删掉下面这一行（面板端口默认取 data/config.json 的 web.port，缺省 4321）。
-if not defined PANEL_PORT set "PANEL_PORT=4401"
 
 call npm start
 set "exitCode=%errorlevel%"

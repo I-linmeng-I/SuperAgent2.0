@@ -1,5 +1,5 @@
 /**
- * 进程级单写者异步队列（仿 Hindsight，docs/memory-v2-draft.md §4.0）。
+ * 进程级单写者异步队列（仿 Hindsight，docs/memory.md §8.1）。
  *
  * - 主线程只调用 `enqueue` 立刻返回，不等待 LLM；
  * - 后台串行消费队列，同一时刻全进程只有一个写者动长期记忆库，零并发写冲突；

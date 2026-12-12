@@ -58,7 +58,7 @@ describe('ORC-ANN-01 full 与 compact 的差别只在 PASS 的细节', () => {
       detail: 'full',
     })
     expect(line).toContain('依据 F1,F3')
-    expect(line).toContain('门禁 command_pass pass')
+    expect(line).toContain('检查项 command_pass 通过')
   })
 
   it('compact 只留判定词与去向', () => {

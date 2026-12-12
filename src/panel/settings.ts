@@ -6,7 +6,7 @@
  * 2. **读**：把五个文件投影成「节 → 字段 → 当前值 / 默认值」，密钥打码。
  * 3. **写**：按点号路径增量合并原始 JSON（保留未知字段）、校验、原子写盘（tmp + rename）。
  *
- * 边界：只改配置文件，不做任何业务动作；不重建配置对象（改完需重启进程生效）。
+ * 边界：只改配置文件，不做任何业务动作；`data/config.json`（服务商/模型）由入口热重载生效，其余模块参数仍须重启进程。
  */
 
 import { promises as fs } from 'node:fs'
@@ -147,7 +147,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         max: 100,
         unit: '次',
       },
-      { path: 'circuit.nudgeCount', label: '同棒续跑上限', kind: 'int', min: 0, max: 100, unit: '次' },
+      { path: 'circuit.nudgeCount', label: '同轮续跑上限', kind: 'int', min: 0, max: 100, unit: '次' },
       { path: 'circuit.restateRound', label: '复述轮上限', kind: 'int', min: 0, max: 100, unit: '轮' },
       {
         path: 'worker.watchdog.maxElapsedMs',

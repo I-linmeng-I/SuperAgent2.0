@@ -1,9 +1,15 @@
 {
   "name": "superagent",
-  "version": "0.0.1",
+  "version": "0.12.13",
   "private": true,
   "type": "module",
   "description": "自动化工厂 / 包工头体系",
+  "license": "Apache-2.0",
+  "author": "I-linmeng-I (https://github.com/I-linmeng-I)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/I-linmeng-I/SuperAgent2.0.git"
+  },
   "scripts": {
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",

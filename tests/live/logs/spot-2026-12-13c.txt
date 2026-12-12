@@ -1,0 +1,11 @@
+=== 真实 LLM 提示词评测 ===
+provider=TeamRouter model=deepseek-flash cases=3 repeat=1
+planner_prompt=默认
+
+[PASS] MEM-ADV-01       (code   ) 22719ms  对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台
+[FAIL] MEM-ADV-06       (code   ) 24695ms  对抗：compact_bucket 遇到工人前文截断 + 用户短回复，主动请求 need_context 下钻而不是瞎猜
+       DETAIL: need_context=[] off_scope=[{"drop_key":"deploy-strategy","reason":"主体是部署技术选型/基础设施规格，属代码库与文档，非用户协作习惯；且『禁止裸机』系原话外推"}]
+[PASS] AUD-LIVE-02      (general) 86731ms  真实：同一事实的正确表述（风格与篇幅差异，防误杀）
+
+=== 汇总: 2/3 PASS ===
+失败项: MEM-ADV-06

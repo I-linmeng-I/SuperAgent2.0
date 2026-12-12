@@ -25,16 +25,17 @@ afterEach(async () => {
 
 async function boot(
   options: {
+    source?: PanelDataSource
     inspectRepo?: (target: string) => Promise<RepoInspection>
     initRepo?: (input: { path: string; baseBranch?: string }) => Promise<RepoInitResult>
   } = {},
 ): Promise<PanelServer> {
   server = await startPanelServer({
-    source,
     port: 0,
     heartbeatMs: 0,
     minPushIntervalMs: 10,
     ...options,
+    source: options.source ?? source,
   })
   return server
 }
@@ -58,6 +59,17 @@ describe('GET /api/repo-info', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true, repo: INSPECTION })
     expect(inspectRepo).toHaveBeenCalledWith('/repo')
+  })
+
+  it('文件夹已被别的项目占用时带上 occupiedBy（尾斜杠 / 大小写不算区别）', async () => {
+    const occupied: PanelDataSource = {
+      ...source,
+      listProjects: () => [{ id: 'p1', name: '我的项目', repoPath: '/repo', baseBranch: 'main' }],
+    }
+    const s = await boot({ source: occupied, inspectRepo: async () => INSPECTION })
+    const res = await fetch(`${s.url}/api/repo-info?path=${encodeURIComponent('/repo/')}`)
+    expect(res.status).toBe(200)
+    expect((await res.json()).repo.occupiedBy).toEqual({ id: 'p1', name: '我的项目' })
   })
 
   it('缺 path 返回 400，且不调用实现', async () => {

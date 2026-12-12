@@ -75,7 +75,7 @@ describe('router 进度注入', () => {
     // 没有进度的任务也点名，避免模型以为它不存在
     expect(prompt).toContain('（无进度记录）')
     // 与记忆段重复的章程清单整段删除
-    expect(prompt).not.toContain('[任务章程 <task_charter>]')
+    expect(prompt).not.toContain('[任务要求 <task_charter>]')
   })
 
   it('没有进度存储 → 不输出进度段，也不凭空造章程段', async () => {
@@ -86,7 +86,7 @@ describe('router 进度注入', () => {
     expect(h.routerPrompts).toHaveLength(1)
     const prompt = h.routerPrompts[0]!
     expect(prompt).not.toContain('[任务进度 <task_progress>]')
-    expect(prompt).not.toContain('[任务章程 <task_charter>]')
+    expect(prompt).not.toContain('[任务要求 <task_charter>]')
   })
 })
 

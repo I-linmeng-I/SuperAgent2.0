@@ -169,8 +169,14 @@ export interface OpenTaskTopicInput {
   chatId: string
   /** 触发新建任务的那条群消息 ID（om_…） */
   triggerMessageId: string
-  /** 在新话题内发出的首条回复正文（如「在的」） */
+  /** 在新话题内发出的首条回复正文（如「在的」）；`initialCard` 存在时用作卡片发送失败后的降级文案 */
   initialText: string
+  /**
+   * 带交互按钮的首条卡片（建单开场：「打开工作目录」）。
+   *
+   * 给空数组 `buttons` 就退化成纯排版卡。发送失败时 `openTaskTopic` 自动降级回 `initialText`。
+   */
+  initialCard?: MergeCardInput
   title?: string
   /** 若触发消息含暂存附件，建话题后自动原子迁入该任务目录 */
   stagingAttachmentHash?: string

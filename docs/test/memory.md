@@ -1,8 +1,21 @@
 # 记忆层测试清单（memory）
 
-状态：**已完成、已验证**（`npx tsc --noEmit` → `EXIT=0`；`npx vitest run tests/memory` **13 文件 / 108 用例全绿**，2026-12-01 实测）。
+状态：**已完成、已验证**（`npx vitest run tests/memory` **5 文件 / 35 用例全绿**，2026-12-13 实测；`npx tsc --noEmit` → `EXIT=0`）。
 
-本清单对应 [memory.md](../memory.md) §6 与 [framework.md](../framework.md) §4.7，覆盖 3 类离线确定性测试（Vitest，无 LLM）+ 1 类真实 LLM 评测（不进默认 CI）。
+> **本文档下方表格是 v1 历史基线，不要当作现状。**
+> 2026-12 的 v2 迁移（7 桶 → 5 桶）把 `tests/memory/` 重组成下面 5 个文件：
+>
+> | 文件 | 用例数 | 覆盖 |
+> | :--- | :-: | :--- |
+> | `op-log-cap.test.ts` | 2 | `memory_op_log` 写入后收口到最新 150 条（含历史遗留超限库） |
+> | `transcript-read.test.ts` | 5 | `raw_turn.db` 只追加、`turn_seq` 单调、按 `SourceRef` 下钻、原文逐字不改、句柄释放后可重开 |
+> | `v2-apply-verdict.test.ts` | 9 | 5 桶 + `extra.kind` 硬校验、240 字红线、`project-position` 保护、`repeats`/`supersede` 语义、同批改口折叠、`workflow` 桶豁免近似名误杀、`compact_bucket` 强护栏 |
+> | `v2-pipeline-queue-render.test.ts` | 14 | 归纳管道端到端（Mock LLM + 真实 SQLite）、坏 op 隔离、L1→L2 只复制不删、超软上限整桶瘦身、`need_context` 补 2 轮下钻与 10 路并发、队列同键合并、角色注入隔离 |
+> | `v2-rollback-and-prune-refs.test.ts` | 5 | 驳回任务记忆回退（含跨 key 替换、L2 级联）、`pruneDeadRefs` 死引用清理 |
+>
+> 下文提到的 `verdict.test.ts` / `apply.test.ts` / `render.test.ts` / `store.test.ts` / `maintenance*.test.ts` / `purge-and-reconcile.test.ts` / `adversarial-*.test.ts` / `coverage-gaps.test.ts` **共 12 个文件已不存在**，其用例已被上面 5 个文件吸收或随机制删除。分区名 `calibration` / `collaboration-*` / `user-profile` 与 `applies_to` 字段均已废弃。现行规范见 [memory.md](../memory.md)。
+
+本清单对应 [memory.md](../memory.md) 与 [framework.md](../framework.md) §4.7。
 
 > 执行命令：`npx vitest run tests/memory`（单测与集成） / `npx tsc --noEmit`（类型检查）
 

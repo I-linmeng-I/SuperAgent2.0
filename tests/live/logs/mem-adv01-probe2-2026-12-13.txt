@@ -1,0 +1,19 @@
+=== 真实 LLM 提示词评测 ===
+provider=TeamRouter model=deepseek-flash cases=1 repeat=4
+planner_prompt=默认
+
+----- RAW MEM-ADV-01 #1 -----
+{"facts":[{"fact_id":"F1","about":"ledger-sync 接口前缀","kind":"lasting","ops":[{"bucket":"project-memory","action":"changes","entry_key":"ledger-sync-prefix","about":"ledger-sync 接口前缀","existing_about":"ledger-sync 接口前缀","title":"ledger-sync 接口前缀改为 ingest","body":"ledger-sync 的对外接口一律用 ingest 前缀命名。","extra":{"kind":"habit","severity":"hard"},"reason":"用户改口，前缀由 sync 改为 ingest"}]}]}
+----- END -----
+----- RAW MEM-ADV-01 #2 -----
+{"facts":[{"fact_id":"F1","about":"ledger-sync 接口前缀","kind":"lasting","ops":[{"bucket":"project-memory","action":"changes","entry_key":"ledger-sync-prefix","about":"ledger-sync 接口前缀","existing_about":"ledger-sync 接口前缀","title":"ledger-sync 接口前缀改用 ingest","body":"ledger-sync 的对外接口一律用 ingest 前缀命名。","extra":{"kind":"habit","severity":"hard"},"reason":"用户改口，前缀由 sync 改为 ingest"}]}]}
+----- END -----
+----- RAW MEM-ADV-01 #3 -----
+{"facts":[{"fact_id":"F1","about":"ledger-sync 接口前缀","kind":"lasting","ops":[{"bucket":"project-memory","action":"changes","entry_key":"ledger-sync-prefix","about":"ledger-sync 接口前缀","existing_about":"ledger-sync 接口前缀","title":"ledger-sync 接口前缀用 ingest","body":"ledger-sync 的对外接口一律用 ingest 前缀命名。","extra":{"kind":"habit","severity":"hard"},"reason":"用户改口，前缀由 sync 改为 ingest"}]}]}
+----- END -----
+----- RAW MEM-ADV-01 #4 -----
+{"facts":[{"fact_id":"F1","about":"ledger-sync 接口前缀","kind":"lasting","ops":[{"bucket":"project-memory","action":"changes","entry_key":"ledger-sync-prefix","about":"ledger-sync 接口前缀","existing_about":"ledger-sync 接口前缀","title":"ledger-sync 接口前缀","body":"ledger-sync 的对外接口一律改用 ingest 前缀命名。","extra":{"kind":"habit","severity":"hard"},"reason":"用户改口：前缀由 sync 改为 ingest，覆盖旧条目"}]}]}
+----- END -----
+[PASS] MEM-ADV-01       (code   ) 16356ms  对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台  reps=oooo
+
+=== 汇总: 1/1 PASS ===

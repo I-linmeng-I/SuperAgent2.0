@@ -17,6 +17,7 @@ import type { AgentRuntimePort, Role } from './agents/runtime.js'
 import { openBrowser, shouldOpenBrowser } from './cli/browser.js'
 import {
   ConfigNotInitializedError,
+  loadGlobalConfig,
   loadWorkspaceConfig,
   type LoadedWorkspaceConfig,
 } from './config/global.js'
@@ -172,20 +173,6 @@ const EMPTY_CHANNEL_SOURCE: PanelChannelSource = {
 }
 
 /**
- * 面板监听端口：环境变量优先（`PANEL_PORT` > `SUPERAGENT_PORT` > `PORT`），否则用配置里的
- * `web.port`。
- *
- * 覆盖机制是为了同一台机器上能并行跑多个实例 —— 例如在任务工作区里测新手引导时，
- * 真机那份 superagent 正占着默认的 4321（`start.bat` 在测试期会设 `PANEL_PORT`）。
- * 值与 dev-preview（`src/panel/dev-preview.ts`）同一套口径。
- */
-function resolvePanelPort(configured: number): number {
-  const raw = process.env.PANEL_PORT ?? process.env.SUPERAGENT_PORT ?? process.env.PORT
-  const parsed = raw === undefined ? Number.NaN : Number(raw)
-  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : configured
-}
-
-/**
  * 面板要的 harness 订阅模型（**bootstrap 与正常模式共用**）：现问一次，成功结果缓存 60 秒。
  *
  * 从前只在「正常模式」的装配里接了它 —— 首启（bootstrap）下面板的模型下拉、
@@ -248,7 +235,7 @@ async function startBootstrapMode(
         inspectCredentialsPermissions({ appId, appSecret }),
       checkBotCredentials: (appId, appSecret) => checkBotCredentials({ appId, appSecret }),
     }),
-    port: resolvePanelPort(web.port),
+    port: web.port,
     dataDir: scaffold.dataDir,
   })
 
@@ -946,6 +933,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           chatId: input.chatId,
           triggerMessageId: input.triggerMessageId,
           initialText: input.initialText,
+          ...(input.initialCard ? { initialCard: input.initialCard } : {}),
           ...(input.title ? { title: input.title } : {}),
         })
         return {
@@ -1067,7 +1055,38 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         }
       },
     }),
-    port: resolvePanelPort(config.global.web.port),
+    // 设置页保存后热生效：服务商与模型是每次推理现读的，重新装载 global 就够了。
+    // 刻意不动各项目 runtime —— 设置页可能在轮次运行中保存，dispose 会打断工人。
+    onSettingsSaved: async (saved) => {
+      if (saved.written.includes('config.json')) {
+        try {
+          config.global = await loadGlobalConfig(join(dataDir, 'config.json'))
+        } catch (error) {
+          console.warn(
+            '[panel] 全局配置热生效失败（已保存，重启后生效）：',
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      }
+      // 服务商改名会连带改写 project.json：内存里的 rt.project 不跟上，下一轮就按旧名查不到供应商
+      for (const rel of saved.written) {
+        const matched = /^projects[\\/]([^\\/]+)[\\/]project\.json$/.exec(rel)
+        if (!matched) continue
+        const projectId = matched[1]
+        if (!projectId) continue
+        const rt = runtimes.get(projectId)
+        if (!rt) continue
+        try {
+          rt.project = await loadProjectConfig(projectId, join(dataDir, 'projects'))
+        } catch (error) {
+          console.warn(
+            `[panel] 项目 ${projectId} 配置热生效失败（已保存，重启后生效）：`,
+            error instanceof Error ? error.message : String(error),
+          )
+        }
+      }
+    },
+    port: config.global.web.port,
     dataDir,
   }).catch((error: unknown) => {
     console.warn('[panel] 启动失败（继续运行）：', error)
@@ -1218,6 +1237,32 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
             })
             // 失败必须上抛：否则去重表记账后用户再也点不动
             throw error
+          }
+          return
+        }
+        /*
+         * 「打开工作目录」按钮：本机拉起资源管理器，落在该任务的 worktree 上。
+         * 路径由本进程现算（不信回调里的任何路径）；目录已被清掉时如实回一句。
+         */
+        if (action === 'open-worktree' && typeof value?.taskId === 'string') {
+          const worktreePath = join(dataDir, '..', '.worktrees', message.projectId, value.taskId)
+          const result = await openDirectoryInSystem(worktreePath).catch((error: unknown) => ({
+            ok: false as const,
+            reason: error instanceof Error ? error.message : String(error),
+          }))
+          if (!result.ok) {
+            console.warn(`[open-worktree] project=${message.projectId} path=${worktreePath} ${result.reason}`)
+            // 任务刚结单时 worktree 已删、话题里发不出话；回执失败本身就无需再报
+            await lark
+              .sendToTask({
+                projectId: message.projectId,
+                taskId: value.taskId,
+                format: 'text',
+                content: `打不开工作目录 \`${worktreePath}\`：${result.reason}。可以从网页面板的「Active 任务」里打开。`,
+              })
+              .catch(() => undefined)
+          } else {
+            console.log(`[open-worktree] project=${message.projectId} path=${worktreePath} opened`)
           }
           return
         }
@@ -1426,10 +1471,32 @@ function writeProcessLog(entry: LogEntry): void {
   processLog.write(entry)
 }
 
+/** 终端/管道已断开（EPIPE）时会无限自我触发的写失败 */
+function isBrokenPipe(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    ((error as NodeJS.ErrnoException).code === 'EPIPE' || (error as NodeJS.ErrnoException).code === 'EBADF')
+  )
+}
+
+// 终端/管道断开后的写失败保护。
+// 往读端已关闭的 stdout 写 → stream emit 'error' → 无 listener 时 Node 把它当
+// uncaughtException 抛出 → handler 里再 console.error → 再 EPIPE，自激成死循环
+// （实测能把 data/logs 刷到 1MB+ 且全是同一行）。装上 listener 后写失败只丢这一行输出。
+// 必须先于任何输出注册。
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', () => {
+    // 终端已断开：丢弃这条输出即可，不要让它升成 uncaughtException
+  })
+}
+
 // 未捕获异常与未处理的 Promise rejection：控制台一滚就没了，必须落盘。
 // 两个 handler 都**只记录、不退出**（用户 2026-11-30 明确要求）：无人机值守场景下
 // 宁可留着进程继续服务别的项目，也不要因为一次未捕获异常整机停摆。
 process.on('unhandledRejection', (reason) => {
+  // 断管导致的拒绝：落盘与打印都会再次触发同一个错误，直接丢弃
+  if (isBrokenPipe(reason)) return
   writeProcessLog({
     level: 'error',
     source: 'process',
@@ -1440,6 +1507,8 @@ process.on('unhandledRejection', (reason) => {
 })
 
 process.on('uncaughtException', (error) => {
+  // 断管导致的异常：同上，记录只会自我复制
+  if (isBrokenPipe(error)) return
   writeProcessLog({
     level: 'error',
     source: 'process',

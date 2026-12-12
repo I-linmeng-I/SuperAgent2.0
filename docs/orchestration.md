@@ -261,15 +261,25 @@ interface TranscriptPort {
 ### 3.2 交接包顺序（越靠前越静态）
 
 ```text
-[交接上下文 · 代码拼装]        静态：动作类型、坐标、本棒产出要求
-[任务章程 <task_charter>]      数据边界，随任务变化
+[交接上下文 · 代码拼装]        静态：动作类型、坐标、这一轮产出要求
+[任务要求 <task_charter>]      数据边界，随任务变化
 [记忆注入文本]                 按 ROLE_VISIBLE_BUCKETS，变化极慢
-[本棒输入 <worker_output>|<user_message>]   每轮变
+[任务进度 <task_progress>]     每轮变：任务的完整清单（已做 / 待办）
+[重开上下文] 或 [用户说的话 <user_message>] + [交回来的内容 <worker_output>]   每轮变
 [本轮结构化自述 <worker_claims>]  每轮变：文件改动 / 本轮完成 / 风险（不含待办）
 [角色块]                       每轮现算，恒在末尾
 ```
 
 **KV cache 已实测，不再是风险项。** 证据：`AGENTS.md`「执行层约束」——system 不变命中 99.6%，角色卡加在 system 最前面命中 **0%**，角色块放当轮 user 末尾命中 **99.5%**。因此 `role-block.ts` 只追加到当轮 user 末尾，绝不写 `systemMessage`。
+
+**首段（`[交接上下文 · 代码拼装]`）有 `dispatch` / `audit` 两种口径**（`handoff.ts` 的 `headerLines(input)`）。原因是这条路径上曾经有过五次同源故障（`t-mxhnfnhg-001`、`t-mxisd68e-002`、`t-mxjez2nq-001`、`t-mxkgepge-001`、`AUD-PICK-01`）：判定轮给 planner 的 prompt 开头写的是「正常流转：`worker → worker`」——`fromAgent`/`toAgent` 都取自「当前动手的角色」，而判定轮里那个角色本身就是工人。planner 读到「动手的是 worker」，就把自己当成工人，于是判 `PASS + 正常流转 + to_agent=worker`、`reason` 写成「开始审计本轮产出，先核实仓库与协作约定」这类自己的工序。
+
+两种口径的差别只在主语与来路：
+
+- `dispatch`（给工人的派活包）：`1. 交接动作：` / `2. 这一轮动手的是：<to>` / `3. 这一轮要做到：` / `4. 附加指令：`
+- `audit`（给判定轮的包）：`1. 这一轮的来路：<谁刚干完、交回来了 / 被打回正在重做 / 换会话重开 / 用户开口>` / `2. 动手的是：<to> —— 不是我。我不动手，也没有工具，这一轮只做一件事：判接下来由谁动手。` / `3. 这一轮被要求做到：` / `4. 附加指令：`
+
+**这里刻意不做代码机械门禁**（例如「`UNCERTAIN` 就强制 `to_agent=null`」）。判定错是因为 prompt 让人读不懂自己是谁，把它读懂才是修根因；在出口上加兜底只会把错误藏起来，读不懂的地方换一轮还是读不懂。判定轮该拿到什么、不该拿到什么，由 prompt 说清，不由代码替判定的人判断。
 
 ### 3.3 初始化任务（新建项目的第一个任务）
 
@@ -584,7 +594,8 @@ interface TranscriptPort {
 - 只在**建单**时查（不是每条消息）；`ensurePermissions` 只缓存**通过**的结果（60 s），失败每次重查。
 - 重试幂等：先 `remove(token)` 认领再建单；仍失败就换新 token 发新卡 —— 旧卡点击只会得到「已失效」，不会建出第二个任务。
 - 启动预检失败写进程日志（`onPermissionAlert`）；面板直接读 `statusHub.permissions`，**只列缺失项**，权限齐全时只显示一行「预检通过」，不再把 10 几条全铺出来。
-- 事件 / 回调订阅与 scope 一起卡建单：飞书没有统一的订阅查询接口，优先查企业安装列表（事件+回调），不行退应用版本（只有事件）；查不到的维度标「未自动确认」，不误判成缺失、不阻塞建任务。
+- 事件 / 回调订阅与 scope 一起卡建单：飞书没有统一的订阅查询接口，优先查企业安装列表（事件+回调），不行退应用版本（只有事件）；查不到的维度后端标「未自动确认」（`eventsChecked` / `callbacksChecked`），**不误判成缺失、不阻塞建任务**；面板自 2026-12-12 起不再显示这句「未自动确认」——它对用户没动作可做，只在卡片上占地方。
+- 补完权限不必重启进程：面板「重连」成功后（`recheckPermissionsAfterReconnect`）丢缓存重查一次权限，状态与缺失清单当场更新。
 - 面板报错（`lastError`）带一键「清除」，走 `POST /api/channels/:id/clear-error`，只清内存状态，不重连、不补发。
 - 边界：缺 `im:message:send_as_bot` 时卡片本身也发不出去，只剩日志与面板红字。
 - 测试：`tests/flows/permission-gate.test.ts`、`tests/lark/permissions.test.ts`、`tests/lark/hardening.test.ts`（L8）、`tests/lark/merge-card.test.ts`（MERGE-CARD-10/11）。
@@ -652,9 +663,9 @@ interface TranscriptPort {
 可直接进入查看 / 修改。任务完成后会写回原仓库目录或抛弃；
 ```
 
-建单开场走 `replyInThread` 的纯文本消息，路径**不加反引号**（会原样露出来）；其余走 markdown。**不另发独立消息**，避免每棒刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
+建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：正文与下面这段一字不差、路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时降级重发**纯文本**，此时路径不加反引号（会原样露出来）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
 
-面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
+面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。飞书的建单开场卡给了同一个动作的按钮版（`open-worktree`），走的是 `src/index.ts` 的 `card_action` 分发、调同一个 `openDirectoryInSystem`，故「不能隐藏窗口」这条约束对两边同时生效。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
 
 **播报卡的「本轮修改」只算本棒增量**（2026-12-08）：基准是本棒**开工前**的工作区快照树（`src/git/snapshot.ts` 的 `treeOid`），由 `diffNumstatSince` 用临时 index 把当前工作区写成树后两棵树比（`git diff --numstat <快照树> <当前树>`），新文件、删除、开工前未跟踪文件的增量都能算准。前几棒的改动不再重复列出 —— 用户回看之前的卡片即可；本棒没改文件则整节不出现。编排中间文件（`gates.json` / `status.json` / `changes.json` / `artifacts.json` / `service.json` / `conflict-resolution.md`，清单单一来源 `src/domain/orchestration-files.ts`）不算改动。**合并卡与门禁证据仍是任务累计口径（相对 HEAD）**，审批时看到的是全量。
 
@@ -1089,6 +1100,7 @@ flowchart LR
 - **不留悬空的「思考中」**：控制器是懒开卡的（`ensureOpen` 里 `if (handle || opening || finished) return`）。如果本轮压根没走到工人（秒回、planner 直接答、抛错），Map 里那张卡没人接管，由 `continueTask` 的 `finally` 调 `dropThinkingHold` 就地折叠成「🧠 已思考（Xs）」。所以**不做 take 语义**：取走就没人负责收口了。
 - **计时接续**：`thinkingHoldElapsedMs` 在控制器创建前同步查询（此时 hold 尚未被取走），作为 `elapsedMs` 传进控制器，`startedAt = now() - elapsedMs`，接管后标题里的秒数从挂卡时刻算起，不倒退。
 - **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。` + worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
+- **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，正文与原来一字不差（`withWorktreeNotice` 的 markdown 形态），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片被飞书拒（格式 / 卡片权限）时**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 2 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
 - **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/stop` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）。`settleTask` 与 `/stop` 等指令路径不经过 `continueTask`，不发占位卡。
 
 测试：`tests/flows/thinking-hold.test.ts`（11 例，含建单提示时序、接管后不重复折叠、心跳刷秒、计时接续、抛错也折叠）。
@@ -1514,17 +1526,22 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
   - 根因：去向 1 新补的两段只讲了「替他定就得把定下的那一档写进 `reason`」，没讲**什么不算定**——「无偏离」「如实披露」只是审计结论，回答的是「这棒干得行不行」，而交棒要求回答的是「下一棒干什么」。两件事被当成一件。
   - 修法：不改提示词（§四 已写明 `reason` 是「既是给用户的结论也是下一棒的方向」），改**判据**。`tests/live/prompt-eval.ts` 新增模块级 helper `handBackOrDecide()`：判 `UNCERTAIN` 则必须 `to_agent=null`；判 `PASS + 下游` 则 `reason` 不得含等待语（带否定式豁免，如「不必等我」）、必须含祈使词（先／接着／继续／下一棒／按第…档）且命中工人给出的选项。该 helper 自带 `selfCheckHandBackOrDecide()`，用 11 条真实／构造 `reason` 反向自检（6 条必须 FAIL、5 条必须 PASS），挂 `main()` 开头恒跑，不联网。
   - 新增用例 `AUD-DRIFT-01`（复刻 12:46 轮：工人做完活自行提议「要不要我接着跑真机 ZCode 复现」）与 `AUD-DRIFT-02`（复刻 12:10 轮，**特意删掉工人正文里「planner 也把这两件记成挂起等你拍板」那句**，逼 planner 不靠字样、只靠产出与待办识别话头已在用户手上），两条都用生产 `buildHandoffPrompt` 拼包、带剧本画像（手写「外行甩手掌柜」，**记忆库里查无此条**）与真实 `progress.json` 快照。
-  - 验证：planner 全套 **44 项**（`EVAL_SUITE=planner`）首跑 41/44，3 项失败全是 `DETAIL: fetch failed`（模型传输中断，非判据失败），逐个单独复跑均 PASS → **有效 44/44 PASS**；两条新用例首次运行即 PASS，且 `EVAL_RAW=1` 复查真实输出：`AUD-DRIFT-01` 判「继续跑真机 ZCode + deepseek-flash 端到端复现，这是最后一项，跑通就收单」、`AUD-DRIFT-02` 判「代码四步已验完，只剩真机复现这最后一关没跑，先跑它；不用你选，跑完再说收尾」——都真的替用户定了方向，不是空过。日志 `tests/live/logs/planner-full-2026-12-12-dream.json`。离线 `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude "tests/live/**"` → 155 文件 / 1492 通过 + 1 跳过。
+  - 验证：planner 全套 **44 项**（`EVAL_SUITE=planner`）首跑 41/44，3 项失败全是 `DETAIL: fetch failed`（模型传输中断，非判据失败），逐个单独复跑均 PASS → **有效 44/44 PASS**；两条新用例首次运行即 PASS，且 `EVAL_RAW=1` 复查真实输出：`AUD-DRIFT-01` 判「继续跑真机 ZCode + deepseek-flash 端到端复现，这是最后一项，跑通就收单」、`AUD-DRIFT-02` 判「代码四步已验完，只剩真机复现这最后一关没跑，先跑它；不用你选，跑完再说收尾」——都真的替用户定了方向，不是空过。日志 `tests/live/logs/planner-full-2026-12-12.json`。离线 `npx tsc --noEmit` → `EXIT=0`；`npx vitest run --exclude "tests/live/**"` → 155 文件 / 1492 通过 + 1 跳过。
   - 遗留：既有 41 项仍为手写 `JSON.stringify`、不带 `<记忆注入>` 段，保真缺口只在新用例上堵住，整体重写未做。
 - **2026-12-12 第三次同源故障：`reason` 把自己的审计工序当成一棒活派出去（`t-mxjez2nq-001`）**：
   - 起因：用户报 planner 判 `PASS + 正常流转 + to_agent=worker`，而 `reason` 写着「开始审计本棒产出，先核实仓库与协作约定」。下一棒工人照办，回「核实完成，仓库与协作约定无异常，草案未变」——planner 把自己的活外包成一棒，白烧一整轮，还把「等你拍板」原样又说了一遍。
-  - 判定其实是对的：工人正文已给出「推荐默认组合：driver.js + 四段 + 首次自动弹 + 中文」并明说「回一句『都按推荐的来』就能开工」，按去向 1 就该替他按下这一档。错只错在 `reason`——它是给下一棒的方向，写成工序等于没有方向。
+  - 当日判成「判定对、`reason` 错」，**这一半 2026-12-13 已推翻**：工人摆出「推荐默认组合」只是它自己的推断，那一轮用户并没有把这件事交给判定的人定，画像也没覆盖到这一面，那不叫替他按下这一档，叫替他按了自己的一档。`reason` 写成工序是另一个错，两件事各自成立。现口径见本节末尾 2026-12-13 条与 `planner.md` §一。
   - 三层梦游形态至此凑齐：A「明写『等他拍板』却判 PASS」（`AUD-PICK-01`）、B「只写『无偏离』完全不提用户」（`AUD-DRIFT-01`/`02`）、C「写自己的工序并派一棒去执行」（本次）。
-  - 提示词三处改写（沿用「理由 + 引导」，不写禁令）：①§一 去向 1 的判据从「用户是否外行」这个记忆里查无此条、不可判定的前提，换成「工人有没有把选择收敛掉」这个可观测信号——一边列着专业选项、一边已给出推荐默认或「回一句『都按推荐的来』就能开工」，说明答案已经落地；并补反例「工人只摆选项、连个默认都说不出来，说明他自己还没想清楚，那我别硬替他挑，那不叫替他决定，叫我瞎猜」。②§四 追加两段讲「核实不是一棒活」：先把错误场景化（判「通过」、`reason` 写「先核实」，工人把同一批文件再读一遍、回来只说「核实完成，无异常」，用户干等两轮），再讲理由——我借不来别人的眼睛，我手上这份材料就是核实的全部依据，再叫一棒工人拿到的是同一个会话、同一批文件、同一份上下文；真要缺东西、真要用户拍板，那是「人工介入」该说的话。③§二 材料清单补 `user-preferences · rule` 桶的读法（此前只描述了 `trait` 与 `hard` 协作习惯 `H*`，而这个桶里住着 `plan-before-action`「碰电脑前先讲清方案、确认后再动」、以 `hard` 级排最前）：它约束的是我会不会在他看不见的地方动他的东西，不是每判完一棒都得回他那儿重新点一次头；工人该讲的取舍讲了、默认也给了、我在 `reason` 里写清按哪一档走，规矩就没被绕开；真正绕过它的是既不写清按什么走、也不声张就直接让工人动他的东西。
+  - 提示词三处改写（沿用「理由 + 引导」，不写禁令）：①§一 去向 1 的判据不再用「用户是否外行」（记忆里查无此条，判不了），也不再用「工人有没有把选择收敛掉」——工人备好推荐默认只说明他自己想清楚了，不说明用户点了头（2026-12-13 用户原话：「哪怕是推荐默认组合，只要用户没硬要求，也绝对不能这么做」）。判据只留一条：**用户本人有没有把这件事交给我定**，出处限三种——这一轮他的话、他长期立的规矩、画像写到的那一面；画像按「方面」写，覆盖不到的方面一律回「我不知道」。②§四 追加两段讲「核实不是一棒活」：先把错误场景化（判「通过」、`reason` 写「先核实」，工人把同一批文件再读一遍、回来只说「核实完成，无异常」，用户干等两轮），再讲理由——我借不来别人的眼睛，我手上这份材料就是核实的全部依据，再叫一棒工人拿到的是同一个会话、同一批文件、同一份上下文；真要缺东西、真要用户拍板，那是「人工介入」该说的话。③§二 材料清单补 `user-preferences · rule` 桶的读法（此前只描述了 `trait` 与 `hard` 协作习惯 `H*`，而这个桶里住着 `plan-before-action`「碰电脑前先讲清方案、确认后再动」、以 `hard` 级排最前）：它管的是我会不会在他看不见的地方动他的东西。他要点头的是方案，不是每一轮：方案他看过了、这一轮只是照着做，不必再把他叫回来点一次头；反过来，工人刚把方案摆出来、他还没看过，这一轮就该照去向 3 把话筒还给他——哪怕工人自己已经备好了推荐默认。真正绕过这条规矩的是既不写清按什么走、也不声张就让工人去动他的东西。
   - 评测保真缺口（本轮真正找到的结构性问题）：`AUD-PICK-01`/`AUD-DRIFT-01`/`02` 的 `memoryText` 是手写剧本画像（`'## 用户画像'`，而非 `render.ts` 真实 header `'## [L2] 用户画像 (user-preferences · trait)'`），且「外行／耐心很差／纯甩手掌柜」**在 `data/memory.db` 与 `data/projects/SuperAgent/memory.db` 里都查无此条**，真实存在的是相反约束（`plan-before-action` 硬规矩）。这三条测的是「有画像会怎样」，线上是「有相反约束」——这才是「44 项全绿、线上照错」的变量。
   - 新增 `AUD-DRIFT-03`：`memoryText` 按 `render.ts` 真实渲染格式逐段拼装（`## [L2] 全局行为约束 (user-preferences · rule)` / `## [L2] 用户画像 (user-preferences · trait)` / `## [L1] 项目定位与事实校准 (project-memory · fact)` / `## [L1] 项目工作流定义 (workflow)`），条目行格式 `- [hard] (key) 标题：正文`，内容全部抄自真实库；工人正文取「四组选项 + 推荐默认组合 + 回一句『都按推荐的来』就能开工」形态；断言走 `handBackOrDecide()`。
   - 判据侧顺带修一处会误杀的口径：`handBackOrDecide()` 的祈使词表原为连续的「按推荐」，真实措辞「按工人给的推荐」不命中 → 明明给了方向却判 FAIL；改为 `按[^，。；\n]{0,8}推荐`（覆盖「按工人给的推荐」「按你推荐的」），同时不放行「推荐我认可」这类没有「按…推荐」结构的纯评价句。`selfCheckHandBackOrDecide()` 扩到 **13 条**样本，其中「把审计工序当一棒派出去（`t-mxjez2nq-001` 实际错法）」必须 FAIL、「替用户按下推荐并交棒（应有行为）」必须 PASS。
-  - **验证状态：部分完成** —— `npx tsc --noEmit` → `EXIT=0`；`selfCheckHandBackOrDecide()` 以「文本切片抽真实源码 + `npx tsx` 实跑」验证 **13/13 通过**（不联网）；离线 `npx vitest run --exclude "tests/live/**"` → **156 文件 / 1504 通过 + 1 跳过**（唯一失败 `tests/lark/hardening.test.ts` L6 为 156 worker 并发下 `EPERM rename` 临时目录抢占，单跑 11/11 通过）。真实 LLM 评测**未验证**（planner 现 45 项，按用户要求暂缓）。
+  - **验证状态：部分完成** —— `npx tsc --noEmit` → `EXIT=0`；`selfCheckHandBackOrDecide()` 以「文本切片抽真实源码 + `npx tsx` 实跑」验证 **13/13 通过**（不联网）；离线 `npx vitest run --exclude "tests/live/**"` → **156 文件 / 1504 通过 + 1 跳过**（唯一失败 `tests/lark/hardening.test.ts` L6 为 156 worker 并发下 `EPERM rename` 临时目录抢占，单跑 11/11 通过）。真实 LLM 评测**未验证**（当时 planner 45 项，按用户要求暂缓）。
+
+- **2026-12-13 去向 1「能不能替用户定」判据整段重写**：
+  - 起因：上一轮把判据锚在「工人有没有把选择收敛掉」，用户当场否决 —— 工人摆出的推荐默认只是它自己的推断，它只看得到当前工作目录（冰箱里只剩西红柿和蛋，于是推荐西红柿炒蛋），看不见用户手上还有别的打算（手机就在兜里，可以点外卖）；同一件事，用户自己想当甩手掌柜，和我替他决定，性质完全不同。（同轮还改了「结单权」措辞：代码上全权交给判定的人，但用户顺口一句就结单，选择权在他手上。）
+  - 新口径（详见 `planner.md` §一 去向 1）：只认**用户本人有没有把这件事交给我定**，出处限三种 —— 这一轮他的话、他长期立的规矩、画像写到的那一面；画像按「方面」写，「不懂代码」推不出「不懂别的」，覆盖不到的方面一律回「我不知道」；即便覆盖到了，代定也只能落在「怎么实现」这一层；一轮里混着能定和不能定的两种问题，整套停，不答一半。
+  - 评测：`handBackOrDecide()` 增第 4 参 `authorized`；`AUD-PICK-01` 反转，新增 `AUD-PICK-02/03/04`、`AUD-CONSENT-01`、`AUD-AUTO-02`；planner 全套 **50 项 50/50 PASS**（`EVAL_SUITE=planner`）。证据与逐条用例见 [test/audit-handoff.md](test/audit-handoff.md)。
 
 
 ---

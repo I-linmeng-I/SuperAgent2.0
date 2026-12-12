@@ -102,9 +102,13 @@ export function isHttpUrl(value: string): boolean {
  * 普通卡片（合并审批 / 失败重试）按「同一个人 + 同一张卡 + 同一载荷」去重，防止连点；
  * 但「启动服务」点击 = 重开（先杀旧进程再起），本来就是幂等的，而且用户就是想随时
  * 重开 —— 所以这类动作必须绕过入站去重，否则第一次点完卡片就永久失效。
+ * 「打开工作目录」同理：点几次就开几个窗口，不改任何状态。
  */
 export function isRepeatableCardAction(value: unknown): boolean {
-  return isRecord(value) && value['action'] === 'start-service'
+  return (
+    isRecord(value) &&
+    (value['action'] === 'start-service' || value['action'] === 'open-worktree')
+  )
 }
 
 /** 把字符串 / 字符串数组统一成数组（与 `gates-file.ts` 的 `asStringArray` 同口径） */

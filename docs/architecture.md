@@ -138,24 +138,32 @@ flowchart TD
 
 ### 6.2 完整 Handoff 投递结构
 
-任务会话只产出结构化决策（`{ verdict, action, to_agent, cited_fact_ids, reason, deviation_pattern? }`，字段定义见 `planner.md` 输出段），由编排层（`flows/`）按固定模板拼装下一棒输入，零自由改写；角色块始终放当轮 prompt 最末尾以保 KV cache 命中：
+任务会话只产出结构化决策（`{ verdict, action, to_agent, cited_fact_ids, reason, deviation_pattern? }`，字段定义见 `planner.md` 输出段），由编排层（`flows/`）按固定模板拼装下一轮输入，零自由改写；角色块始终放当轮 prompt 最末尾以保 KV cache 命中：
 
 ```text
-[交接上下文 — 代码拼装]
-1. 交接动作：上一棒 <agentA> → 本棒 <agentB>（正常流转 / 打回修改 / 偏离重开）
-2. 任务锚点：任务章程 `task-charter` 的已确认条款清单（只读，防长上下文漂移）
-3. 本棒输入：
-   - 正常流转 / 打回：上一棒产出原文（或问题清单原文）
+[交接上下文 · 代码拼装]
+1. 交接动作 / 这一轮的来路
+2. 这一轮动手的是 / 动手的是 <agentB> —— 不是我
+3. 这一轮要做到 / 这一轮被要求做到
+4. 附加指令
+
+[任务要求 <task_charter>]   任务锚点的已确认条款清单（只读，防长上下文漂移）
+[记忆注入]                  按 ROLE_VISIBLE_BUCKETS
+[任务进度 <task_progress>]  任务级累积进度（只读轮不接）
+[重开上下文]                仅偏离重开轮
+[用户说的话 <user_message>] / [交回来的内容 <worker_output>] / [本轮结构化自述 <worker_claims>]
+   - 正常流转 / 打回：上一轮产出原文（打回另附问题清单原文）
    - 用户介入后：用户回复原文（逐字落盘后直投）
    - 偏离重开（情况 2 / 3）：新建 sessionId，只注入「偏离模式备忘（上次怎么偏的、禁止再犯什么）」，不带上次历史
    - 回退纠正（情况 1）：**不新建 sessionId**，对现有任务会话调 `SessionHandle.rewind`（底层 `session.rpc.history.rewind`）退到偏离点，丢弃该点之后的对话与工人产出
-4. 本棒产出要求：来自项目 workflow 中 <agentB> 的输出定义
 
 [角色块 — 放最末尾]
 <agentB 的祈使句角色块>
 ```
 
 每次 handoff 的结构化记录追加落盘到任务级 SQLite（`raw_turn.db`，见 [memory.md](memory.md) §6.2）。
+
+`audience: 'audit'` 存在的理由是这条路径上五次同源故障：判定轮若读到「动手的是 worker」会把自己当工人，把自己的核实工序写进 `reason` 当成正常流转。见 [orchestration.md](orchestration.md) §3.2。
 
 ### 6.3 偏离处置三情况分流、防死循环与前置复述
 

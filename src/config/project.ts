@@ -113,7 +113,7 @@ function parseOrchestrationDetail(raw: unknown, configPath: string): AnnounceDet
   if (detail !== 'full' && detail !== 'compact') {
     throw new Error(
       `"orchestration.detail" must be full | compact in ${configPath}` +
-        (detail === 'notable' ? '（notable 已否决：会丢失各棒可见性）' : ''),
+        (detail === 'notable' ? '（notable 已否决：会丢失各轮可见性）' : ''),
     )
   }
   return detail

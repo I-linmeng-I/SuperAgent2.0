@@ -41,9 +41,9 @@ describe('ORC-HANDOFF 交接包', () => {
     })
     const order = [
       '[交接上下文 · 代码拼装]',
-      '[任务章程 <task_charter>]',
+      '[任务要求 <task_charter>]',
       '[记忆注入]',
-      '[本棒输入 <worker_output>]',
+      '[交回来的内容 <worker_output>]',
     ]
     let last = -1
     for (const marker of order) {

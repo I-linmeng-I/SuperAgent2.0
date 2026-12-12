@@ -1,5 +1,5 @@
 /**
- * 常驻记忆确定性内存渲染（纯函数，v2 架构，docs/memory-v2-draft.md §5）。
+ * 常驻记忆确定性内存渲染（纯函数，v2 架构，docs/memory.md §7.8）。
  *
  * 核心保障：
  * 1. 严格角色可见性与子类型按需裁切（router / worker / planner 各自隔离）；
@@ -18,7 +18,7 @@ import {
   type MemoryEntry,
 } from './types.js'
 
-/** 角色注入字符硬预算（docs/memory-v2-draft.md §5.3） */
+/** 角色注入字符硬预算（docs/memory.md §4.2） */
 export const ROLE_RENDER_CHAR_BUDGETS: Record<ConsumerRole, number> = {
   router: 16000,
   worker: 26000,

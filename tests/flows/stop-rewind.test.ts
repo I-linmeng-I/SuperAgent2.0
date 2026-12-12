@@ -130,7 +130,7 @@ describe('ORC-STOP-02 回退成功', () => {
     )
 
     expect(result.rewound).toBe(true)
-    expect(result.note).toContain('文件已还原到本棒开始前')
+    expect(result.note).toContain('文件已还原到这一轮开始前')
     expect(restored).toEqual(['p1/t-stop-001'])
     // 文件还原交给 git 快照：会话回退必须是 conversation，不能再次触发 harness 的文件还原
     expect(calls).toEqual([
@@ -157,7 +157,7 @@ describe('ORC-STOP-02 回退成功', () => {
     )
 
     expect(result.rewound).toBe(true)
-    expect(result.note).toContain('文件已还原到本棒开始前')
+    expect(result.note).toContain('文件已还原到这一轮开始前')
   })
 })
 
@@ -519,7 +519,7 @@ describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
     expect(h.deps.runtime.rewind).toHaveBeenCalledWith('p1', 'review:p1/t1', 'ev_turn3', 'conversation')
 
     const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
-    expect(text).toContain('审计会话也退回到这一轮之前。')
+    expect(text).toContain('判定会话也退回到这一轮之前。')
   })
 
   it('审计空闲时不动 review 会话', async () => {
@@ -548,7 +548,7 @@ describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
     await handleInbound(h.deps, msg('/stop'))
 
     const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
-    expect(text).toContain('审计会话没能回退')
+    expect(text).toContain('判定会话没能回退')
     expect(h.notify.sendFailure).not.toHaveBeenCalled()
   })
 })

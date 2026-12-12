@@ -69,6 +69,24 @@ describe('WTN 目录提示句', () => {
     expect(opening).not.toContain('`')
   })
 
+  it('WTN-09 建单开场卡片带「打开工作目录」按钮，路径按 markdown 形态加反引号', async () => {
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ to_agent: null, action: '结单' })],
+    })
+
+    await handleInbound(h.deps, msg())
+
+    const card = h.openedTopics[0]?.initialCard
+    expect(card?.taskId).toBe(h.openedTopics[0]?.taskId)
+    expect(card?.projectId).toBe(PROJECT)
+    expect(card?.body).toContain(h.worktree)
+    expect(card?.body).toContain(HEAD)
+    expect(card?.body).toContain('`')
+    expect(card?.buttons).toEqual([
+      { action: 'open-worktree', label: '📂 打开工作目录', type: 'default' },
+    ])
+  })
+
   it('WTN-04 `/status` 尾部带路径', async () => {
     const h = makeInboundHarness({ decisions: [] })
 

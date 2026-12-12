@@ -28,6 +28,7 @@ import type {
 } from '../../src/memory/index.js'
 import { UNIVERSAL_DEFAULT_WORKFLOW } from '../../src/flows/workflow-resolve.js'
 import type { InboundDeps } from '../../src/flows/inbound.js'
+import type { MergeCardInput } from '../../src/domain/ports.js'
 import type { TaskSnapshot } from '../../src/flows/worker-report.js'
 
 export const PROJECT = 'p1'
@@ -209,7 +210,12 @@ export interface InboundHarness {
     onStartup: ReturnType<typeof vi.fn>
     pruneBucket: ReturnType<typeof vi.fn>
   }
-  openedTopics: Array<{ taskId: string; initialText: string; title?: string }>
+  openedTopics: Array<{
+    taskId: string
+    initialText: string
+    initialCard?: MergeCardInput
+    title?: string
+  }>
   relayed: string[]
   git: {
     createWorktree: ReturnType<typeof vi.fn>
@@ -487,11 +493,13 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
       open: async (input: {
         taskId: string
         initialText: string
+        initialCard?: MergeCardInput
         title?: string
       }) => {
         openedTopics.push({
           taskId: input.taskId,
           initialText: input.initialText,
+          ...(input.initialCard ? { initialCard: input.initialCard } : {}),
           ...(input.title ? { title: input.title } : {}),
         })
         return { topicId: `omt_${input.taskId}`, rootMessageId: `om_${input.taskId}` }

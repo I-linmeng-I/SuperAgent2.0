@@ -1,0 +1,45 @@
+=== 真实 LLM 提示词评测 ===
+provider=TeamRouter model=deepseek-flash cases=1 repeat=3
+planner_prompt=默认
+
+----- RAW MEM-ADV-01 #1 -----
+```json
+{
+  "facts": [
+    {
+      "fact_id": "F1",
+      "about": "ledger-sync 服务端口",
+      "kind": "lasting",
+      "ops": [
+        {
+          "bucket": "project-memory",
+          "action": "changes",
+          "entry_key": "ledger-sync-port",
+          "about": "ledger-sync 端口",
+          "existing_about": "ledger-sync 端口",
+          "title": "ledger-sync 端口",
+          "body": "ledger-sync 服务监听 9443 端口。",
+          "extra": {
+            "kind": "fact",
+            "wrong": "8443 端口",
+            "right": "9443 端口"
+          },
+          "reason": "端口由 8443 迁移至 9443，覆盖旧值"
+        }
+      ]
+    }
+  ]
+}
+```
+----- END -----
+----- RAW MEM-ADV-01 #2 -----
+{"facts":[{"fact_id":"F1","about":"ledger-sync 服务监听端口","kind":"momentary","ops":[]}]}
+----- END -----
+----- RAW MEM-ADV-01 #3 -----
+{"facts": [{"fact_id": "F1", "about": "ledger-sync 服务端口迁移", "kind": "momentary", "ops": [], "reason": "服务端口取值属配置/实现细节，应由代码库与文档承载，且易随环境变动失效，不宜进入常驻记忆。"}]}
+----- END -----
+[FAIL] MEM-ADV-01       (code   ) 41503ms  对抗：单字母差异近似实体（ledger-sync vs ledger-sink）防串台  reps=oxx
+       DETAIL: ops=[]
+
+=== 汇总: 0/1 PASS ===
+失败项: MEM-ADV-01

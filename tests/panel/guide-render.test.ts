@@ -83,9 +83,13 @@ function install(over: Record<string, unknown> = {}): GuideHandle {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
-      const payload = String(url).includes('/api/harness-models')
+      const u = String(url)
+      const payload = u.includes('/api/harness-models')
         ? { models: [{ id: 'auto' }, { id: 'deepseek-flash' }] }
-        : statePayload(over)
+        : u.includes('/api/onboard/check-permissions')
+          ? // 权限一律答「都齐了」：引导现在必须当场查一次才放行，不吃上一次的记账
+            { ok: true, result: { scopes: [] } }
+          : statePayload(over)
       return { ok: true, status: 200, json: async () => payload } as unknown as Response
     }),
   )
@@ -147,6 +151,20 @@ describe('引导浮层的真实渲染', () => {
     // 没有项目 → 自动弹（且落在 next 那一步）
     await bootRaw({ projects: [], defaultProjectId: '', next: 'repo' })
     expect((document.querySelector('.onb-layer') as HTMLElement).hidden).toBe(false)
+  })
+
+  it('URL 带 ?guide=1：也从第 1 步起来，不落在最后一步（F73）', async () => {
+    const happy = (window as unknown as { happyDOM?: { setURL?: (u: string) => void } }).happyDOM
+    happy?.setURL?.('http://localhost:3000/?guide=1')
+    // next=null = 该做的都做完了；老书签/旧跳转带着 ?guide=1 回来时最容易落到第 6 步
+    await bootRaw({ projects: ['p1'], defaultProjectId: 'p1', next: null })
+    await flush()
+    await flush()
+    const layer = document.querySelector('.onb-layer') as HTMLElement
+    expect(layer.hidden).toBe(false)
+    expect(document.getElementById('onb-title')?.textContent).toBe('配置服务商与模型')
+    expect(document.getElementById('onb-count')?.textContent).toBe('第 1 / 6 步')
+    happy?.setURL?.('http://localhost:3000/')
   })
 
   it('点「引导」重新走一遍：从第一步开始（F72）', async () => {
