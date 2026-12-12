@@ -323,11 +323,12 @@ SuperAgent2.0/
 
 ### 4.9 panel（Web 观察面 / 设置页 / 指令页）
 
-三个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）：
+三个入口共用一个内联页面（`assets.ts` 按 `location.pathname` 分支渲染）；**新手引导是叠在观察面上的一层浮层**（`guide.ts` → `/guide.css` + `/guide.js`，顶栏「🧭 引导」起，`/?guide=1` 自动起）：
 
 | 入口 | 接口 | 边界 |
 | --- | --- | --- |
 | `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect`、`GET/POST/PUT/DELETE /api/projects*`、`GET/POST /api/pick-dir`、`GET /api/repo-info`、`POST /api/repo-init`、`POST /api/open-path`、`POST /api/restart` | 写操作只有六类：手动重连（运维例外）、项目新建/编辑/删除（只写 `data/projects/*`）、系统目录对话框代选仓库路径（不读写配置）、仓库初始化（`git init` + 初始提交，仅本机回环、仅对非仓库/无提交目录生效）、在文件管理器打开任务 worktree（仅本机回环、仅绝对路径且存在的目录）、一键重启进程（重读 `data/*.json` 与角色提示词） |
+| `/onboard` + 引导浮层 | `GET /api/onboard/state`、`POST /api/onboard/ack`、`POST /api/onboard/test-provider`、`GET /api/provider-models?provider=名字`、`GET /onboard/asset/<file>`；静态资源 `/guide.css`、`/guide.js` | 引导是**观察面上的一层浮层**（`src/panel/guide.ts`），**不是独立页面**：遮罩只压暗、目标控件处挖洞（不模糊、可点），手写抖动框 + 弯箭头指过去，配色沿用面板深色变量。`/onboard` 只做重定向到 `/?guide=1`。状态端点只读配置、**不把 `appSecret` 带出服务端**（只给 `hasSecret`）；`ack` 只写 `data/onboard.json`；截图只认白名单文件名且只本机回环。`provider-models` 向该服务商要一次 `/models`（**加模型时用来做带搜索的下拉，顺带验证连通性**；失败只回 `ok:false`，不抛错），设置页的「模型 ID」也用它。**安装不在引导里**，由 `start.bat`/`start.sh` 承担。见 [onboarding.md](onboarding.md) |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
 
@@ -347,6 +348,8 @@ SuperAgent2.0/
 改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
 
 项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目**有轮次正在执行**时下拉锁定，后端也会拒绝真正发生变化的 provider 切换 —— 判据是「有没有轮次在跑」（`FlowTask.running`，来自 `RuntimeRouter.hasRunning`），停在 `waiting_user` / 空闲等用户回话的任务不算在跑、不拦人（2026-12-09 放宽：中转商挂掉时正是靠换供应商把任务救回来）。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
+
+**harness 是项目级、四个角色统一（2026-12-12）**：同一个项目的四个角色共用 `project.json` 顶层 `harness`，**不再允许分 agent 单独换**（`t23`）。换工具的唯一入口是**观察页「项目信息」**那一处的「绑定 Harness」下拉（`POST /api/projects/<id>/harness` → `switchProjectHarnessConfig`），它会把顶层 `harness` 与四个角色的 `models.<role>.harness` **一起改写**，不会出现半新半旧。因此项目**新建**弹层只有一个「工具（四个角色统一）」选择项，**编辑**弹层只留各角色的 provider / 模型 / 思考强度（`models.<role>.harness` 由项目级值决定，保存时按项目级写回）。设置页「模型」表里新增一行的模型 ID 是**带搜索的输入框**：点开即 `GET /api/provider-models?provider=名字` 拉一次该服务商的模型清单填进 `datalist`（输入即筛，也可直接手输）—— 顺带验证服务商是否真连得上。
 
 **供应商/模型改动热生效（无需重启）**：保存项目且模型配置确有变化、又**没有轮次在跑**时，面板会重读该项目 `project.json` 并替换运行时内存配置、释放旧会话句柄；切换 harness 走同一条路。名称、仓库路径、appId 等其它字段仍要重启进程生效。
 

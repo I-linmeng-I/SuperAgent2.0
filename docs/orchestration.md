@@ -656,7 +656,9 @@ interface TranscriptPort {
 
 面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
 
-**播报卡的「本轮修改」只算本棒增量**（2026-12-08）：基准是本棒**开工前**的工作区快照树（`src/git/snapshot.ts` 的 `treeOid`），由 `diffNumstatSince` 用临时 index 把当前工作区写成树后两棵树比（`git diff --numstat <快照树> <当前树>`），新文件、删除、开工前未跟踪文件的增量都能算准。前几棒的改动不再重复列出 —— 用户回看之前的卡片即可；本棒没改文件则整节不出现。编排中间文件（`gates.json` / `status.json` / `changes.json` / `artifacts.json`）不算改动。**合并卡与门禁证据仍是任务累计口径（相对 HEAD）**，审批时看到的是全量。
+**播报卡的「本轮修改」只算本棒增量**（2026-12-08）：基准是本棒**开工前**的工作区快照树（`src/git/snapshot.ts` 的 `treeOid`），由 `diffNumstatSince` 用临时 index 把当前工作区写成树后两棵树比（`git diff --numstat <快照树> <当前树>`），新文件、删除、开工前未跟踪文件的增量都能算准。前几棒的改动不再重复列出 —— 用户回看之前的卡片即可；本棒没改文件则整节不出现。编排中间文件（`gates.json` / `status.json` / `changes.json` / `artifacts.json` / `service.json` / `conflict-resolution.md`，清单单一来源 `src/domain/orchestration-files.ts`）不算改动。**合并卡与门禁证据仍是任务累计口径（相对 HEAD）**，审批时看到的是全量。
+
+> **`conflict-resolution.md` 补进这份清单（2026-12-12，`t-mxjwycc5-001` 合并轮实测）**：它与另外五个同性质（工人在 worktree 根写给编排层、代码读完就删、提交前不进任务分支），却一直漏在清单外，于是解冲突那一轮**自己撞自己的门禁** —— `git_diff` 把 `conflict-resolution.md +N −0` 报成越界，`## 本轮修改` 里也混进这一条编排噪声。它是最典型的一种「工人按约定写、但不是本棒产出」的文件，漏掉它等于这套排除清单没起到作用。
 
 **卡末尾「上下文余量」**（2026-12-08；2026-12-11 补齐「三 harness 自动检测窗口」）：数据只认执行层上报的 `{tokens, limit}`（Copilot 的 `session.usage_info`、Codex 的 `turn.completed.usage`、ZCode 的 `session.updated` / `turn.completed`），数字不估算：
 
@@ -755,7 +757,9 @@ interface TranscriptPort {
 9. `circuit` 判定是否触顶 → 触顶即 `@用户` 并停。
 10. `deviation` 执行 `rewind` / `restart` / `nudge`。
 11. `charter` + `handoff_logs` + `flow_effects` 单事务落盘。
-12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 三个折叠面板（`## 命令验证` 内两条以上命令时每条再套子折叠面板）+ 可选内嵌启动服务区，`effectKey` 去重）。
+12. `notify` 发一张 CardKit 2.0 卡片（蓝底角色顶栏 + 正文 + 任务进度/风险 + 判定 + 折叠面板（`## 文件验证` / `## 改动范围` / `## 命令验证`，命令两条以上时每条再套子折叠面板）+ 可选内嵌启动服务区，`effectKey` 去重）。
+
+> **`## 改动范围` 是 2026-12-12 补上的（`t-mxjwycc5-001` 实机教训）**：`git_diff` 的结果原先**完全不进卡片**（`renderVerify` 只认 `file_exists` 与 `command_pass`）。于是那次门禁 `C5` 判 `fail`（`改动超出允许范围：src/index.ts`）、任务被交给用户处理，而卡面上文件验证与命令验证**一片全绿** —— 用户看到的是「都通过了，却要求我介入」，只能回一句「请你帮我修改好门禁」。现在 `git_diff` 独立成 `## 改动范围` 一节（带通过比例与三色），**失败时把越界的文件名逐个摆出来**，通过时一行「改动都在允许范围内」，绝不让范围检查的结论只活在流水里。
 13. `maintenance` 异步触发，释放锁。
 
 ### 6.1 结构化输出（`responseSchema`）—— 已实测生效，作为第一道防线
@@ -945,6 +949,8 @@ flowchart LR
 - 改动范围由 `git_diff` 的 `allow` / `deny` 兜底，而非靠限制命令。
 - `gate_result.status = 'none'` 时，证据充分性**不构成**判决维度（`planner.md` §二.1 已定）。
 
+> **`allow` 漏写自己改过的文件，是这套机制最容易踩的坑（2026-12-12，`t-mxjwycc5-001`）**：`git_diff` 只认 `allow` 里列出的路径，而 `allow` 是**工人自己写的**。那次工人改了 `src/index.ts`（终端横幅着色）却忘了把它写进 `allow`，于是范围检查判 `改动超出允许范围：src/index.ts`、那一棒被交给用户处理 —— 门禁本身没坏，是声明写漏了。**定式：`allow` 按「本任务实际动过的顶层路径」写全（如 `src/panel/**` + `src/index.ts` + `tests/panel/**`），改完再回头对一遍 `git status`。** 判失败时已不拦路 —— 门禁是提示不是门（§9.3），越界文件进合并卡提醒区、照常发卡；工人自己把越界路径补进 `allow` 或撤回改动即可，不必等编排层再起一轮。
+
 ### 8.2 执行
 
 `flows/exec.ts` 实现 `CommandPort`：`spawn(cmd, args, { cwd, timeout })`，无 shell，输出截断到末尾 4 KB，超时杀进程树。`flows` 只取 `exitCode`，不看工人自述的任何"测试通过"。
@@ -991,7 +997,7 @@ flowchart LR
 - **每棒读完清空**：`auditRound` 读完就写回 `{"service": null}`，下一棒不重写不会重复发卡；`audit_restate` 只读轮不读也不发。
 - **点击 = 重开**（`src/flows/service-action.ts` + `src/flows/service-run.ts`）：先按端口杀掉旧监听者（`killPortOwner`），再用 detached 子进程按声明命令起服务，注入 `PORT` / `SUPERAGENT_PORT`，轮询端口确认可连；回执走旁路播报（不查账不记账），重复点击天然幂等。只允许任务发起人点（与合并卡同口径）。
 - 卡片构造在 `src/lark/service-card.ts`，`flows/` 只给原料；载荷字段点击时再机械校验一遍。发送失败只记 warn，不影响播报与结单（`tests/flows/service-card-audit.test.ts`）。
-- `service.json` 与 `gates.json` / `artifacts.json` / `status.json` 一样属于编排中间文件：不进「本轮修改」、不参与 `git_diff`，提交前删除。
+- `service.json` 与 `gates.json` / `artifacts.json` / `status.json` / `changes.json` / `conflict-resolution.md` 一样属于编排中间文件：不进「本轮修改」、不参与 `git_diff`，提交前删除（清单单一来源 `src/domain/orchestration-files.ts`）。
 
 ---
 

@@ -1,0 +1,286 @@
+/**
+ * 新手引导的 HTTP 路由（`src/panel/server.ts`）。
+ *
+ * 覆盖：引导资源（挂在面板上的浮层）、状态聚合、进度记账、服务商测试、截图读取。
+ * 安装**不在**向导里（由启动脚本承担），因此没有 install 端点。
+ */
+
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { startPanelServer, type PanelServer } from '../../src/panel/server.js'
+import type { PanelDataSource } from '../../src/panel/types.js'
+
+let server: PanelServer | undefined
+let dir: string | undefined
+let assetsDir: string | undefined
+
+afterEach(async () => {
+  await server?.close()
+  server = undefined
+  if (dir) await rm(dir, { recursive: true, force: true })
+  dir = undefined
+  if (assetsDir) await rm(assetsDir, { recursive: true, force: true })
+  assetsDir = undefined
+})
+
+function baseSource(): PanelDataSource {
+  return {
+    listProjects: () => [],
+    getChannelStates: () => [],
+    onChannelStateChange: () => () => {},
+  }
+}
+
+async function boot(options: { dataDir?: string; assetsDir?: string } = {}): Promise<PanelServer> {
+  server = await startPanelServer({
+    source: baseSource(),
+    port: 0,
+    heartbeatMs: 0,
+    minPushIntervalMs: 10,
+    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
+    ...(options.assetsDir ? { onboardAssetsDir: options.assetsDir } : {}),
+    // 别在单测里真跑 git（`/api/repo-info` 用得上）
+    inspectRepo: async () => ({
+      path: '',
+      exists: true,
+      gitAvailable: true,
+      isGit: true,
+      isRoot: true,
+      hasCommit: true,
+      branches: [],
+      defaultBranch: '',
+    }),
+  })
+  return server
+}
+
+describe('/onboard 引导与状态', () => {
+  it('引导挂在面板上：/onboard 只做重定向，面板页带 guide 资源', async () => {
+    await boot()
+    // 旧的独立引导页 → 重定向到面板并自动起引导
+    const redirect = await fetch(`${server!.url}/onboard`)
+    expect(redirect.status).toBe(200)
+    const redirectHtml = await redirect.text()
+    expect(redirectHtml).toContain('SuperAgent 新手引导')
+    expect(redirectHtml).toContain('/?guide=1')
+
+    // 面板页引入引导的样式与脚本，并保留入口按钮
+    const panelHtml = await (await fetch(`${server!.url}/`)).text()
+    expect(panelHtml).toContain('/guide.css')
+    expect(panelHtml).toContain('/guide.js')
+    expect(panelHtml).toContain('id="onboard"')
+
+    // 引导本体（浮层）里带「这里需要一张截图」提示与状态接口
+    const js = await (await fetch(`${server!.url}/guide.js`)).text()
+    expect(js).toContain('这里需要一张截图')
+    expect(js).toContain('/api/onboard/state')
+
+    const css = await fetch(`${server!.url}/guide.css`)
+    expect(css.status).toBe(200)
+    expect(css.headers.get('content-type')).toContain('text/css')
+  })
+
+  it('空目录：状态从「provider」起步，「认识这套工具」在最后', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await boot({ dataDir: dir })
+    const res = await fetch(`${server!.url}/api/onboard/state`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      steps: Array<{ id: string; done: boolean }>
+      next: string
+      doneCount: number
+      agents: Array<{ name: string; explain: string }>
+    }
+    expect(body.steps.map((item) => item.id)).toEqual([
+      'provider',
+      'repo',
+      'agents',
+      'feishu',
+      'group',
+      'finish',
+      'welcome',
+    ])
+    expect(body.next).toBe('provider')
+    expect(body.doneCount).toBe(0)
+    // 四个 agent 保留英文原名 + 中文解释
+    expect(body.agents.map((item) => item.name)).toEqual(['router', 'planner', 'worker', 'memory'])
+    expect(body.agents.every((item) => item.explain.length > 10)).toBe(true)
+  })
+
+  it('ack 落盘后状态推进；非法 lastStep 被丢弃', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await boot({ dataDir: dir })
+    const post = await fetch(`${server!.url}/api/onboard/ack`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ welcome: true, provider: 'subscription', lastStep: 'play-now' }),
+    })
+    expect(post.status).toBe(200)
+
+    const res = await fetch(`${server!.url}/api/onboard/state`)
+    const body = (await res.json()) as {
+      next: string
+      doneCount: number
+      ack: { provider?: string; lastStep?: string; welcome?: boolean }
+    }
+    expect(body.ack.provider).toBe('subscription')
+    expect(body.ack.lastStep).toBeUndefined()
+    expect(body.next).toBe('repo')
+    expect(body.doneCount).toBeGreaterThanOrEqual(2)
+  })
+
+  it('不再提供 /api/onboard/install（安装归启动脚本）', async () => {
+    await boot()
+    const res = await fetch(`${server!.url}/api/onboard/install`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ component: 'git' }),
+    })
+    // 路由已删除：未知 POST 走服务端既有的 405（非 GET/HEAD 且未命中任何路由）
+    expect(res.status).toBe(405)
+  })
+
+  it('test-provider：没这个名字 / 没有这个服务商都不抛', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await boot({ dataDir: dir })
+    const missing = await fetch(`${server!.url}/api/onboard/test-provider`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(missing.status).toBe(400)
+
+    const unknown = await fetch(`${server!.url}/api/onboard/test-provider`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'nope' }),
+    })
+    expect(unknown.status).toBe(200)
+    const body = (await unknown.json()) as { ok: boolean; message: string }
+    expect(body.ok).toBe(false)
+  })
+
+  it('provider-models：缺参数 400，服务商不存在返回 ok:false 而不是抛错', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await boot({ dataDir: dir })
+
+    const missing = await fetch(`${server!.url}/api/provider-models`)
+    expect(missing.status).toBe(400)
+
+    const wrongMethod = await fetch(`${server!.url}/api/provider-models?provider=nope`, { method: 'POST' })
+    expect(wrongMethod.status).toBe(405)
+
+    const unknown = await fetch(`${server!.url}/api/provider-models?provider=nope`)
+    expect(unknown.status).toBe(200)
+    const body = (await unknown.json()) as { ok: boolean; models: string[]; message: string }
+    expect(body.ok).toBe(false)
+    expect(body.models).toEqual([])
+    expect(body.message).toContain('nope')
+  })
+
+  it('harness-models 失败会带上 not-installed 与 unavailable 的区分', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    let thrown = 'spawn copilot ENOENT'
+    server = await startPanelServer({
+      source: {
+        ...baseSource(),
+        readHarnessModels: async () => {
+          throw new Error(thrown)
+        },
+      },
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+      dataDir: dir,
+    })
+
+    const missing = await fetch(`${server.url}/api/harness-models?harness=copilot`)
+    expect(missing.status).toBe(502)
+    expect(((await missing.json()) as { kind: string }).kind).toBe('not-installed')
+
+    thrown = 'not logged in'
+    const broken = await fetch(`${server.url}/api/harness-models?harness=copilot`)
+    expect(broken.status).toBe(502)
+    expect(((await broken.json()) as { kind: string }).kind).toBe('unavailable')
+  })
+
+  it('引导脚本：加模型改成带搜索的下拉，且不再分 agent 选工具', async () => {
+    await boot()
+    const js = await (await fetch(`${server!.url}/guide.js`)).text()
+    // 加模型：向服务商要清单 + datalist 原生筛选 + 说了可以直接手输
+    expect(js).toContain('/api/provider-models?provider=')
+    expect(js).toContain('datalist')
+    expect(js).toContain('直接手输')
+    // 四个角色统一一个工具：先选、检测存在、再展开
+    expect(js).toContain('四个角色统一用同一个工具')
+    expect(js).toContain('not-installed')
+    // 工具卡上不再重复「四个角色都用它」（一处说明就够，重复三遍反而糊）
+    expect(js).not.toContain('四个角色都用它')
+    // 不再有 per-agent 的「工具」下拉
+    expect(js).not.toContain("['工具', h]")
+    expect(js).not.toContain('harnessSelect')
+
+    // 面板：项目弹层里没有 per-role harness，模型登记表的模型 ID 可搜索
+    const panelJs = await (await fetch(`${server!.url}/app.js`)).text()
+    expect(panelJs).not.toContain('harnessSelects')
+    expect(panelJs).toContain('四个角色统一用同一个工具')
+    expect(panelJs).toContain('/api/provider-models?provider=')
+  })
+})
+
+describe('引导状态读取项目配置（不透出密钥）', () => {
+  it('项目 appId/密钥/群齐全时相应步骤完成，且响应里没有密钥原文', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    await mkdir(path.join(dir, 'projects', 'p1'), { recursive: true })
+    await writeFile(
+      path.join(dir, 'config.json'),
+      JSON.stringify({ web: { port: 4400 }, defaultProjectId: 'p1', providers: { relay: { baseUrl: 'https://x' } }, models: [{ id: 'm1' }] }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(dir, 'projects', 'p1', 'project.json'),
+      JSON.stringify({ id: 'p1', appId: 'cli_x', appSecret: 'SECRET_VALUE_HERE', larkChatId: 'oc_x' }),
+      'utf8',
+    )
+    await boot({ dataDir: dir })
+
+    const res = await fetch(`${server!.url}/api/onboard/state`)
+    const text = await res.text()
+    expect(text).not.toContain('SECRET_VALUE_HERE')
+    const body = JSON.parse(text) as {
+      providers: string[]
+      models: string[]
+      project: { appId: string; hasSecret: boolean; larkChatId?: string } | null
+    }
+    expect(body.providers).toEqual(['relay'])
+    expect(body.models).toEqual(['m1'])
+    expect(body.project?.appId).toBe('cli_x')
+    expect(body.project?.hasSecret).toBe(true)
+    expect(body.project?.larkChatId).toBe('oc_x')
+  })
+})
+
+describe('/onboard/asset', () => {
+  it('白名单内且文件存在 → 200；未知名 / 缺失 → 404', async () => {
+    assetsDir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-assets-'))
+    await writeFile(path.join(assetsDir, 'feishu-1-entry.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await boot({ assetsDir })
+
+    const ok = await fetch(`${server!.url}/onboard/asset/feishu-1-entry.png`)
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('content-type')).toBe('image/png')
+
+    const notInWhitelist = await fetch(`${server!.url}/onboard/asset/..%2f..%2fpackage.json`)
+    expect(notInWhitelist.status).toBe(404)
+
+    const plainUnknown = await fetch(`${server!.url}/onboard/asset/evil.txt`)
+    expect(plainUnknown.status).toBe(404)
+
+    const missing = await fetch(`${server!.url}/onboard/asset/feishu-5-publish.png`)
+    expect(missing.status).toBe(404)
+  })
+})
