@@ -5,6 +5,10 @@
  * `active-tasks` 里、目录 mtime 超过 12h。年龄门槛是关键 —— 建单是先建 worktree
  * 后写 `active-tasks`，没有它就会误删正在创建的任务。
  *
+ * 除目录外还清**孤儿分支**：目录早被删掉、只剩 `task/<taskId>` 挂在仓库里的那批
+ * （`git branch` 里一长串死分支）。判据同口径，年龄看分支最后一次提交时间。
+ * 不传 `listTaskBranches` / `deleteTaskBranch` 就只清目录。
+ *
  * 用真实临时目录，不 mock fs；`removeWorktree` 注入假实现。
  */
 
@@ -188,6 +192,133 @@ describe('FLOWS worktree-sweep', () => {
 
     expect(called).toBe(1)
     expect(first.removed).toEqual(['p1/t1'])
-    expect(second).toEqual({ removed: [], skipped: 0, failed: 0 })
+    expect(second).toEqual({ removed: [], branchesRemoved: [], skipped: 0, failed: 0 })
+  })
+
+  it('WS-07 目录早删了、只剩孤儿分支 → 直接删分支', async () => {
+    // 用户截图里那一长串 `task/t-xxx`：worktree 目录删了、分支还挂着。
+    // 没有任何目录项可遍历，只能靠枚举分支发现。
+    const root = await mkdtemp(join(tmpdir(), 'worktree-sweep-'))
+    roots.push(root)
+    const deleted: string[] = []
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async () => {
+        throw new Error('不该被调用：这个项目一个目录都没有')
+      },
+      listTaskBranches: async () => [
+        { taskId: 't-old', committedAt: Date.now() - DEAD_WORKTREE_MIN_AGE_MS - 60_000 },
+      ],
+      deleteTaskBranch: async (projectId, taskId) => {
+        deleted.push(`${projectId}/${taskId}`)
+        return true
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(deleted).toEqual(['p1/t-old'])
+    expect(result.branchesRemoved).toEqual(['p1/t-old'])
+    expect(result.failed).toBe(0)
+  })
+
+  it('WS-08 目录还在的任务不重复删分支（交给 removeWorktree 顺带删）', async () => {
+    const root = await makeRoot()
+    await age(join(root, '.worktrees', 'p1', 't1'), DEAD_WORKTREE_MIN_AGE_MS + 60_000)
+    let branchDeletes = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async () => {
+        await rm(join(root, '.worktrees', 'p1', 't1'), { recursive: true, force: true })
+      },
+      listTaskBranches: async () => [
+        { taskId: 't1', committedAt: Date.now() - DEAD_WORKTREE_MIN_AGE_MS - 60_000 },
+      ],
+      deleteTaskBranch: async () => {
+        branchDeletes++
+        return true
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(result.removed).toEqual(['p1/t1'])
+    expect(branchDeletes).toBe(0)
+    expect(result.branchesRemoved).toEqual([])
+  })
+
+  it('WS-09 分支最后一次提交太新 → 跳过（建单竞态窗口内）', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'worktree-sweep-'))
+    roots.push(root)
+    let branchDeletes = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async () => undefined,
+      listTaskBranches: async () => [{ taskId: 't-new', committedAt: Date.now() - 60_000 }],
+      deleteTaskBranch: async () => {
+        branchDeletes++
+        return true
+      },
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(branchDeletes).toBe(0)
+    expect(result.skipped).toBe(1)
+    expect(result.branchesRemoved).toEqual([])
+  })
+
+  it('WS-10 仍在 active-tasks 里的分支不动', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'worktree-sweep-'))
+    roots.push(root)
+    let branchDeletes = 0
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => ['t-live'],
+      removeWorktree: async () => undefined,
+      listTaskBranches: async () => [
+        { taskId: 't-live', committedAt: Date.now() - DEAD_WORKTREE_MIN_AGE_MS - 60_000 },
+      ],
+      deleteTaskBranch: async () => {
+        branchDeletes++
+        return true
+      },
+    })
+
+    await sweeper.sweep()
+
+    expect(branchDeletes).toBe(0)
+  })
+
+  it('WS-11 分支删不掉（仍被占用）→ 记 failed，不抛错', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'worktree-sweep-'))
+    roots.push(root)
+
+    const sweeper = createDeadWorktreeSweeper({
+      worktreeRoot: join(root, '.worktrees'),
+      projectIds: () => ['p1'],
+      listActiveTaskIds: async () => [],
+      removeWorktree: async () => undefined,
+      listTaskBranches: async () => [
+        { taskId: 't-busy', committedAt: Date.now() - DEAD_WORKTREE_MIN_AGE_MS - 60_000 },
+      ],
+      deleteTaskBranch: async () => false,
+    })
+
+    const result = await sweeper.sweep()
+
+    expect(result.failed).toBe(1)
+    expect(result.branchesRemoved).toEqual([])
   })
 })

@@ -608,7 +608,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   })
 
   /*
-   * 死 worktree 清扫：结单 / 启动 / 面板刷新时顺手收掉「当时被占用没删掉」的残留目录。
+   * 死 worktree 清扫：结单 / 启动 / 面板刷新时顺手收掉「当时被占用没删掉」的残留目录，
+   * 以及目录早没了、只剩 `task/<taskId>` 挂在仓库里的孤儿分支。
    * 判据见 `flows/worktree-sweep.ts`，单飞，漏一轮无所谓（下次补）。
    */
   const worktreeSweeper = createDeadWorktreeSweeper({
@@ -622,6 +623,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         ).map((entry) => entry.entryKey),
       ),
     removeWorktree: (projectId, taskId) => gitPort.removeWorktree(projectId, taskId),
+    listTaskBranches: (projectId) => gitPort.listTaskBranches(projectId),
+    deleteTaskBranch: (projectId, taskId) => gitPort.deleteTaskBranch(projectId, taskId),
   })
 
   // 启动即问一次 MCP 清单：包工头的 MCP 全禁依赖它。失败只告警（不阻塞启动）。

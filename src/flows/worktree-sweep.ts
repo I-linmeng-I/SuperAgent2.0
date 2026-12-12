@@ -23,12 +23,16 @@
 import { readdir, rmdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import type { TaskBranchInfo } from '../git/index.js'
+
 /** 目录 mtime 距今多久才允许判死（默认 12h，躲开「先建 worktree 后写记录」的竞态） */
 export const DEAD_WORKTREE_MIN_AGE_MS = 12 * 60 * 60 * 1000
 
 export interface SweepResult {
   /** 成功删除的 `projectId/taskId` */
   removed: string[]
+  /** 清掉的孤儿分支 `projectId/taskId`（目录早删了、只剩分支挂着） */
+  branchesRemoved: string[]
   /** 判死但太新、留待下次的条数 */
   skipped: number
   /** 尝试删除但失败的条数 */
@@ -42,8 +46,18 @@ export interface DeadWorktreeSweeperDeps {
   projectIds: () => readonly string[]
   /** 该项目 `active-tasks` 里仍然活跃的 taskId */
   listActiveTaskIds: (projectId: string) => Promise<readonly string[]>
-  /** 与结单清理同一个实现（含杀占用进程 + 退避重试 + prune） */
+  /** 与结单清理同一个实现（含杀占用进程 + 退避重试 + prune + 删分支） */
   removeWorktree: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 仓库里所有 `task/*` 分支。**不传就不扫孤儿分支**，只清目录。
+   *
+   * 死 worktree 分两种：目录还在的（上面 `removeWorktree` 顺带删分支）、目录早被
+   * 删掉只剩分支挂着的孤儿（只能靠枚举分支才看得见）。后者正是 `git branch` 里
+   * 堆一长串死分支的来源。
+   */
+  listTaskBranches?: (projectId: string) => Promise<readonly TaskBranchInfo[]>
+  /** 删任务分支；返回是否删掉。不传则跳过孤儿分支清扫 */
+  deleteTaskBranch?: (projectId: string, taskId: string) => Promise<boolean>
   minAgeMs?: number
   /** 注入时钟便于测试 */
   now?: () => number
@@ -75,20 +89,22 @@ export function createDeadWorktreeSweeper(
   let running = false
 
   const sweep = async (): Promise<SweepResult> => {
-    if (running) return { removed: [], skipped: 0, failed: 0 }
+    if (running) return { removed: [], branchesRemoved: [], skipped: 0, failed: 0 }
     running = true
-    const result: SweepResult = { removed: [], skipped: 0, failed: 0 }
+    const result: SweepResult = { removed: [], branchesRemoved: [], skipped: 0, failed: 0 }
     try {
       for (const projectId of deps.projectIds()) {
         const projectRoot = join(deps.worktreeRoot, projectId)
         const dirents = await readdir(projectRoot, { withFileTypes: true }).catch(() => [])
-        if (dirents.length === 0) continue
         const active = new Set(
           await deps.listActiveTaskIds(projectId).catch(() => [] as readonly string[]),
         )
+        /** 本轮见过的目录名；孤儿分支清扫靠它排除「目录还在」的 taskId */
+        const seen = new Set<string>()
         for (const dirent of dirents) {
           if (!dirent.isDirectory()) continue
           const taskId = dirent.name
+          seen.add(taskId)
           if (active.has(taskId)) continue
           const dir = join(projectRoot, taskId)
           const mtimeMs = await stat(dir).then((s) => s.mtimeMs).catch(() => undefined)
@@ -107,8 +123,37 @@ export function createDeadWorktreeSweeper(
           }
         }
         // 清空后的项目目录本身没有意义；删不掉也无所谓（下次还有目录项要扫）
-        const remaining = await readdir(projectRoot).catch(() => ['x'])
-        if (remaining.length === 0) await rmdir(projectRoot).catch(() => undefined)
+        if (dirents.length > 0) {
+          const remaining = await readdir(projectRoot).catch(() => ['x'])
+          if (remaining.length === 0) await rmdir(projectRoot).catch(() => undefined)
+        }
+        /*
+         * 孤儿分支：目录早删了，`task/<taskId>` 还挂在仓库里。判死口径与目录一致 ——
+         * 不在 active-tasks、目录不存在、最后一次提交超过年龄门槛（躲开「先建
+         * worktree 后写 active-tasks」的竞态）。
+         */
+        if (!deps.listTaskBranches || !deps.deleteTaskBranch) continue
+        const branches = await deps
+          .listTaskBranches(projectId)
+          .catch(() => [] as readonly TaskBranchInfo[])
+        for (const branch of branches) {
+          if (active.has(branch.taskId) || seen.has(branch.taskId)) continue
+          if (now() - branch.committedAt < minAgeMs) {
+            result.skipped++
+            continue
+          }
+          try {
+            if (await deps.deleteTaskBranch(projectId, branch.taskId)) {
+              result.branchesRemoved.push(`${projectId}/${branch.taskId}`)
+            } else {
+              // 仍被别的 worktree 占着 / 已删 / 权限：不算本轮成功，下次再看
+              result.failed++
+            }
+          } catch (error) {
+            result.failed++
+            warn({ projectId, taskId: branch.taskId, error })
+          }
+        }
       }
       return result
     } finally {

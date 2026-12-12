@@ -103,6 +103,71 @@ export function taskBranch(taskId: string): string {
   return `task/${taskId}`
 }
 
+/** 仓库里的一个 `task/*` 分支 */
+export interface TaskBranchInfo {
+  taskId: string
+  /** 最后一次提交的时间（毫秒）；孤儿分支清扫的年龄门槛用它 */
+  committedAt: number
+}
+
+/**
+ * 列出仓库里所有 `task/*` 分支。
+ *
+ * 死 worktree 清扫用：目录早被删掉、只剩分支挂着的孤儿，只有枚举分支才看得见。
+ * `--format` 用 `%09`（制表符）分隔，时间取 unix 秒，避免 locale 化的日期解析。
+ * 仓库没有 `task/*` 分支时 git 返回空输出，不是错误。
+ */
+export async function listTaskBranches(
+  runner: GitRunner,
+  input: { repoPath: string },
+): Promise<TaskBranchInfo[]> {
+  const result = await runner(
+    ['for-each-ref', '--format=%(refname:strip=2)%09%(committerdate:unix)', 'refs/heads/task/'],
+    { cwd: input.repoPath },
+  )
+  if (result.code !== 0) {
+    throw new HarnessError('runtime', `git for-each-ref failed: ${result.stderr.trim()}`)
+  }
+  const branches: TaskBranchInfo[] = []
+  for (const line of result.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const [ref, unix] = line.split('\t')
+    if (!ref?.startsWith('task/')) continue
+    // `task/` 本身（空 taskId）不算分支
+    const taskId = ref.slice('task/'.length)
+    if (!taskId) continue
+    const seconds = Number(unix)
+    if (!Number.isFinite(seconds)) continue
+    branches.push({ taskId, committedAt: seconds * 1000 })
+  }
+  return branches
+}
+
+/**
+ * 删 `task/<taskId>` 分支，返回是否删掉。删不掉不抛错。
+ *
+ * `-D` 而非 `-d`：改动被手工/cherry-pick 落进基线时 `-d` 会拒绝，分支就永久残留。
+ * 分支还被别的 worktree 占着 / 已经删过 / 权限不足都只留一条 warn，不中断调用方
+ * （结单不能因为分支删不掉而报错）。
+ */
+export async function deleteTaskBranch(
+  runner: GitRunner,
+  input: { repoPath: string; taskId: string },
+): Promise<boolean> {
+  try {
+    const removed = await runner(['branch', '-D', taskBranch(input.taskId)], {
+      cwd: input.repoPath,
+    })
+    if (removed.code === 0) return true
+    console.warn(
+      `[git] 任务分支没删掉（可能仍被占用）task=${input.taskId}: ${removed.stderr.trim()}`,
+    )
+  } catch (error) {
+    console.warn(`[git] 任务分支没删掉 task=${input.taskId}: ${(error as Error).message}`)
+  }
+  return false
+}
+
 export function worktreePath(dataRoot: string, projectId: string, taskId: string): string {
   assertSegment(projectId, 'projectId')
   assertSegment(taskId, 'taskId')
@@ -193,24 +258,11 @@ export async function removeWorktree(
   await runner(['worktree', 'prune'], { cwd: input.repoPath })
   /*
    * 顺带删任务分支。worktree 删了、代码合了，`task/<taskId>` 却一直挂在仓库里
-   * （此前没有任何清理路径执行 branch -d，`git branch` 里堆了一串死分支）。
-   * `-D` 而非 `-d`：改动被手工/cherry-pick 落进基线时 `-d` 会拒绝，分支就永久残留。
-   * 删不掉（分支还被别的 worktree 占着 / 已删 / 权限）不当失败：结单不能因此报错。
+   * （此前没有任何清理路径执行 branch -D，`git branch` 里堆了一串死分支）。
+   * 删不掉不当失败：结单不能因此报错（细节见 `deleteTaskBranch`）。
    */
   if (input.taskId) {
-    try {
-      const removed = await runner(['branch', '-D', taskBranch(input.taskId)], {
-        cwd: input.repoPath,
-      })
-      if (removed.code !== 0) {
-        // 还被别的 worktree 占着 / 已删掉 / 权限 —— 留个痕迹，别静默堆积
-        console.warn(
-          `[git] 任务分支没删掉（可能仍被占用）task=${input.taskId}: ${removed.stderr.trim()}`,
-        )
-      }
-    } catch (error) {
-      console.warn(`[git] 任务分支没删掉 task=${input.taskId}: ${(error as Error).message}`)
-    }
+    await deleteTaskBranch(runner, { repoPath: input.repoPath, taskId: input.taskId })
   }
   /*
    * git 只清自己认得的登记，**不保证目录空了**：Windows 上目录里还有被占用的
@@ -809,6 +861,10 @@ export interface GitPortLike {
   discardBaselineChanges(projectId: string): Promise<boolean>
   abortMerge(projectId: string): Promise<void>
   removeWorktree(projectId: string, taskId: string): Promise<void>
+  /** 仓库里所有 `task/*` 分支（孤儿分支清扫用） */
+  listTaskBranches(projectId: string): Promise<TaskBranchInfo[]>
+  /** 删 `task/<taskId>` 分支；删不掉返回 false，不抛 */
+  deleteTaskBranch(projectId: string, taskId: string): Promise<boolean>
   /**
    * 本棒开始前的工作区快照（临时 index，不动工作区与当前 index）。
    *
@@ -905,6 +961,12 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
         taskId,
         reap: options.reap ?? reapProcessesUnder,
       })
+    },
+    listTaskBranches(projectId) {
+      return listTaskBranches(runner, { repoPath: options.repoPathFor(projectId) })
+    },
+    deleteTaskBranch(projectId, taskId) {
+      return deleteTaskBranch(runner, { repoPath: options.repoPathFor(projectId), taskId })
     },
     async snapshotWorktree(projectId, taskId) {
       const worktree = wt(projectId, taskId)
