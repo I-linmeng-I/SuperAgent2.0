@@ -369,7 +369,7 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; appe
   display: grid; grid-template-columns: 78px 1.1fr 1.5fr 1fr; gap: 10px; align-items: center;
   padding: 7px 0; border-top: 1px dashed rgba(48,54,61,.55);
 }
-.role-row .role-name { font-family: var(--mono); font-size: 12px; color: var(--text); }
+.role-row .role-name { font-family: var(--mono); font-size: 12px; color: var(--text); display: inline-flex; align-items: center; gap: 5px; }
 .role-row .role-provider { font-family: var(--mono); font-size: 12px; color: var(--unknown); }
 .role-row.role-head { color: var(--text-dim); font-size: 11px; }
 .role-row.role-head .role-name { color: var(--text-dim); }
@@ -945,6 +945,13 @@ async function fetchProjectView(projectId) {
   return data;
 }
 
+  // 角色名 -> 一句话介绍，后端随项目视图下发（与引导页同一份文案）
+  function agentExplains(agents) {
+    const map = {};
+    for (const a of agents || []) map[a.name] = a.explain;
+    return map;
+  }
+
 function projectControls(row) {
   const wrap = el('span', 'card-actions');
 
@@ -1190,6 +1197,7 @@ async function openProjectEditor(row) {
   const modelInputs = {};
   const reasoningSelects = {};
   const roleNote = el('div', 'sec-hint', '');
+  const explains = agentExplains(view.agents);
   for (const role of PROJECT_ROLES) {
     const cfg = (view.models && view.models[role]) || {
       provider: SUBSCRIPTION_PROVIDER,
@@ -1198,7 +1206,14 @@ async function openProjectEditor(row) {
       reasoning: '',
     };
     const roleRow = el('div', 'role-row');
-    roleRow.append(el('span', 'role-name', role));
+    const nameCell = el('span', 'role-name', role);
+    // 名字右侧一个问号，介绍收在 hover 里，别把表格撑乱
+    if (explains[role]) {
+      const q = el('span', 'onb-q', '?');
+      q.title = explains[role];
+      nameCell.append(q);
+    }
+    roleRow.append(nameCell);
 
     const providerSel = providerSelectFor(cfg.provider || SUBSCRIPTION_PROVIDER, view.availableProviders);
     providerSel.disabled = hasRunningRound;
@@ -1903,9 +1918,17 @@ async function openProjectCreator() {
   const modelInputs = {};
   const reasoningSelects = {};
   const roleNote = el('div', 'sec-hint', '');
+  const explains = agentExplains(defaults.agents);
   for (const role of PROJECT_ROLES) {
     const roleRow = el('div', 'role-row');
-    roleRow.append(el('span', 'role-name', role));
+    const nameCell = el('span', 'role-name', role);
+    // 名字右侧一个问号，介绍收在 hover 里，别把表格撑乱
+    if (explains[role]) {
+      const q = el('span', 'onb-q', '?');
+      q.title = explains[role];
+      nameCell.append(q);
+    }
+    roleRow.append(nameCell);
 
     const providerSel = providerSelectFor(SUBSCRIPTION_PROVIDER, defaults.availableProviders);
     const modelInput = el('select');

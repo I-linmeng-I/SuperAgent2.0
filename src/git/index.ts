@@ -151,6 +151,11 @@ export async function removeWorktree(
   input: {
     repoPath: string
     worktree: string
+    /**
+     * 给了就顺带删 `task/<taskId>` 分支。
+     * `createGitPort` 恒传；只验目录清理的调用可以不传。
+     */
+    taskId?: string
     /** 占用类失败的重试基准间隔；生产走默认，测试调 0 好跑 */
     retryDelayMs?: number
     /**
@@ -186,6 +191,27 @@ export async function removeWorktree(
     throw new HarnessError('runtime', `git worktree remove failed: ${result.stderr.trim()}`)
   }
   await runner(['worktree', 'prune'], { cwd: input.repoPath })
+  /*
+   * 顺带删任务分支。worktree 删了、代码合了，`task/<taskId>` 却一直挂在仓库里
+   * （此前没有任何清理路径执行 branch -d，`git branch` 里堆了一串死分支）。
+   * `-D` 而非 `-d`：改动被手工/cherry-pick 落进基线时 `-d` 会拒绝，分支就永久残留。
+   * 删不掉（分支还被别的 worktree 占着 / 已删 / 权限）不当失败：结单不能因此报错。
+   */
+  if (input.taskId) {
+    try {
+      const removed = await runner(['branch', '-D', taskBranch(input.taskId)], {
+        cwd: input.repoPath,
+      })
+      if (removed.code !== 0) {
+        // 还被别的 worktree 占着 / 已删掉 / 权限 —— 留个痕迹，别静默堆积
+        console.warn(
+          `[git] 任务分支没删掉（可能仍被占用）task=${input.taskId}: ${removed.stderr.trim()}`,
+        )
+      }
+    } catch (error) {
+      console.warn(`[git] 任务分支没删掉 task=${input.taskId}: ${(error as Error).message}`)
+    }
+  }
   /*
    * git 只清自己认得的登记，**不保证目录空了**：Windows 上目录里还有被占用的
    * 文件时 `worktree remove` 会半途退出，登记被 prune 掉、目录留下空壳。
@@ -876,6 +902,7 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
       return removeWorktree(runner, {
         repoPath: options.repoPathFor(projectId),
         worktree: wt(projectId, taskId),
+        taskId,
         reap: options.reap ?? reapProcessesUnder,
       })
     },

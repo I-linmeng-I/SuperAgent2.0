@@ -95,6 +95,9 @@ export interface PanelServer {
   close(): Promise<void>
 }
 
+/** 角色说明随项目视图一起下发：面板角色表的问号与引导页共用同一份文案 */
+const AGENT_EXPLAIN_LIST = ONBOARD_ROLES.map((role) => AGENT_EXPLANATIONS[role])
+
 /**
  * 静态资源内容指纹。
  *
@@ -1154,7 +1157,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       try {
-        sendJson(res, 200, await readDefaults.call(source))
+        const defaults = await readDefaults.call(source)
+        sendJson(res, 200, { ...defaults, agents: AGENT_EXPLAIN_LIST })
       } catch (error: unknown) {
         sendProjectError(res, error)
       }
@@ -1272,7 +1276,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
           return
         }
         try {
-          sendJson(res, 200, await readProject.call(source, projectId))
+          const view = await readProject.call(source, projectId)
+          sendJson(res, 200, { ...view, agents: AGENT_EXPLAIN_LIST })
         } catch (error: unknown) {
           sendProjectError(res, error)
         }

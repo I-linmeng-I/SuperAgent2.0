@@ -158,11 +158,12 @@ export const GUIDE_JS = `
   if (window.__onboardGuide) return;
 
   var STEPS = ['provider', 'agents', 'repo', 'feishu', 'permissions', 'group'];
-  var TARGETS = { provider: '#gear', repo: '.add-card', group: '#help' };
+  // 第 3 步（选仓库）不挖洞：这一步在卡片里填完就走，指到面板上反而只挡一半、看不出要干什么
+  var TARGETS = { provider: '#gear', group: '#help' };
   // 指路的那句话：直接显示在卡片里（不再浮在面板上，免得压住卡片本身）
   var POINTERS = {
     provider: '👉 服务商与模型，也可以在面板右上「⚙ 设置」里改。',
-    repo: '👉 也可以在面板上高亮的「＋ 添加仓库」处来新建仓库。',
+    repo: '👉 以后加新项目：面板点「＋ 添加仓库」，这个引导会再走一遍。',
     group: '👉 忘了指令？就点面板右上「? 指令」。'
   };
   // 「下一步」要到什么程度才放行：不满足就禁用（一步都不给跳过 —— 想退出就点右上「取消」）
@@ -302,7 +303,7 @@ export const GUIDE_JS = `
   var veil = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   veil.setAttribute('class', 'onb-veil');
   veil.innerHTML = '<defs><mask id="onb-mask"><rect id="onb-mask-all" fill="#fff"></rect><rect id="onb-hole" rx="16" fill="#000"></rect></mask></defs>' +
-    '<rect id="onb-veil-rect" fill="rgba(3,6,12,.66)" mask="url(#onb-mask)"></rect>' +
+    '<rect id="onb-veil-rect" fill="rgba(3,6,12,.78)" mask="url(#onb-mask)"></rect>' +
     '<rect id="onb-hit" class="onb-veil-hit" fill="transparent"></rect>';
   var doodle = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   doodle.setAttribute('class', 'onb-doodle');

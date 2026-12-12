@@ -209,4 +209,34 @@ describe('GIT removeWorktree', () => {
     expect(seen).toEqual([worktree])
     expect(await exists(worktree)).toBe(false)
   })
+
+  it('GIT-RW-10 给了 taskId：prune 之后顺带删 task 分支', async () => {
+    // 目录删了、代码合了，`task/<taskId>` 却一直挂在仓库里（存量几十条）—— 一并删。
+    const worktree = await fakeWorktree()
+    const { runner, calls } = scriptedRunner([{ code: 0, stdout: '', stderr: '' }])
+
+    await removeWorktree(runner, { repoPath: REPO, worktree, taskId: 't-abc' })
+
+    expect(calls.map((c) => c.args)).toEqual([
+      ['worktree', 'remove', '--force', worktree],
+      ['worktree', 'prune'],
+      ['branch', '-D', 'task/t-abc'],
+    ])
+  })
+
+  it('GIT-RW-11 分支删不掉（还被别的 worktree 占着）：不抛错', async () => {
+    // 删分支失败不能拖垮结单：任务已合并完毕，分支归别人用时强删本来也无意义。
+    const worktree = await fakeWorktree()
+    const runner: GitRunner = async (args) => {
+      if (args[0] === 'branch') {
+        throw new Error("error: cannot delete branch 'task/t-abc' checked out at 'D:/x'")
+      }
+      return { code: 0, stdout: '', stderr: '' }
+    }
+
+    await expect(
+      removeWorktree(runner, { repoPath: REPO, worktree, taskId: 't-abc' }),
+    ).resolves.toBeUndefined()
+    expect(await exists(worktree)).toBe(false)
+  })
 })
