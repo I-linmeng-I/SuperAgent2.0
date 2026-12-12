@@ -332,13 +332,13 @@ describe('SETTLE-03 修复后重读 gates.json 并执行门禁', () => {
     expect(runGate.mock.calls[0]?.[0].gates[0]?.id).toBe('new_gate')
   })
 
-  it('命令门禁失败：不提交、不发卡', async () => {
+  it('命令门禁失败：照常落盘、照常发卡，失败写进提醒区最前面', async () => {
     const { harness, settle } = fixture((current) => {
       current.deps.runGate = vi.fn(async () => ({
         status: 'fail' as const,
         passedKinds: [],
         failedId: 'build',
-        detail: 'exit 1',
+        detail: 'exit 1: boom',
       }))
     })
     await seedGates(harness.worktree, 'build')
@@ -350,10 +350,15 @@ describe('SETTLE-03 修复后重读 gates.json 并执行门禁', () => {
       sourceId: 'om_card',
     })
 
-    expect(result.status).toBe('failed')
-    expect(result.message).toContain('exit 1')
-    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
-    expect(harness.notify.sendMergeCard).not.toHaveBeenCalled()
+    // 门禁只提示不拦路：拦下来用户连合并卡都看不见（卡片「批准」本来就不跑门禁）
+    expect(result.status).toBe('card')
+    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(1)
+    const card = harness.notify.sendMergeCard.mock.calls[0]?.[0] as {
+      warnings?: string[]
+    }
+    expect(card.warnings?.[0]).toContain('门禁 `build` 未通过')
+    expect(card.warnings?.[0]).toContain('不影响合并')
+    expect(card.warnings?.join('\n')).toContain('exit 1: boom')
   })
 
   it('有门禁但无执行器：失败，不静默绕过', async () => {
@@ -611,5 +616,70 @@ describe('SETTLE-08 提交信息用任务标题与已完成事项（2026-12-07�
         commitMessage: expect.stringContaining('- 接了标题系统'),
       }),
     )
+  })
+})
+
+describe('SETTLE-09 门禁只提醒不拦路：失败照样出合并卡（2026-12-12）', () => {
+  const VIOLATING = {
+    status: 'fail' as const,
+    passedKinds: [],
+    failedId: 'diff',
+    detail: '改动超出允许范围：src/index.ts',
+    violations: ['src/index.ts'],
+    gates: [{ id: 'diff', type: 'git_diff' as const, ok: false, violations: ['src/index.ts'] }],
+  }
+
+  function seedGitDiff(worktree: string): Promise<void> {
+    return import('node:fs/promises').then((fs) =>
+      fs.writeFile(
+        `${worktree}/gates.json`,
+        JSON.stringify({ gates: [{ id: 'diff', type: 'git_diff', allow: ['src/flows/'] }] }),
+        'utf8',
+      ),
+    )
+  }
+
+  it('git_diff 越界：不起修复轮，照常提交发卡，越界清单在提醒区最前面', async () => {
+    const { harness, settle } = fixture((current) => {
+      current.deps.runGate = vi.fn(async () => VIOLATING)
+    })
+    await seedGitDiff(harness.worktree)
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    // 没人点过按钮，就不能替他起修复轮
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(harness.git.commitWorktree).toHaveBeenCalledTimes(1)
+    const card = harness.notify.sendMergeCard.mock.calls[0]?.[0] as { warnings?: string[] }
+    expect(card.warnings?.[0]).toBe('门禁 `diff` 未通过（只是提醒，不影响合并）')
+    expect(card.warnings?.[1]).toBe('- 超出允许范围的改动：src/index.ts')
+  })
+
+  it('门禁失败不耽误冲突修复：基线还冲突时照样起修复轮，卡上两件事都写', async () => {
+    const { harness, settle } = fixture((current) => {
+      current.deps.runGate = vi.fn(async () => VIOLATING)
+    })
+    await seedGitDiff(harness.worktree)
+    harness.git.mergeBaseIntoWorktree
+      .mockResolvedValueOnce({ status: 'conflict', files: ['a.ts'] })
+      .mockResolvedValueOnce({ status: 'clean' })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    expect(harness.workerPrompts).toHaveLength(1)
+    const card = harness.notify.sendMergeCard.mock.calls[0]?.[0] as { warnings?: string[] }
+    expect(card.warnings?.[0]).toContain('门禁 `diff` 未通过')
   })
 })

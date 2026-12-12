@@ -58,6 +58,8 @@ export interface ThinkingStreamControllerOptions {
   open: () => Promise<ThinkingStreamHandle | undefined>
   /** 两次流式推送最小间隔（毫秒），默认 400 */
   throttleMs?: number
+  /** 本卡此前已消耗的时间（毫秒）：接管编排层预开的「已收到」占位卡时把计时接上，秒数不倒退 */
+  elapsedMs?: number
   now?: () => number
 }
 
@@ -111,7 +113,7 @@ export function createThinkingStreamController(
 ): ThinkingStreamController {
   const throttleMs = Math.max(0, options.throttleMs ?? DEFAULT_THROTTLE_MS)
   const now = options.now ?? Date.now
-  const startedAt = now()
+  const startedAt = now() - Math.max(0, options.elapsedMs ?? 0)
 
   const segments: SegmentRec[] = []
   let toolCalls = 0

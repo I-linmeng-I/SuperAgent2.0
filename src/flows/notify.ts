@@ -21,6 +21,7 @@ import {
   buildUndoRoundButtonColumn,
   type ServiceCardInput,
 } from '../lark/service-card.js'
+import { formatThinkingHeader } from '../lark/thinking-card.js'
 import type { GateOutcome, GateResultSummary } from './gate.js'
 import type { TranscriptPort } from './ports.js'
 import { computeEffectKey } from './effect-key.js'
@@ -356,9 +357,31 @@ function stripDuplicateHeading(text: string, title?: string): string {
   return text
 }
 
+/** 占位卡记录：已开好的卡 + 起算时间 + 刷秒数的定时器 */
+interface ThinkingHold {
+  handle: ThinkingStreamHandle
+  startedAt: number
+  /** 工人接管后由思考流控制器接手刷标题，这里清掉 */
+  heartbeat?: ReturnType<typeof setInterval>
+}
+
+/** 占位卡的键：不同项目的 `taskId` 可能重名，不能只用 taskId */
+function thinkingHoldKey(projectId: string, taskId: string): string {
+  return `${projectId}/${taskId}`
+}
+
 export class Notifier {
   /** 失败指纹 → 上次播报时间。`sendFailure` 专用，不落盘（进程重启重新开始抑制无妨）。 */
   private readonly failureReports = new Map<string, number>()
+  /**
+   * 「已收到」占位卡：`projectId + taskId` → 已开好的思考卡。
+   *
+   * 用户消息送达后到工人真正开口之间，执行层要起会话、拉起 MCP 子进程（几十秒一片空白），
+   * 这期间没有任何一条消息能让用户知道「收到了、在干活」。占位卡就填这一段：
+   * 工人那一棒第一次活动时把它接管过去接着往上写（用户看到的是一条卡从头长到尾），
+   * 本轮没走到工人就结束（秒回 / 抛错）时就地折叠成「已思考」。
+   */
+  private readonly thinkingHolds = new Map<string, ThinkingHold>()
 
   constructor(private readonly deps: NotifyDeps) {}
 
@@ -525,6 +548,14 @@ export class Notifier {
     taskId: string
     agent?: string
   }): Promise<ThinkingStreamHandle | undefined> {
+    // 占位卡还挂着：直接交给工人接着写，用户看到的是一条卡从「收到」长到「思考过程」
+    const key = thinkingHoldKey(input.projectId, input.taskId)
+    const hold = this.thinkingHolds.get(key)
+    if (hold) {
+      this.thinkingHolds.delete(key)
+      this.stopHoldHeartbeat(hold)
+      return hold.handle
+    }
     if (!this.deps.lark.openThinkingStream) return undefined
     try {
       return await this.deps.lark.openThinkingStream(input)
@@ -533,6 +564,62 @@ export class Notifier {
       console.warn(`[thinking-stream] 开卡失败（忽略） task=${input.taskId}: ${message}`)
       return undefined
     }
+  }
+
+  /**
+   * 先开一张「🧠 思考中…」占位卡，顶着执行层冷启动。
+   *
+   * 建单提示（含 worktree 路径）由调用方先发，占位卡排在它之后，时序上不抢。
+   * 同一任务若还挂着上一轮没接管的旧卡（异常退出留下的），先就地收口，不挂两张。
+   */
+  async holdThinking(input: { projectId: string; taskId: string; agent?: string }): Promise<void> {
+    if (this.thinkingHolds.has(thinkingHoldKey(input.projectId, input.taskId))) {
+      await this.dropThinkingHold(input)
+    }
+    const handle = await this.openThinkingStream(input)
+    if (!handle) return
+    const hold: ThinkingHold = { handle, startedAt: Date.now() }
+    this.thinkingHolds.set(thinkingHoldKey(input.projectId, input.taskId), hold)
+    // 秒数得走：不动的「思考中…」和卡住没区别
+    hold.heartbeat = setInterval(() => {
+      const elapsedMs = Math.max(0, Date.now() - hold.startedAt)
+      void handle
+        .retitle(formatThinkingHeader({ ...(input.agent ? { agent: input.agent } : {}), done: false, elapsedMs }))
+        .catch(() => undefined)
+    }, 5_000)
+    hold.heartbeat.unref?.()
+  }
+
+  /** 占位卡已顶了多少毫秒；没有占位卡返回 `undefined`（工人据此把计时接上，秒数不倒退） */
+  thinkingHoldElapsedMs(projectId: string, taskId: string): number | undefined {
+    const hold = this.thinkingHolds.get(thinkingHoldKey(projectId, taskId))
+    return hold === undefined ? undefined : Math.max(0, Date.now() - hold.startedAt)
+  }
+
+  /** 本轮没走到工人就结束（秒回 / 抛错）：把占位卡就地折叠成「已思考」 */
+  async dropThinkingHold(input: { projectId: string; taskId: string }): Promise<void> {
+    const key = thinkingHoldKey(input.projectId, input.taskId)
+    const hold = this.thinkingHolds.get(key)
+    if (!hold) return
+    this.thinkingHolds.delete(key)
+    this.stopHoldHeartbeat(hold)
+    const title = formatThinkingHeader({
+      done: true,
+      elapsedMs: Math.max(0, Date.now() - hold.startedAt),
+    })
+    try {
+      await hold.handle.finish(title)
+    } catch (error) {
+      // 收口失败只是卡片停在「思考中」，不改写本轮结论
+      const message = error instanceof Error ? error.message : String(error)
+      console.warn(`[thinking-stream] 占位卡收口失败（忽略） task=${input.taskId}: ${message}`)
+    }
+  }
+
+  private stopHoldHeartbeat(hold: ThinkingHold): void {
+    if (hold.heartbeat === undefined) return
+    clearInterval(hold.heartbeat)
+    hold.heartbeat = undefined
   }
 
   /**

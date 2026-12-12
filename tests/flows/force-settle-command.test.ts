@@ -102,11 +102,27 @@ describe('/force-settle', () => {
     expect(conflict).toContain('文件冲突')
   })
 
+  it('发卡回执不谎称门禁通过：门禁说明只在卡片提醒区里', async () => {
+    const h = makeInboundHarness({ decisions: [] })
+    h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
+      status: 'card',
+      message: '已发送合并卡片',
+    }))
+
+    await handleInbound(h.deps, msg())
+
+    const ack = h.notify.sendText.mock.calls
+      .map((c) => c[0] as { sourceId: string; text: string })
+      .find((p) => p.sourceId === 'force-settle-card:om_force_1')
+    expect(ack?.text).toContain('提醒区')
+    expect(ack?.text).not.toContain('门禁与基线检查已通过')
+  })
+
   it('结算失败时把真实原因发回当前任务', async () => {
     const h = makeInboundHarness({ decisions: [] })
     h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
       status: 'failed',
-      message: '门禁未通过',
+      message: '冲突修复轮停滞，未提交、未发卡。',
     }))
     await handleInbound(h.deps, msg())
     expect(h.notify.sendText).toHaveBeenCalledWith(
@@ -114,7 +130,7 @@ describe('/force-settle', () => {
         projectId: PROJECT,
         taskId: TASK,
         sourceId: 'force-settle:om_force_1',
-        text: expect.stringContaining('强制结算失败：门禁未通过'),
+        text: expect.stringContaining('强制结算失败：冲突修复轮停滞'),
         // 失败是要人处理的事，必须叫到发指令的人
         mention: expect.objectContaining({ userId: 'u_force' }),
       }),

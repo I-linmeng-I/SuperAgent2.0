@@ -441,7 +441,7 @@ interface TranscriptPort {
    - `rewind('worker:…', entryEventId, 'conversation')` → 工人上下文回到本棒开始前；
    - `restoreRoundSnapshot()` → 工作区按本棒的 git 快照还原（`src/git/snapshot.ts`）。
 
-   > **实现状态（2026-12-08）：** 会话与文件两半都已接线；任务（`review:`）会话的回退点仍未落库，只回退工人会话 + 文件。`outcome !== 'success'` 时如实提示而不是假装成功。测试：`tests/flows/stop-rewind.test.ts`、`tests/git/snapshot.test.ts`。
+   > **实现状态（2026-12-12 更新）：** 会话与文件两半都已接线。任务（`review:`）会话原先只被中止、不回退（回退点不落库，`plannerPrevEventId` 每轮现算），2026-12-12 补上：abort 前按 `runtime.progress('review:<pid>/<tid>')` 判审计是否在飞，在飞才一并 abort 并调 `discardPlannerRound`（`src/flows/worker-report.ts`，取会话侧 `listRewindPoints` 的最后一点，与最近一点相同则一步不退），失败只在播报里说明、不改结单结论。审计空闲时一步都不碰 planner —— 工人被退到第 k 棒起点、planner 保留第 k 棒审计，正好自洽。`outcome !== 'success'` 时如实提示而不是假装成功。测试：`tests/flows/stop-rewind.test.ts`（ORC-STOP-09）、`tests/git/snapshot.test.ts`。
    >
 3. **撤回本轮飞书消息**：出站消息发送成功后落台账（`data/projects/<pid>/<tid>/sent-messages.jsonl`，`src/lark/sent-log.ts`），按「本棒快照 `takenAt` → 当前」取本轮记录，逐条调用飞书 `DELETE /im/v1/messages/:message_id`。
 
@@ -469,6 +469,38 @@ interface TranscriptPort {
   `currentTaskBody(deps, projectId, taskId)`（`:1176`）：从 `active-tasks` 桶按
   `entryKey === taskId` 取回当前正文再带回；取不到时是**空串**，绝不退化成标记。
   测试：`tests/flows/command-body-preservation.test.ts`（`CMD-01`–`CMD-04`）。
+
+#### 4.1.1 插话 = 回退 + 合并重发（2026-12-12）
+
+**问题。** 工人在跑时用户在话题里补一句话，原先被当成新一轮消息排队：工人把手上这一棒跑完（实测 `t-mxjwycc5-001` 跑了 18 分钟）才看到它，真实 harness 里用户习惯的「回退改口」完全不存在，`raw_turns` 里也凭空多出一轮。
+
+**为什么不做轮中插话。** 只有 copilot SDK 带 `mode: "immediate"` 的 steering，codex 与 zcode 两家 SDK 都没有 —— 三家体验会截然不同，不可接受。统一走三家都支持的路径：模拟真实用户操作，即「回退这一轮 → 把原话与插话并成一句 → 重发」。token 代价与真实 harness 的回退重试一致，用户明确划为非顾虑。
+
+**判据**（`interjectIntoRunningWorker`，任一为真就交回原排队路径，一滴都不动工人）：
+
+| 情形 | 为什么排队 |
+| --- | --- |
+| 带附件 | 附件已迁进任务目录并记账，重发轮拿不到，回退后旧路径可能失效 |
+| `runtime.progress('worker:…')` 为空 | 工人不在跑。空闲就是等用户输入，普通交互照常新增一条 |
+| `runtime.progress('review:…')` 非空 | 工人已输出、planner 在判：`progress.json` / 门禁 / 产物都已落盘，退不动（**用户明确划的边界**） |
+| `transcript.lastTurn().speakerRole !== 'user'` | 已成链的第 k>1 棒，末轮不是用户轮，合并会错位（自加护栏） |
+
+判定单一来源是 harness 的 `running` 表（`router.ts` 在 `run()` 里登记、`finally` 删）—— `InboundMessage.deliveryMode` 是个死标记，`lark/inbound.ts` 算了它而编排层从不读它，正因为没人读，插话才会被当成新一轮排进 `director`。
+
+**执行序列。**
+
+1. 回执 `steer-ack:<msgId>` 先发（abort 最长等 15 s，这期间用户不该只看到自己那条消息）。
+2. `abort('worker:<pid>/<tid>')`；中止信号**不进队列**（进队列 = 等这一轮跑完再中止，插话又回到排队老路上），15 s 超时不再等。
+3. 取**在飞那一轮**的起点 `interruptedWorkerRoundRewindPoint`：与已完成轮记录的点相同或无法确认新旧时返回 `undefined`（宁可不退，也不退错一轮把上一棒产出一起删掉）。
+4. `rewindWorkerToEvent`：`restoreRoundSnapshot` 还原文件 + `rewind('conversation')` 退工人会话。
+5. `recallRoundMessages` 撤回本轮机器人发的飞书消息（自己的 `steer-ack` / `steer` 按 `sourceId` 排除，用户自己发的消息不撤）。
+6. `transcript.mergeIntoLastTurn` 把插话并回**同一条**用户轮次正文。`raw_turns` 是 append-only，这是**唯一例外**，理由写在 `src/session/transcript.ts` 文件头：不另起一轮，落盘才与真实流程对得上。
+7. `handoff_logs` 追加 `verdict='REJECT'` / `action='插话回退重发'`：留痕而不是改写历史（不占 `reject_streak`，不计交接）。
+8. `continueTask` 用合并后的正文重发，不再 `appendTurn`；合成消息不加任何修饰标记。
+
+**回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时，播报里写清「这句话没有自动重发」并让用户改用 `/stop` 或整段重发 —— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
+
+实现：`src/flows/inbound.ts` 的 `inFlightStage` / `interjectIntoRunningWorker`，接线在 `handleInbound`（初始化任务与普通任务两条路同一处）。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..03）。
 
 ### 4.2 `/reset`：重开整个任务（用户要求新增）
 
@@ -943,7 +975,7 @@ flowchart LR
   - `killPortOwner(port)`（`src/flows/port-alloc.ts`）：结单前按章程 `web_port` 杀监听者，覆盖「工人老实监听登记端口」这一主路径。
   - `reapProcessesUnder(dir)`（`src/git/reap.ts`）：删 worktree 前按**目录绝对路径**匹配进程命令行（Windows `Win32_Process`）并 `taskkill /T /F`，覆盖「工人起在别的端口、但命令行带了 worktree 路径」。
   - 只按**本任务** worktree 路径匹配，不扫整个端口池：池 4400–4499 是全局的，而 `takenPorts` 只排除本项目章程，扫池会误杀其他项目的 dev server。
-  - **覆盖不到的形态**：`Start-Process -WorkingDirectory <wt>` —— 命令行无路径、cwd 就是 worktree、且监听非 `web_port` 端口。抓它得读 PEB 取 cwd，成本高且脆弱；Restart Manager 已实测否决（注册目录 `RmGetList=5`，但 `pids=[none]`）。这类残留只降级为 `sendFailure` 告警 + 播报「请手动删除」，**不改写结单结论**。
+  - **覆盖不到的形态**：`Start-Process -WorkingDirectory <wt>` —— 命令行无路径、cwd 就是 worktree、且监听非 `web_port` 端口。抓它得读 PEB 取 cwd，成本高且脆弱；Restart Manager 已实测否决（注册目录 `RmGetList=5`，但 `pids=[none]`）。这类残留只 `console.warn` + 播报「任务临时工作区（路径）没能删除，请后面手动删除」（成功路径说「worktree 已清理」），**不再单独发 `sendFailure` 运行时错误卡** —— `EBUSY` 原文用户看不懂，同一次播报已说清怎么办，`worktree-sweep` 还会兜底重试；**不改写结单结论**。
   - **从源头压掉偏离**：`worker.md` §二已把「必须监听分配到的端口、不得自选端口」定为硬约束（Vite `--port N` / Next `-p N` / Express 读 `PORT`），并写明后果（端口对不上 → 杀不掉 → worktree 删不掉 → 只能人工清理）。工人守约时 `killPortOwner` 必中，`reapProcessesUnder` 的盲区就用不上。
 
 ### 8.4 「启动服务」卡片（2026-12-08）
@@ -1045,6 +1077,16 @@ flowchart LR
 
 ### 9.2.1 实时流式思考过程卡与长轮进度降级（2026-12-09 升级）
 
+**先挂占位卡：收到就给反馈（2026-12-12）** 执行层冷启动要几十秒（起会话、拉起 MCP 子进程），这期间飞书一片空白 —— 用户（包括设计者本人）完全没底。现在 `continueTask` 一进来就先挂一张「🧠 思考中…」占位卡顶着，用户立刻看到「我们在干活」。
+
+- **同一张卡，不是两张**：占位卡的 handle 存在 `Notifier` 内部的 `thinkingHolds` Map（键 `<projectId>/<taskId>`）。工人那一棒第一次产生思考块或工具调用时，`openThinkingStream` 先查这个 Map，命中就直接接管那张卡继续写 —— 于是用户看到的是一条卡从头长到尾。工人侧代码零改动。
+- **不留悬空的「思考中」**：控制器是懒开卡的（`ensureOpen` 里 `if (handle || opening || finished) return`）。如果本轮压根没走到工人（秒回、planner 直接答、抛错），Map 里那张卡没人接管，由 `continueTask` 的 `finally` 调 `dropThinkingHold` 就地折叠成「🧠 已思考（Xs）」。所以**不做 take 语义**：取走就没人负责收口了。
+- **计时接续**：`thinkingHoldElapsedMs` 在控制器创建前同步查询（此时 hold 尚未被取走），作为 `elapsedMs` 传进控制器，`startedAt = now() - elapsedMs`，接管后标题里的秒数从挂卡时刻算起，不倒退。
+- **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。` + worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
+- **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/stop` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）。`settleTask` 与 `/stop` 等指令路径不经过 `continueTask`，不发占位卡。
+
+测试：`tests/flows/thinking-hold.test.ts`（11 例，含建单提示时序、接管后不重复折叠、心跳刷秒、计时接续、抛错也折叠）。
+
 **实时流式思考卡（默认启用）**：当通信层实现 `openThinkingStream`（生产飞书 `LarkComm` 默认开启）时，不再等 10 分钟发静态文本，改为在工人产生首条思考块或工具调用时**懒创建**一张 CardKit 2.0 流式卡片（`src/lark/thinking-card.ts` + `src/flows/thinking-stream.ts`）。排版对齐 DSH 的**分段**方式：
 
 - **外层总折叠面板** `think_panel` 的标题即卡片标题：运行中 `🧠 **[worker] 思考中（Xs · N 次工具调用）**`（每 5 s 由控制器心跳刷新，开卡瞬间无数字时退回 `思考中…`），结束后 `🧠 **[worker] 已思考（Xs · N 次工具调用）**`（异常中断标 `已中断`）。
@@ -1104,7 +1146,7 @@ flowchart LR
 | ---- | ------------------------------------ | ------------------------------------------------------------------------ | -------------------------- |
 | R1   | harness 失败（`FailureKind` 7 类） | 现有 `failure-card.ts`                                                 | 重试 / 放弃                |
 | R2   | 模型输出非法 JSON（重试后）          | 灰色「判定无法解析」                                                     | 重试判定 / 转人工          |
-| R3   | 门禁命令失败 / 超时 / spawn 失败     | 红色「门禁未通过」，附 cmd、退出码、输出尾部                             | 重试门禁 / 转人工          |
+| R3   | 门禁命令失败 / 超时 / spawn 失败     | **不发独立卡**：降级为合并卡提醒区首条（`gateWarningLines`） | —                          |
 | R5   | 合并预演 / 原子合并撞冲突            | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 驳回 / 打回         |
 | R6   | worktree 创建失败 / 磁盘满           | 橙色「环境不可用」                                                       | 重试 / 转人工              |
 | R7   | 记忆写入失败                         | **不发卡片**，任务继续，审计行尾附 `（记忆降级）`                | —                         |
@@ -1158,6 +1200,26 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 复用同一个 `runRepairRound`，修完重新探针，仍冲突才失败。对齐与探针之间基线又动了
 （别人合入）这条窗口由此也有修复轮。
 测试：`tests/flows/settle.test.ts`（`SETTLE-04`）。
+
+**门禁是提示，不是门**（2026-12-12）。用户两次说「冲突了却没自动修复」，实机断点其实
+都不在合并：`gates.json` 的 `git_diff` 报「改动超出允许范围：`src/index.ts`」，流水线在
+门禁段就 `return`，冲突修复轮根本轮不到；而失败文案走的是「请把原目录修改的新文件覆盖掉
+任务工作区的旧文件」—— 那是合并冲突的处理方式，与门禁无关，用户被指去做无关的活。
+更关键的一点：卡片上的「批准」本来就不跑门禁（`merge-decision.ts` 的 `case 'approve'`
+只做 probe → commit → 结单），所以在门禁段硬拦**唯一**的效果是「连合并卡都不发」——
+用户既看不到问题，也点不到批准，彻底卡死。点了强制的人本来就愿意承担后果。
+现在 `runCurrentGates` 把失败折成提醒区**最前面**的几条话（`gateWarningLines`）：
+第一行是「门禁 `<id>` 未通过（只是提醒，不影响合并）」，第二行给越界文件清单（有新写出
+`violations` 时）或门禁失败原文（`detail`，命令输出尾巴 / 缺失文件 / 超时），
+然后照常 `clearOrchestrationFiles` → `commitWorktree` → `alignWithBase` → 探针 → 发卡。
+`git_diff` / `command_pass` / `file_exists` 一视同仁 —— 原先只有 `git_diff` 越界走得到
+发卡这条路，另两种是纯文本失败，连强制结算都救不了。
+门禁仍必须在落盘**之前**跑：`git_diff` 只看未提交改动，先 `commit` 就永远通过。
+上一轮为此做的「门禁自助卡」整套随此删除：`renderGateCardBody` / `Notifier.sendGateCard` /
+`MergeAction = 'repair-gates' | 'resettle'` / `gateRepairPrompt` / `gateWideningNotice` /
+`SettleTaskResult.gateViolation` —— 门禁不拦路了，那些按钮没有存在的理由。
+测试：`tests/flows/settle.test.ts`（`SETTLE-03`、`SETTLE-09`）、
+`tests/flows/force-settle-command.test.ts`（发卡回执不谎称「门禁与基线检查已通过」）。
 
 ---
 

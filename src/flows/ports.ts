@@ -214,6 +214,10 @@ export interface TranscriptPort {
   lastTurn(projectId: string, taskId: string): RawTurnRecord | undefined
   /** 最新一条**工人**轮次（`/stop` 重算 rewind-point 键时必须用它） */
   lastWorkerTurn(projectId: string, taskId: string): RawTurnRecord | undefined
+  /**
+   * 把插话并进最后一条用户轮次（只回退重发用；最后一条不是用户轮次时返回 undefined）
+   */
+  mergeIntoLastTurn(projectId: string, taskId: string, text: string): RawTurnRecord | undefined
   /** 最新一条交接（`/status` 判断「有 handoff 无播报」用）；没有返回 undefined */
   lastHandoff(projectId: string, taskId: string): HandoffLogRecord | undefined
   /** 幂等副作用登记：同一 `effectKey` 第二次返回 `duplicate` */

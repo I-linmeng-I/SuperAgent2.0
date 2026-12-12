@@ -441,19 +441,24 @@ function renderCommandOutcome(outcome: GateOutcome, color = true, asPanel = fals
 }
 
 /**
- * 验证节：只有 `### 文件验证` / `### 命令验证` 两个子节，**不套 `## 验证` 总标题**
- * （多一层标题在飞书里看不出层级，只多一条分隔线和一次视觉跳级）。
+ * 验证节：`### 文件验证` / `### 改动范围` / `### 命令验证` 三个子节，
+ * **不套 `## 验证` 总标题**（多一层标题在飞书里看不出层级，只多一条分隔线和一次视觉跳级）。
  *
  * 标题带通过比例（`（passed/total）`）与三色状态，折成独立折叠面板后一眼可知
  * 全过/部分过/全没过；有失败项时由 `renderBodyElements` 自动展开。
+ *
+ * `### 改动范围` 对应 `git_diff`：范围检查失败时**必须把越界的文件名摆出来** ——
+ * 它曾经完全不进卡片，于是「门禁 C5 fail」在卡面上毫无痕迹，用户只看到一片绿
+ * 却被要求人工介入（`t-mxjwycc5-001` 实机如此）。
  *
  * 「命令验证」里有两条以上命令时，每条命令再折成一个**嵌套子面板**（标题即指令，
  * 失败的那条默认展开）—— 命令一多，用户不必展开整节再逐行翻找报错的那条。
  */
 export function renderVerify(outcomes: readonly GateOutcome[], color = true): string | undefined {
   const files = outcomes.filter((outcome) => outcome.type === 'file_exists')
+  const ranges = outcomes.filter((outcome) => outcome.type === 'git_diff')
   const commands = outcomes.filter((outcome) => outcome.type === 'command_pass')
-  if (files.length === 0 && commands.length === 0) return undefined
+  if (files.length === 0 && ranges.length === 0 && commands.length === 0) return undefined
 
   const parts: string[] = []
   if (files.length > 0) {
@@ -464,6 +469,21 @@ export function renderVerify(outcomes: readonly GateOutcome[], color = true): st
         ? paintOr(color, CARD_COLORS.added, '✔')
         : paintOr(color, CARD_COLORS.removed, '✘')
       lines.push(`- ${mark} \`${outcome.path ?? '(未指定路径)'}\``)
+    }
+    parts.push(lines.join('\n'))
+  }
+  if (ranges.length > 0) {
+    const passed = ranges.filter((outcome) => outcome.ok).length
+    const lines = [`## 改动范围 ${verifyRatioBadge(passed, ranges.length, color)}`]
+    for (const outcome of ranges) {
+      if (outcome.ok) {
+        lines.push(`- ${paintOr(color, CARD_COLORS.added, '✔')} 改动都在允许范围内`)
+        continue
+      }
+      const files = (outcome.violations ?? []).map((file) => `\`${file}\``).join('、')
+      lines.push(
+        `- ${paintOr(color, CARD_COLORS.removed, '✘')} 有改动不在允许范围内：${files || '（未列出文件）'}`,
+      )
     }
     parts.push(lines.join('\n'))
   }

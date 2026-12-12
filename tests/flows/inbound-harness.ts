@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { vi } from 'vitest'
 
 import type {
+  AgentProgress,
   AgentRunRequest,
   AgentRunResult,
   AgentRuntimePort,
@@ -126,7 +127,22 @@ export interface HarnessOptions {
   /** 章程字段覆盖（`readCharter` 与快照同时生效） */
   charter?: Partial<ActiveTaskExtra>
   /** 提供时 `transcript.lastTurn` 返回这条（阶段恢复等用例需要） */
-  lastTurn?: { turnSeq: number; createdAt: string }
+  lastTurn?: {
+    turnSeq: number
+    createdAt: string
+    /** 正文（插话合并后断言用），缺省空串 */
+    content?: string
+    /** 角色，缺省 `user`（末尾是工人轮时插话不回退重发） */
+    speakerRole?: 'user' | 'worker'
+  }
+  /** 运行时进度（`runtime.progress`）；缺省一律「空闲」 */
+  runtimeProgress?: (sessionKey: string) => AgentProgress | undefined
+  /**
+   * 工人会话侧的回退点（`runtime.listRewindPoints` 返回它们的新→旧列表）。
+   *
+   * 插话回退重发取最后一点当「在飞那一轮」的起点；缺省 = 没有可回退的轮次。
+   */
+  rewindPoints?: string[]
   /**
    * 提供时 `transcript.lastWorkerTurn` 返回这条。
    *
@@ -176,6 +192,10 @@ export interface InboundHarness {
     sendPermissionCard: ReturnType<typeof vi.fn>
     sendFailureCard: ReturnType<typeof vi.fn>
     sendServiceCard: ReturnType<typeof vi.fn>
+    /** 门禁 `git_diff` 越界的自助卡（补 allow / 已手工处理重跑） */
+    /** 「已收到」占位卡（`continueTask` 开头开、工人接管或本轮结束折叠） */
+    holdThinking: ReturnType<typeof vi.fn>
+    dropThinkingHold: ReturnType<typeof vi.fn>
   }
   commitOps: ReturnType<typeof vi.fn>
   writeChecklist: ReturnType<typeof vi.fn>
@@ -266,16 +286,41 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     restart: runtimeRestart,
     rewind: vi.fn(async () => ({ outcome: 'success', restoredFiles: [], skippedFiles: [] })),
     // `/force-settle` 靠它找被中止那一轮的起点；缺省「没有可回退的轮次」
-    listRewindPoints: vi.fn(async () => ({ fileChangeTrackingEnabled: true, points: [] })),
+    listRewindPoints: vi.fn(async () => ({
+      fileChangeTrackingEnabled: true,
+      points: (options.rewindPoints ?? []).map((eventId, index) => ({
+        eventId,
+        userMessage: `第 ${index + 1} 轮`,
+        timestamp: `2026-01-01T00:00:0${index}.000Z`,
+        canRestoreFiles: false,
+        fileCount: 0,
+        turnChangedFiles: false,
+        linesAdded: 0,
+        linesRemoved: 0,
+        isAutopilotContinuation: false,
+      })),
+    })),
     abort: vi.fn(async () => undefined),
     // `/status` 读运行时进度；缺省「空闲」
-    progress: () => undefined,
+    progress: (sessionKey: string) => options.runtimeProgress?.(sessionKey),
   } as unknown as AgentRuntimePort
 
   const effects = new Map<string, unknown>()
   let turnSeq = 0
   let handoffSeq = 0
   const turns: InboundHarness['turns'] = []
+  // 真实 `mergeIntoLastTurn` 就地改**已落盘那条**用户轮次正文，fake 也必须是可变状态
+  let lastTurn = options.lastTurn
+    ? {
+        turnSeq: options.lastTurn.turnSeq,
+        sessionId: 's-worker',
+        speakerRole: options.lastTurn.speakerRole ?? 'user',
+        workerName: null,
+        content: options.lastTurn.content ?? '',
+        attachments: [] as unknown[],
+        createdAt: options.lastTurn.createdAt,
+      }
+    : undefined
   const transcript = {
     appendTurn: (
       _p: string,
@@ -302,18 +347,12 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
       }
     },
     lastHandoff: () => undefined,
-    lastTurn: () =>
-      options.lastTurn
-        ? {
-            turnSeq: options.lastTurn.turnSeq,
-            sessionId: 's-worker',
-            speakerRole: 'user',
-            workerName: null,
-            content: '',
-            attachments: [],
-            createdAt: options.lastTurn.createdAt,
-          }
-        : undefined,
+    lastTurn: () => lastTurn,
+    mergeIntoLastTurn: (_p: string, _t: string, text: string) => {
+      if (!lastTurn || lastTurn.speakerRole !== 'user') return undefined
+      lastTurn = { ...lastTurn, content: `${lastTurn.content}\n\n${text}` }
+      return lastTurn
+    },
     lastWorkerTurn: () =>
       options.lastWorkerTurn
         ? {
@@ -359,6 +398,8 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     // ⑨ 失败可见性：吞掉的失败改为通知用户（`src/flows/inbound.ts` reportFailure）
     sendFailure: vi.fn(async () => undefined),
     sendNotice: vi.fn(async () => undefined),
+    holdThinking: vi.fn(async () => undefined),
+    dropThinkingHold: vi.fn(async () => undefined),
   }
 
   const commitOps = vi.fn(async (_p: string, _t: string, batch: MemoryOp[]) => {
