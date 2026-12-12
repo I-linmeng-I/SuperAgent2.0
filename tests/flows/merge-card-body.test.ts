@@ -7,7 +7,10 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { renderBaselineCardBody, renderMergeCardBody } from '../../src/flows/render-card.js'
+import {
+  renderBaselineCardBody,
+  renderMergeCardBody,
+} from '../../src/flows/render-card.js'
 import type { FileChangeStat } from '../../src/git/index.js'
 import type { GateOutcome } from '../../src/flows/gate.js'
 

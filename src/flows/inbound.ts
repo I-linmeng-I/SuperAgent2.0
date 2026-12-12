@@ -33,6 +33,7 @@ import type { WorktreeSnapshot } from '../git/snapshot.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
 import {
   auditRound,
+  discardPlannerRound,
   emptyOutputNote,
   progressReportFromLimits,
   renderCharterText,
@@ -520,11 +521,27 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
 
   // 中止信号**不进队列**：它的作用就是打断此刻正在跑的那一轮，排进 `director`
   // 等于「等它跑完再中止」，`/stop` 就彻底失效了。
+  //
+  // 审计轮（`review:`）也要一起中止：原先只中止工人会话，planner 会把这一轮审计
+  // 继续跑完（2026-12-12 补的设计缺口）—— 用户随后重发的需求，是在一份
+  // 「带着已作废产出」的审计上下文上判的。判据是**此刻审计是否在飞**：
+  // `plannerPrevEventId` 不落库，无法从 `flow_effects` 反查有没有未完成的审计轮。
+  const plannerKey = `review:${msg.projectId}/${taskId}`
+  const plannerInFlight = deps.runtime.progress(plannerKey) !== undefined
   const aborted = await settleWithin(
     STOP_ABORT_TIMEOUT_MS,
-    deps.runtime
-      .abort(`worker:${msg.projectId}/${taskId}`)
-      .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话')),
+    Promise.all([
+      deps.runtime
+        .abort(`worker:${msg.projectId}/${taskId}`)
+        .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话')),
+      ...(plannerInFlight
+        ? [
+            deps.runtime
+              .abort(plannerKey)
+              .catch(reportFailure(deps, msg, taskId, '/stop 中止审计会话')),
+          ]
+        : []),
+    ]).then(() => undefined),
   )
   // 超时不再等：会话可能仍在收尾，回退结果由下面的 `rewind.note` 如实带出。
   if (!aborted) {
@@ -546,6 +563,19 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
         ? await rewindWorkerToTurnStart(deps, msg.projectId, taskId, lastTurn?.turnSeq)
         : await rewindWorkerToEvent(deps, msg.projectId, taskId, inFlight)
 
+    // 审计会话同样要退：只中止不回退，planner 下次审计会读到自己那份被打断的上下文。
+    // 只在「审计此刻在飞」时退 —— 此时会话侧最后一个回退点正好等于被打断那一轮的
+    // 起点，退它不会误删**已完成**的审计；审计空闲时一步都不碰 planner（工人被退到
+    // 第 k 棒起点、planner 保留第 k 棒审计，正好自洽）。
+    const plannerLast = plannerInFlight
+      ? await discardPlannerRound(deps.runtime, msg.projectId, taskId)
+      : false
+    const plannerNote = plannerInFlight
+      ? plannerLast
+        ? '审计会话也退回到这一轮之前。'
+        : '审计会话没能回退，下次审计可能仍带着被打断的那一轮，必要时用 /reset。'
+      : undefined
+
     // 撤回本轮飞书消息（播报卡 / 服务启动卡 / 合并卡 / 产物图文件）。
     // 时间窗起点 = 本棒快照时间，因此不会碰到上一轮的播报；自己的回执按
     // `sourceId` 排除（它也在窗口内，但不该被自己撤掉）。
@@ -563,7 +593,13 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
         sourceId: `stop:${msg.messageId}`,
         // 回退会改文件：把 worktree 摆出来，用户能立刻核对还剩什么
         text: withWorktreeNotice(
-          [rewind.note, recall.note, ...(serviceNote ? [serviceNote] : []), resend].join('\n'),
+          [
+            rewind.note,
+            recall.note,
+            ...(serviceNote ? [serviceNote] : []),
+            ...(plannerNote ? [plannerNote] : []),
+            resend,
+          ].join('\n'),
           deps.worktreePathFor(msg.projectId, taskId),
         ),
         ...mentionField(msg),
@@ -603,6 +639,149 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
       },
     ]).catch(reportFailure(deps, msg, taskId, '/stop 写回任务阶段'))
   })
+}
+
+/**
+ * 此刻哪一侧在跑：工人轮 / 审计轮 / 空闲。
+ *
+ * 判定单一来源是 harness 的 `running` 表（`router.ts` 在 `run()` 里登记、`finally` 删），
+ * 不猜章程、不看投递标记 —— `InboundMessage.deliveryMode` 就是个死标记：`lark/inbound.ts`
+ * 算了它、编排层从不读它，正因为没人读，插话才会被当成新一轮排进 `director`。
+ */
+function inFlightStage(
+  runtime: InboundDeps['runtime'],
+  projectId: string,
+  taskId: string,
+): 'worker' | 'review' | 'idle' {
+  if (runtime.progress(`worker:${projectId}/${taskId}`)) return 'worker'
+  if (runtime.progress(`review:${projectId}/${taskId}`)) return 'review'
+  return 'idle'
+}
+
+/**
+ * 工人轮在跑时的「插话」：回退这一轮，把插话并进原话，立刻重开一棒。
+ *
+ * 为什么不排队：真实 harness（Copilot / codex / zcode）里用户在一轮的中途补一句话，
+ * 得到的都是「撤回上一句 + 把两句并成一句重新提交」，而不是「等这一轮跑完再发下一条」。
+ * 三家 harness 的轮中插话能力并不统一（只有 copilot 有 `mode:'immediate'` 的 steering），
+ * 而体验必须统一，所以走三家都支持的路径：`/stop` 那套完整回退（git 文件快照还原 +
+ * 工人会话 rewind + 撤回本轮飞书消息）→ 合并进原话 → 重发。
+ *
+ * 返回 `false` = 不按插话处理，交回原排队路径。不处理的情形：
+ * - **审计阶段**（工人已输出、planner 在判）：`progress.json`、门禁、产物都已落盘，
+ *   回退成本远大于收益（用户 2026-12-12 明确要求这种情况排队发）；
+ * - 空闲：那就是普通的一条新消息，照常新增一条轮次；
+ * - **已成链的第 k>1 棒**（最后一条轮次是工人）：`continueTask` 会从第 1 棒重新数，
+ *   前面几棒的活白干、熔断计数器也跟着失真，宁可排队；
+ * - **带附件**：附件要先迁进任务目录并入账，回退后旧路径可能已失效，宁可排队。
+ */
+async function interjectIntoRunningWorker(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  text: string,
+): Promise<boolean> {
+  if (msg.attachments.length > 0) return false
+  if (inFlightStage(deps.runtime, msg.projectId, taskId) !== 'worker') return false
+  const last = deps.transcript.lastTurn(msg.projectId, taskId)
+  if (last?.speakerRole !== 'user') return false
+
+  // 回执先发：abort 最长要等 15 s、回退与撤回还要几秒，这期间用户不该只看到自己的消息。
+  await deps.notify
+    .sendText({
+      projectId: msg.projectId,
+      taskId,
+      sourceId: `steer-ack:${msg.messageId}`,
+      text: '收到，正在中止这一轮，把这句话并进原需求重发…（结果随后发）',
+      ...mentionField(msg),
+    })
+    .catch(reportFailure(deps, msg, taskId, '插话回执'))
+
+  // 中止信号**不进队列**（进了队列 = 等这一轮跑完再中止，插话就回到排队老路上）。
+  const aborted = await settleWithin(
+    STOP_ABORT_TIMEOUT_MS,
+    deps.runtime
+      .abort(`worker:${msg.projectId}/${taskId}`)
+      .catch(reportFailure(deps, msg, taskId, '插话中止工人会话')),
+  )
+  if (!aborted) {
+    console.warn(`[steer] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回，继续回退 task=${taskId}`)
+  }
+
+  // 与 `/stop` 同理：回退与重发必须排队 —— 被打断那一轮可能仍在收尾、仍在写轮次与流水。
+  await deps.director.run(taskId, async () => {
+    const say = async (body: string): Promise<void> => {
+      await deps.notify
+        .sendText({
+          projectId: msg.projectId,
+          taskId,
+          sourceId: `steer:${msg.messageId}`,
+          text: withWorktreeNotice(body, deps.worktreePathFor(msg.projectId, taskId)),
+          ...mentionField(msg),
+        })
+        .catch(reportFailure(deps, msg, taskId, '插话结果播报'))
+    }
+
+    const inFlight = await interruptedWorkerRoundRewindPoint(deps, msg.projectId, taskId)
+    if (inFlight === undefined) {
+      // 拿不到在飞轮的起点：按「上一棒」回退会连它一起删掉，宁可不退也不退错一轮。
+      await say(
+        '这一轮已经中止，但没能确认它的起点，所以没有回退，也**没有**自动重发这句话。\n👉 请发 /stop 处理，或把整段需求重新发送一遍。',
+      )
+      return
+    }
+    const rewind = await rewindWorkerToEvent(deps, msg.projectId, taskId, inFlight)
+    // 撤回本轮飞书消息；自己的回执与结果卡按 `sourceId` 排除。
+    const recall = await recallRoundMessages(deps, msg, taskId, rewind.roundStartedAt, [
+      'steer-ack',
+      'steer',
+    ])
+    const serviceNote = await stopRoundService(deps, msg.projectId, taskId, recall.serviceCards)
+    // 回退没做干净就不重发：会话里还留着被打断的那一轮，重发等于在脏上下文上继续跑。
+    if (!rewind.rewound) {
+      await say(
+        [
+          rewind.note,
+          recall.note,
+          ...(serviceNote ? [serviceNote] : []),
+          '👉 这句话没有自动重发。请按上面的提示处理后，把整段需求重新发送一遍。',
+        ].join('\n'),
+      )
+      return
+    }
+
+    const merged = deps.transcript.mergeIntoLastTurn(msg.projectId, taskId, text)
+    const charter = await deps.memory
+      .readCharter(msg.projectId, taskId)
+      .catch(reportFailure(deps, msg, taskId, '读取任务章程'))
+    // 留痕而不是改写历史：回退重发不是一次新交接，只追加一行说明这一轮发生了什么。
+    deps.transcript.appendHandoff(msg.projectId, taskId, {
+      sessionId: merged?.sessionId ?? charter?.worker_session_id ?? `pending-${taskId}`,
+      fromAgent: null,
+      toAgent: null,
+      verdict: 'REJECT',
+      action: '插话回退重发',
+      reason: rewind.note,
+      ...(merged ? { sourceTurnSeq: merged.turnSeq } : {}),
+    })
+    await say(
+      [
+        rewind.note,
+        recall.note,
+        ...(serviceNote ? [serviceNote] : []),
+        '已把这句话并进原需求，重新开工。',
+      ].join('\n'),
+    )
+
+    // 不写 `waiting_user`：这里不是「等用户」，是立刻重开一棒；`continueTask` 自己会把
+    // 非 active 的 phase 拉回 active。合并失败（最后一条已不是用户轮次）时退化成新增一条。
+    // shortcut: 重发轮拿不到「原话那条消息」的附件块（形状与 `RawTurnRecord` 不同、不重建），
+    // 要支持就在 `mergeIntoLastTurn` 里一并接 `RawTurnAttachment[]`。
+    await continueTask(deps, msg, taskId, merged?.content ?? text, {
+      recordUserTurn: merged === undefined,
+    })
+  })
+  return true
 }
 
 /** 撤回触发的中止入参（飞书撤回事件不带发送者与话题，只有消息 id） */
@@ -664,6 +843,10 @@ export async function handleInbound(
 
     if (bootstrapTask && msg.taskId === bootstrapTask.entryKey) {
       const taskId = bootstrapTask.entryKey
+      // 工人轮在跑时插话 = 回退重发（见 `interjectIntoRunningWorker`），不排队。
+      if (await interjectIntoRunningWorker(deps, msg, taskId, msg.text)) {
+        return { kind: 'attached', taskId }
+      }
       await deps.director.run(taskId, () => continueTask(deps, msg, taskId, msg.text))
       return { kind: 'attached', taskId }
     }
@@ -689,6 +872,10 @@ export async function handleInbound(
 
   if (msg.taskId) {
     const taskId = msg.taskId
+    // 工人轮在跑时插话 = 回退重发（见 `interjectIntoRunningWorker`），不排队。
+    if (await interjectIntoRunningWorker(deps, msg, taskId, msg.text)) {
+      return { kind: 'attached', taskId }
+    }
     await deps.director.run(taskId, () => continueTask(deps, msg, taskId, msg.text))
     return { kind: 'attached', taskId }
   }
@@ -896,6 +1083,7 @@ async function handleCommand(
         ),
         ...mentionField(msg),
       })
+      // 门禁越界不再拦结算，也不再补卡：失败详情已经写在合并卡的提醒区里
     }
     // merged / rejected 由 merge-decision 自己播报结单，这里只补「卡已发出」这一种
     if (result.status === 'card') {
@@ -905,7 +1093,7 @@ async function handleCommand(
           taskId,
           sourceId: `force-settle-card:${msg.messageId}`,
           text: withWorktreeNotice(
-            '✅ 门禁与基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回 / 驳回。',
+            '✅ 基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回 / 驳回。门禁没过的话，卡片提醒区会写明是哪一条。',
             deps.worktreePathFor(msg.projectId, taskId),
           ),
           ...mentionField(msg),
@@ -1390,12 +1578,16 @@ async function rewindWorkerRound(
  * 只撤「本棒快照时间之后」的消息，所以上一轮的播报不会被连带撤掉；本次指令的
  * 回执按 `sourceId` 排除。撤回失败**不推翻**回退结论：回退与撤回是两件事，
  * 一件失败不能把另一件的真实结果改写成成功或失败。
+ *
+ * `ownPrefixes`：本次触发者的幂等键前缀（`/stop` 用缺省的 `stop-ack`/`stop`，
+ * 插话用 `steer-ack`/`steer`）—— 自己的回执与结果卡也在时间窗内，不该被自己撤掉。
  */
 async function recallRoundMessages(
   deps: Pick<InboundDeps, 'channel'>,
   msg: Pick<InboundMessage, 'projectId' | 'messageId'>,
   taskId: string,
   since: string | undefined,
+  ownPrefixes: readonly [string, string] = ['stop-ack', 'stop'],
 ): Promise<{ note: string; serviceCards: number }> {
   const recall = deps.channel?.recallTaskMessages
   if (recall === undefined) return { note: '本轮消息撤回未接入。', serviceCards: 0 }
@@ -1405,7 +1597,7 @@ async function recallRoundMessages(
       projectId: msg.projectId,
       taskId,
       since,
-      excludeSourceIds: [`stop-ack:${msg.messageId}`, `stop:${msg.messageId}`],
+      excludeSourceIds: ownPrefixes.map((prefix) => `${prefix}:${msg.messageId}`),
     })
     if (result.recalled === 0 && result.failed === 0) {
       return { note: '本轮没有可撤回的飞书消息。', serviceCards: result.serviceCards }
@@ -2056,21 +2248,42 @@ export async function writeBackWorkerSession(
   ])
 }
 
+/** `continueTask` 的可选项 */
+export interface ContinueTaskOptions {
+  /**
+   * 是否先把这句话落成 `user` 轮次（缺省 true）。
+   *
+   * 建单时传 false：`createTask` 已经用**原文**落过一条用户轮次，初始化任务还会
+   * 用固定输入替代原文投递，重复写会多出一条并不存在的用户发言。
+   */
+  recordUserTurn?: boolean
+}
+
 /** 用户回话后驱动若干棒，直到结单/转人工/熔断 */
 export async function continueTask(
   deps: InboundDeps,
   msg: InboundMessage,
   taskId: string,
   text: string,
-  options: {
-    /**
-     * 是否先把这句话落成 `user` 轮次（缺省 true）。
-     *
-     * 建单时传 false：`createTask` 已经用**原文**落过一条用户轮次，初始化任务还会
-     * 用固定输入替代原文投递，重复写会多出一条并不存在的用户发言。
-     */
-    recordUserTurn?: boolean
-  } = {},
+  options: ContinueTaskOptions = {},
+): Promise<void> {
+  // 用户消息一到就先给个交代：执行层起会话、拉起 MCP 要几十秒，这期间不能一片空白。
+  // 建单提示（含 worktree 路径）已由 `createTask` 先发出，占位卡排在它之后。
+  await deps.notify.holdThinking?.({ projectId: msg.projectId, taskId })
+  try {
+    await runTaskRounds(deps, msg, taskId, text, options)
+  } finally {
+    // 工人接管了这张卡就由它自己收口；没走到工人就结束（秒回 / 抛错）的在这里折叠
+    await deps.notify.dropThinkingHold?.({ projectId: msg.projectId, taskId })
+  }
+}
+
+async function runTaskRounds(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  text: string,
+  options: ContinueTaskOptions,
 ): Promise<void> {
   const maxRounds = deps.maxRounds ?? DEFAULT_MAX_ROUNDS
   const charterBefore = await deps.memory

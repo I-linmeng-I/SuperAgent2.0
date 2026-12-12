@@ -439,11 +439,15 @@ async function announceClosed(
 }
 
 /**
- * 删 worktree：删不掉**不阻断结单**。
+ * 删 worktree：删不掉**不阻断结单，也不单独报「运行时错误」**。
  *
  * 已合并 / 已驳回是既成事实。残留进程（工人起在别的端口的后台进程、没有网页端口的
  * 任务）把它锁住时，`removeWorktree` 退避重试后仍会抛错 —— 若照旧上抛，用户点
- * 「批准」只会收到「处理失败」，而 git 那边其实已经合了。改为报到人、留待人工清理。
+ * 「批准」只会收到「处理失败」，而 git 那边其实已经合了。
+ *
+ * 但 `EBUSY` 原文对用户毫无用处（看不懂，只留下「出大事了」的印象），而同一次结单的
+ * 播报已经把「任务临时工作区删不掉、请手动删除」连同路径说得更清楚。故只留日志，
+ * `worktree-sweep` 会随后兜底重试。
  *
  * 返回 `false` 时播报不得说「已清理」。
  */
@@ -455,19 +459,24 @@ async function cleanupWorktree(
     await deps.git.removeWorktree(input.projectId, input.taskId)
     return true
   } catch (error) {
-    const mention = await mentionTarget(deps, input)
-    await deps.notify
-      .sendFailure({
-        projectId: input.projectId,
-        taskId: input.taskId,
-        scene: `结单清理 worktree（${ACTION_LABELS[input.action]}）`,
-        failure: toFailure(error, { projectId: input.projectId, taskId: input.taskId }),
-        // 目录删不掉要么手动删、要么留着占进程，必须叫到人
-        ...(mention ? { mention } : {}),
-      })
-      .catch(() => undefined)
+    console.warn(
+      `[merge] worktree 清理失败（已结单，留待清扫）task=${input.projectId}/${input.taskId}: ${error instanceof Error ? error.message : String(error)}`,
+    )
     return false
   }
+}
+
+/** 播报里的清理结论：失败时给出**具体目录**，让人知道该删哪个。 */
+function cleanupNote(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+  cleaned: boolean,
+): string {
+  if (cleaned) return 'worktree 已清理'
+  const path = deps.worktreePathFor?.(input.projectId, input.taskId)
+  return path
+    ? `任务临时工作区（\`${path}\`）没能删除，请后面手动删除`
+    : '任务临时工作区没能删除，请后面手动删除'
 }
 
 /**
@@ -501,7 +510,7 @@ async function closeAsMerged(
     deps,
     input,
     `merge-approve:${input.taskId}`,
-    `${head}，${cleaned ? 'worktree 已清理' : 'worktree 没删掉（被残留进程占用），请手动删除'}，任务结单。改动已进基线，可以到实际仓库确认效果了。`,
+    `${head}，${cleanupNote(deps, input, cleaned)}，任务结单。改动已进基线，可以到实际仓库确认效果了。`,
     mention,
   )
   await deps.removeTaskBinding?.(input.projectId, input.taskId)
@@ -634,9 +643,7 @@ async function runMergeDecision(
       })
       const reset = charter?.bootstrap === true ? await resetBootstrapPosition(deps, input) : false
       const mention = input.operatorId ?? charter?.initiator_user_id
-      const cleanup = cleaned
-        ? 'worktree 已清理'
-        : 'worktree 没删掉（被残留进程占用），请手动删除'
+      const cleanup = cleanupNote(deps, input, cleaned)
       // 同 `closeAsMerged`：播报要绑定还在，先发再摘；播不出去也不回滚结单。
       await announceClosed(
         deps,

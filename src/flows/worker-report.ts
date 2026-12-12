@@ -297,9 +297,14 @@ export async function runWorkerRound(
 
   const notify = input.progressReport?.notify
   const useThinkingStream = Boolean(notify?.supportsThinkingStream?.())
+  // 编排层先开的「已收到」占位卡：本棒接管它，计时接着走，秒数不倒退
+  const heldElapsedMs = useThinkingStream
+    ? notify?.thinkingHoldElapsedMs?.(input.projectId, input.taskId)
+    : undefined
   const thinkingStream = useThinkingStream
     ? createThinkingStreamController({
         agent: input.toAgent,
+        ...(heldElapsedMs === undefined ? {} : { elapsedMs: heldElapsedMs }),
         open: () =>
           notify!.openThinkingStream({
             projectId: input.projectId,

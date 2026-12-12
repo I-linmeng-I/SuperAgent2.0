@@ -93,6 +93,7 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     sendFailure: vi.fn(async () => undefined),
     // 基线工作区脏时的自助卡片
     sendBaselineCard: vi.fn(async () => undefined),
+    // 门禁 `git_diff` 越界时的自助卡片
   }
   const maintenance = { onClose: vi.fn(async () => true) }
   const resetGatesFile = vi.fn(async () => undefined)
@@ -314,9 +315,12 @@ describe('MD-01c 结单收尾：先播报、再摘活跃任务绑定，最后删
   })
 })
 
-describe('MD-01d 结单清 worktree 失败：降级告警，不阻断结单', () => {
-  it('批准：removeWorktree 抛错仍结单，播报不谎称已清理', async () => {
+describe('MD-01d 结单清 worktree 失败：只播报目录，不发运行时错误卡', () => {
+  const WT = 'D:/repo/.worktrees/PROJECT/TASK'
+
+  it('批准：removeWorktree 抛错仍结单，播报给出目录让人手动删', async () => {
     const f = makeFakes()
+    Object.assign(f.deps, { worktreePathFor: () => WT })
     f.git.removeWorktree.mockRejectedValueOnce(
       new Error('EBUSY: resource busy or locked, rmdir'),
     )
@@ -330,16 +334,17 @@ describe('MD-01d 结单清 worktree 失败：降级告警，不阻断结单', ()
     // 合并已经发生，不能因为目录删不掉就报失败
     expect(result).toEqual({ outcome: 'merged', taskClosed: true })
     expect(f.memory.closeTask).toHaveBeenCalled()
-    expect(f.notify.sendFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ projectId: PROJECT, taskId: TASK }),
-    )
+    // EBUSY 原文不再单独发一张报错卡：播报已经把「删哪个、怎么办」说清了
+    expect(f.notify.sendFailure).not.toHaveBeenCalled()
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
     expect(text).not.toContain('worktree 已清理')
-    expect(text).toContain('请手动删除')
+    expect(text).toContain(WT)
+    expect(text).toContain('请后面手动删除')
   })
 
   it('驳回：目录被残留进程锁住 → 照样结单、照样删任务目录', async () => {
     const f = makeFakes()
+    Object.assign(f.deps, { worktreePathFor: () => WT })
     f.git.removeWorktree.mockRejectedValueOnce(new Error('permission denied'))
 
     const result = await handleMergeDecision(f.deps, {
@@ -349,10 +354,11 @@ describe('MD-01d 结单清 worktree 失败：降级告警，不阻断结单', ()
     })
 
     expect(result).toEqual({ outcome: 'rejected', taskClosed: true })
-    expect(f.notify.sendFailure).toHaveBeenCalled()
+    expect(f.notify.sendFailure).not.toHaveBeenCalled()
     expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
     expect(text).not.toContain('worktree 已清理')
+    expect(text).toContain('任务临时工作区')
   })
 })
 
@@ -447,7 +453,7 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
     const f = makeFakes()
     f.deps.settleConflict = vi.fn(async () => ({
       status: 'failed' as const,
-      message: '门禁未通过',
+      message: '修复轮没解决冲突',
     }))
     f.git.probeMerge.mockResolvedValueOnce({ status: 'conflict', files: ['x.ts'] })
 
@@ -462,7 +468,7 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
     expect(f.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: `merge-conflict-failed:${TASK}`,
-        text: expect.stringContaining('门禁未通过'),
+        text: expect.stringContaining('修复轮没解决冲突'),
       }),
     )
   })
@@ -1124,5 +1130,4 @@ describe('MD-12 合并提交信息用任务标题与已完成事项（2026-12-07
     expect(loadSnapshot).not.toHaveBeenCalled()
   })
 })
-
 

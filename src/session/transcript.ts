@@ -2,7 +2,10 @@
  * 任务原版会话与交接审计流水（docs/memory.md §6.2）。
  *
  * 存储路径：data/projects/<projectId>/<taskId>/raw_turn.db
- * 边界：只追加（append-only），永不压缩、永不改写原文；不耦合飞书消息 ID。
+ * 边界：只追加（append-only），永不压缩；不耦合飞书消息 ID。
+ * 唯一例外是 `mergeIntoLastTurn`：工人轮在跑时用户插话，真实 harness（Copilot /
+ * codex / zcode）的等价操作是「撤回上一句、把两句并成一句重来」，所以这里允许把
+ * 插话追加进**最后一条用户轮次**的正文，而不是新增一条。理由见该方法注释。
  */
 
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
@@ -395,6 +398,31 @@ export class TaskTranscriptStore implements TranscriptReadPort {
       )
       .get() as RawTurnRow | undefined
     return row ? toRawTurnRecord(row) : undefined
+  }
+
+  /**
+   * 把一句话并进**最后一条用户轮次**（`append-only` 的唯一例外）。
+   *
+   * 场景：工人轮在跑时用户插话。编排层已经回退掉在飞的那一轮（会话 + 文件），
+   * 所以被打断那一轮对工人而言从未发生；真实 harness 里用户此时看到的是
+   * 「原话 + 插话」合成一条重新提交，这里落库也必须同形，否则 `raw_turns` 会记出
+   * 一条「工人还没回话就又来了第二条用户轮次」的假时间线。
+   *
+   * 最后一条不是用户轮次（并发下已被工人轮占位）时返回 `undefined`，由调用方
+   * 退化回「新增一条」，绝不改写工人轮次的原文。
+   */
+  mergeIntoLastTurn(
+    projectId: string,
+    taskId: string,
+    text: string,
+  ): RawTurnRecord | undefined {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return undefined
+    const last = this.lastTurn(projectId, taskId)
+    if (!last || last.speakerRole !== 'user') return undefined
+    const content = `${last.content}\n\n${text}`
+    db.prepare(`UPDATE raw_turns SET content = ? WHERE turn_seq = ?`).run(content, last.turnSeq)
+    return { ...last, content }
   }
 
   /** 交给 `flows/` 的端口名；与 `appendHandoffLog` 同一实现 */

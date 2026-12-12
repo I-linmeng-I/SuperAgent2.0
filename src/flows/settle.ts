@@ -144,10 +144,10 @@ async function runRepairRound(
   const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
   const toAgent = repairRole(snapshot)
   const role = snapshot.workflow.find((item) => item.role === toAgent)
-  // 冲突修复轮同样是工人会话，恒取 `worker` 角色块，避免自定义角色与系统角色重名串台
+  // 修复轮同样是工人会话，恒取 `worker` 角色块，避免自定义角色与系统角色重名串台
   const roleBlock = deps.roleBlockFor('worker')
   const tools = deps.toolsFor(input.projectId, 'worker')
-  // 冲突修复轮同样可能跑很久，进度播报一并接上（§9.2.1）
+  // 修复轮同样可能跑很久，进度播报一并接上（§9.2.1）
   const progressReport = progressReportFromLimits(deps.limits, deps.notify)
   const run = await runWorkerRound(deps, {
     projectId: input.projectId,
@@ -188,6 +188,8 @@ async function runRepairRound(
  *
  * `summary` 必须带出去 —— 合并卡要靠它出「文件验证」「命令验证」与「本轮修改」
  * 的改动量，丢掉就只剩一句空话。没有门禁的任务返回空对象（不是失败）。
+ *
+ * 门禁失败**不拦**：它只是一句提醒，交给调用方写进合并卡的提醒区。
  */
 async function runCurrentGates(
   deps: SettleTaskDeps,
@@ -209,11 +211,25 @@ async function runCurrentGates(
     worktreePath,
     ...(webPort !== undefined ? { port: webPort } : {}),
   })
-  if (summary.status === 'fail') {
-    const detail = summary.detail ? `：${summary.detail}` : ''
-    return { blocked: failed(`门禁未通过${detail}，未提交、未发卡。`) }
-  }
   return { summary }
+}
+
+/**
+ * 门禁失败折成提醒区里的几行话。
+ *
+ * 门禁是工人自己提的检查，不是流程的门。它没过时把结论与越界清单原样摆到合并卡
+ * 提醒区最前面，由用户决定点不点「批准」—— 点了强制的人本来就愿意承担后果。
+ */
+function gateWarningLines(summary: GateResultSummary): string[] {
+  const lines = [
+    `门禁 \`${summary.failedId ?? '未列出条目'}\` 未通过（只是提醒，不影响合并）`,
+  ]
+  if (summary.violations?.length) {
+    lines.push(`- 超出允许范围的改动：${summary.violations.join('、')}`)
+  } else if (summary.detail) {
+    lines.push(`- ${summary.detail}`)
+  }
+  return lines
 }
 
 async function finishDecision(
@@ -325,8 +341,15 @@ export function createSettleTask(
         }
 
         // 门禁必须在落盘之前跑：`git_diff` 只看未提交改动，先 commit 就永远通过。
+        //
+        // 但门禁只提示、不拦路。拦下来的唯一效果是「连合并卡都不发」——卡片上的
+        // 「批准」本来就不跑门禁，于是用户既看不到问题，也没有强制合并的入口。
+        // 失败折成提醒区最前面的一条条说明，让用户自己决定点不点批准。
         const gates = await runCurrentGates(deps, input)
         if (gates.blocked) return gates.blocked
+        if (gates.summary?.status === 'fail') {
+          warnings.unshift(...gateWarningLines(gates.summary))
+        }
 
         const worktreePath = deps.worktreePathFor(input.projectId, input.taskId)
         // 无门禁的任务拿不到 summary.changedFiles，退回直接读 git numstat。

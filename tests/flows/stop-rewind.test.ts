@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import { computeEffectKey } from '../../src/flows/effect-key.js'
 import { handleInbound, interruptedWorkerRoundRewindPoint, rewindWorkerToTurnStart } from '../../src/flows/inbound.js'
@@ -455,5 +455,100 @@ describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
     expect(h.notify.sendFailure.mock.calls[0]?.[0]).toMatchObject({
       mention: { userId: 'u1' },
     })
+  })
+})
+
+describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
+  function msg(text: string): InboundMessage {
+    return {
+      kind: 'message',
+      projectId: PROJECT,
+      isDefaultRoute: false,
+      text,
+      attachments: [],
+      userId: 'u1',
+      at: 0,
+      chatId: 'oc_1',
+      messageId: 'om_9',
+      chatMode: 'group',
+      mentionedBot: true,
+      deliveryMode: 'normal',
+      taskId: TASK,
+    }
+  }
+
+  function stopHarness(reviewBusy: boolean) {
+    return makeInboundHarness({
+      decisions: [],
+      entries: {
+        'active-tasks': [{ ...memEntry('active-tasks', TASK, charterFixture()), body: '把 outbox 的重排做完' }],
+      },
+      lastWorkerTurn: { turnSeq: 3, createdAt: '2026-01-01T00:00:03.000Z' },
+      runtimeProgress: (sessionKey) =>
+        reviewBusy && sessionKey.startsWith('review:')
+          ? { elapsedMs: 1_000, toolCalls: 0 }
+          : undefined,
+      rewindPoints: ['ev_turn3'],
+    })
+  }
+
+  // 工人本棒起点已在 `flow_effects` 里，回退点才唯一确定（否则宁可不退）
+  function seedTurn3RewindPoint(h: ReturnType<typeof stopHarness>): void {
+    h.deps.transcript.recordEffect(PROJECT, TASK, {
+      effectKey: computeEffectKey({
+        projectId: PROJECT,
+        taskId: TASK,
+        step: 'rewind-point',
+        sourceId: '3',
+        ordinal: 0,
+      }),
+      kind: 'rewind-point',
+      payload: { eventId: 'ev_turn3' },
+    })
+  }
+
+  it('审计在飞时连 review 会话一起中止并回退', async () => {
+    const h = stopHarness(true)
+    seedTurn3RewindPoint(h)
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    const aborted = vi.mocked(h.deps.runtime.abort).mock.calls.map((c) => c[0])
+    expect(aborted).toContain('worker:p1/t1')
+    expect(aborted).toContain('review:p1/t1')
+    expect(h.deps.runtime.rewind).toHaveBeenCalledWith('p1', 'review:p1/t1', 'ev_turn3', 'conversation')
+
+    const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
+    expect(text).toContain('审计会话也退回到这一轮之前。')
+  })
+
+  it('审计空闲时不动 review 会话', async () => {
+    const h = stopHarness(false)
+    seedTurn3RewindPoint(h)
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    const aborted = vi.mocked(h.deps.runtime.abort).mock.calls.map((c) => c[0])
+    expect(aborted).not.toContain('review:p1/t1')
+    const rewound = vi.mocked(h.deps.runtime.rewind).mock.calls.map((c) => c[1])
+    expect(rewound).not.toContain('review:p1/t1')
+
+    const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
+    expect(text).not.toContain('审计会话')
+  })
+
+  it('审计会话回退失败只在播报里说明，不改结论', async () => {
+    const h = stopHarness(true)
+    seedTurn3RewindPoint(h)
+    vi.mocked(h.deps.runtime.listRewindPoints).mockImplementation(async (_p, sessionKey) => {
+      if (sessionKey.startsWith('review:')) throw new Error('no slot for review')
+      return { fileChangeTrackingEnabled: true, points: [] }
+    })
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
+    expect(text).toContain('审计会话没能回退')
+    expect(h.notify.sendFailure).not.toHaveBeenCalled()
   })
 })

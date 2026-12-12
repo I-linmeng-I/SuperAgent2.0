@@ -2,8 +2,8 @@
  * 编排层自己的中间文件清单（零 IO、零依赖业务概念）。
  *
  * **为什么单独抽出来**：`gates.json` / `artifacts.json` / `changes.json` /
- * `status.json` / `service.json` 是工人按约定写在 worktree 根的通信文件，
- * 它们不是「本轮修改」。
+ * `status.json` / `service.json` / `conflict-resolution.md` 是工人按约定写在
+ * worktree 根的通信文件，它们不是「本轮修改」。
  * 原来只有 `git_diff` 门禁记得排除它们（否则工人一写就自己撞自己的门禁），而
  * **播报卡与合并卡的 `## 本轮修改` 没有排除** —— 用户看到的是：
  *
@@ -22,6 +22,7 @@
 
 import { ARTIFACTS_FILE_NAME } from './artifacts.js'
 import { CHANGES_FILE_NAME } from './changes.js'
+import { CONFLICT_RESOLUTION_FILE_NAME } from './conflict-resolution.js'
 import { GATES_FILE_NAME } from './gates.js'
 import { SERVICE_FILE_NAME } from './service.js'
 import { STATUS_FILE_NAME } from './status.js'
@@ -33,6 +34,7 @@ export const ORCHESTRATION_FILE_NAMES: readonly string[] = [
   CHANGES_FILE_NAME,
   STATUS_FILE_NAME,
   SERVICE_FILE_NAME,
+  CONFLICT_RESOLUTION_FILE_NAME,
 ]
 
 /**
