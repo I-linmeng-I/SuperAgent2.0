@@ -2,7 +2,7 @@
 
 # 代码框架与目录设计
 
-状态：**各层均已落地**；离线套件 161 文件 / 1562 用例（2026-12-13 实测）。逐层数字见 §0。
+状态：**各层均已落地**；离线套件 164 文件 / 1599 用例（2026-12-14 实测）。逐层数字见 §0。
 
 本文件描述 SuperAgent 2.0 的代码分层、目录结构、每个文件的职责与边界。实现前以本文件与 [architecture.md](architecture.md)、[memory.md](memory.md) 为准；三者冲突时先改文档。
 
@@ -10,17 +10,19 @@
 
 | 层 | 状态 | 证据 |
 | --- | --- | --- |
-| `src/lark/` 通信层 | 已完成、已验证 | `tests/lark/` 27 文件 / 150 用例；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
+| `src/lark/` 通信层 | 已完成、已验证 | `tests/lark/` 28 文件 / 156 用例；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 5 文件 / 55 用例 |
 | `src/domain/` 纯类型 | 已完成、已验证 | `tests/domain/` 4 文件 / 58 用例。任务状态机在编排层 `src/flows/task-state.ts`，不在 `domain/` |
-| `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘，`planner` 题库真实模型 45/45 PASS（`tests/live/prompt-eval.ts`） |
+| `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；题库真实模型 **73/73 PASS**（验收 51 + 记忆 18 + 章程 4，`tests/live/prompt-eval.ts`） |
 | `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 21 文件 / 212 用例，含 `harness/router.ts`；能力面见 [harness-capabilities.md](harness-capabilities.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 5 文件 / 35 用例全绿，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 67 文件 / 737 用例 |
-| `src/git/` | 已完成、已验证 | `tests/git/` 9 文件 / 85 用例 |
-| `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 18 文件 / 205 用例 |
+| `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 67 文件 / 742 用例 |
+| `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
+| `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 19 文件 / 223 用例 |
+| `src/cli/` 命令行入口 | 已完成、已验证 | `tests/cli/` 1 文件 / 4 用例 |
+| `src/log/` 日志 | 已完成、已验证 | `tests/log/` 1 文件 / 5 用例 |
 
-**合计（2026-12-13 实跑 `npx vitest run --exclude 'tests/live/**'`）：161 文件 / 1562 用例，1561 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
+**合计（2026-12-14 实跑 `npx vitest run --exclude 'tests/live/**'`）：164 文件 / 1599 用例，1598 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
 
 ## 1. 总原则
 
