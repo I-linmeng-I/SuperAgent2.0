@@ -49,6 +49,7 @@ import { SentMessageLog } from './sent-log.js'
 import type { ServiceCardInput } from './service-card.js'
 import { StatusHub } from './status-hub.js'
 import {
+  THINKING_CANCEL_ELEMENT_ID,
   THINKING_PANEL_ID,
   buildCollapseThinkingPatch,
   buildThinkingCard,
@@ -945,7 +946,11 @@ export class LarkCommLayer implements LarkPort {
         chatId: binding.chatId,
         replyToMessageId: binding.rootMessageId,
         replyInThread: true,
-        card: buildThinkingCard({ ...(input.agent ? { agent: input.agent } : {}) }),
+        card: buildThinkingCard({
+          projectId: input.projectId,
+          taskId: input.taskId,
+          ...(input.agent ? { agent: input.agent } : {}),
+        }),
       })
       cardId = created.cardId
       messageId = created.messageId
@@ -1017,7 +1022,11 @@ export class LarkCommLayer implements LarkPort {
           chatId,
           replyToMessageId: rootMessageId,
           replyInThread: true,
-          card: buildThinkingCard({ ...(input.agent ? { agent: input.agent } : {}) }),
+          card: buildThinkingCard({
+            projectId: input.projectId,
+            taskId: input.taskId,
+            ...(input.agent ? { agent: input.agent } : {}),
+          }),
         })
         cardId = created.cardId
         messageId = created.messageId
@@ -1179,6 +1188,16 @@ export class LarkCommLayer implements LarkPort {
               sequence++,
             ),
           )
+        } catch (error) {
+          warn('收口折叠失败', error)
+        }
+        // 本轮已结束，「取消」不再有意义：移除破坏性按钮（失败不阻断关流式）
+        try {
+          await call(() => deleteElement(cardId, THINKING_CANCEL_ELEMENT_ID, sequence++))
+        } catch (error) {
+          warn('取消按钮移除失败', error)
+        }
+        try {
           await call(() =>
             updateSettings(
               cardId,
@@ -1192,7 +1211,7 @@ export class LarkCommLayer implements LarkPort {
             ),
           )
         } catch (error) {
-          warn('收口折叠失败', error)
+          warn('关闭流式模式失败', error)
         }
       },
     }
@@ -1379,7 +1398,12 @@ export class LarkCommLayer implements LarkPort {
       return {
         toast: {
           type: 'info',
-          content: action === 'open-worktree' ? '正在打开工作目录…' : '已收到',
+          content:
+            action === 'open-worktree'
+              ? '正在打开工作目录…'
+              : action === 'cancel-round'
+                ? '正在取消本轮…'
+                : '已收到',
         },
       }
     })

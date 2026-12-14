@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ProjectConfig } from '../../src/config/project.js'
 import { LarkCommLayer } from '../../src/lark/index.js'
+import { THINKING_CANCEL_ELEMENT_ID } from '../../src/lark/thinking-card.js'
 import { FakeLarkBotClient } from './fake-client.js'
 
 function makeProject(id: string): ProjectConfig {
@@ -131,5 +132,29 @@ describe('思考卡流式模式过期兜底', () => {
     await seg!.update('正文 3')
     await handle!.finish('完成')
     expect(fake.streamingCards).toHaveLength(1)
+  })
+
+  it('THINK-REOPEN-04：「取消本轮回复」按钮随卡创建、收口时移除', async () => {
+    const { comm, fake, project } = await createComm()
+    const handle = await comm.openThinkingStream({ projectId: project.id, taskId: 't1' })
+    const card = fake.streamingCards[0]!
+    const sent = fake.sentMessages.find(
+      (entry) =>
+        typeof entry.content === 'string' && entry.content.includes('"action":"cancel-round"'),
+    )
+    expect(typeof sent?.content).toBe('string')
+    expect(sent?.content).toContain('"projectId":"proj-t"')
+    expect(sent?.content).toContain('"taskId":"t1"')
+
+    await handle!.finish('完成')
+
+    expect(fake.deletedElements).toContainEqual({
+      cardId: card.cardId,
+      elementId: THINKING_CANCEL_ELEMENT_ID,
+    })
+    expect(fake.cardSettings).toContainEqual({
+      cardId: card.cardId,
+      settings: { config: { streaming_mode: false, summary: { content: '完成' } } },
+    })
   })
 })
