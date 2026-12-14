@@ -9,6 +9,7 @@ import type { SettleTaskInput, SettleTaskResult } from '../flows/settle.js'
 import type { FlowTask } from '../flows/index.js'
 import type { ChannelStateSnapshot, ChannelStatusEvent, PermissionCheckResult } from '../domain/channel-status.js'
 import type { HarnessKind } from '../harness/types.js'
+import type { PanelUpdateController } from '../update/types.js'
 import type {
   ProjectCreateDefaults,
   ProjectCreateInput,
@@ -60,6 +61,8 @@ export interface PanelCapabilities {
   clearError: boolean
   /** 是否允许在项目无活跃任务时切换绑定的 harness */
   switchHarness: boolean
+  /** 是否提供「更新并重启」（检测版本清单 + 下载 + 安装） */
+  update: boolean
 }
 
 /** 打开系统文件管理器的结果；失败必须带原因（面板直接展示给用户） */
@@ -151,6 +154,13 @@ export interface PanelDataSource {
    * 未提供时接口返回 501，前端给出提示。
    */
   restartService?(): Promise<void>
+  /**
+   * 一键更新：检测版本清单 → 下载（可暂停）→ 安装并重启。
+   *
+   * 与 `restartService` 的区别：更新会真正替换 `src/` 并**另起一个进程**，
+   * 所以它能加载新代码。未提供时接口返回 501，前端隐藏按钮。
+   */
+  update?: PanelUpdateController
   /**
    * 列出可发现的 MCP server（设置页打开时拉一次）。
    *

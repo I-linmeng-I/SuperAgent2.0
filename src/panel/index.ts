@@ -37,6 +37,7 @@ import type {
   PanelProjectInfo,
 } from './types.js'
 import type { PermissionCheckResult } from '../domain/channel-status.js'
+import type { PanelUpdateController } from '../update/types.js'
 
 export { startPanelServer } from './server.js'
 export type { PanelServer, PanelServerOptions } from './server.js'
@@ -79,6 +80,7 @@ export type {
   PanelTask,
   OpenDirResult,
 } from './types.js'
+export type { UpdateView } from '../update/types.js'
 
 export { GUIDE_CSS, GUIDE_JS } from './guide.js'
 export {
@@ -143,6 +145,8 @@ export function createPanelDataSource(
     onModelsChanged?: (projectId: string) => Promise<void>
     /** 一键重启后端服务（进程内 shutdown → start）；未提供时面板按钮报 501 */
     restartService?: () => Promise<void>
+    /** 一键更新（检测 / 下载 / 安装重启）；未提供时面板隐藏更新按钮 */
+    update?: PanelUpdateController
     /** 在系统文件管理器里打开任务 worktree；未提供时路径只显示纯文本 */
     openPath?: (target: string) => Promise<OpenDirResult>
     /** 面板手动刷新时顺手清扫死 worktree（单飞、不阻塞响应） */
@@ -285,6 +289,8 @@ export function createPanelDataSource(
     },
     // 一键重启：面板按钮 → `POST /api/restart` → 进程内 restartService()
     ...(options.restartService ? { restartService: options.restartService } : {}),
+    // 一键更新：检测版本清单 → 下载 → 安装并真重启（另起进程才能加载新代码）
+    ...(options.update ? { update: options.update } : {}),
     // MCP 清单：直接问 harness（`rpc.mcp.discover`），不读配置文件
     ...(options.readMcpServers ? { readMcpServers: options.readMcpServers } : {}),
     ...(options.readHarnessModels ? { readHarnessModels: options.readHarnessModels } : {}),
