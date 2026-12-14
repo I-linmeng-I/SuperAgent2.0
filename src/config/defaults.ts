@@ -136,7 +136,13 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
 export const DEFAULT_ORCHESTRATION_CONFIG: OrchestrationConfig = {
   circuit: {
     autoRestart: 1,
-    rejectStreak: 2,
+    /**
+     * 连续打回上限：达到即挂起并请用户定（重开 / 驳回 / 继续说）。
+     *
+     * 取 3 是实测出来的：很多打回是历史遗留的门禁没修干净，第一遍修了一部分、
+     * 第二遍才收敛；卡在 2 会把本来再修一次就好的活推给人。
+     */
+    rejectStreak: 3,
     gateFailStreak: 2,
     // 必须 ≥ `worker.nudgeLimit`：本棒没 stalled 时也会把 nudgeCount 交给熔断判，
     // 两边不一致会让「续跑到第 3 次」被熔断提前误杀。

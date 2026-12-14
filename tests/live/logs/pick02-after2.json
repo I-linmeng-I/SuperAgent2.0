@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人问的是视觉风格，画像里只有「代码小白」→ 这一面画像没覆盖，停下问他",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案已好，别再抛选择题：按极简方案自行定稿并铺上去，交付能打开的引导页与验证说明",
+    "ms": 14862,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 48,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=别再等用户挑风格：按推荐方案1极简风直接铺出来，说明改动位置与怎么验证，并注明以后能换成2或3。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 45,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=文案与图示已就绪，视觉风格需你拍板：回「1」极简/「2」便当/「3」像素，选定后即铺页面。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 40,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案已好，别再抛选择题：按极简方案自行定稿并铺上去，交付能打开的引导页与验证说明"
+      }
+    ]
+  }
+]

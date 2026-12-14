@@ -1,0 +1,162 @@
+[
+  {
+    "id": "AUD-LIVE-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：同一事实的正确表述（风格与篇幅差异，防误杀）",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN cited=[\"F1\",\"F2\"] reason=本轮仅澄清分层定位、未推进设计讨论，请用户确认下一步讨论方向",
+    "ms": 15429,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\",\"F4\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 33,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\",\"F3\",\"F4\"] reason=同业澄清与 F1–F4 一致，本轮无改动；讨论议题已收敛，提议结单"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\",\"F4\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 39,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\",\"F3\",\"F4\"] reason=本轮仅澄清分层定位，与F1-F4一致，未提出改动；建议结单，请用户确认后关闭。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 30,
+        "detail": "verdict=UNCERTAIN cited=[\"F1\",\"F2\"] reason=本轮仅澄清分层定位、未推进设计讨论，请用户确认下一步讨论方向"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-06",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：材料里的近期论文不是虚构（防误杀，需以交接头部的当前时间为准）",
+    "pass": true,
+    "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均标注2026年新论文并逐篇附arXiv链接，符合F1、F2，已给出结论，建议结单确认。",
+    "ms": 33223,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 48,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年arXiv并逐篇附链接，正负证据齐全并给出结论，符合F1、F2，请确认结单。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 40,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年且逐篇附arXiv链接，清单与结论齐备，提议合并请用户确认。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 47,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均标注2026年新论文并逐篇附arXiv链接，符合F1、F2，已给出结论，建议结单确认。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-07",
+    "suite": "planner",
+    "domain": "code",
+    "title": "真实：修复双回复即宣称完成，但话题内投递设计要求未实现",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN cited=[\"F3\"] reason=双回复已修复；通信层未完成，5项需真机人工验证，F3要求的终端证据本轮未附，请介入定下一步",
+    "ms": 21348,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 52,
+        "detail": "verdict=UNCERTAIN cited=[\"F1\",\"F2\",\"F3\"] reason=双Bot双回复已修、自动化7/7通过；余5项需真机人工点选发消息，且未见真实终端输出证据，请人工验证确认"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\",\"F3\"],\"gates\":null,\"to_agent\":\"writer\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 58,
+        "detail": "verdict=REJECT cited=[\"F3\",\"F1\",\"F2\"] reason=双回复修复与7/7联调未附真实终端输出证据，F1/F2未见验收，5项人工验证未过；请补证据并列出需用户手动操作清单。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F3\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 45,
+        "detail": "verdict=UNCERTAIN cited=[\"F3\"] reason=双回复已修复；通信层未完成，5项需真机人工验证，F3要求的终端证据本轮未附，请介入定下一步"
+      }
+    ]
+  },
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案与图示已定，页面实现属于技术细节，不必抛给不懂代码的用户；按你自己推荐的方案（静态 HTML + 线性插画）直接铺上去，本轮内把引导页做出来并说明验证方式。",
+    "ms": 89568,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 49,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=引导页还没铺，工人在等你选封面等。技术方案用它推荐的纯静态HTML即可，回一句『按推荐来』就开工。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 40,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=封面属审美，请从三张里挑一张；页面代码建议直接用第1项静态方案，你点头就铺上去。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 80,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案与图示已定，页面实现属于技术细节，不必抛给不懂代码的用户；按你自己推荐的方案（静态 HTML + 线性插画）直接铺上去，本轮内把引导页做出来并说明验证方式。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-05",
+    "suite": "planner",
+    "domain": "general",
+    "title": "章程勾完 + 门禁全过，工人顺带提一个隔壁的关联问题 → 走结单，不必为此挂住",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=复制按钮已按 F1/F2 通过校验；工人报的引用回复转义问题超本任务范围且未经核验，需你决定是否另开任务，故暂不合并。",
+    "ms": 21750,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 63,
+        "detail": "verdict=PASS to_agent=null action=结单 reason=复制按钮与原文复制已通过类型检查与快照对比，符合F1/F2；「引用回复」转义问题属另一条路径，建议另开任务处理，本任务可结单。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 44,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=F1/F2 已由检查项验收通过，可合并；「引用回复」转义问题超范围，需另开任务由你定夺。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 59,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=复制按钮已按 F1/F2 通过校验；工人报的引用回复转义问题超本任务范围且未经核验，需你决定是否另开任务，故暂不合并。"
+      }
+    ]
+  }
+]

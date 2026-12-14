@@ -26,7 +26,7 @@ import {
 } from '../agents/decision.js'
 import type { ActiveTaskExtra } from '../memory/index.js'
 import type { AnnounceDetail } from '../domain/gates.js'
-import { buildHandoffPrompt } from './handoff.js'
+import { buildHandoffPrompt, localTimeText } from './handoff.js'
 import { nextCounters, evaluateCircuit, type CircuitState } from './circuit.js'
 import {
   clip,
@@ -534,7 +534,7 @@ export function fallbackUncertainDecision(reason?: string): TaskDecision {
  * 不带它，重跑只是把同样的 prompt 再念一遍，模型很可能再犯同样的错。
  */
 const FORMAT_RETRY_NOTE = [
-  '【格式纠正】我上一条回复不是合法的决策 JSON（可能混入了工具调用标记）。',
+  '【格式纠正】我上一条回复没有被代码接受（可能是 JSON 不合法、混入了工具调用标记，也可能是某个字段不合规）。',
   '我没有任何工具可用，不要尝试调用工具，也不要输出任何工具调用标记、代码围栏或解释文字。',
   '请只输出一个合法的 JSON 对象。',
 ].join('\n')
@@ -746,6 +746,8 @@ export async function auditRound(
     ...(workerClaims ? { workerClaims } : {}),
     ...(checklistText ? { progressText: checklistText } : {}),
     instruction: `${modeNote(mode)}${gate.status === 'none' ? '' : `；gate_result=${gate.status}`}`,
+    // 模型没有时钟：不给它真实时刻，它会把材料里近期的日期判成「尚未发生的虚构内容」。
+    currentTime: localTimeText(),
     ...(input.roleBlock ? { roleBlock: input.roleBlock } : {}),
   })
 
@@ -765,44 +767,53 @@ export async function auditRound(
       return result.decision
     }
 
+    const currentRole = input.fromAgent ?? input.toAgent
+    const allowedFactIds = [
+      ...snapshot.charter.confirmed_facts
+        .filter((fact) => fact.status === 'active')
+        .map((fact) => fact.id),
+      ...snapshot.charter.non_goals.map((_, index) => `NG${index + 1}`),
+      // 门禁失败时没有 C* 清单条目可引；给一个代码内置的伪条款，
+      // 否则「REJECT 必须至少引一条真实条款」会让门禁失败无法打回。
+      ...(gate.status === 'fail' ? ['GATE'] : []),
+      ...extractHardMemoryIds(snapshot.memoryText),
+    ]
+
+    /**
+     * 一次尝试 = 调 planner + 校验。
+     *
+     * 解析失败与校验拒收都是**模型这一轮的输出问题**，都该重试；直接上抛的话，
+     * 用户看到的是一张「系统故障」卡片，而模型只是把 `to_agent` 写成了 `user` 这种
+     * 不在 `hands_off_to` 里的名字（`t-xxx` 实战：判断全对，白丢一轮）。
+     */
+    const attempt = async (text: string): Promise<TaskDecision> => {
+      const candidate = await call(text)
+      const validated = validateTaskDecision({
+        decision: candidate,
+        allowedAgents: allowedAgentsForVerdict(snapshot.workflow, currentRole, candidate.verdict, mode),
+        allowedFactIds,
+      })
+      if (!validated.ok) {
+        throw new HarnessError('invalid-options', `decision rejected: ${validated.reason}`)
+      }
+      return validated.decision
+    }
+
     try {
-      decision = await call(prompt)
+      decision = await attempt(prompt)
     } catch (error) {
       if (!(error instanceof HarnessError)) throw error
-      // 非法 JSON：先把出错那轮从 planner 会话里摘干净（不然泄漏的标记会污染重试），
-      // 再带错重试 1 次；仍失败由调用方转 R2。摘干净了就只补一句纠正，否则补整包。
+      // 先把出错那轮从 planner 会话里摘干净（不然泄漏的标记会污染重试），
+      // 再带被拒原因重试 1 次；仍失败由调用方转 R2。摘干净了就只补一句纠正，否则补整包。
       const cleaned = await discardPlannerRound(
         deps.runtime,
         input.projectId,
         input.taskId,
         input.plannerPrevEventId,
       )
-      decision = await call(cleaned ? FORMAT_RETRY_NOTE : `${prompt}\n\n${FORMAT_RETRY_NOTE}`)
+      const note = `${FORMAT_RETRY_NOTE}\n【上一次被拒原因】${error.message}`
+      decision = await attempt(cleaned ? note : `${prompt}\n\n${note}`)
     }
-
-    const currentRole = input.fromAgent ?? input.toAgent
-    const allowedAgents = allowedAgentsForVerdict(snapshot.workflow, currentRole, decision.verdict, mode)
-
-    const hardMemoryIds = extractHardMemoryIds(snapshot.memoryText)
-
-    const validated = validateTaskDecision({
-      decision,
-      allowedAgents,
-      allowedFactIds: [
-        ...snapshot.charter.confirmed_facts
-          .filter((fact) => fact.status === 'active')
-          .map((fact) => fact.id),
-        ...snapshot.charter.non_goals.map((_, index) => `NG${index + 1}`),
-        // 门禁失败时没有 C* 清单条目可引；给一个代码内置的伪条款，
-        // 否则「REJECT 必须至少引一条真实条款」会让门禁失败无法打回。
-        ...(gate.status === 'fail' ? ['GATE'] : []),
-        ...hardMemoryIds,
-      ],
-    })
-    if (!validated.ok) {
-      throw new HarnessError('invalid-options', `decision rejected: ${validated.reason}`)
-    }
-    decision = validated.decision
   }
 
   /*

@@ -149,6 +149,13 @@ export interface HandoffInput {
   /** 角色块（`role-block.ts` 产物）；提供时拼在末尾 */
   roleBlock?: string
   /**
+   * 本轮的真实时刻（`localTimeText()` 产物）。
+   *
+   * 模型没有时钟与联网工具，语料又截止在过去；不给它这个事实，它会把「2026 年 11 月
+   * 的论文」当成尚未发生的虚构内容。由调用方注入而不是在纯函数里读时钟，测试可复现。
+   */
+  currentTime?: string
+  /**
    * 读者是谁。默认 `dispatch`（发给要动手的那一方）。
    *
    * `audit` 发给「判下一步的人」—— 开头几行必须明说描述的是刚干完的那一方、
@@ -188,7 +195,25 @@ function auditActionLabel(input: HandoffInput): string {
 }
 
 /**
- * 开头几行：交接动作 / 谁动手 / 这一轮的要求 / 附加指令。
+ * 当前时刻的展示文本（含时区），供交接包注入。
+ *
+ * 写成「2026-12-14 00:05（UTC+08:00）」这种人读形式而不是裸 ISO：
+ * 模型要判的是「这条链接/日期是不是还没发生」，需要能直接比较谁早谁晚。
+ */
+export function localTimeText(now: Date = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const offsetMinutes = -now.getTimezoneOffset()
+  const sign = offsetMinutes >= 0 ? '+' : '-'
+  const abs = Math.abs(offsetMinutes)
+  const offset = `UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
+  return (
+    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ` +
+    `${pad(now.getHours())}:${pad(now.getMinutes())}（${offset}）`
+  )
+}
+
+/**
+ * 开头几行：交接动作 / 谁动手 / 这一轮的要求 / 附加指令 / 当前时间。
  *
  * 判定口径把「谁动手」写死成材料里的那一个，并明说「不是我」—— 这是唯一能让
  * 判定者不把 `to_agent` 读成「我下一步要干什么」的位置。
@@ -200,13 +225,13 @@ function headerLines(input: HandoffInput): string[] {
     lines.push(`2. 动手的是：${input.toAgent} —— 不是我。我不动手，也没有工具，这一轮只做一件事：判接下来由谁动手。`)
     lines.push(`3. 这一轮被要求做到：${input.expectedOutput}`)
     if (input.instruction) lines.push(`4. 附加指令：${input.instruction}`)
-    return lines
+  } else {
+    lines.push(`1. 交接动作：${actionLabel(input)}`)
+    lines.push(`2. 这一轮动手的是：${input.toAgent}`)
+    lines.push(`3. 这一轮要做到：${input.expectedOutput}`)
+    if (input.instruction) lines.push(`4. 附加指令：${input.instruction}`)
   }
-
-  lines.push(`1. 交接动作：${actionLabel(input)}`)
-  lines.push(`2. 这一轮动手的是：${input.toAgent}`)
-  lines.push(`3. 这一轮要做到：${input.expectedOutput}`)
-  if (input.instruction) lines.push(`4. 附加指令：${input.instruction}`)
+  if (input.currentTime) lines.push(`5. 当前时间：${input.currentTime}`)
   return lines
 }
 

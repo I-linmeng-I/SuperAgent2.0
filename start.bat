@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0"
 
-rem === 安装阶段：检测到缺 Git / Node / 依赖就装（当前「装」的动作是模拟下载，不真装）。
-rem 用法（PowerShell 里直接粘）：.\start.bat           默认 -auto
-rem                            .\start.bat -mock     预览：三项都走一遍模拟下载
-rem                            .\start.bat -real     真实安装
+rem === 安装阶段：检测到缺 Git / Node / 依赖就装。
+rem 用法（PowerShell 里直接粘）：.\start.bat           默认 -auto，缺什么装什么
+rem                            .\start.bat -mock     预览：三项都走一遍模拟下载，不真的装
+rem                            .\start.bat -real     同 -auto（兼容旧用法）
 set "INSTALL_MODE=auto"
 if /i "%~1"=="-mock" set "INSTALL_MODE=mock"
 if /i "%~1"=="mock" set "INSTALL_MODE=mock"
@@ -16,6 +16,7 @@ if /i "%~1"=="auto" set "INSTALL_MODE=auto"
 if /i "%~1"=="-h" goto usage
 if /i "%~1"=="--help" goto usage
 if /i "%~1"=="-?" goto usage
+if not "%~1"=="" if /i not "%~1"=="-mock" if /i not "%~1"=="mock" if /i not "%~1"=="-real" if /i not "%~1"=="real" if /i not "%~1"=="-auto" if /i not "%~1"=="auto" echo 未知参数：%~1（可用 -mock / -real；默认 -auto）
 
 set "NEED_GIT=0"
 where git >nul 2>nul
@@ -34,12 +35,12 @@ if /i "%INSTALL_MODE%"=="mock" (
 
 rem --- 第一步：检查运行环境（先看有没有，再决定去哪下）---
 echo 检查运行环境：
-if "%NEED_GIT%"=="1" echo    Git      未安装，需要下载
-if not "%NEED_GIT%"=="1" echo    Git      已就绪
-if "%NEED_NODE%"=="1" echo    Node.js  未安装，需要下载
-if not "%NEED_NODE%"=="1" echo    Node.js  已就绪
-if "%NEED_DEPS%"=="1" echo    依赖     不完整，需要下载
-if not "%NEED_DEPS%"=="1" echo    依赖     已就绪
+if "%NEED_GIT%"=="1" echo     Git      未安装，需要下载
+if not "%NEED_GIT%"=="1" echo     Git      已就绪
+if "%NEED_NODE%"=="1" echo     Node.js  未安装，需要下载
+if not "%NEED_NODE%"=="1" echo     Node.js  已就绪
+if "%NEED_DEPS%"=="1" echo     依赖     不完整，需要下载
+if not "%NEED_DEPS%"=="1" echo     依赖     已就绪
 
 rem --- 第二步：再去哪下（官方优先，探测不通就自动换国内镜像）---
 set "NODE_URL=https://nodejs.org/dist/"
@@ -63,9 +64,9 @@ if "%NEED_DEPS%"=="1" if "%PROBE_OK%"=="0" set "NPM_REGISTRY=https://registry.np
 if "%NEED_DEPS%"=="1" if "%PROBE_OK%"=="0" set "NPM_NOTE=（官方地址不通，已自动换国内镜像）"
 :sourcesDone
 
-if /i "%INSTALL_MODE%"=="real" goto realInstall
+if /i not "%INSTALL_MODE%"=="mock" goto realInstall
 
-if not "%NEED_GIT%%NEED_NODE%%NEED_DEPS%"=="000" echo 开始下载（预览模式：只演示，不真的装）
+if not "%NEED_GIT%%NEED_NODE%%NEED_DEPS%"=="000" echo 开始下载（预览模式：只演示，不真的装）：
 if "%NEED_GIT%"=="1" call :mockDownload "Git"
 if "%NEED_GIT%"=="1" call :showSource "GIT"
 if "%NEED_NODE%"=="1" call :mockDownload "Node.js"
@@ -75,23 +76,23 @@ if "%NEED_DEPS%"=="1" call :showSource "DEPS"
 goto installDone
 
 :realInstall
-echo 开始安装（真实）：
-if "%NEED_GIT%"=="1" call :showSource "GIT"
-if "%NEED_NODE%"=="1" call :showSource "NODE"
-if "%NEED_DEPS%"=="1" call :showSource "DEPS"
+echo 开始安装（缺什么装什么）：
 if "%NEED_GIT%"=="1" (
+  call :showSource "GIT"
   call :ensureGit
   if errorlevel 1 goto setupFailed
 )
 if "%NEED_NODE%"=="1" (
+  call :showSource "NODE"
   call :ensureNode
   if errorlevel 1 goto setupFailed
 )
 if "%NEED_DEPS%"=="1" (
+  call :showSource "DEPS"
   echo 依赖缺失或不完整，正在安装（npm install）...
   call npm install --registry=%NPM_REGISTRY%
   if errorlevel 1 (
-    echo 依赖安装失败，请按上面「手动下载」的地址自查网络后重试。
+    echo 依赖安装失败，请按上面的「手动下载」地址自查网络后重试。
     goto setupFailed
   )
 )
@@ -152,13 +153,12 @@ if not defined CODEX_CLI_PATH (
 )
 
 echo.
-echo.
 
 call npm start
 set "exitCode=%errorlevel%"
 if not "%exitCode%"=="0" (
   echo.
-  echo 启动失败。
+  echo 启动失败（退出码 %exitCode%）。
   pause
 )
 exit /b %exitCode%
@@ -196,14 +196,14 @@ if /i "%~1"=="DEPS" (
 exit /b 0
 
 :usage
-echo 用法：start.bat [-auto ^| -mock ^| -real]
-echo   -auto  默认：检测缺 Git / Node / 依赖，只装缺的
-echo   -mock  预览：三项都走一遍模拟下载
-echo   -real  真实安装（Git / Node 走 winget，依赖跑 npm install）
+echo 用法：start.bat [-auto^|-mock^|-real]
+echo   -auto  默认，缺什么装什么
+echo   -mock  预览，三项都走一遍模拟下载，不真的装
+echo   -real  同 -auto（兼容旧用法）
 exit /b 0
 
 :mockDownload
-echo   %~1 准备中...
+echo   %~1 准备中…
 ping -n 2 127.0.0.1 >nul 2>nul
 echo   %~1 下载中 [==========    ] 80%%
 ping -n 2 127.0.0.1 >nul 2>nul

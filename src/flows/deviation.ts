@@ -63,13 +63,22 @@ export function buildRestartPrompt(input: {
   entryAgent: string
   /** 工作区已回退到被中止那棒开始前（由 git 快照还原） */
   workspaceReset?: boolean
+  /**
+   * 用户最近说过的话（原样，不改写）。
+   *
+   * 重开后工人手里只有 LLM 提炼过的章程 —— 如果偏离恰恰出在用户原话里某个
+   * 没被提炼成 `F*` 的细节，那条信息就永久丢了。用户本人说什么，新会话得听得见。
+   */
+  userMessage?: string
 }): string {
   const pattern = input.deviationPattern.trim()
   const reason = input.deviationReason?.trim() ?? ''
+  const userSaid = input.userMessage?.trim() ?? ''
   return [
     '[重开上下文]',
     `上次偏离：${pattern}`,
     ...(reason ? [`判定的人的交接说明：${reason}`] : []),
+    ...(userSaid ? ['用户就此说过的话（原文）：', userSaid] : []),
     `从入口角色 ${input.entryAgent} 重新开始。`,
     ...(input.workspaceReset
       ? ['被判偏离那一轮的文件改动已撤销，工作区已回退到它开始前的状态。']
@@ -78,17 +87,25 @@ export function buildRestartPrompt(input: {
   ].join('\n')
 }
 
-export type RestateOutcome = { kind: 'proceed' } | { kind: 'ask_user'; reason: string }
+export type RestateOutcome =
+  | { kind: 'proceed' }
+  /** 复述仍不对但还有额度：让它照新的口径再复述一次 */
+  | { kind: 'retry' }
+  | { kind: 'ask_user'; reason: string }
 
 /**
- * 复述短轮的处置：只有 `PASS` 才进执行轮。
+ * 复述短轮的处置。
  *
- * 复述仍偏离、或审计拿不准 → 直接转人工，**不消耗一轮执行**（§7.2）。
+ * `PASS` 进执行轮。`REJECT`（复述就没说到点上）在额度内允许**再复述一次** ——
+ * 一次没说对不等于这活没救，白扔掉一次重开太贵；额度由 `restate_round` 兜住。
+ * `UNCERTAIN`（planner 自己拿不准）不消耗执行轮，直接交人。
  */
 export function resolveRestateVerdict(
   verdict: 'PASS' | 'REJECT' | 'UNCERTAIN' | 'RESTART',
+  options: { allowRetry?: boolean } = {},
 ): RestateOutcome {
   if (verdict === 'PASS') return { kind: 'proceed' }
+  if (verdict === 'REJECT' && options.allowRetry === true) return { kind: 'retry' }
   return {
     kind: 'ask_user',
     reason: `复述未通过（${verdict}），已中断，未进入执行轮`,

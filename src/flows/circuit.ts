@@ -65,15 +65,16 @@ export type CircuitOutcome = { halt: true; reason: string } | { halt: false }
  *
  * 语义约定：**计数器是「已发生次数」**，上限 N 表示「允许 N 次」。
  *
+ * 2026-12-14 起 `auto_restart` 已退役：模型的 verdict 里不再有 `RESTART`
+ * （重开不可反悔，执行权只给用户 —— 见 `agents/decision.ts` 的 `PLANNER_VERDICTS`），
+ * 这个计数器不会被任何路径自增，判定保留只为兼容既有配置与历史数据。
+ * 现在真正兜住死循环的是 `reject_streak`：连续打回达上限就停下来问用户。
+ *
  * 两个计数器的比较符不同，因为**自增时机不同**，不是笔误：
  * - `auto_restart` 在**判定之前**自增（`auditRound` 先 `nextCounters` 再 `evaluateCircuit`），
- *   所以用 `>`：`>=` 会让默认上限 1 在第一次 `RESTART` 当场挂起，使 `inbound` 的
- *   `RESTART` 分支（重开 → 复述短轮）成为永远走不到的死代码。
- * - `restate_round` 在**判定之后**自增（`inbound` 先过熔断检查、再进 `RESTART` 分支自增），
+ *   所以用 `>`：`>=` 会让默认上限 1 在第一次 `RESTART` 当场挂起。
+ * - `restate_round` 在**判定之后**自增（`inbound` 先过熔断检查、再进 RESTART 分支自增），
  *   所以用 `>=`：第 N 次复用之前就会挂起，正好允许 N 次。
- *
- * `restate_round` 是二次保险：`auto_restart` 先拦时它通常不会触发；
- * 只有配置把 `autoRestart` 调高、允许更多次重开时，它才限制复述轮不被无限复用。
  */
 export function evaluateCircuit(
   state: CircuitState,

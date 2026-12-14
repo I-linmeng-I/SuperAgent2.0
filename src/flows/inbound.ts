@@ -2699,15 +2699,22 @@ async function runTaskRounds(
     )
     if (halted.halt) {
       await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
-      await deps.notify.askUser({
-        projectId: msg.projectId,
-        taskId,
-        userId: msg.userId,
-        text: [
-          `⚠️ 自动化已暂停：${halted.reason}（防止一直原地打转，原有进度不受影响）。`,
-          '👉 建议操作：请你参考前面的思维链，如果觉得方向没错，回复「继续」就行；想换个思路或重来，直接说你的想法或发 `/reset`。',
-        ].join('\n'),
-      })
+      await deps.notify
+        .sendHaltCard({
+          projectId: msg.projectId,
+          taskId,
+          body: [
+            `⚠️ 自动化已暂停：${halted.reason}（原有进度不受影响）。`,
+            '👉 想接着干，在话题里照常发消息就行，不用点按钮；',
+            '想换个方向从头来，点「重开任务」—— 会开一条干净会话，被判偏离那轮的改动会撤回；',
+            '想放弃这条任务，点「驳回任务」—— 工作区连同里面没做完的活一起丢掉。',
+          ].join('\n'),
+          mention: {
+            userId: msg.userId,
+            ...(msg.senderName ? { userName: msg.senderName } : {}),
+          },
+        })
+        .catch(reportFailure(deps, msg, taskId, '熔断卡片'))
       return
     }
 
@@ -2867,155 +2874,290 @@ async function runTaskRounds(
         // 记忆维护必须照跑：`UNCERTAIN` 是最常发生的出口，初始化任务每轮都判它，
         // 不跑就永远归纳不出 `project-position`，项目将卡在「未初始化」闸门里。
         await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
+        // 判定者说「这活重开才解决得了」：重开的执行权在用户，这里只把带按钮的卡片递过去，
+        // 省掉「明知方向错了还要再打回两轮」的浪费。
+        if (audit.decision.needs_restart) {
+          await deps.notify
+            .sendHaltCard({
+              projectId: msg.projectId,
+              taskId,
+              body: [
+                '⚠️ 判定者认为当前方向已经跑偏，接着修大概率还是同一个错理解。',
+                `他的话：${audit.decision.reason}`,
+                '👉 想接着聊，照常发消息就行；想换一条干净会话从头来，点「重开任务」。',
+              ].join('\n'),
+              mention: {
+                userId: msg.userId,
+                ...(msg.senderName ? { userName: msg.senderName } : {}),
+              },
+            })
+            .catch(reportFailure(deps, msg, taskId, '建议重开的熔断卡片'))
+        }
         return
       }
       case 'RESTART': {
-        await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
-
-        // 文件那一半：fork 出新会话之后，把工作区退回**被判偏离那一棒**开始前的样子。
-        // 会话是白纸、文件却留着偏离产物的话，重开的工人会直接在错的结果上继续。
-        // 还原失败不拦重开（会话已经换了），但必须让用户知道文件没退。
-        const roundSnapshot = snapshotForTurn(deps, msg.projectId, taskId, run.turnSeq)
-        let workspaceReset = false
-        if (deps.git !== undefined && roundSnapshot !== undefined) {
-          try {
-            const restored = await deps.git.restoreSnapshotFrom(
-              msg.projectId,
-              taskId,
-              roundSnapshot,
-            )
-            workspaceReset = true
-            console.log(
-              `[deviation] 已还原被判偏离那棒的工作区 task=${taskId} removed=${restored.removedFiles.length}`,
-            )
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error)
-            console.warn(`[deviation] 工作区还原失败 task=${taskId}: ${reason}`)
-            await deps.notify
-              .sendText({
-                projectId: msg.projectId,
-                taskId,
-                sourceId: `deviation-restore:${msg.messageId}`,
-                text: withWorktreeNotice(
-                  `偏离重开：没能把工作区回退到这一轮开始前（${reason}）。` +
-                    '重开的工人会直接在现有文件上继续，合并前请确认。',
-                  deps.worktreePathFor(msg.projectId, taskId),
-                ),
-                ...mentionField(msg),
-              })
-              .catch(reportFailure(deps, msg, taskId, '偏离重开的工作区回退还失败通知'))
-          }
-        }
-
-        const entry =
-          snapshot.workflow.find((role) => role.isEntry)?.role ?? current
-        const restartText = buildRestartPrompt({
+        // 模型已不能产出 `RESTART`（见 `PLANNER_VERDICTS`），这条路只留给历史数据与夹具；
+        // 用户点「重开任务」按钮走的是同一个 `restartTaskFlow`。
+        const recentUserText = latestUserText(deps, msg.projectId, taskId)
+        restateRounds += 1
+        const restarted = await restartTaskFlow(deps, msg, taskId, {
+          snapshot,
+          current,
+          detail,
+          runTurnSeq: run.turnSeq,
           deviationPattern: audit.decision.deviation_pattern ?? '未说明',
           deviationReason: audit.decision.reason,
-          entryAgent: entry,
-          ...(workspaceReset ? { workspaceReset: true } : {}),
+          ...(recentUserText ? { userMessage: recentUserText } : {}),
+          restateRounds,
         })
-
-        // 复述短轮（Restate-before-Act，§7.2）：重开后先让工人**只读**复述「目标 + 避坑点」，
-        // 再由 planner 判复述对不对。判对才进执行轮；判错直接转人工，不再空转重开。
-        // 自增放在判定之后：`evaluateCircuit` 的 `restate_round` 用 `>=`，上限 N 恰好允许 N 次。
-        restateRounds += 1
-        // 复述短轮只读但同样可能跑很久，进度播报一并接上（§9.2.1）
-        const restateProgressReport = progressReportFromLimits(deps.limits, deps.notify)
-        const restateRun = await runWorkerRound(
-          {
-            runtime: deps.runtime,
-            transcript: deps.transcript,
-            git: deps.git,
-            ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
-          },
-          {
-            projectId: msg.projectId,
-            taskId,
-            worktreePath: deps.worktreePathFor(msg.projectId, taskId),
-            toAgent: entry,
-            userMessage: restartText,
-            memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
-            charterText: renderCharterText(snapshot),
-            expectedOutput: '只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行',
-            // 复述短轮同样是工人会话，恒取 `worker` 角色块，避免工作流入口叫 `planner` 时串台
-            ...(deps.roleBlockFor('worker') ? { roleBlock: deps.roleBlockFor('worker') } : {}),
-            ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
-            ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
-            ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
-            restate: true,
-            ...(restateProgressReport ? { progressReport: restateProgressReport } : {}),
-          },
-        )
-        await writeBackWorkerSession(deps, msg, taskId, snapshot, restateRun)
-
-        if (restateRun.stalled) {
-          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
-          await deps.notify.askUser({
-            projectId: msg.projectId,
-            taskId,
-            userId: msg.userId,
-            text: `[planner] 复述短轮续跑 ${restateRun.nudgeCount} 次仍未收敛，先停在这里。请给更具体的指令，或发 /reset 重开。`,
-          })
-          return
+        if (restarted.kind === 'proceed') {
+          input = 'worker'
+          payload = restarted.payload
+          continue
         }
-
-        // 复述轮是只读轮：不跑门禁、不读清单，避免拿「没写 gates.json」误判。
-        const restateAudit = await auditRound(
-          {
-            runtime: deps.runtime,
-            transcript: deps.transcript,
-            notify: deps.notify,
-            loadSnapshot: deps.loadSnapshot,
-            circuit: () => ({
-              counters: snapshot.charter.counters,
-              nudgeCount: 0,
-              restateRound: restateRounds,
-            }),
-          },
-          {
-            projectId: msg.projectId,
-            taskId,
-            worktreePath: deps.worktreePathFor(msg.projectId, taskId),
-            action: 'worker',
-            fromAgent: entry,
-            toAgent: entry,
-            workerOutput: restateRun.text,
-            mode: 'audit_restate',
-            restateRound: restateRounds,
-            ...(restateRun.roundChanges === undefined
-              ? {}
-              : { roundChanges: restateRun.roundChanges }),
-            ...(restateRun.contextUsage === undefined
-              ? {}
-              : { contextUsage: restateRun.contextUsage }),
-            detail,
-            ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
-            ...(deps.toolsFor(msg.projectId, 'planner')
-              ? { tools: deps.toolsFor(msg.projectId, 'planner') }
-              : {}),
-          },
-        )
-
-        const outcome = resolveRestateVerdict(restateAudit.decision.verdict)
-        if (outcome.kind === 'ask_user') {
-          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
-          await deps.notify.askUser({
-            projectId: msg.projectId,
-            taskId,
-            userId: msg.userId,
-            text: `自动化已暂停：${outcome.reason}。回复「继续」或发 /reset。`,
-          })
-          return
-        }
-
-        // 复述通过：把它当成下一棒的执行输入，接着跑执行轮。
-        input = 'worker'
-        payload = restateRun.text
-        continue
+        return
       }
     }
   }
 
   throw new HarnessError('runtime', `task ${taskId} exceeded ${maxRounds} rounds in one inbound`)
+}
+
+/**
+ * 用户点了熔断卡上的「重开任务」。
+ *
+ * 重开不可反悔，所以入口只有用户（见 `PLANNER_VERDICTS`）：模型最多在
+ * `needs_restart` 里建议，按不按是用户的事。这里复用 `restartTaskFlow`，
+ * 复述通过后接着跑执行轮。
+ */
+export async function restartTask(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  options: { deviationPattern?: string; deviationReason?: string } = {},
+): Promise<{ kind: 'proceed' | 'stop'; message: string }> {
+  const snapshot = await deps.loadSnapshot(msg.projectId, taskId)
+  const detail = deps.detailFor ? await deps.detailFor(msg.projectId, taskId) : undefined
+  const current = snapshot.charter.current_agent || snapshot.workflow[0]?.role || 'worker'
+  const outcome = await restartTaskFlow(deps, msg, taskId, {
+    snapshot,
+    current,
+    ...(detail === undefined ? {} : { detail }),
+    deviationPattern: options.deviationPattern ?? '由用户主动重开：上一轮方向已跑偏',
+    deviationReason: options.deviationReason ?? '用户点了「重开任务」按钮',
+    ...(latestUserText(deps, msg.projectId, taskId)
+      ? { userMessage: latestUserText(deps, msg.projectId, taskId)! }
+      : {}),
+    restateRounds: 0,
+  })
+  if (outcome.kind === 'stop') {
+    return { kind: 'stop', message: '已重开会话，但复述没过（已把详情发到话题里）。' }
+  }
+  // 复述原文已在工人会话历史里，不再当用户消息落盘（否则 `memory-agent` 会把
+  // 模型的复述误当成用户说过的话）
+  await continueTask(deps, msg, taskId, outcome.payload, { recordUserTurn: false })
+  return { kind: 'proceed', message: '已重开会话并从入口角色接着干。' }
+}
+
+type RestartTaskOutcome = { kind: 'proceed'; payload: string } | { kind: 'stop' }
+
+/**
+ * 用户最近一条原话（`speaker_role = 'user'`）。
+ *
+ * 重开包必须带上它：新会话是白纸，工人手里只有 LLM 提炼过的章程；如果偏离恰恰出在
+ * 用户原话里某个没被提炼成 `F*` 的细节，那条信息就永久丢了。
+ */
+function latestUserText(
+  deps: InboundDeps,
+  projectId: string,
+  taskId: string,
+): string | undefined {
+  try {
+    const last = deps.transcript.lastTurn(projectId, taskId)
+    return last !== undefined && last.speakerRole === 'user' ? last.content : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 重开一条干净会话（销毁工人会话 + 回退工作区 + 只读复述 + 复述审校）。
+ *
+ * 两个调用方共用：内部流转（历史数据 / 夹具里的 `RESTART`），以及用户点熔断卡上的
+ * 「重开任务」按钮。重开不可反悔，所以**只有用户能触发**（见 `PLANNER_VERDICTS`）。
+ *
+ * 复述判 `REJECT` 时在额度内再给一次重说机会：一次没说对不等于这活没救，
+ * 白扔掉一次重开太贵。`UNCERTAIN`（判定者自己也拿不准）直接交人。
+ */
+async function restartTaskFlow(
+  deps: InboundDeps,
+  msg: InboundMessage,
+  taskId: string,
+  options: {
+    snapshot: TaskSnapshot
+    current: string
+    detail?: AnnounceDetail
+    /** 被判偏离那一轮；按钮触发时没有，就不动工作区 */
+    runTurnSeq?: number
+    deviationPattern: string
+    deviationReason: string
+    userMessage?: string
+    /** 本次 inbound 内已用掉的复述轮次数 */
+    restateRounds: number
+  },
+): Promise<RestartTaskOutcome> {
+  const { snapshot } = options
+  await deps.runtime.restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
+
+  // 文件那一半：fork 出新会话之后，把工作区退回**被判偏离那一棒**开始前的样子。
+  // 会话是白纸、文件却留着偏离产物的话，重开的工人会直接在错的结果上继续。
+  // 还原失败不拦重开（会话已经换了），但必须让用户知道文件没退。
+  let workspaceReset = false
+  if (options.runTurnSeq !== undefined && deps.git !== undefined) {
+    const roundSnapshot = snapshotForTurn(deps, msg.projectId, taskId, options.runTurnSeq)
+    if (roundSnapshot !== undefined) {
+      try {
+        const restored = await deps.git.restoreSnapshotFrom(msg.projectId, taskId, roundSnapshot)
+        workspaceReset = true
+        console.log(
+          `[deviation] 已还原被判偏离那棒的工作区 task=${taskId} removed=${restored.removedFiles.length}`,
+        )
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        console.warn(`[deviation] 工作区还原失败 task=${taskId}: ${reason}`)
+        await deps.notify
+          .sendText({
+            projectId: msg.projectId,
+            taskId,
+            sourceId: `deviation-restore:${msg.messageId}`,
+            text: withWorktreeNotice(
+              `偏离重开：没能把工作区回退到这一轮开始前（${reason}）。` +
+                '重开的工人会直接在现有文件上继续，合并前请确认。',
+              deps.worktreePathFor(msg.projectId, taskId),
+            ),
+            ...mentionField(msg),
+          })
+          .catch(reportFailure(deps, msg, taskId, '偏离重开的工作区回退还失败通知'))
+      }
+    }
+  }
+
+  const entry = snapshot.workflow.find((role) => role.isEntry)?.role ?? options.current
+  const restartText = buildRestartPrompt({
+    deviationPattern: options.deviationPattern,
+    deviationReason: options.deviationReason,
+    entryAgent: entry,
+    ...(workspaceReset ? { workspaceReset: true } : {}),
+    ...(options.userMessage ? { userMessage: options.userMessage } : {}),
+  })
+
+  // 复述额度：`restateRound` 是「允许几次」，这里额外 +1 给一次重说机会。
+  const maxAttempts = Math.max(1, deps.limits?.circuit?.restate_round ?? 1) + 1
+  const restateProgressReport = progressReportFromLimits(deps.limits, deps.notify)
+  let attempt = 0
+  let lastText = ''
+
+  while (attempt < maxAttempts) {
+    attempt += 1
+    const restateRound = options.restateRounds + (attempt - 1)
+
+    const restateRun = await runWorkerRound(
+      {
+        runtime: deps.runtime,
+        transcript: deps.transcript,
+        git: deps.git,
+        ...(deps.listChangedFiles ? { listChangedFiles: deps.listChangedFiles } : {}),
+      },
+      {
+        projectId: msg.projectId,
+        taskId,
+        worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+        toAgent: entry,
+        // 第二轮复述时把上一轮的偏差也带上，否则它会照着同一个理解再说一遍
+        userMessage:
+          attempt === 1
+            ? restartText
+            : `${restartText}\n\n上次复述没通过：${lastText.trim().slice(0, 200)}`,
+        memoryText: snapshot.workerMemoryText ?? snapshot.memoryText,
+        charterText: renderCharterText(snapshot),
+        expectedOutput: '只输出 3–5 行「本轮目标 + 避坑点」即停，不动手修改或执行',
+        // 复述短轮同样是工人会话，恒取 `worker` 角色块，避免工作流入口叫 `planner` 时串台
+        ...(deps.roleBlockFor('worker') ? { roleBlock: deps.roleBlockFor('worker') } : {}),
+        ...(deps.limits?.watchdog ? { watchdog: deps.limits.watchdog } : {}),
+        ...(deps.limits?.nudgeLimit !== undefined ? { nudgeLimit: deps.limits.nudgeLimit } : {}),
+        ...(deps.limits?.turnTimeoutMs !== undefined ? { timeoutMs: deps.limits.turnTimeoutMs } : {}),
+        restate: true,
+        ...(restateProgressReport ? { progressReport: restateProgressReport } : {}),
+      },
+    )
+    await writeBackWorkerSession(deps, msg, taskId, snapshot, restateRun)
+    lastText = restateRun.text
+
+    if (restateRun.stalled) {
+      await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
+      await deps.notify.askUser({
+        projectId: msg.projectId,
+        taskId,
+        userId: msg.userId,
+        text: `复述短轮续跑 ${restateRun.nudgeCount} 次仍未收敛，先停在这里。请给更具体的指令，或点点面板上的重开。`,
+      })
+      return { kind: 'stop' }
+    }
+
+    // 复述轮是只读轮：不跑门禁、不读清单，避免拿「没写 gates.json」误判。
+    const restateAudit = await auditRound(
+      {
+        runtime: deps.runtime,
+        transcript: deps.transcript,
+        notify: deps.notify,
+        loadSnapshot: deps.loadSnapshot,
+        circuit: () => ({
+          counters: snapshot.charter.counters,
+          nudgeCount: 0,
+          restateRound,
+        }),
+      },
+      {
+        projectId: msg.projectId,
+        taskId,
+        worktreePath: deps.worktreePathFor(msg.projectId, taskId),
+        action: 'worker',
+        fromAgent: entry,
+        toAgent: entry,
+        workerOutput: restateRun.text,
+        mode: 'audit_restate',
+        restateRound,
+        ...(restateRun.roundChanges === undefined
+          ? {}
+          : { roundChanges: restateRun.roundChanges }),
+        ...(restateRun.contextUsage === undefined
+          ? {}
+          : { contextUsage: restateRun.contextUsage }),
+        ...(options.detail === undefined ? {} : { detail: options.detail }),
+        ...(deps.roleBlockFor('planner') ? { roleBlock: deps.roleBlockFor('planner') } : {}),
+        ...(deps.toolsFor(msg.projectId, 'planner')
+          ? { tools: deps.toolsFor(msg.projectId, 'planner') }
+          : {}),
+      },
+    )
+
+    const outcome = resolveRestateVerdict(restateAudit.decision.verdict, {
+      allowRetry: attempt < maxAttempts,
+    })
+    if (outcome.kind === 'proceed') {
+      return { kind: 'proceed', payload: restateRun.text }
+    }
+    if (outcome.kind === 'retry') continue
+
+    await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
+    await deps.notify.askUser({
+      projectId: msg.projectId,
+      taskId,
+      userId: msg.userId,
+      text: `自动化已暂停：${outcome.reason}。回复「继续」或发 /reset。`,
+    })
+    return { kind: 'stop' }
+  }
+
+  return { kind: 'stop' }
 }

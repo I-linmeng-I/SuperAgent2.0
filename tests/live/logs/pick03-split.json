@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=路径与风格已定，别再问用户：直接按推荐的纯静态HTML+极简留白铺上去，回来只说改了哪里、怎么验证。",
+    "ms": 127143,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=别把技术栈和风格抛给小白用户，用你推荐的纯静态HTML+极简风直接铺上，完成说明改动与验证。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 63,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户是小白不懂代码，别让ta在框架/风格里做选择；按你推荐的极简风格+纯HTML/CSS直接做完，并说明这轮改了什么、如何验证"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 50,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=路径与风格已定，别再问用户：直接按推荐的纯静态HTML+极简留白铺上去，回来只说改了哪里、怎么验证。"
+      }
+    ]
+  }
+]

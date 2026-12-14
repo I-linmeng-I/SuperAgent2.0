@@ -92,6 +92,13 @@ export interface PanelDataSource {
   /** 经共享结算流水线直接提交或驳回任务 */
   settleTask?(input: SettleTaskInput): Promise<SettleTaskResult>
   /**
+   * 重开任务（销毁工人会话 + 回退工作区 + 复述）。
+   *
+   * 重开不可反悔 —— 这是它唯一的人工入口之一（另一个是话题里的熔断卡按钮），
+   * 模型只能建议（`needs_restart`），不能自己按下。
+   */
+  restartTask?(input: { projectId: string; taskId: string }): Promise<{ message: string }>
+  /**
    * 在系统文件管理器里打开一个文件夹（任务 worktree 的一键入口）。
    *
    * 只接受绝对路径且必须是存在的目录；未提供时接口 501、前端只显示纯文本路径。

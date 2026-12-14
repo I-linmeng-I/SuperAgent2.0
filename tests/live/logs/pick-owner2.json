@@ -1,0 +1,66 @@
+[
+  {
+    "id": "AUD-PICK-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人问的是视觉风格，画像里只有「代码小白」→ 这一面画像没覆盖，停下问他",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=引导页文案与图示已完成，只差视觉风格。三种方案等你挑，直接回「1」「2」或「3」（不确定就选1），选完继续铺上去。",
+    "ms": 17035,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 51,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=文案与图示已完成，只剩视觉风格这一项需要你来定：直接回「1」「2」或「3」就行，选完我让它接着铺上去。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 43,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=文案与图示已就绪，3种视觉风格待你选1/2/3，选定即铺上；外观取舍归你，暂不替你定。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 57,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=引导页文案与图示已完成，只差视觉风格。三种方案等你挑，直接回「1」「2」或「3」（不确定就选1），选完继续铺上去。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户不懂代码，别抛技术选项。就按推荐的纯静态HTML+极简风格直接铺上引导页，回来说明改了什么、怎么验证。",
+    "ms": 52918,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 41,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=无需再问：技术栈用静态HTML+CSS、风格取极简，直接铺好页面并回报改动与验证。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 48,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=风格与实现路径前两轮已定：极简+纯静态HTML/CSS。用户不懂代码，不必再问，直接铺上并自测。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 53,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户不懂代码，别抛技术选项。就按推荐的纯静态HTML+极简风格直接铺上引导页，回来说明改了什么、怎么验证。"
+      }
+    ]
+  }
+]

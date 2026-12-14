@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=本轮只抛技术栈与风格二选一给不懂代码的用户，页面没铺。下一轮直接按推荐方案（静态HTML+极简）做完，并说明改了哪、怎么验。",
+    "ms": 59927,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 54,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户是小白，不必让他选技术栈：直接按推荐的纯静态HTML+极简风格把引导页铺上去，并说明改了什么、怎么验证。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术栈用推荐的静态方案直接开工，风格先做极简版给用户看，别再让小白选技术栈，看完再调。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 62,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=本轮只抛技术栈与风格二选一给不懂代码的用户，页面没铺。下一轮直接按推荐方案（静态HTML+极简）做完，并说明改了哪、怎么验。"
+      }
+    ]
+  }
+]

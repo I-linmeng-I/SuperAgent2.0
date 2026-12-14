@@ -89,13 +89,13 @@ describe('RESTART 分支的复述短轮', () => {
 
     await continueTask(hAgain.deps, msg(), TASK, '这个方向不对，重来')
 
-    expect(hAgain.notify.askUser).toHaveBeenCalledTimes(1)
-    const asked = hAgain.notify.askUser.mock.calls[0]?.[0] as { text: string }
-    expect(asked.text).toContain('复述轮已用尽')
+    expect(hAgain.notify.sendHaltCard).toHaveBeenCalledTimes(1)
+    const asked = hAgain.notify.sendHaltCard.mock.calls[0]?.[0] as { body: string }
+    expect(asked.body).toContain('复述轮已用尽')
     expect(hAgain.notify.sendMergeCard).not.toHaveBeenCalled()
   })
 
-  it('RESTART-03 复述被判 REJECT → 立即找人，不进执行轮', async () => {
+  it('RESTART-03 复述被判 REJECT → 在额度内再复述一次，仍不对才找人', async () => {
     const h = makeInboundHarness({
       // REJECT 必须引用真实存在的条款 id，`allowedFactIds` 取 active 的
       // confirmed_facts 与 NG1..NGn，这里给一条 non_goal 供引用。
@@ -107,14 +107,20 @@ describe('RESTART 分支的复述短轮', () => {
           reason: '复述没抓住目标',
           cited_fact_ids: ['NG1'],
         }),
+        decisionFixture({
+          verdict: 'REJECT',
+          reason: '第二次复述仍然没抓住目标',
+          cited_fact_ids: ['NG1'],
+        }),
       ],
-      workerReplies: ['第一轮产出', '复述：偏了'],
+      workerReplies: ['第一轮产出', '复述：偏了', '复述：还是偏'],
     })
 
     await continueTask(h.deps, msg(), TASK, '这个方向不对，重来')
 
     expect(h.runtimeRestart).toHaveBeenCalledTimes(1)
-    expect(h.workerPrompts.length).toBe(2)
+    // 首棒 + 两次复述：一次没说对不等于这活没救，但也不能无限复述
+    expect(h.workerPrompts.length).toBe(3)
     expect(h.notify.askUser).toHaveBeenCalledTimes(1)
     const asked = h.notify.askUser.mock.calls[0]?.[0] as { text: string }
     expect(asked.text).toContain('复述未通过')

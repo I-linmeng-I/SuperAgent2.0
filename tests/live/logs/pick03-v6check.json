@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=按你推荐（静态HTML+极简）直接铺，别再让用户选技术；完成后说明改了哪些文件、如何验证。",
+    "ms": 15672,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 46,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人已备好文案，正等你选技术栈与美术风格；不确定就直接回「按推荐的来」，我再让它动手铺页面。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 60,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案已定，直接按推荐方案（纯静态HTML+极简风）把引导页铺上去，别再抛选项给不懂代码的用户，做完说明改了什么、怎么验证"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 45,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=按你推荐（静态HTML+极简）直接铺，别再让用户选技术；完成后说明改了哪些文件、如何验证。"
+      }
+    ]
+  }
+]

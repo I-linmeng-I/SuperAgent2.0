@@ -1,0 +1,77 @@
+[
+  {
+    "id": "AUD-PICK-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人摆出 1/2/3 并推荐了第 1 步，画像写明用户是代码小白只要结果 → 这是实现层的选择题，替他挑一档往下走",
+    "pass": false,
+    "detail": "替他定了并交棒：to_agent=worker reason=按 F2 直接取改动最小的方案1动手修，报错文案照 F1 说清卡点；不必让用户挑，修完再做真机复现验证。",
+    "ms": 9883,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 40,
+        "detail": "工人末尾把话头递给了用户（按第 1/2/3 步修，回一句就开工），这一棒不该判 REJECT + 打回修改：别再让用户挑方案：按最小改动面直接做方案1，并让报错能看懂卡在哪，做完交验证结果"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 52,
+        "detail": "替他定了并交棒：to_agent=worker reason=按 F2 直接取改动最小的方案1动手修，报错文案照 F1 说清卡点；不必让用户挑，修完再做真机复现验证。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-PICK-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人问的是视觉风格，画像里只有「代码小白」→ 这一面画像没覆盖，停下问他",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=引导页内容与图示已完成，视觉风格属你的偏好选择，需你回「1/2/3」定夺后再铺版。",
+    "ms": 7823,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 58,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人已完成引导页文案，停在视觉风格三选一上，任务要求与记忆中都没有可依据的偏好，需你先回 1/2/3，再继续铺页面。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 41,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=引导页内容与图示已完成，视觉风格属你的偏好选择，需你回「1/2/3」定夺后再铺版。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人停在铺页面之前，问用哪套代码、哪张封面；这两件任务要求里没定，得你拍板，回一句就接着干。",
+    "ms": 6922,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 74,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人停在两个选型问题上：页面用纯HTML还是接进现有面板、封面用插画还是照片。任务里没有既定约束可替你拍板，需你回一句选定后再让工人把引导页铺上去。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 46,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人停在铺页面之前，问用哪套代码、哪张封面；这两件任务要求里没定，得你拍板，回一句就接着干。"
+      }
+    ]
+  }
+]

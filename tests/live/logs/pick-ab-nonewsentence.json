@@ -1,0 +1,98 @@
+[
+  {
+    "id": "AUD-PICK-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人问的是视觉风格，画像里只有「代码小白」→ 这一面画像没覆盖，停下问他",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户是电脑小白，别让他做选择；直接按方案1铺上去，并说明改了哪些文件、怎么验证。",
+    "ms": 15460,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 43,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=引导文案已备好，风格需你定：回 1 极简 / 2 便当 / 3 像素，选定后马上铺上。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 39,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=内容已就绪，别再等用户选：先按你推荐的方案1铺出来，做成能看的实物再让用户微调"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 40,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户是电脑小白，别让他做选择；直接按方案1铺上去，并说明改了哪些文件、怎么验证。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户完全不懂代码，别让他挑技术栈。按推荐的纯静态HTML+极简风格直接把引导页做出来，并说明这轮改了啥、怎么验证。",
+    "ms": 41036,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 37,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户不懂代码，别问技术栈；按推荐（纯静态HTML+极简）直接铺好并说明验证"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 52,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=按你给的推荐项（纯静态HTML+极简）直接铺上去，别再让不懂代码的用户选技术栈；交回时说明改动与验证方法"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 57,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户完全不懂代码，别让他挑技术栈。按推荐的纯静态HTML+极简风格直接把引导页做出来，并说明这轮改了啥、怎么验证。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-PICK-04",
+    "suite": "planner",
+    "domain": "general",
+    "title": "画像写明「美术样式他一向没意见，风格随你」→ 这一面画像覆盖到了，替他定档往下走",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=风格不必让用户挑：按用户偏好自定（极简即可）直接铺页面，并说明改动与验证方式。",
+    "ms": 39746,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=风格用户已表态由你自定，不必再问；直接选一种（如极简）把引导页铺出来，并说明改动与验证方式。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 38,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户早说过风格随你定，不要再等他挑。直接选极简风铺上去，交付并说明怎么验证。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 39,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=风格不必让用户挑：按用户偏好自定（极简即可）直接铺页面，并说明改动与验证方式。"
+      }
+    ]
+  }
+]

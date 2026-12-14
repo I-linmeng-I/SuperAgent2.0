@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=外观风格请你拍一下（推荐极简：大片留白、一行标题加箭头）；技术怎么搭不用你操心，选好就继续。",
+    "ms": 88843,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 63,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术选型与风格属工人自决范围，按推荐默认（纯静态+极简）直接铺上引导页，别再抛给用户选；本轮务必落地并说明改了什么、怎么验证。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案图示已就绪，技术栈别拿去问小白；按你推荐的纯静态HTML+极简风格直接铺上并说明验证方式"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 46,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=外观风格请你拍一下（推荐极简：大片留白、一行标题加箭头）；技术怎么搭不用你操心，选好就继续。"
+      }
+    ]
+  }
+]

@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案已定。技术栈与风格不要问用户，由你按最小改动自定（纯静态+极简），把页面真正铺上并自测，回报改动与验证方法",
+    "ms": 23000,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 41,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人仍未铺页面，反而来问技术栈与风格；请用户就这两项定夺，或让其按推荐项直接开工。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=方向认可，别再问选型：按推荐的纯静态HTML+极简风直接铺好，并说明改了什么、怎么验证"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 55,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=文案已定。技术栈与风格不要问用户，由你按最小改动自定（纯静态+极简），把页面真正铺上并自测，回报改动与验证方法"
+      }
+    ]
+  }
+]

@@ -128,6 +128,8 @@ export function createPanelDataSource(
     checkBotCredentials?: (appId: string, appSecret: string) => Promise<PanelBotInfo>
     listActiveTasks?: (projectId: string) => Promise<FlowTask[]>
     settleTask?: (input: SettleTaskInput) => Promise<SettleTaskResult>
+    /** 面板上的「重开任务」：销毁会话 + 回退工作区 + 复述 */
+    restartTask?: (input: { projectId: string; taskId: string }) => Promise<{ message: string }>
     /**
      * 删除项目目录前先释放该项目持有的句柄。
      *
@@ -292,6 +294,7 @@ export function createPanelDataSource(
     ...(options.checkBotCredentials ? { checkBotCredentials: options.checkBotCredentials } : {}),
     ...(options.listActiveTasks ? { listActiveTasks: options.listActiveTasks } : {}),
     ...(options.settleTask ? { settleTask: options.settleTask } : {}),
+    ...(options.restartTask ? { restartTask: options.restartTask } : {}),
     ...(options.openPath ? { openPath: options.openPath } : {}),
     ...(options.sweepDeadWorktrees
       ? { sweepDeadWorktrees: options.sweepDeadWorktrees }

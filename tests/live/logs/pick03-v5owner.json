@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术栈别问用户，自己定纯静态；风格按推荐极简先做，本轮把引导页铺上去并说明改动与验证。",
+    "ms": 43935,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 46,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=技术栈属技术决定不必问你，由工人按推荐自定；美术风格请你挑一个（推荐极简），回一句就继续铺。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 49,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术栈属实现细节，用户是纯小白看不懂；直接用推荐的极简静态方案铺上去，做完把可见效果交给用户调整。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术栈别问用户，自己定纯静态；风格按推荐极简先做，本轮把引导页铺上去并说明改动与验证。"
+      }
+    ]
+  }
+]

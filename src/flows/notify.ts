@@ -922,6 +922,36 @@ export class Notifier {
   }
 
   /**
+   * 熔断卡：自动化停下、请用户定去向。
+   *
+   * 重开会销毁工人会话、可能丢弃工作区改动，是这套系统里唯一不可反悔的动作，
+   * 所以它只由一个按钮触发，不由模型判。驳回 = 丢弃工作区、关掉任务。
+   * 「想接着说」不需要按钮 —— 用户在话题里照常发消息就等于选它。
+   */
+  async sendHaltCard(input: {
+    projectId: string
+    taskId: string
+    body: string
+    mention?: { userId: string; userName?: string }
+  }): Promise<void> {
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      title: '自动化已暂停：等你定去向',
+      body: input.body,
+      elements: renderBodyElements(input.body),
+      tone: 'warning',
+      buttons: [
+        { action: 'restart-task', label: '重开任务', type: 'primary' },
+        { action: 'reject-task', label: '驳回任务', type: 'danger' },
+      ],
+      ...(input.mention
+        ? { mention: { userId: input.mention.userId, ...(input.mention.userName ? { userName: input.mention.userName } : {}) } }
+        : {}),
+    })
+  }
+
+  /**
    * 发「基线工作区待处理」卡：git 因基线脏拒绝合并时，让用户选提交还是丢弃。
    *
    * 不是审批卡 —— 按钮换成两个自助选项，回复同一个任务，点了就继续合并。

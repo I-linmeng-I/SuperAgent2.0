@@ -134,17 +134,19 @@ main > .empty { column-span: all; }
 .btn:hover:not(:disabled) { background: rgba(88,166,255,.18); }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.danger { color: var(--down); background: rgba(248,81,73,.08); border-color: rgba(248,81,73,.45); }
+.btn.warn { color: var(--degraded); background: rgba(210,153,34,.1); border-color: rgba(210,153,34,.45); }
 .tasks { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
 .tasks-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .tasks-title { font-size: 12px; font-weight: 600; }
 .task-list { display: grid; gap: 7px; }
-.task-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-elev-2); }
-.task-main { min-width: 0; flex: 1; }
-.task-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-row { display: grid; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-elev-2); }
+.task-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.task-title { flex: 0 1 auto; min-width: 0; max-width: 55%; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-meta { margin-top: 3px; color: var(--text-dim); font: 11px var(--mono); overflow-wrap: anywhere; }
-.task-path { display: block; margin-top: 3px; max-width: 100%; color: var(--accent); font: 11px var(--mono); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-head .task-meta { flex: none; margin-top: 0; white-space: nowrap; }
+.task-path { display: block; max-width: 100%; color: var(--accent); font: 11px var(--mono); text-decoration: none; overflow-wrap: anywhere; }
 a.task-path:hover { text-decoration: underline; }
-.task-actions { display: flex; gap: 6px; flex: none; }
+.task-actions { display: flex; gap: 6px; flex: none; margin-left: auto; }
 .task-actions .btn { margin-left: 0; }
 .task-empty, .task-error { font-size: 12px; color: var(--text-dim); padding: 6px 0; }
 .task-error { color: var(--down); display: flex; align-items: center; gap: 8px; }
@@ -1480,7 +1482,13 @@ async function settleTask(projectId, taskId, action) {
     }
     taskMessages.set(projectId, {
       ok: true,
-      text: (result && result.message) || (action === 'approve' ? '任务已提交。' : '任务已驳回。'),
+      text:
+        (result && result.message) ||
+        (action === 'approve'
+          ? '任务已提交。'
+          : action === 'restart'
+            ? '已重开会话。'
+            : '任务已驳回。'),
     });
   } catch (err) {
     taskMessages.set(projectId, { ok: false, text: '操作失败：' + (err.message || String(err)) });
@@ -1530,23 +1538,39 @@ function taskControls(projectId) {
     const list = el('div', 'task-list');
     for (const task of tasks) {
       const row = el('div', 'task-row');
-      const main = el('div', 'task-main');
+      const head = el('div', 'task-head');
       const title = el('div', 'task-title', task.title || task.taskId);
       title.title = task.title || task.taskId;
-      main.append(title, el('div', 'task-meta',
+      head.append(title, el('div', 'task-meta',
         task.taskId + ' · ' + task.phase + ' · ' + (task.currentAgent || '—')));
-      if (task.worktreePath) main.append(taskPathNode(task.worktreePath));
       const actions = el('div', 'task-actions');
       const approvePending = pendingTaskActions.has(projectId + '/' + task.taskId + '/approve');
       const rejectPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/reject');
+      const restartPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/restart');
+      const busy = approvePending || rejectPending || restartPending;
+      const restart = el('button', 'btn warn', restartPending ? '重开中…' : '重开');
       const approve = el('button', 'btn', approvePending ? '提交中…' : '提交');
       const reject = el('button', 'btn danger', rejectPending ? '驳回中…' : '驳回');
-      approve.disabled = approvePending || rejectPending;
-      reject.disabled = approvePending || rejectPending;
-      approve.addEventListener('click', () => void settleTask(projectId, task.taskId, 'approve'));
-      reject.addEventListener('click', () => void settleTask(projectId, task.taskId, 'reject'));
-      actions.append(approve, reject);
-      row.append(main, actions);
+      restart.disabled = busy;
+      approve.disabled = busy;
+      reject.disabled = busy;
+      restart.title = '销毁当前会话、撤销本轮改动，从入口角色重来。不可撤销。';
+      restart.addEventListener('click', () => {
+        if (!window.confirm('重开会销毁当前会话并撤销本轮改动，不可撤销。继续？')) return;
+        void settleTask(projectId, task.taskId, 'restart');
+      });
+      approve.addEventListener('click', () => {
+        if (!window.confirm('提交会合并本任务改动到主线并结单，确认提交？')) return;
+        void settleTask(projectId, task.taskId, 'approve');
+      });
+      reject.addEventListener('click', () => {
+        if (!window.confirm('驳回会丢弃本任务的改动并作废任务，不可撤销。继续？')) return;
+        void settleTask(projectId, task.taskId, 'reject');
+      });
+      actions.append(approve, restart, reject);
+      head.append(actions);
+      row.append(head);
+      if (task.worktreePath) row.append(taskPathNode(task.worktreePath));
       list.append(row);
     }
     wrap.append(list);

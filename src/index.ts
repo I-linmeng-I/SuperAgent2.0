@@ -997,6 +997,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         return tasks.map((task) => ({ ...task, running }))
       },
       settleTask: flows.settleTask,
+      restartTask: flows.restartTask,
       // 面板手动刷新时顺手扫一遍死 worktree（单飞，不阻塞响应）
       sweepDeadWorktrees: () => worktreeSweeper.schedule(),
       // 「Active 任务」里的路径链接：拉起系统文件管理器（只本机回环、只开已存在的目录）
@@ -1266,6 +1267,27 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
               .catch(() => undefined)
           } else {
             console.log(`[open-worktree] project=${message.projectId} path=${worktreePath} opened`)
+          }
+          return
+        }
+        if (
+          (action === 'restart-task' || action === 'reject-task') &&
+          typeof value?.taskId === 'string'
+        ) {
+          try {
+            const result = await flows.handleHaltCardAction({
+              projectId: message.projectId,
+              taskId: value.taskId,
+              action,
+              msg: message,
+              ...(message.userId ? { operatorId: message.userId } : {}),
+            })
+            console.log(
+              `[halt] project=${message.projectId} task=${value.taskId} action=${action} ${result.message}`,
+            )
+          } catch (error) {
+            console.error('[halt] 熔断卡处理失败', error)
+            throw markUserNotified(error)
           }
           return
         }

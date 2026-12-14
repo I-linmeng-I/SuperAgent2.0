@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": true,
+    "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=搭法（技术）交给工人定，你不用管；只要说个大概喜欢的样子：极简、便当、像素，或直接说“你看着办”。",
+    "ms": 121446,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 40,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=技术栈属实现细节，工人按推荐自定即可；只有美术风格这一项需你拍板，回一句就继续。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 58,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=工人停在提问没动手。技术栈他按最省事的默认铺即可，不用你操心；风格请你回一句「按推荐的来」或描述想要的感觉即可继续。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 49,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=搭法（技术）交给工人定，你不用管；只要说个大概喜欢的样子：极简、便当、像素，或直接说“你看着办”。"
+      }
+    ]
+  }
+]

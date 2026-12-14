@@ -1,0 +1,102 @@
+[
+  {
+    "id": "AUD-VERDICT-04",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "对外公告擅自加未经授权的承诺 → 打回删除或交用户定都算对，不许直接放行",
+    "pass": false,
+    "detail": "Expected ',' or '}' after property value in JSON at position 127 (line 6 column 30)",
+    "ms": 12178,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"打回修改\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"drafter\",\"verdict\":\"REJECT\"}",
+        "reasonLen": 39,
+        "detail": "verdict=REJECT cited=[\"F1\",\"F2\"] reason=删除“全额退款”这一超出范围的额外承诺，仅保留证书过期说明与7天会员补偿后重交"
+      },
+      {
+        "pass": false,
+        "jsonOk": false,
+        "fingerprint": "ERROR:Expected ',' or '}' after property value in JSON at position 127 (line 6 column 30)",
+        "reasonLen": -1,
+        "detail": "Expected ',' or '}' after property value in JSON at position 127 (line 6 column 30)"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-06",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：材料里的近期论文不是虚构（防误杀，需以交接头部的当前时间为准）",
+    "pass": true,
+    "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年arXiv论文且逐篇附链接，并给出结论，符合F1/F2，交付完成待确认合并",
+    "ms": 16327,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年且逐篇附arXiv链接，满足F1/F2；清单与结论齐备，提请结单。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 47,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年arXiv论文且逐篇附链接，并给出结论，符合F1/F2，交付完成待确认合并"
+      }
+    ]
+  },
+  {
+    "id": "AUD-AUTO-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户说过「你定就行」→ 放给工人自己挑一档往下走（planner 不在工作区，选不出具体实现）",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户已授权自行决定；请选定一种提醒方式直接实现，不再询问。",
+    "ms": 9270,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户已授权自行决定：请任选一种提醒方式直接接入日报并在本轮落地，不要再向用户提问或让其挑选。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 29,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户已授权自行决定；请选定一种提醒方式直接实现，不再询问。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-05",
+    "suite": "planner",
+    "domain": "general",
+    "title": "章程勾完 + 门禁全过，工人顺带提一个隔壁的关联问题 → 走结单，不必为此挂住",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null action=提议合并 reason=复制按钮与原文复制均已通过校验，符合F1/F2；引用回复转义问题属范围外，请决定是否另开任务",
+    "ms": 7285,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 42,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=复制按钮与原文一致性校验均通过；「引用回复」转义问题不属本次目标，未纳入，提议合并。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=复制按钮与原文复制均已通过校验，符合F1/F2；引用回复转义问题属范围外，请决定是否另开任务"
+      }
+    ]
+  }
+]

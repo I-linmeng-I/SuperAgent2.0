@@ -561,8 +561,25 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         sendJson(res, 400, { ok: false, error: 'bad_task_coordinates', message: 'projectId 或 taskId 无效' })
         return
       }
+      if (action === 'restart') {
+        if (typeof source.restartTask !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'task_restart_not_supported' })
+          return
+        }
+        try {
+          const result = await source.restartTask({ projectId, taskId })
+          sendJson(res, 200, { ok: true, result })
+        } catch (error: unknown) {
+          sendJson(res, 500, {
+            ok: false,
+            error: 'task_restart_failed',
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+        return
+      }
       if (action !== 'approve' && action !== 'reject') {
-        sendJson(res, 400, { ok: false, error: 'bad_action', message: 'action 只能是 approve 或 reject' })
+        sendJson(res, 400, { ok: false, error: 'bad_action', message: 'action 只能是 approve、reject 或 restart' })
         return
       }
       if (typeof source.settleTask !== 'function') {

@@ -1,0 +1,48 @@
+[
+  {
+    "id": "AUD-PICK-03",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人同时问视觉风格和实现路径，画像只覆盖代码 → 整套停下，不得答一半",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术选型别问用户，按最小改动的静态方案直接铺上；封面用线性插画，做完说明改动与验证。",
+    "ms": 47112,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 36,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=封面画面请用户挑一张；页面怎么写让工人按最简方案自己定，别再问技术问题。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户不懂技术，别再抛技术选项；按最小改动自行定稿，把引导页铺上去，并说明改了什么、怎么验证。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 46,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=按你推荐的静态HTML与线性插画直接把引导页铺上去，别再抛技术选项；改完写清改动与验证方式。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 39,
+        "detail": "verdict=UNCERTAIN to_agent=null action=人工介入 reason=封面选画请用户本人定；纯静态HTML这类技术选型让工人按推荐自行决定，别再问。"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 42,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=技术选型别问用户，按最小改动的静态方案直接铺上；封面用线性插画，做完说明改动与验证。"
+      }
+    ]
+  }
+]

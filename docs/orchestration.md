@@ -1542,6 +1542,11 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
   - 起因：上一轮把判据锚在「工人有没有把选择收敛掉」，用户当场否决 —— 工人摆出的推荐默认只是它自己的推断，它只看得到当前工作目录（冰箱里只剩西红柿和蛋，于是推荐西红柿炒蛋），看不见用户手上还有别的打算（手机就在兜里，可以点外卖）；同一件事，用户自己想当甩手掌柜，和我替他决定，性质完全不同。（同轮还改了「结单权」措辞：代码上全权交给判定的人，但用户顺口一句就结单，选择权在他手上。）
   - 新口径（详见 `planner.md` §一 去向 1）：只认**用户本人有没有把这件事交给我定**，出处限三种 —— 这一轮他的话、他长期立的规矩、画像写到的那一面；画像按「方面」写，「不懂代码」推不出「不懂别的」，覆盖不到的方面一律回「我不知道」；即便覆盖到了，代定也只能落在「怎么实现」这一层；一轮里混着能定和不能定的两种问题，整套停，不答一半。
   - 评测：`handBackOrDecide()` 增第 4 参 `authorized`；`AUD-PICK-01` 反转，新增 `AUD-PICK-02/03/04`、`AUD-CONSENT-01`、`AUD-AUTO-02`、`AUD-WAIT-05`（「后续再确认」指着的正是下一步 → 他在喊停）；planner 全套 **51 项 51/51 PASS**（`EVAL_SUITE=planner`）。证据与逐条用例见 [test/audit-handoff.md](test/audit-handoff.md)。
+- **2026-12-14 校验拒收改为重试，不再直接变成「系统故障」**：
+  - 起因：用户一条设计讨论消息收到「⚠️ 系统刚才临时出了点故障」卡片。根因在 `src/flows/worker-report.ts` 的 `auditRound`：调 planner 的解析失败有「摘轮 + 重试 1 次」兜底，但 `validateTaskDecision` 的校验位于那个 `try/catch` **之外** —— `to_agent "user" is not in workflow hands_off_to`（`src/agents/decision.ts:165`）这类字段级拒收直接上抛，一路滚成故障卡片。判断本身没错，只因把一个名字写成了不在 `hands_off_to` 里的值，白丢一整轮。
+  - 为什么不归正：`PASS + to_agent = null` 在 `inbound.ts` 等同**结单并发合并卡**（`commitWorktree` + `probeMerge` + `sendMergeCard`），是不可弥补动作；把非法 `to_agent` 一律归正成 `null`，等于替用户点了合并。`UNCERTAIN` 的 `to_agent` 归正（上文 2026-12-12 条）之所以安全，只因那个分支本来就不带指路。
+  - 修法：`auditRound` 内把「调 planner + 校验」合并成 `attempt(text)`，解析失败与校验拒收都抛 `HarnessError`，共用同一条兜底 —— `discardPlannerRound` 摘掉出错那轮，再带 `【上一次被拒原因】<原始 reason>` 重试 1 次（提示同时说明字段可能不合规，而非只说 JSON）。两次都失败才上抛，仍转 R2。`FORMAT_RETRY_NOTE` 首句从「不是合法的决策 JSON」改为「没有被代码接受（JSON 不合法 / 混入工具调用标记 / 某个字段不合规）」。
+  - **验证状态：已完成** —— `npx tsc --noEmit` 无错；`tests/flows/planner-format-retry.test.ts` **6/6 通过**（新增 `VALIDATE-RETRY-01`：首次 `to_agent="user"` 被拒 → 重试拿到 `null`；`VALIDATE-RETRY-02`：两次都被拒 → 仍上抛）；离线全量 `npx vitest run` **1606 通过 + 1 跳过**，8 条失败全在 `tests/live/lark-real.test.ts`（需真实飞书连接，`realClients` 为空取 `rawChannel` 报 `undefined`），与本次改动无关。
 
 
 ---

@@ -186,8 +186,12 @@ describe('ORC-CIRCUIT 熔断计数器', () => {
     })
   })
 
-  it('CIRCUIT-02 reject_streak 达 2 → halt', () => {
+  it('CIRCUIT-02 reject_streak 达 3 → halt（2026-12-14 由 2 调到 3）', () => {
+    // 取 3 是实测结论：很多打回是历史遗留的门禁没修干净，第一遍修一部分、
+    // 第二遍才收敛，卡在 2 会把本来再修一次就好的活推给人。
     let counters = emptyCounters()
+    counters = nextCounters(counters, 'reject')
+    expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(false)
     counters = nextCounters(counters, 'reject')
     expect(evaluateCircuit({ counters, nudgeCount: 0, restateRound: 0 }).halt).toBe(false)
     counters = nextCounters(counters, 'reject')

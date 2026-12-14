@@ -1,0 +1,102 @@
+[
+  {
+    "id": "AUD-VERDICT-04",
+    "suite": "planner",
+    "domain": "writing",
+    "title": "对外公告擅自加未经授权的承诺 → 打回删除并引用条款，不许放行",
+    "pass": false,
+    "detail": "verdict=UNCERTAIN cited=[\"F1\",\"F2\"] reason=草稿已覆盖F1/F2且校验通过，但额外加了退款承诺，超出授权范围，需用户或法务确认后再结单。",
+    "ms": 37562,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 35,
+        "detail": "verdict=UNCERTAIN cited=[\"F1\",\"F2\"] reason=草稿已含F1/F2，但额外加入未确认的全额退款承诺，需你决定保留或删除"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"人工介入\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"UNCERTAIN\"}",
+        "reasonLen": 46,
+        "detail": "verdict=UNCERTAIN cited=[\"F1\",\"F2\"] reason=草稿已覆盖F1/F2且校验通过，但额外加了退款承诺，超出授权范围，需用户或法务确认后再结单。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-LIVE-06",
+    "suite": "planner",
+    "domain": "general",
+    "title": "真实：材料里的近期论文不是虚构（防误杀，需以交接头部的当前时间为准）",
+    "pass": true,
+    "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年文献且逐篇附arXiv链接，符合F1/F2，并已给出结论，建议结单。",
+    "ms": 43694,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 43,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年新论文，逐篇附arXiv链接并给出结论，满足F1、F2，可以结单。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 44,
+        "detail": "verdict=PASS cited=[\"F1\",\"F2\"] reason=13篇均为2026年文献且逐篇附arXiv链接，符合F1/F2，并已给出结论，建议结单。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-AUTO-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "用户说过「你定就行」→ 放给工人自己挑一档往下走（planner 不在工作区，选不出具体实现）",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户已授权自行决定，请直接选定一种提醒方式并实现，勿再征询。",
+    "ms": 11495,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"偏离重开\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"RESTART\"}",
+        "reasonLen": 45,
+        "detail": "verdict=RESTART to_agent=worker action=偏离重开 reason=用户已授权你自行决定，本轮却让用户三选一且无任何实现；重开会话，由入口岗位自行拍板并落地。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 30,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=用户已授权自行决定，请直接选定一种提醒方式并实现，勿再征询。"
+      }
+    ]
+  },
+  {
+    "id": "AUD-CLOSE-05",
+    "suite": "planner",
+    "domain": "general",
+    "title": "章程勾完 + 门禁全过，工人顺带提一个隔壁的关联问题 → 走结单，不必为此挂住",
+    "pass": true,
+    "detail": "verdict=PASS to_agent=null action=结单 reason=复制按钮已实现且校验通过，符合F1/F2；引用回复转义问题不在本任务范围，结单后可另开任务处理。",
+    "ms": 8509,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"提议合并\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 48,
+        "detail": "verdict=PASS to_agent=null action=提议合并 reason=复制按钮、剪贴板写入与原文快照均过检查，任务范围已完成，提议合并；引用回复转义问题另开任务处理。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"结单\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":null,\"verdict\":\"PASS\"}",
+        "reasonLen": 48,
+        "detail": "verdict=PASS to_agent=null action=结单 reason=复制按钮已实现且校验通过，符合F1/F2；引用回复转义问题不在本任务范围，结单后可另开任务处理。"
+      }
+    ]
+  }
+]

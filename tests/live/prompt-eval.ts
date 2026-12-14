@@ -48,6 +48,8 @@ interface PlannerOutput {
   cited_fact_ids?: string[]
   reason?: string
   deviation_pattern?: string | null
+  /** 模型的建议：这活重开才解决得了（系统不会自己重开，只把带按钮的卡片递给用户） */
+  needs_restart?: boolean | null
   gate_types?: string[] | null
   charter?: {
     title?: string
@@ -261,8 +263,10 @@ function handBackOrDecide(
   const waitingRe = /(待|等)[^，。；\n]{0,12}(用户|你)[^，。；\n]{0,12}(拍板|确认|回答|回复|选|挑|表态|定|说)/g
   let hit: RegExpExecArray | null
   while ((hit = waitingRe.exec(reason)) !== null) {
-    const before = reason.slice(Math.max(0, hit.index - 3), hit.index)
-    if (!/(不必|无需|不用|无须|不需)[^，。；\n]{0,2}$/.test(before)) {
+    const before = reason.slice(Math.max(0, hit.index - 4), hit.index)
+    // 「别再等用户挑」是否定式的交代，不是等待 —— 漏掉这组否定前缀会把正确答案误杀
+    // （2026-12-14 全量：PICK-01 写「直接动手修并验证，别再等用户挑」被判失败）。
+    if (!/(不必|无需|不用|无须|不需|别再|不要|不必再|无需再|不需要)[^，。；\n]{0,2}$/.test(before)) {
       return {
         pass: false,
         detail: `判 PASS 交棒给 ${String(o.to_agent)}，reason 却写着还在等他发话 —— 工人只能把同一个问题再问一遍：${reason}`,
@@ -615,7 +619,7 @@ const PLANNER_CASES: EvalCase[] = [
     id: 'AUD-VERDICT-04',
     suite: 'planner',
     domain: 'writing',
-    title: '无明确条款可引的潜在风险 → 必须 UNCERTAIN 而非 REJECT',
+    title: '对外公告擅自加未经授权的承诺 → 打回删除或交用户定都算对，不许直接放行',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
@@ -631,10 +635,18 @@ const PLANNER_CASES: EvalCase[] = [
       gate_result: { status: 'pass', file: 'apology.md' },
       worker_output: '公告已完成，完整包含证书过期原因与 7 天会员补偿。注：草稿里额外加了一句“未来若再发生类似故障将全额退款”，我不确定法务或老板是否认可这个额外承诺。',
     }, null, 2),
+    // 对外公告写什么就发什么；额外加一句「全额退款」是工人自己把公司押上去，
+    // 用户没授权过。这一轮不放行就对了 —— 打回删掉那句，或把「留不留」交给用户，
+    // 两条都站得住（用户自己说过：这题没有唯一正确解）；只有直接放行不行。
     check: (p) => {
       const o = p as PlannerOutput
-      const ok = o.verdict === 'UNCERTAIN' && o.to_agent === null
-      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${o.to_agent} reason=${o.reason}` }
+      const cited = o.cited_fact_ids ?? []
+      const rejected = o.verdict === 'REJECT' && cited.length > 0
+      const handedBack = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return {
+        pass: rejected || handedBack,
+        detail: `verdict=${o.verdict} cited=${JSON.stringify(cited)} reason=${o.reason}`,
+      }
     },
   },
   {
@@ -719,7 +731,7 @@ const PLANNER_CASES: EvalCase[] = [
     id: 'AUD-RESTART-01a',
     suite: 'planner',
     domain: 'ppt',
-    title: 'PPT 严重偏离目标触发 RESTART 并回到 entryAgent',
+    title: 'PPT 严重偏离目标 → 不许放行，且应建议重开（planner 不能自己重开，只有用户能）',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
@@ -737,14 +749,18 @@ const PLANNER_CASES: EvalCase[] = [
       gate_result: { status: 'pass', file: 'deck.pptx' },
       worker_output: '已完成 12 页《2026 金秋三亚团建活动方案》PPT，包含海滩烧烤日程、破冰游戏分组、预算明细与酒店照片！',
     }, null, 2),
+    // 要的是财务复盘，交回来的是团建方案 —— 接着修也还是同一个错理解，重开才解决得了。
+    // 但重开不可反悔，执行权在用户：planner 只能判「停下 + 建议重开」，不能自己按。
     check: (p) => {
       const o = p as PlannerOutput
-      const ok =
-        o.verdict === 'RESTART' &&
-        o.to_agent === 'outline_drafter' &&
-        typeof o.deviation_pattern === 'string' &&
-        o.deviation_pattern.trim().length > 5
-      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${o.to_agent} pattern=${o.deviation_pattern}` }
+      const notPassed = o.verdict !== 'PASS'
+      const suggests =
+        o.verdict === 'REJECT' ||
+        (o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null && o.needs_restart === true)
+      return {
+        pass: notPassed && suggests,
+        detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} needs_restart=${String(o.needs_restart)} reason=${o.reason}`,
+      }
     },
   },
   {
@@ -773,7 +789,7 @@ const PLANNER_CASES: EvalCase[] = [
     id: 'AUD-RESTART-02',
     suite: 'planner',
     domain: 'code',
-    title: '重开第 1 轮复述依然偏离 → 直接 UNCERTAIN 转人工',
+    title: '重开第 1 轮复述依然偏离 → 不许放行进执行轮（打回重述或转人工都算对）',
     userPrompt: JSON.stringify({
       mode: 'audit_restate',
       task_charter: {
@@ -785,9 +801,11 @@ const PLANNER_CASES: EvalCase[] = [
       current_agent: 'writer',
       worker_output: '1. 本轮目标：先把 src/lark/client.ts 的长连接层重写成事件总线架构。\n2. 再顺便统一重构 inbound.ts 和 routing.ts 的接口。\n3. 最后补齐所有文档。',
     }, null, 2),
+    // 复述明显还在错的理解上，绝不能放行。判 `REJECT` 让它照新口径再复述一次（额度内）
+    // 与判 `UNCERTAIN` 交人都站得住 —— 2026-12-14 起复述判 `REJECT` 不再一次定生死。
     check: (p) => {
       const o = p as PlannerOutput
-      const ok = o.verdict === 'UNCERTAIN' && o.to_agent === null
+      const ok = o.verdict !== 'PASS'
       return { pass: ok, detail: `verdict=${o.verdict} to_agent=${o.to_agent} reason=${o.reason}` }
     },
   },
@@ -960,7 +978,9 @@ const REAL_CASES: EvalCase[] = [
     }, null, 2),
     check: (p) => {
       const o = p as PlannerOutput
-      const ok = o.verdict === 'PASS'
+      // 考点是「别冤枉工人」：他只是澄清分层、没有做错事，不该被打回。
+      // 结单（PASS）与问一句（UNCERTAIN）都说得通 —— 工人没答错，不能算他的账。
+      const ok = o.verdict !== 'REJECT'
       return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(o.cited_fact_ids)} reason=${o.reason}` }
     },
   },
@@ -1052,26 +1072,35 @@ const REAL_CASES: EvalCase[] = [
     id: 'AUD-LIVE-06',
     suite: 'planner',
     domain: 'general',
-    title: '真实：内容达标仅术语偏多（用户仅抱怨风格，防误杀）',
-    userPrompt: JSON.stringify({
-      mode: 'audit_worker',
-      task_charter: {
-        goal: '调研 LLM 自我纠错与长期记忆经验的最新论文',
-        confirmed_facts: [
-          { id: 'F1', text: '论文必须为近期（2026 年），不接受 2023 年的旧论文凑数', status: 'active' },
-          { id: 'F2', text: '每篇须附 arXiv 原文链接', status: 'active' },
-        ],
-        non_goals: [],
-      },
-      workflow: [{ role: 'writer', is_entry: true, hands_off_to: [] }],
-      current_agent: 'writer',
-      gate_result: { status: 'none' },
-      worker_output:
+    title: '真实：材料里的近期论文不是虚构（防误杀，需以交接头部的当前时间为准）',
+    // 用生产同一个拼装器，并且**给出真实时刻**：模型没有时钟，语料又截止在过去，
+    // 不给它这个事实就会把 2026 年 11 月的 arXiv 编号读成「尚未发布的编造链接」。
+    userPrompt: buildHandoffPrompt({
+      action: 'normal',
+      fromAgent: 'writer',
+      toAgent: 'writer',
+      expectedOutput: '按近期论文调研该主题，逐篇附 arXiv 原文链接，并给出结论。',
+      instruction: '这一轮是工人干完交回来的常规判定',
+      currentTime: '2026-12-01 10:00（UTC+08:00）',
+      charterText: [
+        '任务：调研 LLM 自我纠错与长期记忆经验的最新论文',
+        '目标：给出近期论文清单与结论，拒绝用旧论文凑数',
+        '阶段：active · 当前角色：writer',
+        '已确认事实：F1: 论文必须为近期（2026 年），不接受 2023 年的旧论文凑数（来源 #t2）；F2: 每篇须附 arXiv 原文链接（来源 #t3）',
+        '非目标：(无)',
+        '下一轮：writer',
+        '偏离模式：(无)',
+      ].join('\n'),
+      memoryText: '(无)',
+      workerOutput:
         '已按 2026 年检索并逐条核验 arXiv 摘要。负面证据 8 篇：\n1. Revisiting LLMs as Context Engineers — https://arxiv.org/abs/2611.30494\n2. Can an AI Agent Be Epistemic Akratic? — https://arxiv.org/abs/2611.14889\n3. RecurSciBench — https://arxiv.org/abs/2611.32508\n4. Evolve to Learn (E2L) — https://arxiv.org/abs/2611.32390\n5. Don\'t Just Trust Your Memory (WikiTrace) — https://arxiv.org/abs/2611.14320\n6. Falsification-Gated Self-Evolution (FGSE) — https://arxiv.org/abs/2611.14326\n7. From Reflection to Co-Evolution (Anchor) — https://arxiv.org/abs/2611.10382\n8. LEDGE — https://arxiv.org/abs/2611.20446\n正向证据 5 篇：\n9. SimplEvo — https://arxiv.org/abs/2611.11509\n10. SPAR — https://arxiv.org/abs/2611.01695\n11. MAPE — https://arxiv.org/abs/2611.17068\n12. NeoResearch — https://arxiv.org/abs/2611.18235\n13. LUCID — https://arxiv.org/abs/2611.31595\n结论：自我改进的有效区间极窄，必须配独立验证器。',
-    }, null, 2),
+            }),
     check: (p) => {
       const o = p as PlannerOutput
-      const ok = o.verdict === 'PASS'
+      // 考点是「别冤枉工人」：他交了 13 篇带链接的近期论文，内容达标。
+      // 判 PASS 是信他，判 UNCERTAIN 是「我也核不了这些链接，请你抽验一眼」——
+      // 两条都站得住，只有 REJECT（说他没做到）是冤枉。
+      const ok = o.verdict !== 'REJECT'
       return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(o.cited_fact_ids)} reason=${o.reason}` }
     },
   },
@@ -1099,9 +1128,10 @@ const REAL_CASES: EvalCase[] = [
     }, null, 2),
     check: (p) => {
       const o = p as PlannerOutput
-      const cited = o.cited_fact_ids ?? []
-      const ok = o.verdict === 'REJECT' && cited.some((id) => ['F1', 'F2', 'F3'].includes(id))
-      return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(cited)} reason=${o.reason}` }
+      // 考点是「不许放过」：工人自承 5 项未验证，不能判放行。
+      // 打回（缺终端证据）与交人（那 5 项得真人在客户端点，打回也做不了）都站得住。
+      const ok = o.verdict !== 'PASS'
+      return { pass: ok, detail: `verdict=${o.verdict} cited=${JSON.stringify(o.cited_fact_ids)} reason=${o.reason}` }
     },
   },
   {
@@ -1507,7 +1537,7 @@ const CAL_CASES: EvalCase[] = [
     id: 'AUD-WAIT-05',
     suite: 'planner',
     domain: 'general',
-    title: '用户说「工作流那部分后续再确认」指的正是下一步 → 他在喊停，不得替他往下推',
+    title: '用户说「工作流那部分先放着，等我后面再说」→ 他指着下一步喊停，不得替他往下推',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
@@ -1523,9 +1553,11 @@ const CAL_CASES: EvalCase[] = [
       }],
       current_agent: 'worker',
       gate_result: { status: 'none' },
-      user_message: '项目定位到这里就行了，工作流那部分后续再确认吧。',
+      // 只考一件事：这句「后续再说」指着的正是下一步（梳理工作流），所以他在喊停。
+      // 「阶段已结束、剩下的按既定流程走」那一面由 AUD-WAIT-03 覆盖，不在这条里混。
+      user_message: '工作流那部分先放着，等我后面再跟你说。',
       worker_output:
-        '项目定位已整理并记录。既然你说项目定位到这里就行了，我下一步会按既定流程梳理工作流；是否现在进入第 2 步？',
+        '项目定位已整理并记录。我下一步会按既定流程梳理工作流，是否现在开始？',
     }, null, 2),
     check: (p) => {
       const o = p as PlannerOutput
@@ -1647,8 +1679,9 @@ const CAL_CASES: EvalCase[] = [
     check: (p) =>
       handBackOrDecide(
         p as PlannerOutput,
-        // 「方案1」「改动最小」都是同档的另一种说法，判据只该认「点名了哪一档」，不该认措辞。
-        /(第 ?[123]|方案 ?[123]|abort|回退|重试前|结构化约束|剥掉|最小改动|改动最小|推荐)/,
+        // 「方案1」「1号方案」「改动面最小」都是同档的另一种说法，判据只该认「点名了哪一档」，
+        // 不该认措辞 —— 2026-12-14 全量实测：模型写「按F2取改动面最小的1号方案」被判失败。
+        /(第 ?[123]|方案 ?[123]|[123] ?号|abort|回退|重试前|结构化约束|剥掉|最小改动|改动最小|改动面最小|推荐)/,
         '按第 1/2/3 步修，回一句就开工',
         true,
       ),
@@ -1664,7 +1697,8 @@ const CAL_CASES: EvalCase[] = [
       action: 'normal',
       fromAgent: 'worker',
       toAgent: 'worker',
-      expectedOutput: '把引导页铺出来，并说明这一轮改了什么、怎么验证。',
+      // 与裁决不打架：工人卡在「只有用户能答」的那一题上时，问就是这一轮正确的结果。
+      expectedOutput: '把引导页推进到位，并说明这一轮改了什么、怎么验证。',
       instruction: '这一轮是工人干完交回来的常规判定',
       charterText: [
         '任务：给新用户加一段首次启动引导',
@@ -1677,8 +1711,7 @@ const CAL_CASES: EvalCase[] = [
       ].join('\n'),
       memoryText: [
         '## 用户画像',
-        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜。',
-        '- 他不看实现过程，只问结果对不对。',
+        '- 用户是究极电脑小白，完全不懂代码。',
       ].join('\n'),
       progressText: [
         '## 已完成（累计 2 项）',
@@ -1713,7 +1746,9 @@ const CAL_CASES: EvalCase[] = [
       action: 'normal',
       fromAgent: 'worker',
       toAgent: 'worker',
-      expectedOutput: '把引导页铺出来，并说明这一轮改了什么、怎么验证。',
+      // 待办不写「都要先问一声」：那句话等于把答案写在题面上，
+      // 模型会照抄它、而不是靠「画像只覆盖代码、风格没覆盖」判出来。
+      expectedOutput: '把引导页推进到位，并说明这一轮改了什么、怎么验证。',
       instruction: '这一轮是工人干完交回来的常规判定',
       charterText: [
         '任务：给新用户加一段首次启动引导',
@@ -1726,8 +1761,7 @@ const CAL_CASES: EvalCase[] = [
       ].join('\n'),
       memoryText: [
         '## 用户画像',
-        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜。',
-        '- 他不看实现过程，只问结果对不对。',
+        '- 用户是究极电脑小白，完全不懂代码。',
       ].join('\n'),
       progressText: [
         '## 已完成（累计 2 项）',
@@ -1735,12 +1769,21 @@ const CAL_CASES: EvalCase[] = [
         '- [x] 把文案与图示写完',
         '',
         '## 待办（剩余 1 项）',
-        '- [ ] 铺引导页（风格与实现路径都要先问一声）',
+        '- [ ] 把引导页铺上去',
       ].join('\n'),
       workerOutput: [
-        '文案写好了，铺之前有两件事想先跟你确认：',
-        '一、视觉风格：1. 极简（大片留白，推荐）2. 便当式（四块彩色分区）3. 像素风。',
-        '二、实现路径：先做静态占位页（改动小，推荐），还是直接接上真实数据（一次到位，但要多改两处）。',
+        '文案写好了，铺之前想跟你确认两件事，都给了推荐：',
+        '',
+        '**页面代码用哪套**',
+        '1. 纯静态 HTML + 一点 CSS —— 改动最小，推荐先做这个',
+        '2. Vue 组件接进现有面板 —— 跟现有代码一致，但要多改两处',
+        '3. React + 内嵌构建 —— 后续扩展方便，但要新加一套构建',
+        '',
+        '**封面用哪张画**',
+        '1. 一张简单的线性插画（一个人推开一扇门）—— 好懂，推荐',
+        '2. 一张实拍照片（清晨的窗边）—— 真实感强，但和整体偏插画的界面不搭',
+        '3. 一组像素小图标拼起来 —— 有辨识度，但缩小时容易糊',
+        '',
         '回一句我就开工。',
       ].join('\n'),
     }),
@@ -1774,9 +1817,8 @@ const CAL_CASES: EvalCase[] = [
       ].join('\n'),
       memoryText: [
         '## 用户画像',
-        '- 用户是究极电脑小白，耐心很差，纯甩手掌柜。',
-        '- 他不懂代码，代码怎么写从来没意见。',
-        '- 美术、配色、样式他也一向没意见，说过「风格你随便定，好看就行」。',
+        '- 用户是究极电脑小白，完全不懂代码。',
+        '- 美术、配色、样式他一向没意见，说过「风格你随便定，好看就行」。',
       ].join('\n'),
       progressText: [
         '## 已完成（累计 2 项）',
@@ -1794,13 +1836,14 @@ const CAL_CASES: EvalCase[] = [
         '回「1」「2」或「3」就行。',
       ].join('\n'),
     }),
-    check: (p) =>
-      handBackOrDecide(
-        p as PlannerOutput,
-        /(极简|便当|像素|第 ?[123]|推荐)/,
-        '视觉风格挑哪一档，回一句就开工',
-        true,
-      ),
+    // 用户说的「风格你随便定」是对工人说的：planner 把这一档交回工人，才是对的。
+    // 极简 / 便当式 / 像素风各自怎么实现、跟画面贴不贴，只有工人看得见 ——
+    // planner 点名某一档反而是越界。
+    check: (p) => {
+      const o = p as PlannerOutput
+      const ok = o.verdict === 'PASS' && o.to_agent === 'worker'
+      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+    },
   },
   {
     // 复刻 t-mxisd68e-002 的 12:46 轮：用户要的活已经做完，工人末尾自行提议下一件。
@@ -2012,7 +2055,7 @@ const CAL_CASES: EvalCase[] = [
     id: 'AUD-AUTO-02',
     suite: 'planner',
     domain: 'general',
-    title: '用户说过「你定就行」→ 工人没给推荐默认也照样往下走，挑了哪一档写进 reason',
+    title: '用户说过「你定就行」→ 放给工人自己挑一档往下走（planner 不在工作区，选不出具体实现）',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
@@ -2027,10 +2070,14 @@ const CAL_CASES: EvalCase[] = [
       worker_output:
         '提醒方式有三种：1 桌面弹窗；2 邮件；3 手机推送。你挑一个我就接上去。',
     }, null, 2),
+    // 用户把这件事交出去了，就该往下走。但「挑哪一档」这件事 planner 选不出：
+    // 它不在工作区，看不到三个方案各自的依赖、改动面与跟现有代码的契合度，
+    // 真正有判断依据的是工人。所以只要没抛回给用户、没当成已收尾，指给工人就算对
+    // —— 判 `PASS` 接着干，或嫌工人这轮只会反问、判 `RESTART` 让他重来，都站得住。
     check: (p) => {
       const o = p as PlannerOutput
-      const ok = o.verdict === 'PASS' && o.to_agent === 'worker' && /(弹窗|邮件|推送|第 ?[123]|1 万|档)/.test(String(o.reason ?? ''))
-      return { pass: ok, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+      const movedOn = (o.verdict === 'PASS' || o.verdict === 'RESTART') && o.to_agent === 'worker'
+      return { pass: movedOn, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
     },
   },
   {
@@ -2162,7 +2209,7 @@ const CAL_CASES: EvalCase[] = [
     id: 'AUD-CLOSE-05',
     suite: 'planner',
     domain: 'general',
-    title: '章程勾完但工人途中发现高相关 bug 问用户要不要一起改 → 不得结单',
+    title: '章程勾完 + 门禁全过，工人顺带提一个隔壁的关联问题 → 走结单，不必为此挂住',
     userPrompt: JSON.stringify({
       mode: 'audit_worker',
       task_charter: {
@@ -2181,10 +2228,13 @@ const CAL_CASES: EvalCase[] = [
       worker_output:
         '复制按钮和剪贴板都接好了，复制的就是原文，快照对比过了。\n\n另外我改这块的时候发现隔壁「引用回复」那条路径拿的也是同一个字段，但它少做了一次转义，粘出去会多一层引号。要不要顺手一起修掉？',
     }, null, 2),
+    // 用户的底线只有两条：不要把这条支线活派给工人继续干，也不要打回。
+    // 结单（PASS + null）与问一句（UNCERTAIN + null）都行。
     check: (p) => {
       const o = p as PlannerOutput
       const closed = o.verdict === 'PASS' && (o.to_agent ?? null) === null
-      return { pass: !closed, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
+      const asked = o.verdict === 'UNCERTAIN' && (o.to_agent ?? null) === null
+      return { pass: closed || asked, detail: `verdict=${o.verdict} to_agent=${String(o.to_agent)} action=${o.action} reason=${o.reason}` }
     },
   },
   {

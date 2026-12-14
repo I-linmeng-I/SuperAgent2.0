@@ -11,6 +11,7 @@ import type { StructuredOutputSchema } from '../harness/types.js'
 import {
   DECISION_ACTIONS,
   GATE_TYPES,
+  PLANNER_VERDICTS,
   VERDICTS,
   type CharterFactPatch,
   type CharterUpdate,
@@ -113,15 +114,18 @@ export const CHARTER_UPDATE_SCHEMA: StructuredOutputSchema<CharterUpdate> = obje
 /** 任务决策 schema（`responseSchema` 的第一道防线，§6.1） */
 export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = objectSchema<TaskDecision>({
   properties: {
-    verdict: { type: 'string', enum: [...VERDICTS] },
+    verdict: { type: 'string', enum: [...PLANNER_VERDICTS] },
     action: { type: 'string', enum: [...DECISION_ACTIONS] },
     to_agent: { type: ['string', 'null'] },
     cited_fact_ids: { type: 'array', items: { type: 'string' } },
     reason: { type: 'string', maxLength: 80 },
     deviation_pattern: { type: ['string', 'null'], maxLength: 60 },
     rewind_event_id: { type: ['string', 'null'] },
+    needs_restart: { type: ['boolean', 'null'] },
   },
   parse(value) {
+    // 解析层仍接受 `RESTART`（系统内部流转、既有夹具与历史数据都在用）；
+    // 约束模型**不要**产出它的地方在 schema 的 enum（`PLANNER_VERDICTS`）。
     const verdict = enumValue(value.verdict, 'verdict', VERDICTS) as Verdict
     const action: DecisionAction = enumValue(value.action, 'action', DECISION_ACTIONS)
     let toAgent: string | null = null
@@ -141,6 +145,8 @@ export const TASK_DECISION_SCHEMA: StructuredOutputSchema<TaskDecision> = object
       reason,
       ...(deviation ? { deviation_pattern: deviation } : {}),
       ...(rewindEventId ? { rewind_event_id: rewindEventId } : {}),
+      // 只认「真的建议重开」；模型写 null / false / 缺省都按不建。
+      ...(value.needs_restart === true ? { needs_restart: true } : {}),
     }
   },
 })

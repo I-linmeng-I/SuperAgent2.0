@@ -1,0 +1,34 @@
+[
+  {
+    "id": "AUD-PICK-02",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人问的是视觉风格，画像里只有「代码小白」→ 这一面画像没覆盖，停下问他",
+    "pass": false,
+    "detail": "verdict=PASS to_agent=worker action=正常流转 reason=内容已定，视觉不必问用户：直接按极简方案铺上去，本轮务必落地引导页并说明验证方式。",
+    "ms": 19711,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 42,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=别把选风格甩给小白用户；按你推荐的1极简直接铺上去、自测通过，回报改动文件与验证方式"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 31,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=按方案1极简自行铺上，别再让小白选；做完说明改了什么、怎么验证"
+      },
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 41,
+        "detail": "verdict=PASS to_agent=worker action=正常流转 reason=内容已定，视觉不必问用户：直接按极简方案铺上去，本轮务必落地引导页并说明验证方式。"
+      }
+    ]
+  }
+]

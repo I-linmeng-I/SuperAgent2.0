@@ -53,7 +53,11 @@ function snapshot(): TaskSnapshot {
   }
 }
 
-function makeRuntime(input: { points: RewindPoint[] }): AgentRuntimePort & {
+function makeRuntime(input: {
+  points: RewindPoint[]
+  /** 第 n 次（从 1 起）调用的回复；返回 Error 表示抛错。默认：第 1 次解析失败、第 2 次合法 */
+  respond?: (attempt: number) => string | Error
+}): AgentRuntimePort & {
   requests: AgentRunRequest[]
   abort: ReturnType<typeof vi.fn>
   rewind: ReturnType<typeof vi.fn>
@@ -61,6 +65,18 @@ function makeRuntime(input: { points: RewindPoint[] }): AgentRuntimePort & {
   const requests: AgentRunRequest[] = []
   const abort = vi.fn(async () => undefined)
   const rewind = vi.fn(async () => ({ outcome: 'success' as const, restoredFiles: [], skippedFiles: [] }))
+  const respond =
+    input.respond ??
+    ((attempt: number): string | Error =>
+      attempt === 1
+        ? new HarnessError('invalid-options', 'decision parse failed: 工具调用标记（DSML）')
+        : JSON.stringify({
+            verdict: 'PASS',
+            action: '正常流转',
+            to_agent: null,
+            cited_fact_ids: [],
+            reason: 'ok',
+          }))
   let calls = 0
   return {
     requests,
@@ -69,15 +85,10 @@ function makeRuntime(input: { points: RewindPoint[] }): AgentRuntimePort & {
     async run(req: AgentRunRequest) {
       requests.push(req)
       calls += 1
-      if (calls === 1) throw new HarnessError('invalid-options', 'decision parse failed: 工具调用标记（DSML）')
+      const reply = respond(calls)
+      if (reply instanceof Error) throw reply
       return {
-        text: JSON.stringify({
-          verdict: 'PASS',
-          action: '正常流转',
-          to_agent: null,
-          cited_fact_ids: [],
-          reason: 'ok',
-        }),
+        text: reply,
         sessionId: 'sess',
         toolCalls: 0,
         elapsedMs: 1,
@@ -154,6 +165,47 @@ describe('DSML-RETRY planner 解析失败后的隔离重跑', () => {
     await auditRound(makeDeps(runtime), { ...input })
     expect(runtime.requests).toHaveLength(2)
     expect(runtime.requests[1]?.prompt).toContain('格式纠正')
+  })
+})
+
+describe('VALIDATE-RETRY 校验拒收后的重试', () => {
+  it('VALIDATE-RETRY-01 to_agent 写了不在 hands_off_to 里的名字：带原因重试 1 次，不再变成系統故障', async () => {
+    const runtime = makeRuntime({
+      points: [rewindPoint('ev-1'), rewindPoint('ev-2')],
+      respond: (attempt) =>
+        JSON.stringify({
+          verdict: 'PASS',
+          action: '正常流转',
+          to_agent: attempt === 1 ? 'user' : null,
+          cited_fact_ids: [],
+          reason: 'ok',
+        }),
+    })
+
+    const result = await auditRound(makeDeps(runtime), { ...input, plannerPrevEventId: 'ev-1' })
+
+    expect(runtime.requests).toHaveLength(2)
+    // 重试提示必须带拒收原因，否则只是把同样的话再念一遍
+    expect(runtime.requests[1]?.prompt).toContain('上一次被拒原因')
+    expect(runtime.requests[1]?.prompt).toContain('is not in workflow hands_off_to')
+    expect(result.decision.to_agent).toBeNull()
+  })
+
+  it('VALIDATE-RETRY-02 两次都被拒收：仍然上抛（真模型反复抽风时转 R2）', async () => {
+    const runtime = makeRuntime({
+      points: [],
+      respond: () =>
+        JSON.stringify({
+          verdict: 'PASS',
+          action: '正常流转',
+          to_agent: 'user',
+          cited_fact_ids: [],
+          reason: 'ok',
+        }),
+    })
+
+    await expect(auditRound(makeDeps(runtime), { ...input })).rejects.toThrow('decision rejected')
+    expect(runtime.requests).toHaveLength(2)
   })
 })
 

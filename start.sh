@@ -1,4 +1,4 @@
-﻿#!/bin/sh
+#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 
 confirm() {
@@ -97,16 +97,16 @@ show_source() {
   esac
 }
 
-# 安装阶段：检测到缺 Git / Node / 依赖就装（当前「装」的动作是模拟下载，不真装）。
+# 安装阶段：检测到缺 Git / Node / 依赖就装。
 # 用法：./start.sh [-auto|-mock|-real]
-#   -auto（默认）只处理缺的 | -mock 预览，三项都走一遍 | -real 真实安装
+#   -auto（默认）缺什么装什么 | -mock 预览，三项都走一遍模拟下载，不真的装 | -real 同 -auto（兼容旧用法）
 install_mode="auto"
 case "${1:-}" in
   ""|-auto|auto) install_mode="auto" ;;
   -mock|mock) install_mode="mock" ;;
   -real|real) install_mode="real" ;;
   -h|--help|-?)
-    printf '用法：./start.sh [-auto|-mock|-real]\n  -auto 默认，检测后只装缺的\n  -mock 预览，三项都走一遍模拟下载\n  -real 真实安装\n'
+    printf '用法：./start.sh [-auto|-mock|-real]\n  -auto  默认，缺什么装什么\n  -mock  预览，三项都走一遍模拟下载，不真的装\n  -real  同 -auto（兼容旧用法）\n'
     exit 0 ;;
   *) printf '未知参数：%s（可用 -mock / -real；默认 -auto）\n' "$1" ;;
 esac
@@ -155,8 +155,8 @@ if [ "$need_deps" = "1" ] && ! probe "https://registry.npmjs.org/" "registry.npm
   npm_note="（官方地址不通，已自动换国内镜像）"
 fi
 
-if [ "$install_mode" = "real" ]; then
-  printf '开始安装（真实）：\n'
+if [ "$install_mode" != "mock" ]; then
+  printf '开始安装（缺什么装什么）：\n'
   if [ "$need_git" = "1" ]; then show_source 'Git'; ensure_git || exit 1; fi
   if [ "$need_node" = "1" ]; then show_source 'Node'; ensure_node || exit 1; fi
   if [ "$need_deps" = "1" ]; then
@@ -305,4 +305,9 @@ for (const line of lines) {
 detect_codex_env
 
 printf '\n'
-exec npm start
+npm start
+status=$?
+if [ "$status" -ne 0 ]; then
+  printf '\n启动失败（退出码 %s）。\n' "$status"
+fi
+exit "$status"
