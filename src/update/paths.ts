@@ -17,8 +17,11 @@ export const UPDATE_MANAGED_PATHS = [
   'package-lock.json',
   'tsconfig.json',
   'vitest.config.ts',
-  'start.bat',
+  'start(windows用户点击这个运行).bat',
   'start.sh',
+  'start(MacOS用户点击这个运行).command',
+  // 旧的英文名保留：旧安装里若还留着它们，仍能被备份、清理
+  'start.bat',
   'start.command',
   'README.md',
   'LICENSE',

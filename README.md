@@ -303,11 +303,11 @@ git clone https://github.com/I-linmeng-I/SuperAgent2.0.git
 
 **双击就行。**
 
-| 系统    | 双击这个          |
-| :------ | :---------------- |
-| Windows | `start.bat`     |
-| macOS   | `start.command` |
-| Linux   | `start.sh`      |
+| 系统    | 双击这个                               |
+| :------ | :------------------------------------- |
+| Windows | `start(windows用户点击这个运行).bat`   |
+| macOS   | `start(MacOS用户点击这个运行).command` |
+| Linux   | `start.sh`                             |
 
 Linux 上多数文件管理器也能双击 `start.sh`；不行就在终端里跑：
 
@@ -317,7 +317,7 @@ Linux 上多数文件管理器也能双击 `start.sh`；不行就在终端里跑
 
 启动脚本会先看你这台机器缺什么（Git、Node、依赖），缺什么装什么，然后启动系统并自动把新手引导页打开。不用配环境变量，不用手写配置文件。
 
-想自己在终端里敲也行：Windows 用 `.\start.bat`（PowerShell 不会从当前目录加载命令，少了 `.\` 会报「无法将 … 识别为 cmdlet」），macOS / Linux 用 `./start.sh`。
+想自己在终端里敲也行：Windows 用 `& ".\start(windows用户点击这个运行).bat"`（PowerShell 不会从当前目录加载命令，要加 `&`，带括号和中文的文件名还要用引号括起来），macOS / Linux 用 `./start.sh`。
 
 **手动（开发用）：**
 

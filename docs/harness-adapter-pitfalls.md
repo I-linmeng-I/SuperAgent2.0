@@ -9,7 +9,7 @@
 - **不要假设命令一定在 `PATH` 里**：桌面端自带的 CLI（如 ZCode）通常藏在安装目录的 `resources/` 下，普通用户的 `PATH` 里根本没有它，直接 `spawn('xxx')` 必然 `ENOENT`。
 - **优先反查正在运行的进程目录，并覆写环境变量**：小白容易配错或改坏环境变量。按「**运行中进程目录（最高优先，覆盖 env） → 显式环境变量 → 平台默认安装目录 → PATH 兜底**」解析；子进程启动时记得用最终结果覆盖对应 env，不要只在 env 为空时才写。
 - **延迟动态解析**：客户端不要在构造期把路径写死；transport 未启动时每次调用都重新探测，这样用户看到 `ENOENT` 提示后直接打开对应桌面端再点「重试」即可生效，无需重启 SuperAgent。
-- **跨平台启动脚本同步**：`start.bat`（Windows）与 `start.sh`（macOS / Linux，`start.command` 复用）都要同步加入进程探测与默认目录探测，并给出 `ENOENT` 可操作的错误提示。
+- **跨平台启动脚本同步**：`start(windows用户点击这个运行).bat`（Windows）与 `start.sh`（macOS / Linux，`start(MacOS用户点击这个运行).command` 复用）都要同步加入进程探测与默认目录探测，并给出 `ENOENT` 可操作的错误提示。
 
 ---
 

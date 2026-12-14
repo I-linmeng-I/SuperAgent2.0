@@ -47,7 +47,7 @@ SuperAgent2.0/
 ├─ README.md
 ├─ LICENSE                         Apache-2.0
 ├─ package.json                    0.12.13
-├─ start.bat / start.sh / start.command    三平台启动脚本（装依赖 + 起进程）
+├─ start(windows用户点击这个运行).bat / start(MacOS用户点击这个运行).command / start.sh    三平台启动脚本（装依赖 + 起进程）
 ├─ .mcp.json                       本仓库自带的 MCP 配置（自迭代时用得上）
 ├─ docs/                           文档，见 §2.2
 ├─ src/                            全部实现，见 §2.3
@@ -335,7 +335,7 @@ data/
 | 入口 | 接口 | 边界 |
 | --- | --- | --- |
 | `/` 观察面 | `GET /api/state`、`GET /api/events`（SSE）、`POST /api/channels/:id/reconnect`、`GET/POST/PUT/DELETE /api/projects*`、`GET/POST /api/pick-dir`、`GET /api/repo-info`、`POST /api/repo-init`、`POST /api/open-path`、`POST /api/restart`、`GET /api/update`、`POST /api/update/check|start|pause` | 写操作只有七类：手动重连（运维例外）、项目新建/编辑/删除（只写 `data/projects/*`）、系统目录对话框代选仓库路径（不读写配置）、仓库初始化（`git init` + 初始提交，仅本机回环、仅对非仓库/无提交目录生效）、在文件管理器打开任务 worktree（仅本机回环、仅绝对路径且存在的目录）、一键重启进程（重读 `data/*.json` 与角色提示词）、一键更新（下载整包 → 独立更新进程覆盖 → 真重启；保留 `data/`、`node_modules/`、`.git/`） |
-| `/onboard` + 引导浮层 | `GET /api/onboard/state`、`POST /api/onboard/ack`、`POST /api/onboard/test-provider`、`GET /api/provider-models?provider=名字`、`GET /onboard/asset/<file>`；静态资源 `/guide.css`、`/guide.js` | 引导是**观察面上的一层浮层**（`src/panel/guide.ts`），**不是独立页面**：遮罩只压暗、目标控件处挖洞（不模糊、可点），手写抖动框 + 弯箭头指过去，配色沿用面板深色变量。`/onboard` 只把人**带回面板**（不带 `?guide=1`）；**要不要起引导由面板判断：只有「还没有任何项目」时才自动弹**（已有项目不弹，点顶栏「🧭 引导」重新走一遍，F70/F71/F72）。状态端点只读配置、**不把 `appSecret` 带出服务端**（只给 `hasSecret`）；`ack` 只写 `data/onboard.json`；截图只认白名单文件名且只本机回环。`provider-models` 向该服务商要一次 `/models`（**加模型时用来做带搜索的下拉，顺带验证连通性**；失败只回 `ok:false`，不抛错），设置页的「模型 ID」也用它。**安装不在引导里**，由 `start.bat`/`start.sh` 承担。见 [onboarding.md](onboarding.md) |
+| `/onboard` + 引导浮层 | `GET /api/onboard/state`、`POST /api/onboard/ack`、`POST /api/onboard/test-provider`、`GET /api/provider-models?provider=名字`、`GET /onboard/asset/<file>`；静态资源 `/guide.css`、`/guide.js` | 引导是**观察面上的一层浮层**（`src/panel/guide.ts`），**不是独立页面**：遮罩只压暗、目标控件处挖洞（不模糊、可点），手写抖动框 + 弯箭头指过去，配色沿用面板深色变量。`/onboard` 只把人**带回面板**（不带 `?guide=1`）；**要不要起引导由面板判断：只有「还没有任何项目」时才自动弹**（已有项目不弹，点顶栏「🧭 引导」重新走一遍，F70/F71/F72）。状态端点只读配置、**不把 `appSecret` 带出服务端**（只给 `hasSecret`）；`ack` 只写 `data/onboard.json`；截图只认白名单文件名且只本机回环。`provider-models` 向该服务商要一次 `/models`（**加模型时用来做带搜索的下拉，顺带验证连通性**；失败只回 `ok:false`，不抛错），设置页的「模型 ID」也用它。**安装不在引导里**，由启动脚本（`start(windows用户点击这个运行).bat` / `start.sh`）承担。见 [onboarding.md](onboarding.md) |
 | `/settings` 设置页 | `GET /api/settings`、`PUT /api/settings` | 只读写 `data/*.json`，不下达业务动作 |
 | `/help` 指令页 | 无（服务端渲染静态页） | 内容由 `flows/commands.ts` 的 `COMMANDS` 现算（`panel/help.ts`），与飞书 `/help` 同一来源 |
 

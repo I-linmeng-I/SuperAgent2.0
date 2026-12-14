@@ -94,9 +94,12 @@ export const UPDATE_SOURCE = {
 ```
 src/  tests/  docs/
 package.json  package-lock.json  tsconfig.json  vitest.config.ts
-start.bat  start.sh  start.command  README.md  LICENSE  AGENTS.md
+start(windows用户点击这个运行).bat  start.sh  start(MacOS用户点击这个运行).command
+start.bat  start.command  README.md  LICENSE  AGENTS.md
 update-manifest.json
 ```
+
+`start.bat` / `start.command` 是改名前的旧名，仍留在白名单里，只为清理旧安装的残留文件。
 
 `docs/private/` 即使在这些目录下也不打包、不覆盖。
 更新做**覆盖、新增，以及按清单删除**：旧清单里有、新清单里没有、且本地内容仍与旧清单

@@ -16,7 +16,7 @@
 
 现状对照（今天用户要经历什么）：
 
-- 双击 `start.bat` / `start.command` / `start.sh`，脚本检测 git / node / 依赖，缺什么装什么（当前「装」的动作是模拟的）。
+- 双击 `start(windows用户点击这个运行).bat` / `start(MacOS用户点击这个运行).command` / `start.sh`，脚本检测 git / node / 依赖，缺什么装什么（当前「装」的动作是模拟的）。
 - 配置没齐时进程只起面板，控制台**打印**一段「1 服务商 → 2 模型 → 3 添加仓库 → 4 默认项目 → 5 重启」的文字指引（`src/index.ts` `startBootstrapMode`）。
 - 用户在面板 `/` 观察面和 `/settings` 设置页里自己找入口、自己填。
 - 飞书侧要自己去开放平台建应用、加机器人、勾权限、订事件、发版本、建群、拉机器人——**文档里散着、面板里没有**。
@@ -69,7 +69,7 @@
 
 **为什么安装必须在脚本里、不能放进向导页（2026-12-12 修正）**：向导页要靠 `npm start` 打开，而 `npm` 来自 Node —— **没装 Node 时连页面都打不开**，谈何「在页面里安装」。所以安装只能由启动脚本承担，向导页里**没有**「准备运行环境」这一步。
 
-脚本里的顺序（`start.bat` / `start.sh`，mac 的 `start.command` 复用 `start.sh`）：
+脚本里的顺序（`start(windows用户点击这个运行).bat` / `start.sh`，mac 的 `start(MacOS用户点击这个运行).command` 复用 `start.sh`）：
 
 1. **检测**：缺 Git？缺 Node/NPM？依赖不完整？
 2. **缺什么装什么**（当前「装」的动作是**模拟下载**：打印一段进度，不真的重复安装 —— 你机器上已装好的会被判为「已就绪，跳过」）。
@@ -79,13 +79,13 @@
 
 | 命令（在仓库目录的 PowerShell 里直接粘） | 模式 | 行为 |
 | --- | --- | --- |
-| `.\start.bat` | `auto`（默认） | 检测后**只处理缺的**；装的动作是模拟的（打印进度，不真装） |
-| `.\start.bat -mock` | `mock` | 三项都走一遍模拟下载（看清整段流程用） |
-| `.\start.bat -real` | `real` | 对缺的项做**真实安装**：Git/Node 走 winget / brew / apt，依赖跑 `npm install` |
+| `& ".\start(windows用户点击这个运行).bat"` | `auto`（默认） | 检测后**只处理缺的**；装的动作是模拟的（打印进度，不真装） |
+| `& ".\start(windows用户点击这个运行).bat" -mock` | `mock` | 三项都走一遍模拟下载（看清整段流程用） |
+| `& ".\start(windows用户点击这个运行).bat" -real` | `real` | 对缺的项做**真实安装**：Git/Node 走 winget / brew / apt，依赖跑 `npm install` |
 
-mac / Linux 同理：`./start.sh`（或双击 `start.command`），参数一致（如 `./start.sh -mock`）。
+mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运行).command`），参数一致（如 `./start.sh -mock`）。
 
-**运行指令必须写成 `.\start.bat`（这一条要写进给用户的说明里）**：PowerShell 默认不从「当前目录」加载命令，只写 `start.bat` 会报 `无法将"start.bat"项识别为 cmdlet`；前面加 `.\` 才表示「当前目录下的这个文件」。**不要求用户设置任何环境变量。**
+**运行指令必须写成 `& ".\start(windows用户点击这个运行).bat"`（这一条要写进给用户的说明里）**：PowerShell 默认不从「当前目录」加载命令，也不把带括号和中文的裸文件名当命令，要加 `&` 并用引号括起来；只写文件名会报 `无法将"…"项识别为 cmdlet`。**不要求用户设置任何环境变量。**
 
 **输出顺序（2026-12-12 定）**：先「**检查运行环境**」（逐项 已就绪 / 未安装，需要下载），再「**检测下载地址**」，最后才开始下载 —— 先看有没有，再决定去哪下；都齐了就不做下载检测。**2026-12-13（`t11`）起，脚本不再打印「目前支持的工具…」那两行**（用户嫌啰嗦）—— 这句话只在程序的启动横幅里出现一次（同一句话只说一遍）。
 
@@ -225,7 +225,7 @@ mac / Linux 同理：`./start.sh`（或双击 `start.command`），参数一致�
 - `src/lark/permissions.ts` 必检清单新增 **`im:message:recall`**（撤回消息，`/stop` 回退要用）与事件 **`im.message.recalled_v1`**（消息被撤回 = 回滚本任务）。
 - `GET /onboard/asset/<file>`：引导截图；**只认白名单文件名、只本机回环**，缺文件回 404（页面显示占位框）。
 - `data/onboard.json`：只存不可推导的 ack 布尔与 `lastStep`。
-- `start.bat` / `start.sh` / `start.command`（后者把参数转发给 `start.sh`）：安装阶段 —— **检测缺 Node / 依赖 → 装（当前模拟）→ 再 `npm start`**；模式用**启动参数** `-auto`（默认，只处理缺的）/ `-mock`（预览，一律当作缺）/ `-real`（真实安装），**不用环境变量**。
+- `start(windows用户点击这个运行).bat` / `start.sh` / `start(MacOS用户点击这个运行).command`（后者把参数转发给 `start.sh`）：安装阶段 —— **检测缺 Node / 依赖 → 装（当前模拟）→ 再 `npm start`**；模式用**启动参数** `-auto`（默认，只处理缺的）/ `-mock`（预览，一律当作缺）/ `-real`（真实安装），**不用环境变量**。
 - `src/index.ts` 的 `startBootstrapMode`：删掉打印的「1..5」文字，改为自动打开 `/onboard`。
 
 **明确不改：** 所有既有配置形状（`config.json` / `project.json` / `*.json`）、API 语义、初始化任务、三层编排与审计。向导是**壳**，不引入第二套配置。（唯一新增的持久文件是 `data/onboard.json`，与运行参数并列、不影响业务。）
@@ -256,7 +256,7 @@ mac / Linux 同理：`./start.sh`（或双击 `start.command`），参数一致�
 9. **扩围与补漏（2026-12-13 定，用户 `t9`）**：
    - **`im:message:recall` 保留必检**（撤回消息）—— 反正都得去开；一步不跳，没开就卡在第 5 步（**已定**）。
    - **手动新建项目也检测机器人 + 查重**：新建弹层加「检测机器人信息」按钮（与引导同一个 `POST /api/onboard/bot-info`），成功后绿字显示机器人名；**项目名称**与 **appId** 撞车都在 `createProjectConfig` / `saveProjectEdit` 当场报 `conflict`（**已定**）。
-   - **`start.sh` / `start.command` 与 bat 对齐**：安装阶段的输出格式与 bat 一致（`准备中…` / `下载中 [====  ] 80%` / `下载完成（模拟）`），装 node / git / 依赖的能力本就与 bat 相同（**已定**）。
+   - **`start.sh` / `start(MacOS用户点击这个运行).command` 与 bat 对齐**：安装阶段的输出格式与 bat 一致（`准备中…` / `下载中 [====  ] 80%` / `下载完成（模拟）`），装 node / git / 依赖的能力本就与 bat 相同（**已定**）。
    - **修好「第 3 步连工具选项都没有」**：`guide.ts` 里 `var hintEl = null` 少了个分号，后一行以 `[` 开头，被 ASI 解析成 `null[...]` 的取值 → `TypeError` 吞在 `.catch` 里，整块 render 中断。已补分号，并新增**真实 DOM 渲染测试**（`tests/panel/guide-render.test.ts`，happy-dom）盯住这类问题（**已定**）。
    - **第 9 步「开始初始化任务」**：现状是**未实现** —— 初始化任务仍由「用户先在群里发一条消息」触发（`flows/inbound.ts` 的 `handleInbound`）。待办见 §8。
 
@@ -268,10 +268,10 @@ mac / Linux 同理：`./start.sh`（或双击 `start.command`），参数一致�
 - **离线（引导拆两步，2026-12-12）**：`tests/panel/onboard-state.test.ts` 增「填了凭据但没检测权限 → 下一步 permissions」「检测通过（`permissionsOk`）才完成」两例；`tests/lark/credential-permissions.test.ts` 覆盖凭据级预检（缺项如实列出 / 全齐通过 / 凭据错不抛）；`tests/panel/onboard-route.test.ts` 增 `check-permissions` 的 501 / 400 / 200 与「不透出密钥」。`npx tsc --noEmit` 退出码 0。
 - **离线（互动与观感，2026-12-12，`t7`）**：`tests/panel/pick-dir.test.ts` 断言 Windows 用 `OpenFileDialog`（不再是 `FolderBrowserDialog`）；`tests/panel/onboard-route.test.ts` 断言引导脚本里**没有**「跳过这一步」、有 `/api/onboard/bot-info` 与 `onb-q` / `onb-refresh`，并新增 `bot-info` 的 501 / 400 / 200 与查重；`tests/lark/credential-permissions.test.ts` 增 `checkBotCredentials`（bot 接口优先 / 退回 `application.get` / 凭据错抛）；`tests/panel/onboard-state.test.ts` 增 `groupAck` 一例。`npx tsc --noEmit` 退出码 0；`npx vitest run tests/panel tests/lark/credential-permissions.test.ts tests/lark/permissions.test.ts` **226 例全绿**。**界面未做人工渲染走查**（环境里装不上浏览器 / 端口被真机占着）。
 - **真实 DOM 渲染测试（2026-12-13 新增，`t9`）**：`tests/panel/guide-render.test.ts`（happy-dom，`@vitest-environment happy-dom`）把 `GUIDE_JS` 真跑一遍：第 3 步必须画得出 3 个工具选项、选中后展开 4 张角色卡且名字右边有问号、第 4 步的按钮叫「检测机器人信息」、整条引导没有「跳过这一步」。**它当场抓出了 `var hintEl = null` 少分号导致 `null['codex']` 的 `TypeError`**（就是用户报的「第 3 步连选项都没有」）。同轮 `tests/panel/projects.test.ts` 增同名 / 改名冲突两例，`start.sh` 的模拟下载输出按 bat 的格式对齐（`准备中…` / `下载中 [====  ] 80%` / `下载完成（模拟）`）。`npx tsc --noEmit` 退出码 0；`npx vitest run tests/panel tests/lark/...` **232 例全绿**。
-- **脚本（已验证）**：`bash -n`（去掉 CRLF 后）退出码 0；`start.bat` 在本机实跑 `无参数 / -mock / -real / -auto / -h` 五种入参，模式判定与 `-h` 用法输出都正确，并跑通「检测 → 模拟安装 → 起面板」；`start.command` 已转发参数给 `start.sh`。
+- **脚本（已验证）**：`bash -n`（去掉 CRLF 后）退出码 0；`start(windows用户点击这个运行).bat` 在本机实跑 `无参数 / -mock / -real / -auto / -h` 五种入参，模式判定与 `-h` 用法输出都正确，并跑通「检测 → 模拟安装 → 起面板」；`start(MacOS用户点击这个运行).command` 已转发参数给 `start.sh`。
 - **下载地址与镜像（已验证）**：脚本装任何一项前都先探测官方地址，不通自动换国内镜像，并始终打印「下载地址 + 手动下载地址」。本机实测：`nodejs.org` / `registry.npmjs.org` 多次不可达、`git-scm.com` 可达；国内 `registry.npmmirror.com` / 清华 / 华为云源均 200，清华源最快（约 0.3 s），默认镜像选 `registry.npmmirror.com`。`-mock` 实跑输出已核对该逻辑（Node/依赖切了镜像、Git 走官方，两者都打印了手动地址）。
 - **不提专有名词**：安装输出与向导页不再出现 `harness`，只说「工具目前支持：codex、copilot(vs code)、zcode」——**2026-12-13 起脚本里那两行已删**，只在程序启动横幅里出现一次。
-- **终端与界面（已验证）**：`start.bat -mock` 的输出顺序（检查运行环境 → 检测下载地址 → 下载）已实跑核对；首启横幅由本机 `npm start` 实测（框线、本程序目录、面板 URL、支持工具行，且**无**「原因」行）。`t23` 的加模型与统一工具两处也用无头 Edge + `src/panel/dev-preview.ts`（临时 4405）+ 一个假服务商 `/v1/models` 实测：引导第 1 步点开虚线加号后，服务商清单真的填进了「模型 ID」并可筛（页面显示「✓ 服务商连得上，已拉到 4 个模型」）；引导第 3 步先只出三选一，选 copilot 并确认存在后才展开四张角色卡（卡内只有服务商/模型/思考强度，**没有**工具）。
+- **终端与界面（已验证）**：`start(windows用户点击这个运行).bat -mock` 的输出顺序（检查运行环境 → 检测下载地址 → 下载）已实跑核对；首启横幅由本机 `npm start` 实测（框线、本程序目录、面板 URL、支持工具行，且**无**「原因」行）。`t23` 的加模型与统一工具两处也用无头 Edge + `src/panel/dev-preview.ts`（临时 4405）+ 一个假服务商 `/v1/models` 实测：引导第 1 步点开虚线加号后，服务商清单真的填进了「模型 ID」并可筛（页面显示「✓ 服务商连得上，已拉到 4 个模型」）；引导第 3 步先只出三选一，选 copilot 并确认存在后才展开四张角色卡（卡内只有服务商/模型/思考强度，**没有**工具）。
 - **真机（未验证）**：在一台没装过 node 的 Windows 和一台 mac 上，只靠脚本 + 向导，从「下载的文件夹」走到「在飞书里 @机器人 跑起来」，全程不碰命令行（人工逐条走查、留记录）。
 - **真机（防呆，未验证）**：故意选 SuperAgent 自己的文件夹当仓库 → 被拦住并给出人话解释。
 - **真机（飞书，未验证）**：权限缺失时向导只列缺项；补齐后放行；拉机器人进群后自动打勾。（第二步的权限预检已接线，真实飞书端**未走查**，见 §8）

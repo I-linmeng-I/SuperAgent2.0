@@ -271,11 +271,19 @@ function isAlive(pid) {
   }
 }
 
+/** macOS / Linux 的启动脚本必须有可执行位，否则双击 .command 会失败 */
+function needsExecutable(target) {
+  if (process.platform === 'win32') return false
+  const lower = target.toLowerCase()
+  return lower.endsWith('.sh') || lower.endsWith('.command')
+}
+
 async function copyFileWithRetry(source, target, log) {
   let lastError
   for (let attempt = 0; attempt < 10; attempt += 1) {
     try {
       await fs.copyFile(source, target)
+      if (needsExecutable(target)) await fs.chmod(target, 0o755)
       return
     } catch (error) {
       lastError = error

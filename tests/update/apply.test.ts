@@ -157,6 +157,27 @@ describe('update/apply', () => {
     ).toBe('{"keep":true}')
   })
 
+  it('gives shell launchers an executable mode after copy', async () => {
+    if (process.platform === 'win32') return
+    const mod = await loadApply()
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'sa-exec-'))
+    roots.push(root)
+    const stagedDir = path.join(root, 'staged')
+    const installDir = path.join(root, 'install')
+    const launcher = 'start(MacOS用户点击这个运行).command'
+    await write(path.join(stagedDir, launcher), '#!/bin/sh\n')
+    await write(path.join(stagedDir, 'start.sh'), '#!/bin/sh\n')
+    await write(path.join(stagedDir, 'README.md'), '# readme\n')
+    await fs.chmod(path.join(stagedDir, launcher), 0o644)
+    await fs.chmod(path.join(stagedDir, 'start.sh'), 0o644)
+
+    await mod.copyTree(stagedDir, installDir)
+
+    expect((await fs.stat(path.join(installDir, launcher))).mode & 0o111).toBe(0o111)
+    expect((await fs.stat(path.join(installDir, 'start.sh'))).mode & 0o111).toBe(0o111)
+    expect((await fs.stat(path.join(installDir, 'README.md'))).mode & 0o111).toBe(0)
+  })
+
   it('restores deleted files from the backup when rolling back', async () => {
     const mod = await loadApply()
     const { plan } = await setup()

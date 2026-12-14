@@ -173,7 +173,7 @@ else
   if [ "$need_deps" = "1" ]; then mock_download '依赖'; show_source '依赖'; fi
 fi
 
-# === ZCode 路径配置（macOS / Linux，start.command 复用本脚本） ===
+# === ZCode 路径配置（macOS / Linux，start(MacOS用户点击这个运行).command 复用本脚本） ===
 # 优先以当前运行中的 ZCode 进程目录为准（防止误改环境变量）；未运行时才读取下方环境变量或默认目录。
 # 如未运行且安装在自定义目录，可取消下方两行注释并改为实际路径：
 # export ZCODE_CLI_PATH="/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs"
@@ -254,7 +254,7 @@ for (const line of lines) {
 
 detect_zcode_env
 
-# === Codex 路径配置（macOS / Linux，start.command 复用本脚本） ===
+# === Codex 路径配置（macOS / Linux，start(MacOS用户点击这个运行).command 复用本脚本） ===
 # 优先以当前运行中的 Codex 进程目录为准；未运行时才读取下方环境变量或默认目录。
 # 如未运行且安装在自定义目录，可取消下方注释并改为实际路径：
 # export CODEX_CLI_PATH="/Applications/Codex.app/Contents/Resources/codex"
