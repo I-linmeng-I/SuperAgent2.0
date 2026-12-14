@@ -287,4 +287,24 @@ describe('⑨ 失败播报可见', () => {
       }),
     )
   })
+
+  it('NOTIFY-HALT-01 熔断卡不再带重开 / 驳回按钮，去向只靠文字指令', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendHaltCard({
+      projectId: 'p1',
+      taskId: 't1',
+      body: '想重开发 /reset；想放弃发 /reject。',
+    })
+
+    const card = lark.sendMergeCard.mock.calls[0]![0] as {
+      buttons?: unknown[]
+      body?: string
+      title?: string
+    }
+    expect(card.buttons).toEqual([])
+    expect(card.title).toContain('等你定去向')
+    expect(card.body).toContain('/reset')
+    expect(card.body).toContain('/reject')
+  })
 })

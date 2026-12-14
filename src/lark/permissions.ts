@@ -48,11 +48,11 @@ export const REQUIRED_EVENTS: PermissionEventSpec[] = [
   },
 ]
 
-/** 卡片按钮（批准/驳回、重试等）走的是回调订阅，不是事件订阅 */
+/** 卡片按钮（批准/打回、重试等）走的是回调订阅，不是事件订阅 */
 export const REQUIRED_CALLBACKS: PermissionEventSpec[] = [
   {
     event: 'card.action.trigger',
-    description: '卡片按钮回调（批准/驳回、重试等操作）',
+    description: '卡片按钮回调（批准/打回、重试等操作）',
     required: true,
   },
 ]

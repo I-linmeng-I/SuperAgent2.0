@@ -97,7 +97,7 @@ SuperAgent2.0/
 | 入口与调度 | `inbound.ts` 入口全链路 · `commands.ts` 斜杠指令 · `director.ts` 任务级串行 · `effect-key.ts` 副作用幂等键 · `pending-create.ts` 被权限闸门挡下的建单意图暂存 |
 | 建单与章程 | `bootstrap.ts` 初始化任务 · `lifecycle.ts` 建单／结单／打回／重开 · `task-state.ts` 阶段状态机 · `charter.ts` 章程写入与事实校验 · `charter-sync.ts` 章程可维护字段提炼 · `spec.ts` 会话规格编译 · `role-scope.ts` 本轮角色边界 · `workflow-resolve.ts` workflow 可用性判定与降级 · `project-position.ts` 重置初始化状态 |
 | 一轮之内 | `worker-report.ts` 工人的一轮与整条回路 · `handoff.ts` 交接包拼装 · `worktree-notice.ts` 「本次任务目录」提示 · `thinking-stream.ts` 思考过程流式控制 · `status-file.ts` · `changes-file.ts` · `gates-file.ts` · `artifacts-file.ts` · `service-file.ts` · `conflict-resolution.ts` · `settle.ts` 结算 |
-| 门禁与审计 | `gate.ts` 机械门禁执行与汇总 · `circuit.ts` 熔断计数与三情况分流 · `deviation.ts` 偏离处置 · `retry.ts` 可重试失败与失败卡片 · `merge-decision.ts` 合并卡片的三个出口 |
+| 门禁与审计 | `gate.ts` 机械门禁执行与汇总 · `circuit.ts` 熔断计数与三情况分流 · `deviation.ts` 偏离处置 · `retry.ts` 可重试失败与失败卡片 · `merge-decision.ts` 合并决定的三个出口 |
 | 记忆 | `memory-port.ts` 记忆端口的实现 · `maintenance.ts` 记忆维护的触发调度 |
 | 投递 | `notify.ts` 用户可见文案与卡片的唯一出口 · `render-card.ts` 卡片排版（纯函数） |
 | 进程与端口 | `port-alloc.ts` 任务本地端口分配与回收 · `exec.ts` 命令执行 · `service-action.ts` 「启动服务」卡片回调 · `service-run.ts` 起进程／探端口／回收旧进程 |
@@ -212,7 +212,7 @@ data/
 | `index.ts` | `LarkCommLayer` 总装配：多项目 Bot 并发连接（两阶段：先全部 connect，再绑事件/权限/排空队列）、连接监督器（指数退避重连 + `reconnecting` 超时看门狗）、`getChannelStates` / `onChannelStateChange` / `reconnectProject`、`openTaskTopic`、`relayUserMessageToTask`、`sendToTask` | 不含业务判定，不认识任务语义 |
 | `client.ts` | 包飞书 SDK：`connect` / `disconnect` / `sendMessage`（文本·Markdown·卡片+原地更新·文件·图片）/ `replyInThread`（文本或卡片，`card` 优先）/ `downloadResource` / `downloadDriveFile` / `fetchRawMessage` / `lookupMessageThreadId` / `fetchGrantedScopes`；`keepalive` 探活；每 Bot 独立缓存 | 不做消息格式编排、不做路由 |
 | `inbound.ts` | 原始事件 → `InboundMessage`；过滤 bot / 应用 / `cli_` 发送者；去重；突发附件聚合；路由；卡片展开；剥离 `@_user_N` | 不判定新任务 / 旧任务 |
-| `outbound.ts` | `send`、`sendToTask`（按 `(projectId,taskId)` 定位话题）、`sendWorkerReport`（`[agentX] 我完成了，交给 agentY。`）、`askUser`、`sendMergeCard`（批准 / 驳回 / 打回） | 不做聚合、不做限流；重试由 outbox 承担 |
+| `outbound.ts` | `send`、`sendToTask`（按 `(projectId,taskId)` 定位话题）、`sendWorkerReport`（`[agentX] 我完成了，交给 agentY。`）、`askUser`、`sendMergeCard`（批准 / 打回） | 不做聚合、不做限流；重试由 outbox 承担 |
 | `routing.ts` | 三条确定性规则：① 已绑定话题 → 只归该绑定项目（带 taskId）；② 被本 Bot 自身 @（`mentionedBot` 或 mentions 命中自身 openId）→ 本项目，@ 他人一律返回 null；③ 无 @ 且未绑定 → 仅 `defaultProjectId` 接管 | 不读记忆、不建任务、无跨 Bot 猜测 |
 | `attachments.ts` | 5 类来源统一下载到 `.tmp` 屏障目录，尺寸 + SHA-256 校验，`.zip` 安全解压（越界 `../` / 绝对路径 / 加密 / 损坏 → 回退原文件），写 `manifest.json`，原子 rename 到 `attachfile/<hash>/`；`_staging` → 任务目录原子迁入；`BurstAttachmentBuffer` 5 分钟窗口按 `chat::thread::sender` 聚合 | 不判断内容对错 |
 | `outbox.ts` | 每项目 `data/projects/<id>/outbox.jsonl` 持久化 FIFO；断开暂停、连接成功自动排空；失败暂停并落盘 | 不做业务顺序决策 |
@@ -312,7 +312,7 @@ data/
 | `flows/commands.ts`              | 斜杠指令统一解析（`/cmd [args]`）与 `CommandRegistry` 注册表                       | 控制面短路，不进 LLM；不耦合飞书 |
 | `flows/handle-inbound.ts`        | 归一化 → 指令拦截（命中则短路）→ `router` → attach / create → `planner` → 派给 `worker` 或 @用户 | 不含判定规则本身                 |
 | `flows/handle-worker-report.ts`  | 工人产出 → `planner` 取下一棒 → 代发 → 记会话                                 | 不修改 L1（归 `memory-agent`） |
-| `flows/handle-merge-decision.ts` | 卡片回调 → 批准 / 驳回 / 打回 → 调 `git` → 删或留 worktree → 记会话          | 不自行改判用户选择               |
+| `flows/handle-merge-decision.ts` | 卡片回调 → 批准 / 打回；驳回走 `/reject` 指令同一条流水线 → 调 `git` → 删或留 worktree → 记会话 | 不自行改判用户选择               |
 
 #### 指令控制设计（`flows/commands.ts`，具体清单待定）
 
@@ -320,7 +320,7 @@ data/
 - **控制面短路**：`flows/handle-inbound.ts` 入口先检测 `text` 是否以 `/` 开头；命中则直接查表执行，不进 `router` / `planner` / harness 排队（配合通信层关闭 `chatQueue`，保证 `/stop`、`/reset` 等急停类指令在会话繁忙时仍能立即响应）。
 - **作用域隔离**：每个注册指令声明 `project`（话题内外均可用）或 `task`（必须在已绑定话题内、有 `taskId` 才可执行；话题外误发直接提示）。
 - **候选分类（待定，实现编排层时按需注册）**：
-  - 任务控制（`task`）：如 `/stop`、`/reset`、`/status`
+  - 任务控制（`task`）：如 `/stop`、`/reset`、`/reject`、`/status`
   - 路由干预（`project` / `task`）：如 `/new`、`/attach <taskId>`、`/assign <agent>`
   - 运维诊断（`project`）：如 `/help`、`/perms`、`/outbox`
   - 飞书客户端斜杠指令菜单（`application:app_slash_command:write`）仅作前端补全，底层仍走同一套解析入口。
@@ -606,11 +606,11 @@ stateDiagram-v2
 1. `planner` 认为任务完成 → 决策 `proposeMerge`。
 2. bot 在项目仓库对 `baseBranch` 执行 `git merge --no-ff --no-commit task/<taskId>`。
 3. 结果：
-   - **干净**：合并在暂存区挂起，向话题发审批卡片（批准 / 驳回 / 打回）。
+   - **干净**：合并在暂存区挂起，向话题发审批卡片（批准 / 打回；驳回需用户手打 `/reject`）。
    - **冲突**：`git merge --abort`，在话题内 @用户，列出冲突文件与双方改动摘要，附同一张卡片。
 4. 用户选择：
    - **批准**：完成 merge commit → 删除 `worktree/` → 保留 `raw_turn.db` → 任务结单。
-   - **驳回**：`git merge --abort` → 删除 `worktree/` → 保留 `raw_turn.db` → 任务标记废弃。
+   - **驳回**（话题内手打 `/reject`）：`git merge --abort` → 删除 `worktree/` → 保留 `raw_turn.db` → 任务标记废弃。
    - **打回**：`git merge --abort` → 保留 worktree → 任务回到 `active`，由 `planner` 重新派活。
 
 试合并就是预演，冲突不会留在仓库里。

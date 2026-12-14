@@ -112,8 +112,8 @@ export interface CreateTaskInput {
   /** 建单时分配的本地网页端口（代码分配，见 `flows/port-alloc.ts`）；缺省不注入 */
   webPort?: number
   /**
-   * 建单人的 `open_id`。合并卡片的三个按钮只允许他点（`flows/merge-decision.ts`）。
-   * 缺省 = 不校验（旧任务 / 非飞书来源）。
+   * 建单人的 `open_id`。合并决定（卡片按钮与 `/reject` 指令）只允许他触发
+   * （`flows/merge-decision.ts`）。缺省 = 不校验（旧任务 / 非飞书来源）。
    */
   initiatorUserId?: string
 }

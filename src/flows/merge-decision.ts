@@ -1,7 +1,9 @@
 /**
- * 合并卡片的三个出口（docs/orchestration.md §9.3 R5、§7.1）。
+ * 合并决定的三条出口（docs/orchestration.md §9.3 R5、§7.1）。
  *
- * 批准 / 驳回 / 打回。所有 git 动作经 `GitPort`，不在这里拼命令。
+ * 批准 / 打回来自合并卡按钮；驳回不在卡片上 —— 由用户在话题里手打 `/reject`
+ * 触发（不可反悔操作只认打字确认）。三条出口在 `merge-decision` 内共用同一条
+ * 权限、幂等与结单清理流水线。所有 git 动作经 `GitPort`，不在这里拼命令。
  *
  * 两件事由外层 `handleMergeDecision` 统一兜住，不给每个分支各写一遍：
  * 1. **幂等**（§11.4）：飞书卡片会被重投，用户也会连点。同一张卡片上的同一个动作
@@ -107,15 +109,15 @@ export interface MergeDecisionInput {
   taskId: string
   action: MergeAction
   /**
-   * 触发源（飞书卡片事件的 `messageId`）。
+   * 触发源（飞书卡片事件的 `messageId`，或 `/reject` 指令的用户消息 id）。
    *
-   * 幂等键的语义就是「同一次点击」：同一张卡片上点两次「批准」只生效一次，
+   * 幂等键的语义就是「同一次触发」：同一张卡片上点两次「批准」只生效一次，
    * 点「驳回」不会被先前「批准」的记账挡掉（动作进了键）。
    * 缺省退化为任务级键（手工/脚本调用可重入一次）。
    */
   sourceId?: string
   /**
-   * 点按钮的人（飞书 `operator.open_id`）。
+   * 触发决定的人（飞书卡片 `operator.open_id`，或 `/reject` 指令的发送者）。
    *
    * 与建单时写入的 `initiator_user_id` 比对：只允许任务发起人做合并决定。
    * 群里任何人都看得到卡片 —— 不校验等于把「是否合进基线」交给任意路人。
@@ -388,7 +390,7 @@ function mergeEffectKey(input: MergeDecisionInput): string {
     projectId: input.projectId,
     taskId: input.taskId,
     step: MERGE_STEPS[input.action],
-    // 同一张卡片三个按钮共用一个 `messageId`，动作必须进键
+    // 同一张卡片上的按钮共用一个 `messageId`；/reject 用它自己的消息 id —— 动作必须进键
     sourceId: `${input.sourceId ?? input.taskId}:${input.action}`,
     ordinal: 0,
   })

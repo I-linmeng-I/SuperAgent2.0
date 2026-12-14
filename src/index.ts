@@ -1271,29 +1271,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           return
         }
         if (
-          (action === 'restart-task' || action === 'reject-task') &&
-          typeof value?.taskId === 'string'
-        ) {
-          try {
-            const result = await flows.handleHaltCardAction({
-              projectId: message.projectId,
-              taskId: value.taskId,
-              action,
-              msg: message,
-              ...(message.userId ? { operatorId: message.userId } : {}),
-            })
-            console.log(
-              `[halt] project=${message.projectId} task=${value.taskId} action=${action} ${result.message}`,
-            )
-          } catch (error) {
-            console.error('[halt] 熔断卡处理失败', error)
-            throw markUserNotified(error)
-          }
-          return
-        }
-        if (
           (action === 'approve' ||
-            action === 'reject' ||
             action === 'rework' ||
             action === 'commit-baseline' ||
             action === 'discard-baseline') &&

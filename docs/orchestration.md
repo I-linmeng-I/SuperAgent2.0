@@ -35,7 +35,7 @@
 3. **不碰具体实现**。只经 `AgentRuntimePort / MemoryPort / TranscriptPort / LarkPort / GitPort / CommandPort`。
 4. **不自研 agent 循环、不实现工具**（`framework.md` §1）。
 5. **不加守护 / 限流 / 任务级重试队列 / 单实例锁**（`framework.md` §11）。唯一例外是通信层长连接重连，已实现。
-6. **控制面不进 LLM**。`/stop`、`/reset`、`/status` 必须在 `flows/commands.ts` 短路，且能打断在跑的轮次。
+6. **控制面不进 LLM**。`/stop`、`/reset`、`/reject`、`/status` 必须在 `flows/commands.ts` 短路，且能打断在跑的轮次。
 7. **不采信工人上报的门禁结果**。命令由 `flows` 自己在 worktree 里执行取退出码（CaMeL 控制流隔离）。
 8. **不让 `lark/` 感知业务**。展示文案由 `flows/notify.ts` 拼，`lark/` 只投递。
 
@@ -425,6 +425,7 @@ interface TranscriptPort {
 | -------------------------------------- | ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/stop`（别名 `/undo`、`/回退`） | `task`    | 否         | 中止在跑的轮次、回退文件与工人会话，并撤回本轮飞书消息，见 §4.1                                                                                                                                   |
 | `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
+| `/reject`（别名 `/驳回`）           | `task`    | 否         | 驳回当前任务：丢弃工作区、作废任务，见 §4.2.1                                                                                                                                                                                                              |
 | `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
 | `/status`                            | `task`    | 否         | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默）                                                                                                                                   |
 | `/help`                              | 任意        | 否         | 指令清单（面板 `/help` 页同一份注册表）                                                                                                                                                          |
@@ -552,6 +553,19 @@ interface TranscriptPort {
 | **`/reset`** | **用户**           | **是** | **无**   | `plain`/`hard` 保留，`all` 清空 |
 
 `/reset` 不受熔断计数器限制——它是用户对审计器本身的否决权（`architecture.md` §6.3.2 Override 的加强形态）。
+
+### 4.2.1 `/reject`：驳回整个任务（2026-12-14）
+
+**卡片不再提供一键驳回**：驳回会丢弃工作区、作废任务，不可反悔；飞书卡片又不方便做二次确认。
+入口改为用户手打指令 —— **打字本身即确认**，不再弹窗。
+
+- `/reject`（别名 `/驳回`）：与合并卡「驳回」走同一条流水线（`settleTask` 的 `reject` →
+  `merge-decision`），保留发起人校验、幂等键与结单清理；执行时一并中止在跑的工人棒。
+- 任务是任务级指令：话题外发只回作用域提示，不猜目标任务；已结单 / 不存在的任务只回一句，不重复结单。
+- 重开沿用 `/reset`（§4.2），**不新增第二条重开指令**；驳回与重开是两条独立指令。
+- 与 `/reset` 一样不受熔断计数器限制。
+- 实现：`src/flows/commands.ts` 注册 + `src/flows/inbound.ts` 的 `handleCommand`；
+  测试 `tests/flows/reject-command.test.ts`。
 
 ### 4.3 `/default`：本任务回归默认单角色工作流
 
@@ -1165,7 +1179,7 @@ flowchart LR
 | R1   | harness 失败（`FailureKind` 7 类） | 现有 `failure-card.ts`                                                 | 重试 / 放弃                |
 | R2   | 模型输出非法 JSON（重试后）          | 灰色「判定无法解析」                                                     | 重试判定 / 转人工          |
 | R3   | 门禁命令失败 / 超时 / spawn 失败     | **不发独立卡**：降级为合并卡提醒区首条（`gateWarningLines`） | —                          |
-| R5   | 合并预演 / 原子合并撞冲突            | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 驳回 / 打回         |
+| R5   | 合并预演 / 原子合并撞冲突            | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 打回（驳回改走 `/reject`） |
 | R6   | worktree 创建失败 / 磁盘满           | 橙色「环境不可用」                                                       | 重试 / 转人工              |
 | R7   | 记忆写入失败                         | **不发卡片**，任务继续，审计行尾附 `（记忆降级）`                | —                         |
 | R8   | 熔断触顶                             | 橙色「自动化已暂停」，附工人原文 + 审计理由                              | 重试 / 转人工 / `/reset` |
@@ -1186,7 +1200,7 @@ flowchart LR
 处理器供调用点就地 `.catch(reportFailure(...))`，内部转 `Notifier.sendFailure`（§11.2）。
 测试：`tests/flows/notify-delivery.test.ts`（`FAILVIS-01`–`FAILVIS-06`）。
 
-**R5 的批准按钮只认建单时那个人**（2026-12-01 补，⑧③）。合并卡片带「批准 / 驳回 / 打回」，
+**R5 的批准按钮只认建单时那个人**（2026-12-01 补，⑧③）。合并卡片带「批准 / 打回」（驳回改由用户在话题内手打 `/reject`），
 批准等于把工人分支合进基线，是整套体系里唯一无法靠记忆撤销的动作。原先没有任何身份校验：
 群里任何能点卡片的人都能批准，而「谁有权批准」这件事**代码里没有记录**，只能靠记忆
 反查，一旦记忆被改就无从追溯。修法：`initiator_user_id` 由 flows 在**建单时**写入
@@ -1590,6 +1604,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CMD-05`       | `/stop@bot` 带 @ 占位符也能识别                                                                                |
 | `ORC-CMD-06`       | 非 `/` 开头一律不进控制面                                                                                      |
 | `ORC-CMD-10`       | `/undo`、`/回退` 归一为 `/stop`；话题外仍报作用域违规；`/help` 带出别名                                  |
+| `ORC-CMD-12`       | `/reject`（别名 `/驳回`）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 reject，任务已结单 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
 | `ORC-UNDO-01`      | `/stop` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
 | `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |
 | `ORC-CIRCUIT-01`   | `auto_restart` 达 1 → `halt`                                                                                |

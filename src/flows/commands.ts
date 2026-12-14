@@ -44,6 +44,12 @@ export const COMMANDS: readonly CommandSpec[] = [
     usage: '[plain|hard|all] [purge]',
     description: '重开任务（换新会话；all 清已确认事实，purge 再清偏离模式）',
   },
+  {
+    name: 'reject',
+    aliases: ['驳回'],
+    scope: 'task',
+    description: '驳回当前任务：丢弃工作区并作废任务（不可撤销；打字即确认）',
+  },
   { name: 'reinit', scope: 'task', description: '重置初始化状态，下一条消息重新进入初始化' },
   {
     name: 'status',
