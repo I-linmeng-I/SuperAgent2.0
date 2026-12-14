@@ -181,6 +181,8 @@ a.task-path:hover { text-decoration: underline; }
 /* 「↻ 重启」是 <button>，样式跟 gear 链接一致 */
 button.gear { font: inherit; font-size: 12px; cursor: pointer; }
 button.gear:disabled { cursor: default; opacity: .7; }
+/* 「↑ 更新并重启」：有新版本 / 正在下载时给强调色，别让人找不到 */
+button.gear.available { color: var(--accent); border-color: var(--accent); background: rgba(88,166,255,.08); }
 
 /* ---------- 指令页（/help） ---------- */
 .help-panel {
@@ -578,6 +580,159 @@ function restartControls() {
         btn.disabled = false;
       });
   });
+}
+
+/* ---------- 一键更新（顶栏，全局动作） ----------
+ *
+ * 一个按钮管完整条链路：检测 → 下载（再点一次暂停，再点继续）→ 下载完自动安装并重启。
+ * 安装由独立更新进程在旧进程退出后完成，所以这里只负责轮询状态、等服务回来再刷新页面。
+ */
+const UPDATE_IDLE_LABEL = '↑ 检查更新';
+const UPDATE_IDLE_TITLE = '检测服务器上的版本清单；有新版本时下载、安装并重启';
+let updateView = null;
+let updatePollTimer = null;
+let updateWatching = false;
+
+function updatePercent(view) {
+  if (!view || !view.total) return '';
+  const percent = Math.max(0, Math.min(100, Math.floor((view.received / view.total) * 100)));
+  return percent + '%';
+}
+
+function paintUpdate(view) {
+  updateView = view;
+  const btn = document.getElementById('update');
+  if (!btn) return;
+  if (!view || !view.configured) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.disabled = false;
+  btn.classList.toggle(
+    'available',
+    Boolean(view.available) || view.phase === 'downloading' || view.phase === 'paused',
+  );
+  if (view.phase === 'downloading') {
+    btn.textContent = '更新并重启 ' + (updatePercent(view) || '0%') + '（点击暂停）';
+    btn.title = '再点一次暂停；暂停后再点继续，会从断点续传';
+  } else if (view.phase === 'paused') {
+    btn.textContent = '已暂停 ' + (updatePercent(view) || '') + '（点击继续）';
+    btn.title = '点击继续下载；下载完自动安装并重启';
+  } else if (view.phase === 'applying') {
+    btn.textContent = '安装中，即将重启…';
+    btn.disabled = true;
+    btn.title = '正在覆盖文件并重启服务，完成后页面会自动刷新';
+    if (!updateWatching) void watchUpdateRestart();
+  } else if (view.available) {
+    btn.textContent = '↑ 更新并重启';
+    btn.title =
+      '当前 v' + view.current + ' → v' + (view.latest || '?') + (view.notes ? '：' + view.notes : '');
+  } else if (view.phase === 'checking') {
+    btn.textContent = '检查更新…';
+    btn.title = UPDATE_IDLE_TITLE;
+  } else if (view.phase === 'error') {
+    btn.textContent = (view.errorStage === 'check' ? '检查失败' : '更新失败') + ' · 点击重试';
+    btn.title = view.error || '未知错误';
+  } else {
+    btn.textContent = UPDATE_IDLE_LABEL;
+    btn.title = '当前 v' + view.current + '，已是最新';
+  }
+}
+
+async function postUpdate(action) {
+  try {
+    const res = await fetch(action, { method: 'POST' });
+    const body = await res.json().catch(() => ({}));
+    if (body.update) paintUpdate(body.update);
+    scheduleUpdatePoll(400);
+  } catch (err) {
+    const btn = document.getElementById('update');
+    if (btn) btn.title = '请求失败：' + err.message;
+  }
+}
+
+async function refreshUpdate() {
+  try {
+    const res = await fetch('/api/update', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!body.update) return null;
+    paintUpdate(body.update);
+    return body.update;
+  } catch {
+    return null;
+  }
+}
+
+function scheduleUpdatePoll(delay) {
+  if (updatePollTimer) clearTimeout(updatePollTimer);
+  updatePollTimer = setTimeout(async () => {
+    const view = await refreshUpdate();
+    const fast =
+      view && (view.phase === 'downloading' || view.phase === 'checking' || view.phase === 'applying');
+    scheduleUpdatePoll(fast ? 700 : 15000);
+  }, delay);
+}
+
+/** 更新会真的换进程：先等面板断一次，再等它连续两次探通 */
+async function watchUpdateRestart() {
+  updateWatching = true;
+  const deadline = Date.now() + 10 * 60 * 1000;
+  let sawDown = false;
+  let alive = 0;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (!res.ok) throw new Error('down');
+      if (!sawDown) {
+        const info = await refreshUpdate();
+        if (info && info.phase === 'error') {
+          updateWatching = false;
+          return;
+        }
+      } else {
+        alive += 1;
+        if (alive >= 2) {
+          const btn = document.getElementById('update');
+          if (btn) btn.textContent = '更新完成，正在刷新页面…';
+          setTimeout(() => window.location.reload(), 600);
+          return;
+        }
+      }
+    } catch {
+      sawDown = true;
+      alive = 0;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  updateWatching = false;
+  const btn = document.getElementById('update');
+  if (btn) {
+    btn.textContent = '更新超时';
+    btn.title = '10 分钟内没等到面板恢复，请看 data/update/apply-*.log';
+  }
+}
+
+function updateControls() {
+  const btn = document.getElementById('update');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    const view = updateView;
+    if (view && view.phase === 'applying') return;
+    if (view && view.phase === 'downloading') return postUpdate('/api/update/pause');
+    if (view && view.phase === 'error' && view.errorStage === 'check') return postUpdate('/api/update/check');
+    if (view && view.available) return postUpdate('/api/update/start');
+    return postUpdate('/api/update/check');
+  });
+  void refreshUpdate().then((view) => {
+    if (view && view.phase === 'applying' && !updateWatching) void watchUpdateRestart();
+  });
+  // 每次打开面板都异步检测一次；失败只影响按钮提示，不影响页面
+  setTimeout(() => {
+    void postUpdate('/api/update/check');
+  }, 300);
+  scheduleUpdatePoll(2000);
 }
 
 /* ---------- 项目编辑 / 删除 ---------- */
@@ -2911,6 +3066,7 @@ if (searchInput) {
   });
 }
 watchAssetVersion();
+updateControls();
 `;
 
 export const PANEL_HTML = `<!doctype html>
@@ -2933,6 +3089,7 @@ export const PANEL_HTML = `<!doctype html>
       </div>
     </div>
     <div class="header-actions">
+      <button class="gear" id="update" type="button" hidden>↑ 更新并重启</button>
       <button class="gear" id="restart" type="button" hidden>↻ 重启</button>
       <button class="gear" id="onboard" type="button">🧭 引导</button>
       <a class="gear" id="help" href="/help">? 指令</a>

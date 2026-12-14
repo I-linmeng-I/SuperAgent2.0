@@ -1424,6 +1424,48 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       return
     }
 
+    // 一键更新：GET 读当前视图；POST check / start / pause。
+    // 「下载完自动安装并重启」在 UpdateService 内部完成，这里只负责触发与回执。
+    if (url === '/api/update') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      if (!source.update) {
+        sendJson(res, 501, { ok: false, error: 'update_not_supported', message: '当前数据源未接入更新能力' })
+        return
+      }
+      sendJson(res, 200, { ok: true, update: source.update.view() })
+      return
+    }
+    if (url === '/api/update/check' || url === '/api/update/start' || url === '/api/update/pause') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'method_not_allowed' })
+        return
+      }
+      const update = source.update
+      if (!update) {
+        sendJson(res, 501, { ok: false, error: 'update_not_supported', message: '当前数据源未接入更新能力' })
+        return
+      }
+      try {
+        const view =
+          url === '/api/update/check'
+            ? await update.check()
+            : url === '/api/update/start'
+              ? await update.start()
+              : update.pause()
+        sendJson(res, 200, { ok: true, update: view })
+      } catch (error: unknown) {
+        sendJson(res, 500, {
+          ok: false,
+          error: 'update_failed',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+      return
+    }
+
     // 一键重启：进程内 shutdown → start，重新读磁盘上的配置与角色提示词。
     // 先回 202 再动手：关停会立即掉这条连接，响应必须已经出网。
     if (url === '/api/restart') {

@@ -27,6 +27,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 - 代码分层、目录、端口、执行层约束 → [docs/framework.md](docs/framework.md)
 - 设计期的协作习惯与用户画像 → [docs/collaboration.md](docs/collaboration.md)
 - 记忆系统 → [docs/memory.md](docs/memory.md)
+- 一键更新与服务器分发 → [docs/update.md](docs/update.md)
 - 研究参考与论文索引 → [docs/references.md](docs/references.md)
 
 不要把这些文档的内容复制到别处，需要引用就链接。

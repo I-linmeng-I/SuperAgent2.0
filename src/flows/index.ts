@@ -124,6 +124,8 @@ export interface FlowsOptions {
   }
   baseBranchFor: (projectId: string) => string
   newTaskId?: () => string
+  /** 新任务建好后点火即忘地跑一次更新检查（有新版则推飞书）；缺省 = 不检查 */
+  onTaskStarted?: () => void
   now?: () => string
   /** 门禁是否启用（关闭时按 `none` 处理） */
   enableGates?: boolean
@@ -313,6 +315,7 @@ export function createFlows(options: FlowsOptions): Flows {
     ...(options.detailFor ? { detailFor: options.detailFor } : {}),
     ...(options.setTaskVerbose ? { setTaskVerbose: options.setTaskVerbose } : {}),
     newTaskId: options.newTaskId ?? defaultTaskId,
+    ...(options.onTaskStarted ? { onTaskStarted: options.onTaskStarted } : {}),
     now: options.now ?? (() => new Date().toISOString()),
     ...(options.maxRounds !== undefined ? { maxRounds: options.maxRounds } : {}),
     ...(options.limits ? { limits: options.limits } : {}),

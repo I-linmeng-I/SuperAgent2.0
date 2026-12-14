@@ -85,6 +85,7 @@ import { MemoryMaintenancePipeline } from './memory/maintenance.js'
 import { SqliteMemoryStore } from './memory/store.js'
 import { ProjectSessionRegistry } from './session/session-registry.js'
 import { TaskTranscriptStore } from './session/transcript.js'
+import { createUpdateService } from './update/index.js'
 import { createGitPort, createGitRunner, diffNumstat, listChangedFiles } from './git/index.js'
 import { getProcessLog, serializeError, type LogEntry, type LogSink } from './log/index.js'
 
@@ -224,10 +225,17 @@ async function startBootstrapMode(
   reason: ConfigNotInitializedError,
 ): Promise<StartResult> {
   const web = await readBootstrapWebOptions(scaffold.dataDir)
+  // 首启也要能更新：版本清单只读 data/config.json，与有没有项目无关
+  const update = await createUpdateService({
+    dataDir: scaffold.dataDir,
+    panelPort: web.port,
+    exitProcess: exitForUpdate,
+  })
   const panel = await startPanelServer({
     source: createPanelDataSource(EMPTY_CHANNEL_SOURCE, [], {
       dataDir: scaffold.dataDir,
       restartService,
+      update,
       // 首启也要能查：订阅模型 / MCP 清单 / 机器人信息 / 权限预检
       //（引导里的「检测机器人信息」「重新检测」和设置页的模型下拉全依赖这几个）
       readHarnessModels: readHarnessSubscriptionModels,
@@ -849,6 +857,41 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     },
   })
 
+  /**
+   * 一键更新：检测 / 下载 / 安装重启；首次发现新版本时推一条飞书。
+   *
+   * 推送只发「默认项目的群」：一台机器可能挂了多个项目，每个群都喊一遍是噪音。
+   * 同一版本只推一次（`data/update/state.json`）。
+   */
+  const updateChatProject =
+    config.projects.find(
+      (project) => project.id === config.global.defaultProjectId && project.larkChatId,
+    ) ?? config.projects.find((project) => project.larkChatId)
+  const updateChatId = updateChatProject?.larkChatId
+  const update = await createUpdateService({
+    dataDir,
+    panelPort: config.global.web.port,
+    exitProcess: exitForUpdate,
+    ...(updateChatProject && updateChatId
+      ? {
+          notify: async (view) => {
+            await lark.send({
+              projectId: updateChatProject.id,
+              chatId: updateChatId,
+              format: 'markdown',
+              content: [
+                `**SuperAgent v${view.latest ?? '?'} 已发布**（本机 v${view.current}）`,
+                view.notes ?? '',
+                `打开面板，点右上角「更新并重启」：http://127.0.0.1:${config.global.web.port}`,
+              ]
+                .filter((line) => line.trim())
+                .join('\n'),
+            })
+          },
+        }
+      : {}),
+  })
+
   const flows = createFlows({
     runtime: multiRuntime,
     memory: multiMemory,
@@ -983,6 +1026,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     },
     baseBranchFor: (projectId) =>
       runtimes.get(projectId)?.project.baseBranch ?? primary.project.baseBranch,
+    // 每次开新任务顺手检查一次更新（点火即忘；有新版会推飞书）
+    onTaskStarted: () => {
+      void update.check()
+    },
     listChangedFiles: (worktreePath) => listChangedFiles(gitRunner, worktreePath),
     diffStat: (worktreePath) => diffNumstat(gitRunner, worktreePath),
     maxRounds: modules.orchestration.inbound.maxRounds,
@@ -1015,6 +1062,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       checkBotCredentials: (appId, appSecret) => checkBotCredentials({ appId, appSecret }),
       // 面板右上「重启服务」→ 进程内 shutdown → start()，重读 data/*.json 与角色提示词
       restartService,
+      // 面板右上「更新并重启」→ 检测版本清单 → 下载（可暂停）→ 外部更新器覆盖并重启
+      update,
       // 设置页打开时向 harness 要一次 MCP 清单；顺带刷新包工头全禁所用的缓存
       readMcpServers: () => refreshMcpCatalog(primary.worker),
       // 模型下拉：现问该 harness 的软件订阅（与 bootstrap 模式共用同一份实现与缓存）
@@ -1606,6 +1655,31 @@ async function restartService(): Promise<void> {
   } finally {
     restarting = false
   }
+}
+
+/**
+ * 一键更新的退出路径：优雅关停后**真的退出进程**，让外部更新器接管。
+ *
+ * 不能用 `restartService`：那是进程内重启，已 import 的模块不会重新加载，
+ * 覆盖完 `src/` 还跑旧代码，用户会以为更新没生效。
+ */
+async function exitForUpdate(): Promise<void> {
+  writeProcessLog({ level: 'info', source: 'process', message: '一键更新：关停服务并退出进程' })
+  const previous = activeShutdown
+  activeShutdown = undefined
+  suppressBrowserOpen = true
+  try {
+    await previous?.()
+  } catch (error) {
+    writeProcessLog({
+      level: 'error',
+      source: 'process',
+      message: '一键更新：关停时出错（照常退出）',
+      detail: serializeError(error),
+    })
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 300))
+  process.exit(0)
 }
 
 async function gracefulShutdown(signal: string): Promise<void> {

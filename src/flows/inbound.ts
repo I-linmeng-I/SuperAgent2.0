@@ -209,6 +209,12 @@ export interface InboundDeps {
    */
   pendingCreate?: PendingCreateStore
   newTaskId: () => string
+  /**
+   * 新任务建好后点火即忘地跑一次更新检查（有新版则推飞书）。
+   *
+   * 不放 `await`：检查要打外部服务器，慢或挂掉都不能拖住建单的第一棒。
+   */
+  onTaskStarted?: () => void
   now: () => string
   /**
    * 网页端口分配（缺省 `flows/port-alloc.ts` 的真实探测）。
@@ -2154,6 +2160,12 @@ async function createTask(
       ? `${BOOTSTRAP_FIRST_INPUT}\n\n用户首条消息：\n${userText}`
       : BOOTSTRAP_FIRST_INPUT
     : userText
+  // 每次开新任务顺手看一眼有没有新版（点火即忘：检查失败不影响任务）
+  try {
+    deps.onTaskStarted?.()
+  } catch {
+    /* 更新检查是附加动作，不能拦住建单 */
+  }
   await deps.director.run(taskId, () =>
     continueTask(deps, effectiveMsg, taskId, firstInput, {
       recordUserTurn: false,

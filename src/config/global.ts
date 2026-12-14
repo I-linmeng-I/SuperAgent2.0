@@ -18,6 +18,13 @@ import {
 export interface GlobalConfig {
   web: { port: number; openBrowser?: BrowserOpenMode }
   defaultProjectId: string
+  /**
+   * 一键更新的分发配置。
+   *
+   * `manifestUrl` 指向自己服务器上的版本清单（`docs/update.md`）；不填 = 关闭更新检测。
+   * 每次检测都现读这个文件，所以在设置页改完立即生效，不必重启。
+   */
+  update?: { manifestUrl?: string }
   dsh?: {
     home: string
     profile: string
