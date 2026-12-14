@@ -176,13 +176,30 @@ a.task-path:hover { text-decoration: underline; }
   font-size: 12px; color: var(--text-dim); text-decoration: none;
   border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
   background: var(--bg-elev);
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease,
+    box-shadow .15s ease, transform .08s ease;
 }
-.gear:hover { color: var(--text); border-color: var(--accent); }
+.gear:hover {
+  color: var(--text); border-color: var(--accent);
+  background: rgba(88,166,255,.10); box-shadow: 0 0 0 1px rgba(88,166,255,.20);
+}
 /* 「↻ 重启」是 <button>，样式跟 gear 链接一致 */
 button.gear { font: inherit; font-size: 12px; cursor: pointer; }
 button.gear:disabled { cursor: default; opacity: .7; }
+/* 按下的一瞬间给位移和更亮的底色：点击有回弹，不是「点了没反应」 */
+button.gear:active:not(:disabled) {
+  transform: translateY(1px) scale(.985);
+  background: rgba(88,166,255,.20); border-color: var(--accent); color: var(--text);
+}
+button.gear:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 「↑ 更新并重启」：有新版本 / 正在下载时给强调色，别让人找不到 */
 button.gear.available { color: var(--accent); border-color: var(--accent); background: rgba(88,166,255,.08); }
+button.gear.available:hover { background: rgba(88,166,255,.18); }
+/* 「✓ 已是最新」：检查完成的 3 秒回执，用成功色收尾 */
+button.gear.fresh {
+  color: var(--ok); border-color: var(--ok); background: rgba(63,185,80,.10);
+  box-shadow: 0 0 0 1px rgba(63,185,80,.20);
+}
 
 /* ---------- 指令页（/help） ---------- */
 .help-panel {
@@ -589,9 +606,14 @@ function restartControls() {
  */
 const UPDATE_IDLE_LABEL = '↑ 检查更新';
 const UPDATE_IDLE_TITLE = '检测服务器上的版本清单；有新版本时下载、安装并重启';
+/** 检查完成的回执：停留 3 秒再恢复，让用户确认「点到了、也查过了」 */
+const UPDATE_FRESH_LABEL = '✓ 已是最新';
+const UPDATE_FRESH_MS = 3000;
 let updateView = null;
 let updatePollTimer = null;
 let updateWatching = false;
+let updateFresh = false;
+let updateFreshTimer = null;
 
 function updatePercent(view) {
   if (!view) return '';
@@ -603,6 +625,80 @@ function updatePercent(view) {
   return '';
 }
 
+/** 按钮文案与提示（纯函数：面板 JS 是字符串，单测只能把函数抽出来跑） */
+function updateLabel(view, fresh) {
+  if (!view || !view.configured) return null;
+  if (view.phase === 'downloading') {
+    const progress = updatePercent(view);
+    return {
+      text: '更新并重启' + (progress ? ' ' + progress : '') + '（点击暂停）',
+      title: '再点一次暂停；继续时会从头下载（源码归档不支持断点）',
+      disabled: false,
+    };
+  }
+  if (view.phase === 'paused') {
+    const progress = updatePercent(view);
+    return {
+      text: '已暂停' + (progress ? ' ' + progress : '') + '（点击继续）',
+      title: '点击继续下载；下载完自动安装并重启',
+      disabled: false,
+    };
+  }
+  if (view.phase === 'applying') {
+    return {
+      text: '安装中，即将重启…',
+      title: '正在覆盖文件并重启服务，完成后页面会自动刷新',
+      disabled: true,
+    };
+  }
+  if (view.available) {
+    return {
+      text: '↑ 更新并重启',
+      title:
+        '当前 v' + view.current + ' → v' + (view.latest || '?') + (view.notes ? '：' + view.notes : ''),
+      disabled: false,
+    };
+  }
+  if (view.phase === 'checking') {
+    return { text: '检查更新…', title: UPDATE_IDLE_TITLE, disabled: false };
+  }
+  if (view.phase === 'error') {
+    return {
+      text: (view.errorStage === 'check' ? '检查失败' : '更新失败') + ' · 点击重试',
+      title: view.error || '未知错误',
+      disabled: false,
+    };
+  }
+  if (fresh) {
+    return {
+      text: UPDATE_FRESH_LABEL,
+      title: '当前 v' + view.current + '，已经是最新版本（3 秒后恢复）',
+      disabled: false,
+    };
+  }
+  return { text: UPDATE_IDLE_LABEL, title: '当前 v' + view.current + '，已是最新', disabled: false };
+}
+
+function clearUpdateFresh() {
+  updateFresh = false;
+  if (updateFreshTimer) {
+    clearTimeout(updateFreshTimer);
+    updateFreshTimer = null;
+  }
+}
+
+/** 检查完成且没有新版本：按钮显示「✓ 已是最新」，3 秒后自己退回原样 */
+function armUpdateFresh() {
+  updateFresh = true;
+  if (updateFreshTimer) clearTimeout(updateFreshTimer);
+  updateFreshTimer = setTimeout(() => {
+    updateFreshTimer = null;
+    updateFresh = false;
+    paintUpdate(updateView);
+    void refreshUpdate();
+  }, UPDATE_FRESH_MS);
+}
+
 function paintUpdate(view) {
   updateView = view;
   const btn = document.getElementById('update');
@@ -611,46 +707,43 @@ function paintUpdate(view) {
     btn.hidden = true;
     return;
   }
+  const fresh = updateFresh && view.phase === 'idle' && !view.available;
+  // 状态往前走了（出现新版本 / 开始下载）：回执让位，别盖住真正要点的文案
+  if (updateFresh && !fresh) clearUpdateFresh();
   btn.hidden = false;
   btn.disabled = false;
   btn.classList.toggle(
     'available',
     Boolean(view.available) || view.phase === 'downloading' || view.phase === 'paused',
   );
-  if (view.phase === 'downloading') {
-    const progress = updatePercent(view);
-    btn.textContent = '更新并重启' + (progress ? ' ' + progress : '') + '（点击暂停）';
-    btn.title = '再点一次暂停；继续时会从头下载（源码归档不支持断点）';
-  } else if (view.phase === 'paused') {
-    const progress = updatePercent(view);
-    btn.textContent = '已暂停' + (progress ? ' ' + progress : '') + '（点击继续）';
-    btn.title = '点击继续下载；下载完自动安装并重启';
-  } else if (view.phase === 'applying') {
-    btn.textContent = '安装中，即将重启…';
-    btn.disabled = true;
-    btn.title = '正在覆盖文件并重启服务，完成后页面会自动刷新';
-    if (!updateWatching) void watchUpdateRestart();
-  } else if (view.available) {
-    btn.textContent = '↑ 更新并重启';
-    btn.title =
-      '当前 v' + view.current + ' → v' + (view.latest || '?') + (view.notes ? '：' + view.notes : '');
-  } else if (view.phase === 'checking') {
-    btn.textContent = '检查更新…';
-    btn.title = UPDATE_IDLE_TITLE;
-  } else if (view.phase === 'error') {
-    btn.textContent = (view.errorStage === 'check' ? '检查失败' : '更新失败') + ' · 点击重试';
-    btn.title = view.error || '未知错误';
-  } else {
-    btn.textContent = UPDATE_IDLE_LABEL;
-    btn.title = '当前 v' + view.current + '，已是最新';
+  btn.classList.toggle('fresh', fresh);
+  const label = updateLabel(view, fresh);
+  if (label) {
+    btn.textContent = label.text;
+    btn.title = label.title;
+    btn.disabled = label.disabled;
   }
+  if (view.phase === 'applying' && !updateWatching) void watchUpdateRestart();
 }
 
-async function postUpdate(action) {
+async function postUpdate(action, options = {}) {
+  // 手动点「检查更新」：先把文案换成「检查中…」，别让用户以为没点上
+  if (options.fresh) {
+    clearUpdateFresh();
+    const btn = document.getElementById('update');
+    if (btn) {
+      btn.classList.remove('fresh');
+      btn.textContent = '检查更新…';
+      btn.title = '正在检测服务器上的版本清单…';
+    }
+  }
   try {
     const res = await fetch(action, { method: 'POST' });
     const body = await res.json().catch(() => ({}));
-    if (body.update) paintUpdate(body.update);
+    if (body.update) {
+      if (options.fresh && body.update.phase === 'idle' && !body.update.available) armUpdateFresh();
+      paintUpdate(body.update);
+    }
     scheduleUpdatePoll(400);
   } catch (err) {
     const btn = document.getElementById('update');
@@ -732,9 +825,10 @@ function updateControls() {
     const view = updateView;
     if (view && view.phase === 'applying') return;
     if (view && view.phase === 'downloading') return postUpdate('/api/update/pause');
-    if (view && view.phase === 'error' && view.errorStage === 'check') return postUpdate('/api/update/check?force=1');
+    if (view && view.phase === 'error' && view.errorStage === 'check')
+      return postUpdate('/api/update/check?force=1', { fresh: true });
     if (view && view.available) return postUpdate('/api/update/start');
-    return postUpdate('/api/update/check?force=1');
+    return postUpdate('/api/update/check?force=1', { fresh: true });
   });
   void refreshUpdate().then((view) => {
     if (view && view.phase === 'applying' && !updateWatching) void watchUpdateRestart();
