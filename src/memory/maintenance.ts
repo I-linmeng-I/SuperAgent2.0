@@ -486,8 +486,10 @@ export class MemoryMaintenancePipeline {
         const shouldCheckWorkflow =
           input.includeWorkflow === true ||
           input.triggerSource === 'bootstrap' ||
-          chunk.some((t) => t.speakerRole === 'user' && WORKFLOW_INTENT_RE.test(t.content)) ||
-          candidates.length > chunk.length
+          candidates.some(
+            (c) =>
+              (c.role === 'user' || c.role === 'context') && WORKFLOW_INTENT_RE.test(c.text),
+          )
 
         if (shouldCheckWorkflow && totalLlmCalls < maxLlmCalls) {
           const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')

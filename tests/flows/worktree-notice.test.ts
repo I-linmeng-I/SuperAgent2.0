@@ -11,7 +11,11 @@ import { describe, expect, it } from 'vitest'
 import type { InboundMessage } from '../../src/domain/message.js'
 import { handleInbound } from '../../src/flows/inbound.js'
 import { renderMergeCardBody } from '../../src/flows/render-card.js'
-import { worktreeNotice, withWorktreeNotice } from '../../src/flows/worktree-notice.js'
+import {
+  withOpeningNotice,
+  withWorktreeNotice,
+  worktreeNotice,
+} from '../../src/flows/worktree-notice.js'
 import { PROJECT, TASK, decisionFixture, makeInboundHarness } from './inbound-harness.js'
 
 function msg(over: Partial<InboundMessage> = {}): InboundMessage {
@@ -56,7 +60,7 @@ describe('WTN 目录提示句', () => {
     expect(withWorktreeNotice('', '/tmp/wt')).toBe(worktreeNotice('/tmp/wt'))
   })
 
-  it('WTN-03 建单开场（初始化任务）带绝对路径，且是纯文本不露反引号', async () => {
+  it('WTN-03 建单开场（初始化任务）带绝对路径与使用说明，纯文本不露 markdown 标记', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ to_agent: null, action: '结单' })],
     })
@@ -65,8 +69,16 @@ describe('WTN 目录提示句', () => {
 
     const opening = h.openedTopics[0]?.initialText ?? ''
     expect(opening).toContain(h.worktree)
-    expect(opening).toContain(HEAD)
+    expect(opening).toContain('为了保证独立安全性，本次任务的实际目录：')
+    expect(opening).toContain('后续请在本话题内发送消息，向AI继续发送消息。')
+    expect(opening).toContain('结单(/force-settle)')
+    expect(opening).toContain('驳回(/reject)')
+    expect(opening).toContain('重开(/reset)')
+    expect(opening).toContain('批准合并')
+    expect(opening).toContain('web 面板')
     expect(opening).not.toContain('`')
+    expect(opening).not.toContain('**')
+    expect(opening).not.toContain('###')
   })
 
   it('WTN-09 建单开场卡片带「打开工作目录」按钮，路径按 markdown 形态加反引号', async () => {
@@ -80,11 +92,29 @@ describe('WTN 目录提示句', () => {
     expect(card?.taskId).toBe(h.openedTopics[0]?.taskId)
     expect(card?.projectId).toBe(PROJECT)
     expect(card?.body).toContain(h.worktree)
-    expect(card?.body).toContain(HEAD)
-    expect(card?.body).toContain('`')
+    expect(card?.body).toContain('### 为了保证独立安全性，本次任务的实际目录：')
+    expect(card?.body).toContain(`\`${h.worktree}\``)
+    expect(card?.body).toContain('/force-settle')
+    expect(card?.body).toContain('**合并回原仓库**')
     expect(card?.buttons).toEqual([
       { action: 'open-worktree', label: '📂 打开工作目录', type: 'default' },
     ])
+  })
+
+  it('WTN-10 withOpeningNotice：markdown 形态带装饰，纯文本形态去掉全部 markdown 标记', () => {
+    const path = '/tmp/wt'
+    const md = withOpeningNotice('', path)
+    expect(md).toContain(`\`${path}\``)
+    expect(md).toContain('###')
+    expect(md).toContain('**')
+
+    const plain = withOpeningNotice('', path, { markdown: false })
+    expect(plain).toContain(path)
+    expect(plain).toContain('（在话题内发送对应括号内指令触发）')
+    expect(plain).toContain('批准合并')
+    expect(plain).not.toContain('`')
+    expect(plain).not.toContain('**')
+    expect(plain).not.toContain('###')
   })
 
   it('WTN-04 `/status` 尾部带路径', async () => {

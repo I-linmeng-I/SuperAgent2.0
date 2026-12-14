@@ -20,7 +20,15 @@ import {
   type RetryPayload,
 } from '../domain/retry.js'
 import { HarnessFailure, type FailureKind } from '../harness/failures.js'
-import { continueTask, type InboundDeps } from './inbound.js'
+import {
+  buildRejectPayload,
+  continueTask,
+  haltIfCircuit,
+  MAX_SELF_HANDOFF,
+  settlePassedTask,
+  stopSelfHandoff,
+  type InboundDeps,
+} from './inbound.js'
 import type { Notifier } from './notify.js'
 import {
   auditRound,
@@ -40,6 +48,8 @@ export interface PlannerRetryContext {
   workerCreatedAt: string
   currentAgent: string
   restateRounds: number
+  /** 本 inbound 内已用掉的自交接次数（重试续跑后继续累加，见 `MAX_SELF_HANDOFF`） */
+  selfHandoffs: number
 }
 
 /** 一次可重试失败：重放它需要的全部输入。 */
@@ -186,13 +196,12 @@ export async function handleRetryCardAction(
   // 先清登记：重放期间再次失败会由 `continueTask` 重新登记（序号 +1）
   deps.retryRegistry.clear(input.projectId, taskId)
 
-  if (entry.role === 'planner' && entry.planner) {
-    await retryPlannerAudit(deps, input.projectId, taskId, entry, entry.planner)
-    return 'retried'
-  }
-
   try {
-    await continueTask(deps, entry.msg, taskId, entry.text, { recordUserTurn: false })
+    if (entry.role === 'planner' && entry.planner) {
+      await retryPlannerAudit(deps, input.projectId, taskId, entry, entry.planner)
+    } else {
+      await continueTask(deps, entry.msg, taskId, entry.text, { recordUserTurn: false })
+    }
     return 'retried'
   } catch (error) {
     /*
@@ -224,7 +233,10 @@ export async function handleRetryCardAction(
  * 1. 先 `abort` 并把 `planner` 会话回退掉出错那一轮；
  * 2. 用同一份交接材料再跑一次 `auditRound`（内部自动走确定性剥离 + 裸 API 兜底）；
  * 3. 若依然失败，直接跳过 `planner`：按通用人工介入（`UNCERTAIN`）把工人原文完整发到话题并 `@用户`，
- *    并把任务阶段置为 `waiting_user`，保证用户永远不被格式报错卡死。
+ *    并把任务阶段置为 `waiting_user`，保证用户永远不被格式报错卡死；
+ * 4. 拿到的判定与普通轮走同一套出口：熔断 / 结单合并 / `REJECT` 打回 / `PASS+to_agent` 续跑，
+ *    续跑靠 `continueTask` 的 `resume` 接着跑（2026-12-14 `t-mxn2wz2d-003` 实测：判了 `REJECT`
+ *    却谁也没通知、会话直接停死的那个洞就出在这一步原先只处理 `PASS` 且无下一棒）。
  */
 async function retryPlannerAudit(
   deps: InboundDeps & RetryDeps,
@@ -290,15 +302,53 @@ async function retryPlannerAudit(
     },
   ])
 
-  // 若重试后 planner 成功给出了 PASS / REJECT 且还要往下流转，交回 continueTask 补跑后续轮次；
-  // 人工介入（UNCERTAIN）或已播报完成则停在这里等用户回复。
-  if (audit.decision.verdict === 'PASS' && !audit.decision.to_agent) {
-    await deps.notify.askUser({
+  // 熔断与普通轮同一个出口：重试拿到判定不等于可以继续跑，计数器同样要判。
+  if (
+    await haltIfCircuit(deps, entry.msg, taskId, {
+      counters: audit.counters,
+      nudgeCount: 0,
+      restateRound: audit.decision.verdict === 'RESTART' ? ctx.restateRounds : 0,
+      ...(snapshot.charter.bootstrap === true ? { bootstrap: true } : {}),
+    })
+  )
+    return
+
+  // 人工介入（UNCERTAIN）停在这里等用户回复；`RESTART` 模型产不出，也停在这里
+  if (audit.decision.verdict === 'UNCERTAIN' || audit.decision.verdict === 'RESTART') return
+
+  const passed = audit.decision.verdict === 'PASS'
+  const workerText = ctx.auditInput.workerOutput ?? ''
+  if (passed && !audit.decision.to_agent) {
+    await settlePassedTask(deps, entry.msg, taskId, { snapshot, audit, workerText })
+    return
+  }
+
+  // 自交接上限与普通轮同一条判据：重试续跑不能成为绕过点
+  const selfHandoff = passed && audit.decision.to_agent === ctx.currentAgent
+  if (selfHandoff && ctx.selfHandoffs + 1 > MAX_SELF_HANDOFF) {
+    await stopSelfHandoff(deps, entry.msg, taskId, {
+      snapshot,
+      current: ctx.currentAgent,
+      turnSeq: ctx.workerTurnSeq,
+      createdAt: ctx.workerCreatedAt,
+    })
+    return
+  }
+  if (passed) {
+    await deps.maintenance.afterHandoff(
       projectId,
       taskId,
-      userId: entry.msg.userId,
-      ...(entry.msg.senderName ? { userName: entry.msg.senderName } : {}),
-      text: '审计重试已通过。如需结单合并，请回复「合并」或发 `/force-settle`。',
-    })
+      snapshot.charter.bootstrap ? { triggerSource: 'bootstrap' } : undefined,
+    )
   }
+  await continueTask(deps, entry.msg, taskId, entry.text, {
+    recordUserTurn: false,
+    resume: {
+      input: passed ? 'worker' : 'reject',
+      payload: passed ? workerText : buildRejectPayload(audit.decision, audit.summary),
+      ...(passed ? { handoffNote: audit.decision.reason } : {}),
+      selfHandoffs: ctx.selfHandoffs + (selfHandoff ? 1 : 0),
+      restateRounds: ctx.restateRounds,
+    },
+  })
 }

@@ -2,7 +2,7 @@
 
 **当前为 v2。** v1 那套（渲染落盘 `.md`、接外部记忆服务、7 分区两两去重）已废弃，取舍记在 §0 与 §3。
 
-参考 `HKUDS/DeepTutor` 与 `vectorize-io/hindsight` 的记忆维护机制。状态：**核心层已实现并验证**（`src/memory/` + `src/session/transcript.ts`，`npx vitest run tests/memory` **5 文件 / 35 用例全绿**，2026-12-13 实测；业务编排已通过 [src/flows/memory-port.ts](../src/flows/memory-port.ts) 接入单写者后台队列）。
+参考 `HKUDS/DeepTutor` 与 `vectorize-io/hindsight` 的记忆维护机制。状态：**核心层已实现并验证**（`src/memory/` + `src/session/transcript.ts`，`npx vitest run tests/memory` **5 文件 / 36 用例全绿**，2026-12-14 实测；业务编排已通过 [src/flows/memory-port.ts](../src/flows/memory-port.ts) 接入单写者后台队列）。
 
 > **本文以代码为准。** 常量来自 [src/memory/types.ts](../src/memory/types.ts) 与 [src/config/defaults.ts](../src/config/defaults.ts)，流程来自 [src/flows/memory-port.ts](../src/flows/memory-port.ts)。文档与代码冲突时改文档。
 
@@ -519,6 +519,7 @@ export interface MemoryOpBatch {
 - 单条坏 op 走隔离丢弃并推进水位，绝不把整批卡死（`commitWithIsolation`）。
 - 结单 / 重启时统一跑一次全项目扫尾。
 - **工人自述特殊通道**（`confirmedPriorContext`）：工人轮次可作为上下文，但未经用户确认的猜测不得入库。若用户在下一轮以「可以」「确认」「对」「大概对了」等短句明确确认工人**紧邻上一轮**提出的具体方案（工作流**或**项目定位等事实），归纳时必须同时提供两轮上下文 —— 维护批次是逐轮触发的，工人方案轮那一批（纯工人轮）不进 LLM，代码据此在用户短确认批次里补入紧邻工人轮；来源指针指向用户确认轮次。初始化任务（`trigger_source = 'bootstrap'`）期间纯工人轮批次同样要归纳，否则只出现在工人轮里的定位会被水位越过、永远补不回来。
+- **`workflow` 桶按需归纳**（`shouldCheckWorkflow`，[src/memory/maintenance.ts](../src/memory/maintenance.ts)）：只有 `includeWorkflow === true`、`trigger_source = 'bootstrap'`、或本批候选（`user` 轮与补入的紧邻工人 `context` 轮）命中 `WORKFLOW_INTENT_RE`（工作流 / 流程 / 角色 / 分工 / 交接 / 打回 / agent 名等词）时才跑 `workflow` 归纳。旧版「补入紧邻工人上下文即无条件跑」已删除：单次任务里的技术方案拍板、催开工也会被当成制度，把当次任务细节写成 `workflow` 角色定义，污染下游所有任务。代价：用户与紧邻工人上下文都没命中意图词时，纯工人轮里的分工变化要等后面某轮提到才落库（初始化任务不受影响，`bootstrap` 无条件跑）。回归用例 `MEM-11`，见 [test/audit-handoff.md](test/audit-handoff.md) 2026-12-14 块。
 
 ### 8.3 `rollup_l2`：只复制，不删源
 
@@ -552,7 +553,7 @@ export interface MemoryOpBatch {
 
 | 时机 | 动作 | 阻塞主线程 |
 | :--- | :--- | :---: |
-| 每次 handoff 成功后 | 入队 `consolidate`：归纳增量 → 超软上限则同批内联瘦身 | 否 |
+| 每次 handoff 成功后 | 入队 `consolidate`：归纳增量 → 超软上限则同批内联瘦身；候选命中工作流意图词则同批额外归纳 `workflow` | 否 |
 | 任务结单 | 入队 `close` 再等消化（≤60s）：扫幽灵引用 → 归纳尾轮 → 强制全桶瘦身 → L2 提取 → 硬删非 `active` | 是（有超时兜底） |
 | 任务驳回 | 取消该任务排队作业并等在飞作业结束 → 精确回退该任务全部证据 → 强制全桶瘦身 → 扫幽灵引用 → 硬删 | 是 |
 | 进程启动 | 异步扫尾：扫幽灵引用 → 未结单任务逐个补归纳 → L2 提取 → 硬删 | 否 |

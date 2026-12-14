@@ -20,7 +20,7 @@ import { buildServiceCard, type ServiceCardInput } from './service-card.js'
  */
 const DEFAULT_BUTTONS: readonly MergeCardButton[] = [
   { action: 'approve', label: '批准合并', type: 'primary' },
-  { action: 'rework', label: '打回返工', type: 'default' },
+  { action: 'rework', label: '打回返工', type: 'danger' },
 ]
 
 function decisionButton(

@@ -21,6 +21,7 @@ import {
 import {
   decisionFixture,
   makeInboundHarness,
+  type HarnessOptions,
   PROJECT,
   TASK,
 } from './inbound-harness.js'
@@ -216,6 +217,7 @@ describe('可重试失败', () => {
         workerCreatedAt: '2026-12-07T00:00:00Z',
         currentAgent: 'worker',
         restateRounds: 0,
+        selfHandoffs: 0,
       },
     })
 
@@ -245,5 +247,181 @@ describe('可重试失败', () => {
         text: expect.stringContaining('工人已经把核心改动完成了'),
       }),
     )
+  })
+
+  /**
+   * planner 重试拿到判定之后，必须和普通轮走同一套出口。
+   *
+   * `t-mxn2wz2d-003` 实测：planner 判了「驳回 · 打回 coder」，卡片上写着交回 coder，
+   * 会话却直接停死 —— 重试路径只处理 `PASS && !to_agent`，其余判定拿完就 return 了。
+   */
+  function plannerRetry(
+    over: { decisions: ReturnType<typeof decisionFixture>[]; selfHandoffs?: number } & HarnessOptions,
+  ) {
+    const harness = makeInboundHarness(over)
+    const retryRegistry = new RetryRegistry()
+    const retryGate = new RetryGate()
+    const deps = { ...harness.deps, retryRegistry, retryGate }
+    retryRegistry.remember(PROJECT, TASK, msg(), '帮我改一下', {
+      role: 'planner',
+      planner: {
+        auditInput: {
+          projectId: PROJECT,
+          taskId: TASK,
+          worktreePath: 'D:/wt',
+          action: 'worker',
+          fromAgent: 'worker',
+          toAgent: 'worker',
+          workerOutput: '工人产出：已补导出',
+          askUser: { userId: 'u1' },
+        },
+        workerTurnSeq: 2,
+        workerCreatedAt: '2026-12-07T00:00:00Z',
+        currentAgent: 'worker',
+        restateRounds: 0,
+        selfHandoffs: over.selfHandoffs ?? 0,
+      },
+    })
+    return { harness, deps }
+  }
+
+  it('RETRY-09 planner 重试判 REJECT：打回包投给工人接着改', async () => {
+    const { harness, deps } = plannerRetry({
+      decisions: [
+        decisionFixture({
+          verdict: 'REJECT',
+          action: '打回修改',
+          to_agent: 'worker',
+          cited_fact_ids: ['F1'],
+          reason: '导出没写单测',
+        }),
+        decisionFixture(),
+      ],
+      charter: {
+        confirmed_facts: [{ id: 'F1', text: '必须支持导出 CSV', source_turn: 1, status: 'active' }],
+      },
+    })
+
+    const outcome = await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_reject',
+    })
+
+    expect(outcome).toBe('retried')
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(harness.workerPrompts[0]).toContain('判定打回，要求修改：')
+    expect(harness.workerPrompts[0]).toContain('打回原因：导出没写单测')
+    expect(harness.workerPrompts[0]).toContain('涉及条款：F1')
+    // 续跑到底：第二棒判 PASS 无下一棒 → 落分支并发合并卡
+    expect(harness.git.commitWorktree).toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).toHaveBeenCalled()
+  })
+
+  it('RETRY-10 planner 重试判 PASS 且有下一棒：把上一轮产出与交接说明交出去续跑', async () => {
+    const { harness, deps } = plannerRetry({
+      decisions: [
+        decisionFixture({ action: '正常流转', to_agent: 'worker', reason: '还差日志' }),
+        decisionFixture(),
+      ],
+    })
+
+    await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_pass',
+    })
+
+    expect(harness.workerPrompts).toHaveLength(1)
+    expect(harness.workerPrompts[0]).toContain('上一轮交回来的内容：')
+    expect(harness.workerPrompts[0]).toContain('工人产出：已补导出')
+    expect(harness.workerPrompts[0]).toContain('判定的人的交接说明：还差日志')
+    expect(harness.maintenance.afterHandoff).toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).toHaveBeenCalled()
+  })
+
+  it('RETRY-11 自交接超上限：重试续跑也不能绕过，转人工', async () => {
+    const { harness, deps } = plannerRetry({
+      decisions: [decisionFixture({ action: '正常流转', to_agent: 'worker', reason: '再来一棒' })],
+      selfHandoffs: 1,
+    })
+
+    await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_self',
+    })
+
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(harness.notify.askUser).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: TASK, userId: 'u1' }),
+    )
+  })
+
+  it('RETRY-12 熔断触顶：重试拿到 REJECT 也不续跑，发暂停卡片', async () => {
+    const { harness, deps } = plannerRetry({
+      decisions: [
+        decisionFixture({
+          verdict: 'REJECT',
+          action: '打回修改',
+          to_agent: 'worker',
+          cited_fact_ids: ['F1'],
+          reason: '又漏了导出',
+        }),
+      ],
+      charter: {
+        confirmed_facts: [{ id: 'F1', text: '必须支持导出 CSV', source_turn: 1, status: 'active' }],
+        counters: { auto_restart: 0, reject_streak: 2, gate_fail_streak: 0 },
+      },
+    })
+
+    await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_halt',
+    })
+
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(harness.notify.sendHaltCard).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: TASK }),
+    )
+  })
+
+  it('RETRY-13 planner 重试判 PASS 无下一棒：结单（落分支 + 合并卡）', async () => {
+    const { harness, deps } = plannerRetry({ decisions: [decisionFixture()] })
+
+    await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_settle',
+    })
+
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(harness.git.commitWorktree).toHaveBeenCalled()
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: TASK }),
+    )
+  })
+
+  it('RETRY-14 planner 重试判 UNCERTAIN：等用户回答，既不续跑也不结单', async () => {
+    const { harness, deps } = plannerRetry({
+      decisions: [
+        decisionFixture({
+          verdict: 'UNCERTAIN',
+          action: '人工介入',
+          to_agent: null,
+          reason: '不确定要哪一版配色',
+        }),
+      ],
+    })
+
+    await handleRetryCardAction(deps, {
+      projectId: PROJECT,
+      value: cardValue(),
+      messageId: 'om_card_uncertain',
+    })
+
+    expect(harness.workerPrompts).toHaveLength(0)
+    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
   })
 })
