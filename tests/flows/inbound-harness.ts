@@ -165,6 +165,8 @@ export interface HarnessOptions {
   channel?: InboundDeps['channel']
   /** `/stop` 撤回服务卡时停进程的注入点；缺省 = 停止服务未接入 */
   killServicePort?: InboundDeps['killServicePort']
+  /** 结算 / `/reject` 的注入点；缺省 = 未接入 */
+  settleTask?: InboundDeps['settleTask']
   /** 被权限闸门挡下的建单意图（权限卡「重试」）；缺省 = 只回文字 */
   pendingCreate?: InboundDeps['pendingCreate']
   /**
@@ -190,7 +192,7 @@ export interface InboundHarness {
     sendText: ReturnType<typeof vi.fn>
     askUser: ReturnType<typeof vi.fn>
     sendMergeCard: ReturnType<typeof vi.fn>
-    /** 熔断卡：重开 / 驳回两个按钮 */
+    /** 熔断卡：只说明去向，不带重开 / 驳回按钮 */
     sendHaltCard: ReturnType<typeof vi.fn>
     sendBaselineCard: ReturnType<typeof vi.fn>
     sendPermissionCard: ReturnType<typeof vi.fn>
@@ -477,6 +479,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     ...(options.deliverArtifacts ? { deliverArtifacts: options.deliverArtifacts } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.killServicePort ? { killServicePort: options.killServicePort } : {}),
+    ...(options.settleTask ? { settleTask: options.settleTask } : {}),
     ...(options.pendingCreate ? { pendingCreate: options.pendingCreate } : {}),
     loadSnapshot: async (): Promise<TaskSnapshot> => ({
       charter: charterValue,

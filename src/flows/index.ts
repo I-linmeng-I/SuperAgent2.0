@@ -206,20 +206,7 @@ export interface Flows {
   handleRecalledUserMessage(input: RecalledUserMessageInput): Promise<void>
   /** 任务的话题根消息被撤回 = 用户彻底不要了，直接驳回结单 */
   abandonTask(input: { projectId: string; taskId: string }): Promise<void>
-  /**
-   * 熔断卡上的两个按钮。
-   *
-   * 重开不可反悔，只由这一处触发 —— 模型最多建议（`needs_restart`），按不按是用户的事。
-   * 驳回 = 丢弃工作区、关掉任务（与话题根消息被撤回同一条流水线）。
-   */
-  handleHaltCardAction(input: {
-    projectId: string
-    taskId: string
-    action: 'restart-task' | 'reject-task'
-    msg: InboundMessage
-    operatorId?: string
-  }): Promise<{ message: string }>
-  /** 面板上的「重开任务」：与熔断卡按钮同一条流水线，只是没有飞书消息可回 */
+  /** 面板上的「重开任务」：与 `/reset` 同一条流水线，只是没有飞书消息可回 */
   restartTask(input: { projectId: string; taskId: string }): Promise<{ message: string }>
 }
 
@@ -455,14 +442,6 @@ export function createFlows(options: FlowsOptions): Flows {
     handleInbound: (msg) => handleInbound(deps, msg),
     handleRecalledUserMessage: (input) => handleRecalledUserMessage(deps, input),
     abandonTask,
-    handleHaltCardAction: async (input) => {
-      if (input.action === 'reject-task') {
-        await abandonTask({ projectId: input.projectId, taskId: input.taskId })
-        return { message: '任务已驳回，工作区已丢弃。' }
-      }
-      const result = await runRestartTask(deps, input.msg, input.taskId)
-      return { message: result.message }
-    },
     restartTask: async (input) => {
       // 面板没有飞书消息可回，合成一条最小入站消息只为走同一条流水线
       // （`notify` 只按 projectId / taskId 投递，不依赖 chatId）

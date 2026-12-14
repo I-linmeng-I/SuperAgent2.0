@@ -94,7 +94,7 @@ export interface PanelDataSource {
   /**
    * 重开任务（销毁工人会话 + 回退工作区 + 复述）。
    *
-   * 重开不可反悔 —— 这是它唯一的人工入口之一（另一个是话题里的熔断卡按钮），
+   * 重开不可反悔 —— 飞书侧只认用户手打的 `/reset`；面板这里是另一种人工入口，
    * 模型只能建议（`needs_restart`），不能自己按下。
    */
   restartTask?(input: { projectId: string; taskId: string }): Promise<{ message: string }>

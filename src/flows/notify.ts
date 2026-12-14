@@ -924,9 +924,10 @@ export class Notifier {
   /**
    * 熔断卡：自动化停下、请用户定去向。
    *
-   * 重开会销毁工人会话、可能丢弃工作区改动，是这套系统里唯一不可反悔的动作，
-   * 所以它只由一个按钮触发，不由模型判。驳回 = 丢弃工作区、关掉任务。
-   * 「想接着说」不需要按钮 —— 用户在话题里照常发消息就等于选它。
+   * **不放「重开 / 驳回」按钮**：两者都会销毁会话或丢弃工作区，且飞书不方便做
+   * 二次确认。执行权只在用户手里，但入口改为话题内手打 `/reset` / `/reject`
+   * —— 用户打字本身即确认。卡片只负责把情况说清楚。
+   * 「想接着说」也不加按钮 —— 用户在话题里照常发消息就等于选它。
    */
   async sendHaltCard(input: {
     projectId: string
@@ -941,10 +942,7 @@ export class Notifier {
       body: input.body,
       elements: renderBodyElements(input.body),
       tone: 'warning',
-      buttons: [
-        { action: 'restart-task', label: '重开任务', type: 'primary' },
-        { action: 'reject-task', label: '驳回任务', type: 'danger' },
-      ],
+      buttons: [],
       ...(input.mention
         ? { mention: { userId: input.mention.userId, ...(input.mention.userName ? { userName: input.mention.userName } : {}) } }
         : {}),

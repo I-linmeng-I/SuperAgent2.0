@@ -14,9 +14,9 @@ export type Verdict = 'PASS' | 'REJECT' | 'UNCERTAIN' | 'RESTART'
  *
  * **不含 `RESTART`**：重开会销毁工人会话、可能丢弃工作区改动，是这套系统里唯一
  * 不可反悔的动作 —— 用户点了 `/stop`、取消了结单、打回了返工，都还能再来一次，
- * 而重开过后旧上下文就没了。这类动作的执行权只在用户手里（熔断卡片与面板上的
- * 「重开任务」按钮），模型最多只能说「我觉得这活重开才解决得了」（`needs_restart`），
- * 由用户决定按不按。`Verdict` 里仍保留 `RESTART`，那是系统内部的流转状态，不是模型输出。
+ * 而重开过后旧上下文就没了。这类动作的执行权只在用户手里（飞书手打 `/reset`、
+ * 面板上的「重开任务」），模型最多只能说「我觉得这活重开才解决得了」（`needs_restart`），
+ * 由用户决定发不发指令。`Verdict` 里仍保留 `RESTART`，那是系统内部的流转状态，不是模型输出。
  */
 export const PLANNER_VERDICTS: readonly Verdict[] = ['PASS', 'REJECT', 'UNCERTAIN']
 
@@ -95,8 +95,8 @@ export interface TaskDecision {
   /**
    * 模型的**建议**：这活重开才解决得了。
    *
-   * 只是建议 —— 系统不会因此重开会话，只会把带「重开任务」按钮的卡片立刻发给用户。
-   * 原因见 `PLANNER_VERDICTS` 的注释：重开不可反悔，按不按由用户定。
+   * 只是建议 —— 系统不会因此重开会话，只会发一张提醒卡，请用户自己发 `/reset`。
+   * 原因见 `PLANNER_VERDICTS` 的注释：重开不可反悔，发不发指令由用户定。
    */
   needs_restart?: boolean
   /** 情况 1：`planner` 给出的回退点 */

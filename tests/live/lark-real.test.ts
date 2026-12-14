@@ -467,7 +467,7 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
       projectId: 'html-tools',
       taskId: taskA.taskId,
       title: `话题内合并审批卡片 (${runTag})`,
-      summary: '批准 / 打回 / 驳回三按钮回调验证',
+      summary: '批准 / 打回两按钮回调验证',
       conflictFiles: ['src/lark/index.ts'],
     })
     const cardRec = sentRecords[sentRecords.length - 1]!
@@ -558,7 +558,7 @@ describe('Feishu Real Server Integration (Live Topic & Multi-Bot)', () => {
     expect(lookedUpThread).toBe(taskA.topicId)
 
     const rts = (comm as any).runtimes as Map<string, any>
-    for (const action of ['approve', 'rework', 'reject'] as const) {
+    for (const action of ['approve', 'rework'] as const) {
       const cardEvt: CardActionEvent = {
         messageId: topicCardMessageId,
         chatId: TEST_CHAT_ID,

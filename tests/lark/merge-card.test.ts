@@ -6,7 +6,7 @@ import type { MergeCardInput } from '../../src/domain/ports.js'
  * 合并审批卡片渲染测试。
  *
  * 覆盖 `buildMergeCard` 的全部分支：正文整块透传 / header 与 config 的标题 /
- * 三按钮 / 分割线位置 / tone 决定模板色。
+ * 两按钮（批准 / 打回）/ 分割线位置 / tone 决定模板色。
  *
  * **职责边界**：`lark/` 不认识「本轮修改」「门禁」这类业务概念。正文由
  * `flows/render-card.ts` 的 `renderMergeCardBody` 渲染好再传进来，这里只把它
@@ -110,10 +110,10 @@ describe('buildMergeCard', () => {
     expect(templateOf(buildMergeCard(baseInput({ tone: 'info' })))).toBe('blue')
   })
 
-  it('MERGE-CARD-05 三个按钮恒在：approve / rework / reject，且带 taskId 与 projectId', () => {
+  it('MERGE-CARD-05 两个按钮恒在：approve / rework（不再提供一键驳回），且带 taskId 与 projectId', () => {
     const card = buildMergeCard(baseInput({ taskId: 'task-9', projectId: 'proj-9' }))
 
-    expect(buttonActions(card)).toEqual(['approve', 'rework', 'reject'])
+    expect(buttonActions(card)).toEqual(['approve', 'rework'])
 
     const columnSet = elementsOf(card).find((el) => el.tag === 'column_set')
     expect(columnSet).toBeDefined()
@@ -129,15 +129,15 @@ describe('buildMergeCard', () => {
     }
   })
 
-  it('MERGE-CARD-06 按钮文案与类型：批准合并 primary / 打回返工 default / 直接驳回 danger', () => {
+  it('MERGE-CARD-06 按钮文案与类型：批准合并 primary / 打回返工 default（驳回只认 /reject 指令）', () => {
     const card = buildMergeCard(baseInput())
     const columnSet = elementsOf(card).find((el) => el.tag === 'column_set')
     const buttons = (columnSet?.columns ?? []).map(
       (column) => (column.elements ?? [])[0] as { text: { content: string }; type: string },
     )
 
-    expect(buttons.map((b) => b.text.content)).toEqual(['批准合并', '打回返工', '直接驳回'])
-    expect(buttons.map((b) => b.type)).toEqual(['primary', 'default', 'danger'])
+    expect(buttons.map((b) => b.text.content)).toEqual(['批准合并', '打回返工'])
+    expect(buttons.map((b) => b.type)).toEqual(['primary', 'default'])
   })
 
   it('MERGE-CARD-07 正文与按钮之间有一条分割线，顺序为 markdown → hr → column_set', () => {
@@ -160,7 +160,7 @@ describe('buildMergeCard', () => {
     expect(texts[0]).not.toContain('**为了能提交，做了这些修改**：')
   })
 
-  it('MERGE-CARD-09 buttons 覆盖默认三按钮：基线自助卡按给定顺序与文案渲染', () => {
+  it('MERGE-CARD-09 buttons 覆盖默认按钮：基线自助卡按给定顺序与文案渲染', () => {
     const card = buildMergeCard(
       baseInput({
         tone: 'warning',

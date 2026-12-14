@@ -1119,7 +1119,7 @@ async function handleCommand(
           taskId,
           sourceId: `force-settle-card:${msg.messageId}`,
           text: withWorktreeNotice(
-            '✅ 基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回 / 驳回。检查项没过的话，卡片提醒区会写明是哪一条。',
+            '✅ 基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回（驳回请手打 /reject）。检查项没过的话，卡片提醒区会写明是哪一条。',
             deps.worktreePathFor(msg.projectId, taskId),
           ),
           ...mentionField(msg),
@@ -1234,6 +1234,62 @@ async function handleCommand(
       ),
       ...mentionField(msg),
     })
+    return
+  }
+
+  if (command.cmd.name === 'reject') {
+    if (!deps.settleTask) {
+      await deps.notify.askUser({
+        projectId: msg.projectId,
+        taskId,
+        userId: msg.userId,
+        text: '驳回未接入，请检查服务装配。',
+      })
+      return
+    }
+    // 已结单 / 不存在的任务没有可驳回的东西；先答清楚，别让底层去关一个空任务。
+    const active = await deps.memory.listActive('L1', msg.projectId, 'active-tasks')
+    if (!active.some((entry) => entry.entryKey === taskId)) {
+      await deps.notify.sendText({
+        projectId: msg.projectId,
+        taskId,
+        sourceId: `reject:${msg.messageId}`,
+        text: '这个任务已经结单或不存在，没有可驳回的内容。',
+        ...mentionField(msg),
+      })
+      return
+    }
+    const typed = (command.cmd.raw.split(/\s+/)[0] ?? '/reject').split('@')[0] ?? '/reject'
+    // 先回执再干活：清理工作区、释放会话可能要一会儿，不能让用户以为指令没反应。
+    await deps.notify
+      .sendText({
+        projectId: msg.projectId,
+        taskId,
+        sourceId: `reject-ack:${msg.messageId}`,
+        text: `收到 ${typed}，正在驳回任务并清理工作区…（结果随后发）`,
+        ...mentionField(msg),
+      })
+      .catch(reportFailure(deps, msg, taskId, '/reject 回执'))
+    const result = await deps.settleTask({
+      projectId: msg.projectId,
+      taskId,
+      mode: 'reject',
+      sourceId: msg.messageId,
+      ...(msg.userId ? { operatorId: msg.userId } : {}),
+      // 驳回 = 作废任务：正在跑的这一棒也一并中止，不必等它跑完。
+      abortWorker: true,
+    })
+    if (result.status !== 'rejected') {
+      await deps.notify
+        .sendText({
+          projectId: msg.projectId,
+          taskId,
+          sourceId: `reject:${msg.messageId}`,
+          text: `驳回未完成：${result.message}`,
+          ...mentionField(msg),
+        })
+        .catch(reportFailure(deps, msg, taskId, '/reject 结果播报'))
+    }
     return
   }
 
@@ -2705,9 +2761,9 @@ async function runTaskRounds(
           taskId,
           body: [
             `⚠️ 自动化已暂停：${halted.reason}（原有进度不受影响）。`,
-            '👉 想接着干，在话题里照常发消息就行，不用点按钮；',
-            '想换个方向从头来，点「重开任务」—— 会开一条干净会话，被判偏离那轮的改动会撤回；',
-            '想放弃这条任务，点「驳回任务」—— 工作区连同里面没做完的活一起丢掉。',
+            '👉 想接着干，在话题里照常发消息就行；',
+            '想换个方向从头来，发 /reset —— 会开一条干净会话，被判偏离那轮的改动会撤回；',
+            '想放弃这条任务，发 /reject —— 工作区连同里面没做完的活一起丢掉。',
           ].join('\n'),
           mention: {
             userId: msg.userId,
@@ -2874,8 +2930,8 @@ async function runTaskRounds(
         // 记忆维护必须照跑：`UNCERTAIN` 是最常发生的出口，初始化任务每轮都判它，
         // 不跑就永远归纳不出 `project-position`，项目将卡在「未初始化」闸门里。
         await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
-        // 判定者说「这活重开才解决得了」：重开的执行权在用户，这里只把带按钮的卡片递过去，
-        // 省掉「明知方向错了还要再打回两轮」的浪费。
+        // 判定者说「这活重开才解决得了」：重开的执行权在用户，这里只发卡提醒，
+        // 省掉「明知方向错了还要再打回两轮」的浪费。卡片不带按钮，重开走 /reset。
         if (audit.decision.needs_restart) {
           await deps.notify
             .sendHaltCard({
@@ -2884,7 +2940,7 @@ async function runTaskRounds(
               body: [
                 '⚠️ 判定者认为当前方向已经跑偏，接着修大概率还是同一个错理解。',
                 `他的话：${audit.decision.reason}`,
-                '👉 想接着聊，照常发消息就行；想换一条干净会话从头来，点「重开任务」。',
+                '👉 想接着聊，照常发消息就行；想换一条干净会话从头来，发 /reset。',
               ].join('\n'),
               mention: {
                 userId: msg.userId,
@@ -2897,7 +2953,7 @@ async function runTaskRounds(
       }
       case 'RESTART': {
         // 模型已不能产出 `RESTART`（见 `PLANNER_VERDICTS`），这条路只留给历史数据与夹具；
-        // 用户点「重开任务」按钮走的是同一个 `restartTaskFlow`。
+        // 用户发 `/reset` 走的是另一条指令路径，不经过这里。
         const recentUserText = latestUserText(deps, msg.projectId, taskId)
         restateRounds += 1
         const restarted = await restartTaskFlow(deps, msg, taskId, {
@@ -2924,11 +2980,11 @@ async function runTaskRounds(
 }
 
 /**
- * 用户点了熔断卡上的「重开任务」。
+ * 面板上的「重开任务」。
  *
  * 重开不可反悔，所以入口只有用户（见 `PLANNER_VERDICTS`）：模型最多在
- * `needs_restart` 里建议，按不按是用户的事。这里复用 `restartTaskFlow`，
- * 复述通过后接着跑执行轮。
+ * `needs_restart` 里建议，按不按是用户的事。飞书侧只认手打的 `/reset`，
+ * 面板走这里复用 `restartTaskFlow`，复述通过后接着跑执行轮。
  */
 export async function restartTask(
   deps: InboundDeps,
@@ -2944,7 +3000,7 @@ export async function restartTask(
     current,
     ...(detail === undefined ? {} : { detail }),
     deviationPattern: options.deviationPattern ?? '由用户主动重开：上一轮方向已跑偏',
-    deviationReason: options.deviationReason ?? '用户点了「重开任务」按钮',
+    deviationReason: options.deviationReason ?? '用户主动重开任务（/reset 或面板）',
     ...(latestUserText(deps, msg.projectId, taskId)
       ? { userMessage: latestUserText(deps, msg.projectId, taskId)! }
       : {}),
@@ -2983,8 +3039,9 @@ function latestUserText(
 /**
  * 重开一条干净会话（销毁工人会话 + 回退工作区 + 只读复述 + 复述审校）。
  *
- * 两个调用方共用：内部流转（历史数据 / 夹具里的 `RESTART`），以及用户点熔断卡上的
- * 「重开任务」按钮。重开不可反悔，所以**只有用户能触发**（见 `PLANNER_VERDICTS`）。
+ * 两个调用方共用：内部流转（历史数据 / 夹具里的 `RESTART`），以及面板上的
+ * 「重开任务」。重开不可反悔，所以**只有用户能触发**（见 `PLANNER_VERDICTS`）；
+ * 飞书侧没有按钮，只认手打 `/reset`。
  *
  * 复述判 `REJECT` 时在额度内再给一次重说机会：一次没说对不等于这活没救，
  * 白扔掉一次重开太贵。`UNCERTAIN`（判定者自己也拿不准）直接交人。

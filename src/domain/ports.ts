@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 端口定义（docs/framework.md §5）。
  *
  * 边界：只写契约，不写实现。lark/ 实现通信层端口，测试时全换 fake。
@@ -111,10 +111,11 @@ export interface MergeCardInput {
   /** header 配色：`warning` = 有冲突 / 有阻塞（橙），缺省蓝 */
   tone?: 'info' | 'warning'
   /**
-   * 按钮组。缺省 = 批准 / 打回 / 驳回。
+   * 按钮组。缺省 = 批准 / 打回。
    *
    * 「基线工作区待处理」卡把它换成两个自助选项、权限卡换成单个「重试」——
-   * 文案属于业务层，`lark/` 只负责排版。
+   * 文案属于业务层，`lark/` 只负责排版。重开与驳回不提供卡片按钮，
+   * 只认用户手打 `/reset` / `/reject`。
    */
   buttons?: readonly MergeCardButton[]
   /**
