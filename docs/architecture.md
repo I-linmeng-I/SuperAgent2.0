@@ -138,7 +138,7 @@ flowchart TD
 
 ### 6.2 完整 Handoff 投递结构
 
-任务会话只产出结构化决策（`{ verdict, action, to_agent, cited_fact_ids, reason, deviation_pattern? }`，字段定义见 `planner.md` 输出段），由编排层（`flows/`）按固定模板拼装下一轮输入，零自由改写；角色块始终放当轮 prompt 最末尾以保 KV cache 命中：
+任务会话只产出结构化决策（`{ verdict, action, to_agent, cited_fact_ids, reason, deviation_pattern? }`，字段定义见 `planner.md` 输出段），由编排层（`flows/`）按固定模板拼装下一轮输入，零自由改写；角色正文作为会话 system 注入（`mode: 'append'`），会话与角色一一绑定、system 全程恒定 —— 交接包里不再出现角色块：
 
 ```text
 [交接上下文 · 代码拼装]
@@ -154,12 +154,11 @@ flowchart TD
 [用户说的话 <user_message>] / [交回来的内容 <worker_output>] / [本轮结构化自述 <worker_claims>]
    - 正常流转 / 打回：上一轮产出原文（打回另附问题清单原文）
    - 用户介入后：用户回复原文（逐字落盘后直投）
-   - 偏离重开（情况 2 / 3）：新建 sessionId，只注入「偏离模式备忘（上次怎么偏的、禁止再犯什么）」，不带上次历史
+   - 偏离重开（情况 2 / 3）：新建 sessionId，只注入「偏离模式备忘（上次怎么偏的、禁止再犯什么）」，���带上次历史
    - 回退纠正（情况 1）：**不新建 sessionId**，对现有任务会话调 `SessionHandle.rewind`（底层 `session.rpc.history.rewind`）退到偏离点，丢弃该点之后的对话与工人产出
-
-[角色块 — 放最末尾]
-<agentB 的祈使句角色块>
 ```
+
+角色正文不在上面任何一段里：它由装配层用 `buildRolePrompt` 从角色 `.md` 现算一次，作为会话 system 追加（`src/flows/spec.ts` 的 `compileSystemMessage`）。
 
 每次 handoff 的结构化记录追加落盘到任务级 SQLite（`raw_turn.db`，见 [memory.md](memory.md) §6.2）。
 

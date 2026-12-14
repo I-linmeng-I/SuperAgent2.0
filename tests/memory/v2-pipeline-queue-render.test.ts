@@ -593,6 +593,123 @@ describe('MemoryMaintenancePipeline v2', () => {
     expect(store.listEntries('L1', { projectId: 'p1', bucket: 'project-memory' })).toHaveLength(2)
   })
 
+  it('L1 整桶合并后，L2 里指向被并条目的 l1_entry 指针自动改指保留条目并去重', async () => {
+    const t1 = transcript.appendTurn('p1', 't1', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '回复简短点，别啰嗦。',
+      createdAt: '2026-12-03T10:00:00.000Z',
+    })
+    const turnRef = {
+      kind: 'task_turn' as const,
+      project_id: 'p1',
+      task_id: 't1',
+      turn_seq: t1.turnSeq,
+      ts: t1.createdAt,
+    }
+
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_lifecycle',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'rule-a',
+          title: '回复简短',
+          body: '回复尽量简短。',
+          extra: { kind: 'habit', severity: 'soft' },
+          source_ref: turnRef,
+        },
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'rule-b',
+          title: '不要冗长废话',
+          body: '不要写冗长废话。',
+          extra: { kind: 'habit', severity: 'soft' },
+          source_ref: turnRef,
+        },
+      ],
+    })
+    const l1 = store.listActiveEntries('L1', 'p1', 'project-memory')
+    const idA = l1.find((e) => e.entryKey === 'rule-a')!.id
+    const idB = l1.find((e) => e.entryKey === 'rule-b')!.id
+
+    store.commitBatch({
+      scope: 'L2',
+      trigger_source: 'l2_rollup',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'user-preferences',
+          entry_key: 'pref-only-b',
+          title: '只引 B',
+          body: '证据来自 B。',
+          extra: { kind: 'rule', severity: 'soft' },
+          source_ref: { kind: 'l1_entry', project_id: 'p1', entry_id: idB },
+        },
+        {
+          op: 'add',
+          bucket: 'user-preferences',
+          entry_key: 'pref-a-and-b',
+          title: '同时引 A 和 B',
+          body: '两条同源证据。',
+          extra: { kind: 'rule', severity: 'soft' },
+          source_ref: { kind: 'l1_entry', project_id: 'p1', entry_id: idA },
+          extra_source_refs: [{ kind: 'l1_entry', project_id: 'p1', entry_id: idB }],
+        },
+      ],
+    })
+
+    expect(store.listActiveEntries('L2', undefined, 'user-preferences')).toHaveLength(2)
+
+    const compactMock = vi.fn(async () =>
+      JSON.stringify({
+        merges: [
+          {
+            keep_key: 'rule-a',
+            drop_keys: ['rule-b'],
+            title: '回复简短',
+            body: '回复尽量简短，不写冗长废话。',
+            extra: { kind: 'habit', severity: 'soft' },
+            reason: '两条同义合并',
+          },
+        ],
+        obsolete: [],
+        off_scope: [],
+      }),
+    )
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ compactBucket: compactMock }),
+      projectMemorySoftLimit: 1,
+    })
+
+    const res = await pipeline.compactBucket({
+      scope: 'L1',
+      projectId: 'p1',
+      bucket: 'project-memory',
+      force: true,
+    })
+    expect(res.status).toBe('completed')
+    // 被并条目已物理删除，内容留在保留条目里
+    expect(store.listEntries('L1', { projectId: 'p1', bucket: 'project-memory' }).map((e) => e.entryKey)).toEqual([
+      'rule-a',
+    ])
+
+    const l2 = store.listActiveEntries('L2', undefined, 'user-preferences')
+    // 指针改指保留条目，条目本身没被死引用清理删掉
+    const onlyB = l2.find((e) => e.entryKey === 'pref-only-b')!
+    expect(onlyB.sourceRefs).toEqual([{ kind: 'l1_entry', project_id: 'p1', entry_id: idA }])
+    // 同时引用 A 与 B 的条目：去重后只剩一条证据
+    const both = l2.find((e) => e.entryKey === 'pref-a-and-b')!
+    expect(both.sourceRefs).toEqual([{ kind: 'l1_entry', project_id: 'p1', entry_id: idA }])
+    expect(both.proofCount).toBe(1)
+  })
+
   it('compactBucket 支持最多补 2 轮 need_context 下钻（短回复自动带前轮、第 2 轮扩大窗口并硬封顶）', async () => {
     const t1 = transcript.appendTurn('p1', 't1', {
       sessionId: 's1',

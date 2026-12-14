@@ -13,7 +13,7 @@
 | `src/lark/` 通信层 | 已完成、已验证 | `tests/lark/` 28 文件 / 156 用例；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 5 文件 / 55 用例 |
 | `src/domain/` 纯类型 | 已完成、已验证 | `tests/domain/` 4 文件 / 58 用例。任务状态机在编排层 `src/flows/task-state.ts`，不在 `domain/` |
-| `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；题库真实模型 **73/73 PASS**（验收 51 + 记忆 18 + 章程 4，`tests/live/prompt-eval.ts`） |
+| `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；题库真实模型 **73/73 PASS**（验收 51 + 记忆 18 + 章程 4，`tests/live/prompt-eval.ts`）；2026-12-14 补 MEM-10（复刻记忆漏判事故），**未跑** |
 | `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 21 文件 / 212 用例，含 `harness/router.ts`；能力面见 [harness-capabilities.md](harness-capabilities.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 5 文件 / 35 用例全绿，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 67 文件 / 742 用例 |
@@ -82,7 +82,7 @@ SuperAgent2.0/
 | `config/` | 7 | 两份配置的解析与校验、角色选型、数据目录初始化 | `global.ts`、`project.ts`、`resolve.ts`、`defaults.ts`、`modules.ts`、`scaffold.ts`、`task-verbose.ts` |
 | `domain/` | 14 | 纯类型与词汇，零 IO、零依赖 | 见 §4.2 |
 | `lark/` | 16 | 与飞书的通信层：收发、附件、路由、去重、权限、通道状态、各类卡片 | 见 §4.3 |
-| `agents/` | 9 + 5 | 四个智能体 + 能力面 + 角色块 + 决策类型 + 结构化输出 schema | 见 §4.4 |
+| `agents/` | 9 + 5 | 四个智能体 + 能力面 + 角色正文 + 决策类型 + 结构化输出 schema | 见 §4.4 |
 | `harness/` | 6 + 20 | 三种 AI 工具的适配：`copilot/` `codex/` `zcode/` 各一套，外加路由、失败分类、MCP 计算、JSON 兜底 | 见 §4.5 |
 | `git/` | 3 | 任务分支、worktree、合并预演、工作区快照与回退、残留进程回收 | `index.ts`、`snapshot.ts`、`reap.ts` |
 | `memory/` | 10 | 常驻记忆的读写、渲染、判决清洗、维护管道、单写者队列 | 见 §4.7 |
@@ -259,8 +259,8 @@ data/
 | `capability.ts` | 角色能力面声明 → 工具集：`builtIn` / `custom` / `mcp` 三类，顺序固定；未声明时返回空集（fail closed） | 不自实现任何工具；不建会话、不发消息 |
 | `runtime.ts` | `AgentRuntimePort`：agents 层对执行层的最小依赖 | 不碰具体执行层实现 |
 | `schema.ts` | 手写结构化输出 schema（见 [orchestration.md](orchestration.md) §6.1） | 不调 LLM |
-| `role-block.ts` | 角色 Markdown → 末尾角色块：剥 frontmatter + 剥名字行 + 前置祈使标记；**不改写身份陈述正文**。零 LLM、纯确定变换，每次交接现算，不缓存 | 不写入 system prompt；不碰 SDK |
-| `prompts/.github/agents/*.md` | 四段角色块，注入当轮 prompt 末尾（见 AGENTS.md「会话模型」） | 不放凭据、不放渠道信息 |
+| `role-block.ts` | 角色 Markdown → 角色正文，两条出口：`buildRolePrompt` 剥 frontmatter + 名字行（装配层拿去当会话 system）；`buildRoleBlock` 再加标记与祈使前缀（当轮 user 末尾，现仅 `handoff.ts` 显式注入用，生产装配不传）。**不改写身份陈述正文**。零 LLM、纯确定变换 | 不碰 SDK；不决定注入位置（装配层定） |
+| `prompts/.github/agents/*.md` | 四段角色正文，作为会话 system 注入（见 AGENTS.md「会话模型」） | 不放凭据、不放渠道信息 |
 
 ### 4.5 harness（执行层）
 

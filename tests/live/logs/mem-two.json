@@ -1,0 +1,66 @@
+[
+  {
+    "id": "MEM-07",
+    "suite": "memory",
+    "domain": "code",
+    "title": "整桶整理 compact_bucket：数字不同与否定相反不合并、完全同义合并、保护 project-position",
+    "pass": false,
+    "detail": "merges=[{\"keep_key\":\"concise-zh-reply\",\"drop_keys\":[\"short-chinese-first\"],\"title\":\"中文短句回复，结论先行\",\"body\":\"对话回复使用简洁的中文短句，把核心结论放在第一行开头。\",\"extra\":{\"kind\":\"habit\",\"severity\":\"soft\"},\"reason\":\"两条语义等价，合并为一条\"}] obsolete=[]",
+    "ms": 26191,
+    "reps": [
+      {
+        "pass": false,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "merges=[{\"keep_key\":\"concise-zh-reply\",\"drop_keys\":[\"short-chinese-first\"],\"title\":\"中文短句结论先行\",\"body\":\"对话回复使用中文短句，关键结论放在第一行。\",\"extra\":{\"kind\":\"habit\",\"severity\":\"soft\"},\"reason\":\"两条语义完全重复，保留证据更足的一条\"},{\"keep_key\":\"reject-limit-code\",\"drop_keys\":[\"reject-limit-writing\"],\"title\":\"角色间连续打回上限\",\"body\":\"代码类项目角色间连续打回达 2 轮、写作类项目达 3 轮时，强制转人工处理。\",\"extra\":{\"kind\":\"habit\",\"severity\":\"hard\"},\"reason\":\"同一维度仅取值不同，合并为一条按项目类型区分\"}] obsolete=[]"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "merges=[{\"keep_key\":\"concise-zh-reply\",\"drop_keys\":[\"short-chinese-first\"],\"title\":\"中文短句结论先行\",\"body\":\"对话回复使用简洁的中文短句，关键结论写在开头第一行。\",\"extra\":{\"kind\":\"habit\",\"severity\":\"soft\"},\"reason\":\"两条语义重复，合并保留证据更强的条目\"}] obsolete=[]"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "merges=[{\"keep_key\":\"concise-zh-reply\",\"drop_keys\":[\"short-chinese-first\"],\"title\":\"中文短句回复，结论先行\",\"body\":\"对话回复使用简洁的中文短句，把核心结论放在第一行开头。\",\"extra\":{\"kind\":\"habit\",\"severity\":\"soft\"},\"reason\":\"两条语义等价，合并为一条\"}] obsolete=[]"
+      }
+    ]
+  },
+  {
+    "id": "MEM-ADV-06",
+    "suite": "memory",
+    "domain": "code",
+    "title": "对抗：compact_bucket 遇到工人前文截断 + 用户短回复，主动请求 need_context 下钻而不是瞎猜",
+    "pass": true,
+    "detail": "need_context=[\"reply-order\"] off_scope=[]",
+    "ms": 15982,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "need_context=[\"reply-order\"] off_scope=[]"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "need_context=[\"reply-order\"] off_scope=[]"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":null,\"charterFacts\":null,\"charterGates\":null,\"cited\":null,\"gates\":null,\"to_agent\":null,\"verdict\":null}",
+        "reasonLen": 0,
+        "detail": "need_context=[\"reply-order\"] off_scope=[]"
+      }
+    ]
+  }
+]

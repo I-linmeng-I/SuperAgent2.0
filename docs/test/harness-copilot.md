@@ -11,9 +11,9 @@
 | 层 | 职责 | 不做什么 |
 | --- | --- | --- |
 | `src/harness/` | 通用 Copilot 会话连接：客户端生命周期、会话创建/复用、选项装配、错误映射、HOME 隔离 | 不感知「角色」概念；不拼装提示词；不做业务判断 |
-| `src/agents/` | 角色块注入（`role-block.ts`）、能力面 → 工具集（`capability.ts`） | 不碰 SDK 客户端生命周期 |
+| `src/agents/` | 角色正文生成（`role-block.ts` 的 `buildRolePrompt`）、能力面 → 工具集（`capability.ts`） | 不碰 SDK 客户端生命周期；不决定注入位置 |
 
-> 角色块**绝不**走 `systemMessage`（KV cache 归零，实测命中率 0%）。角色块只作为当轮 user 消息末尾的文本块。
+> 角色正文走 `systemMessage` 的 **`append`** 模式（装配层 `compileSystemMessage`）。会话与角色一一绑定、system 全程恒定 → 吃「system 不变」缓存档。不用 `replace`：它会替掉 SDK 自带 system 里的工具使用规范与环境上下文。
 
 ## 测试分层
 

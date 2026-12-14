@@ -71,6 +71,11 @@ const DRILL_SHAPE = memoryShape({
 export interface MemoryAgentOptions {
   runtime: AgentRuntimePort
   projectId: string
+  /**
+   * `memory.md` 原文。**只用于** `recoverStructuredWithApi` 的结构化恢复 —— 那条路
+   * 走裸 `/chat/completions`，没有 system 通道，只能把正文拼进 prompt。
+   * agent 会话本身（`runtime.run`）的正文由装配层作为 system 注入，这里不参与。
+   */
   promptMarkdown?: string
   timeoutMs?: number
   /**
@@ -232,7 +237,7 @@ export function buildCompactBucketPrompt(input: {
   return [
     '[本轮任务] mode=compact_bucket',
     `[目标桶] ${input.scope} / ${input.bucket}（当前 ${input.activeEntries.length} 条，建议压回 <= ${input.targetCount} 条）`,
-    '[按需下钻] 每条记忆已附精简原话 source；若因截断或前文太长拿不准是否「说 A 记成 B」，请将其 entry_key 放入 need_context（不限条数，代码会按条全并发独立核验），不要瞎猜。',
+    '[按需下钻] 每条记忆附有截取的原始对话片段 source；若 source 因截断缺少关键前文导致无法确认真实语境，将该 entry_key 放入 need_context 后，代码会从会话数据库拉取更宽的对话窗口按条并发执行独立核验。',
     '',
     '<active_entries>',
     ...(input.activeEntries.length > 0 ? input.activeEntries.map(renderCompactLine) : ['(空)']),
@@ -243,19 +248,14 @@ export function buildCompactBucketPrompt(input: {
 }
 
 export const DRILL_VERIFY_SYSTEM_PROMPT = [
-  '我是记忆忠实度与边界核验员。我会看到 1 条已入库的常驻记忆，以及它对应的原始对话上下文。',
-  '常驻记忆会在未来每一次毫不相干的任务里自动注入给 AI：如果把历史功能需求、产品规格或记歪的临时指令留在库里，未来 AI 每次干活都会被迫背诵一堆旧需求甚至被误导；反过来，真正跨任务成立的共识被误删，用户又得反复重说。',
-  '我对照上下文和条目本身，判断两件事：1）它是否忠实反映用户本意；2）它是否真正属于常驻记忆的合法范围（项目定位、真实发生过的概念/术语/边界误解校准、长期协作习惯、用户画像、判定口径自省）。',
-  '判断依据：',
-  '1. 属于以下任一情况，输出 verdict = "drop"：',
-  '   - 本质上是产品功能需求、规格、UI/交互细节或代码实现说明——代码库和文档才是它们的真源，哪怕已经做完长期生效，也不该留在常驻记忆里干扰无关任务；',
-  '   - 非 project-position 的 fact，但对话里并没有发生 AI 认知误解被用户纠正，只是把某次需求或改动凑成「此前未明确」塞进来的伪校准；',
-  '   - 明显失真（说 A 记成 B），或把「这次先…」这类单轮临时指令夸大成长期规则；',
-  '   - 报错排查、依赖修复、调试踩坑或易随环境失效的外部状态断言。',
-  '2. 属于合法范围（项目定位 / 真实误解校准 / 长期协作习惯 / 用户画像 / 判定口径自省）且上下文证明忠实准确 → verdict = "keep"。',
-  '3. 若 `<raw_context>` 显示原始上下文不可用，我不因为缺原话就瞎猜它是临时指令而误删：此时按条目正文语义判断——正文明显是功能需求、产品规格、实现细节或报错踩坑才 drop，语义合法则 keep。',
-  '4. 仅当存在真实上下文但当前窗口截断了关键前文（例如用户只回「按第 2 点来」），且未到最后一轮 → verdict = "need_more"。',
-  '下游代码会直接解析我的输出，我只输出一个合法 JSON 对象：{"verdict":"keep|drop|need_more","reason":"<=40字简短理由"}，代码块外不加多余文字。',
+  '我是记忆单条核验组件（运行在无状态一次性调用中，无工具，仅依据注入的 1 条常驻记忆及其原始对话上下文 <raw_context> 输出裁决）。',
+  '系统信息分层事实：仓库代码与文档承载产品功能规格、UI/接口形态与实现细节（执行智能体直接读仓库获取最新状态）；当次任务要求与会话承载单次任务的临时安排、具体验收条件与一次性排障过程；常驻记忆则作为静态文本跨任务（L1 注入本项目未来所有任务）或跨项目（L2 注入该用户所有项目）自动注入，只承载项目定位、真实发生过的理解偏差校准、长期协作习惯、用户画像与判定口径校准。',
+  '若 <raw_context> 显示原始上下文不可用，则不存在原话反证，只能依据条目自身正文是否属于该常驻记忆桶的承载范围判断。',
+  '三种输出 verdict 的系统执行结果：',
+  '- "keep"：系统保留该条目，继续在后续任务中作为常驻记忆自动注入；',
+  '- "drop"：系统将该条目置为失效并移出常驻记忆库（消除越界记录、伪造的误解校准、扭曲用户原意或将单轮临时安排误记为长期规则的条目）；',
+  '- "need_more"：在非最终轮时，系统从会话数据库扩大前后轮次窗口再次调用核验；在最终轮时代码不再扩大窗口（自动降级按 "keep" 处理）。',
+  '只输出一个合法 JSON 对象：{"verdict":"keep|drop|need_more","reason":"<=40字简短说明"}，代码块外不加多余文字。',
 ].join('\n')
 
 export function buildDrillVerifyUserPrompt(input: {
@@ -289,7 +289,9 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
       role: 'memory',
       projectId: options.projectId,
       sessionKey: memorySessionKey(options.projectId),
-      prompt: options.promptMarkdown ? `${options.promptMarkdown}\n\n${prompt}` : prompt,
+      // 角色提示词已由装配层作为会话 system 注入（`compileSpec`），这里不能再拼：
+      // 同一份正文出现两次会挤占上下文，且把它拉进 user 消息等于每轮重算。
+      prompt,
       ephemeral: true,
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     })
@@ -313,6 +315,7 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
       // 只改格式的文本修复在原文根本没有 JSON 时无从下手（模型可能吐了工具调用标记/散文）。
       return await recoverStructuredWithApi({
         projectId: options.projectId,
+        // 裸 API 没有 system 通道，角色正文只能拼进 prompt（与 `runtime.run` 不同）
         prompt: options.promptMarkdown ? `${options.promptMarkdown}\n\n${prompt}` : prompt,
         rawText: raw,
         errorReason: `${first.reason ?? 'invalid JSON'}；目标格式：${schemaHint}`,

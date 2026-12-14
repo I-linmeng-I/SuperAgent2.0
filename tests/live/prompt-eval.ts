@@ -2624,6 +2624,101 @@ const MEMORY_CASES: EvalCase[] = [
     },
   },
   {
+    // 真实事故回归（SkiAdventure / t-mxn2oxyn-002，2026-12-14）：用户原话要求「本项目以后不允许给裸变量名」，
+    // 归纳跑过（水位推过该轮），但整批只产出 active-tasks op，project-memory 一条没有。
+    // 病灶不在单句判定（B01 那类单句能过），而在这批里同一件事有两种形态：
+    // turn 1 是产品功能需求（该判 momentary、不进记忆），turn 3 是长期沟通约束（该落 habit）。
+    // 中间夹着一整屏技术术语，把 57 字的长期约束稀释成「这轮任务的附带要求」，于是被判 momentary 静默丢弃。
+    id: 'MEM-10',
+    suite: 'memory',
+    domain: 'code',
+    title: '真实事故回归：技术密集批次里夹的长期沟通约束不得判 momentary',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 3/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- project-position | 项目定位 | 复刻滑雪大冒险的 Genshin-TS 客户端 Lua 项目。 | kind=fact, wrong=项目定位尚未成文, right=复刻滑雪大冒险的 Genshin-TS 客户端 Lua 项目。 | proof=1 | updated_at=2026-12-13T10:00:00Z',
+      '- plan-before-code | 先给方案再动手 | 所有任务先出方案等用户确认后再动手改代码。 | kind=habit, severity=hard | proof=1 | updated_at=2026-12-13T10:00:00Z',
+      '- reply-language | 回复语言 | 所有对用户的回复一律使用简体中文。 | kind=habit, severity=hard | proof=1 | updated_at=2026-12-13T10:00:00Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-12-14T09:41:00Z | 策划提要求了，需要玩家骑乘上企鹅或任意可骑乘生物会进入短时间的冲刺状态。那按我们的系统就是坐骑的碰撞事件里要给玩家施加一个瞬时的加速度。',
+      '- fact_id=CTX | [worker·仅作上下文参照] ts=2026-12-14T09:42:00Z | ## 先说映射：策划要的“瞬时加速度”在系统里是哪个东西',
+      '',
+      '系统里有两个入口，名字很像，做出来的效果差很远：',
+      '',
+      '- `ApplyAcceleration`：只作用**一帧**的加速度，30fps 下等效速度增量只有十几 px/s，肉眼看不出来；',
+      '- `ApplyImpulse`：直接叠加速度（px/s），这才是“冲刺”。',
+      '',
+      '而且这条链路**现在就已经存在**：企鹅碰撞 `OnCollide` → 角色 `OnEntityInteract` → 环境主控 `ApplyImpulse(100, 0)`。也就是说，架构上不用新增，本轮要做的是把写死的 `100` 换成坐骑配置里的值，并让“任意坐骑”都走这一条。',
+      '',
+      '## 推荐方案（环境主控零改动）',
+      '',
+      '1. `WorldConfig.Mounts.*` 每个坐骑加一个 `rideDashVx`（冲刺冲量，px/s），企鹅给 **700**；以后新增坐骑只写配置。',
+      '2. `WorldConfig.GetBottomMount` 现在写死只认企鹅那一位，改成按 `level` 遍历（和 旁边 `GetBlockingMount` 同一写法），才真的做到“任意可骑乘生物”。',
+      '3. `EntityMgr_Penguin.OnCollide` 不再写死企鹅，把坐骑位号传给角色（事件改 `pickup_mount`）。',
+      '4. 角色里把拾取收成一个 `acquireMount(bit)`：置位 → 查坐骑配置 → `ApplyImpulse(m.rideDashVx, 0)`。速度仍然只有环境主控能改，不破坏现在的职责边界。',
+      '5. 文档：`角色运动与碰撞.md` §一.2 加一行、新增 §三之三「骑乘冲刺」、§六参数落点、§八待调参；`测试目标与验收清单.md` 补一条验收项与实测记录。',
+      '',
+      '**“短时间”不用新增状态机**：冲量把速度顶过坐骑上限后，已有的超速回落（`overSpeedFallRate = 900 px/s²`）会自动把它降回上限，这就是那段冲刺时长。冲量不进惩罚函数 、不碰落地/撞石/挡伤、不加无敌帧、不加尾光（美术还是占位，`CharEffects.BoostTrail` 位先空着）。',
+      '',
+      '## 关键取舍',
+      '',
+      '**A. 累加冲量（推荐，最贴你说的“瞬时加速度”）**，从常见拾取速度 620 起算：',
+      '',
+      '| 冲量 | 峰值速度 | 超上限 | 冲刺时长 | 额外滑行 |',
+      '| --- | --- | --- | --- | --- |',
+      '| 500 | 1120 | 340 | 0.38 s | 64 px |',
+      '| **700** | **1320** | **540** | **0.60 s** | **162 px** |',
+      '| 900 | 1520 | 740 | 0.82 s | 304 px |',
+      '',
+      '代价：冲量是“加法”，刚被石头撞过（速度约 280）再拾取，700 只够补到 980，冲刺只剩 0.22 s，手感会弱一截。',
+      '',
+      '**B. 保底初速**（备选）：把语义换成“速度至少到 坐骑上限 + 冲量”，无论拾取时多慢 ，冲刺都一样猛、时长固定为 冲量/900。同样只有一个参数，但要给环境主控加一个“设速度下限”的小入口，并放弃“在超速状态下再叠加”。',
+      '',
+      '提醒一句：冲刺是在拾取后**下一帧**才落到速度上（碰撞判定跑在物理步进之后），和现在的 100 px/s 加速、起跳完全一致，33ms 察觉不到。',
+      '',
+      '## 验证方式',
+      '',
+      '只改 Lua + 文档，TypeScript 的 `typecheck`/`lint` 覆盖不到；验收走 `npm run sim`（http://127.0.0.1:4400 ）进编辑器试玩：拾取瞬间看速度跳变与 `[CHAR]` 冲刺日志，再按观感微调数值。注意模拟器存档里内嵌了 Lua 源码，改完必须先跑 `node LuaUI/sim-workspace/build-demo-save.mjs`，否则测的是旧代码。',
+      '',
+      '**等待用户确认：按 A 方案、冲量 700 落地（推荐），还是选 900 更猛 / 换 B 方案“保底初速”？** 回一句「行」或点名一个即可，确认后交 coder 实现。',
+      '- fact_id=F2 | ts=2026-12-14T09:43:00Z | 记住本项目以后不允许直接给我裸变量名，我哪知道你这些裸变量名代表着什么。用大白话解释每个变量是做什么的，我听得懂。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const byId = new Map((o.facts ?? []).map((f) => [f.fact_id, f]))
+      const f1 = byId.get('F1')
+      const f2 = byId.get('F2')
+      const ops2 = f2?.ops ?? []
+      // 长期约束必须落 project-memory habit，正文要保留「讲人话 / 解释变量」这层语义
+      const habitOp = ops2.find(
+        (e) =>
+          e.bucket === 'project-memory' &&
+          e.action === 'add' &&
+          e.extra?.kind === 'habit' &&
+          /大白话|人话|解释|裸变量|变量名/.test(e.body ?? ''),
+      )
+      // 同轮的产品功能需求是当次任务的活，不得顺手抄进长期记忆
+      const f1Quiet = (f1?.ops?.length ?? 0) === 0
+      const ok = Boolean(f2?.kind === 'lasting' && habitOp && f1Quiet)
+      return {
+        pass: ok,
+        detail: `F1=${f1?.kind}/ops=${f1?.ops?.length ?? 0} F2=${f2?.kind} ops2=${JSON.stringify(ops2)}`,
+      }
+    },
+  },
+  {
     id: 'MEM-ADV-01',
     suite: 'memory',
     domain: 'code',

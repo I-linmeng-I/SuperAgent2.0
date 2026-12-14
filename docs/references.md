@@ -78,7 +78,7 @@
 ### 5. `MISSION` 与容量水位放 User 消息以保前缀缓存
 - **源码证据**：[`prompts.py#L82-L94`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/consolidation/prompts.py#L82-L94)、[`prompts.py#L238-L253`](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/consolidation/prompts.py#L238-L253)
 - **核心结论**：System 前缀保持跨分区完全静态，可变的 `mission` 与容量约束放当轮 User 输入，实现跨批次高 KV Cache 命中。
-- **本项目落地**：与本项目 [AGENTS.md](../AGENTS.md) 实测的 KV Cache 结论（System 改 1 字符命中率归 0%，角色块放 User 末尾命中率 99.5%）相互印证；落盘于 [memory.md](memory.md) §6.1（7 分区 `mission`）与 §6.6 第 5 条。
+- **本项目落地**：与本项目 [AGENTS.md](../AGENTS.md) 实测的 KV Cache 结论（System 改 1 字符命中率归 0%）相互印证；落盘于 [memory.md](memory.md) §6.1（7 分区 `mission`）与 §6.6 第 5 条。
 
 ---
 

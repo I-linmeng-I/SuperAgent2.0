@@ -87,6 +87,27 @@ describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {  it('ro
   })
 })
 
+describe('角色正文注入模式', () => {
+  it('planner 用 replace（独占 system，零工具裁决者）', () => {
+    const spec = compileSessionSpec({ role: 'planner', cwd, systemPrompt: '正文' })
+    expect(spec.systemMessage).toEqual({ mode: 'replace', content: '正文' })
+  })
+
+  it('其余角色用 append（保留 SDK 原 system 的工具规范）', () => {
+    for (const role of ['router', 'worker', 'memory'] as const) {
+      const spec = compileSessionSpec({ role, cwd, systemPrompt: '正文' })
+      expect(spec.systemMessage).toEqual({ mode: 'append', content: '正文' })
+    }
+  })
+
+  it('没传正文 / 空白 → 不写该字段', () => {
+    expect('systemMessage' in compileSessionSpec({ role: 'planner', cwd })).toBe(false)
+    expect('systemMessage' in compileSessionSpec({ role: 'planner', cwd, systemPrompt: '   ' })).toBe(
+      false,
+    )
+  })
+})
+
 describe('禁用的 MCP server 透传', () => {
   it('四个角色都带上 disabledMcpServers', () => {
     for (const role of ['router', 'planner', 'worker', 'memory'] as const) {

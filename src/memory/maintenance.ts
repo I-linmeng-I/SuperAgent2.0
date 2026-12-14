@@ -30,6 +30,7 @@ import {
   type MemoryOpBatch,
   type MemoryScope,
   type MemoryTriggerSource,
+  type SourceRef,
   type TaskTurnSourceRef,
 } from './types.js'
 import {
@@ -1005,6 +1006,10 @@ export class MemoryMaintenancePipeline {
       )
       isolatedFailures.push(...commit.failures)
 
+      if (input.scope === 'L1' && input.projectId && translated.redirects.length > 0) {
+        this.redirectL2RefsAfterMerge(input.projectId, translated.redirects)
+      }
+
       const purged = this.store.purgeInactive(input.scope, {
         projectId: input.scope === 'L1' ? input.projectId : undefined,
         bucket: input.bucket,
@@ -1036,6 +1041,39 @@ export class MemoryMaintenancePipeline {
         reason: `compactBucket error: ${err instanceof Error ? err.message : String(err)}`,
       }
     }
+  }
+
+  /**
+   * L1 整桶合并后，把 L2 里指向被并条目的 `l1_entry` 指针改指保留条目。
+   *
+   * 合并只改变位置、不丢失内容；若指针不跟着走，`pruneDeadRefs` 会判「证据消失」
+   * 把整条 L2 删掉，而内容其实还在 L1。
+   */
+  private redirectL2RefsAfterMerge(
+    projectId: string,
+    redirects: ReadonlyArray<{ fromId: string; toId: string }>,
+  ): number {
+    const mapping = new Map(redirects.map((r) => [r.fromId, r.toId]))
+    let rewritten = 0
+    for (const bucket of L2_BUCKETS) {
+      for (const entry of this.store.listActiveEntries('L2', undefined, bucket)) {
+        let moved = false
+        const seen = new Set<string>()
+        const next: SourceRef[] = []
+        for (const ref of entry.sourceRefs) {
+          const toId =
+            ref.kind === 'l1_entry' && ref.project_id === projectId ? mapping.get(ref.entry_id) : undefined
+          const out = toId ? { ...ref, entry_id: toId } : ref
+          if (toId) moved = true
+          const key = serializeSourceRefKey(out)
+          if (seen.has(key)) continue
+          seen.add(key)
+          next.push(out)
+        }
+        if (moved && this.store.updateActiveEntryRefs('L2', entry.id, next)) rewritten++
+      }
+    }
+    return rewritten
   }
 
   /**

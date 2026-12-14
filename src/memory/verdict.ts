@@ -42,6 +42,11 @@ export interface TranslateVerdictsResult {
 export interface TranslateCompactResult {
   ops: MemoryOp[]
   dropped: Array<{ key: string; reason: string }>
+  /**
+   * 合并重定向：被合并掉的条目 id → 保留条目 id。
+   * 供 L1 瘦身后改写 L2 `l1_entry` 指针，避免合并把内容留在库里、指针却指向已删行。
+   */
+  redirects: Array<{ fromId: string; toId: string }>
 }
 
 const VALID_ACTIONS = new Set<VerdictAction>(['add', 'repeats', 'changes', 'ends'])
@@ -616,6 +621,7 @@ export function translateCompactToOps(input: {
   const usedKeys = new Set<string>()
   const ops: MemoryOp[] = []
   const dropped: Array<{ key: string; reason: string }> = []
+  const redirects: Array<{ fromId: string; toId: string }> = []
 
   const isProtected = (key: string): boolean =>
     input.bucket === 'project-memory' && key === PROJECT_POSITION_ENTRY_KEY
@@ -707,6 +713,7 @@ export function translateCompactToOps(input: {
     })
 
     for (const de of dropEntries) {
+      redirects.push({ fromId: de.id, toId: keepEntry.id })
       ops.push({
         op: 'invalidate',
         bucket: input.bucket,
@@ -784,5 +791,5 @@ export function translateCompactToOps(input: {
     })
   }
 
-  return { ops, dropped }
+  return { ops, dropped, redirects }
 }

@@ -1,12 +1,21 @@
 /**
- * 角色块注入。
+ * 角色块 / 角色 system 提示词。
  * 设计见 docs/framework.md §4.4、AGENTS.md「会话模型」。
  *
- * 边界：只做「角色 Markdown → 角色块」与「角色块追加到当轮 prompt 末尾」。
- * 不创建会话、不发消息、不碰 SDK、不选工具集、不做重试。
+ * 两条出口，语义不同，不要混用：
  *
- * 硬约束：角色块**绝不**写入 `systemMessage`（KV cache 命中率归零，实测 0%）。
- * 角色块只作为当轮 user 消息末尾的文本块追加。
+ * 1. `buildRolePrompt` → **会话 system**（`SessionSpec.systemMessage`，`append` 模式）。
+ *    生产装配走这条：一个角色 = 一个会话，system 全程恒定，缓存吃的就是
+ *    「system 不变 → 99.6%」那一档。追加在 SDK 原 system 之后，保留它自带的
+ *    工具使用规范与环境上下文。
+ * 2. `buildRoleBlock` → 当轮 user 消息末尾的角色块（带祈使语气标记）。保留给
+ *    需要**在同会话内换角色**的调用方（如 `handoff.ts` 的显式注入）；
+ *    生产装配已不再传，`roleBlockFor` 恒返回 `undefined`。
+ *
+ * 「角色块绝不写入 system」的旧结论只对同一会话内轮换角色成立（system 一变缓存
+ * 立刻归零，实测 0%）。本项目角色与会话一一绑定，前提不成立，故改为 system 注入。
+ *
+ * 边界：只做「角色 Markdown → 文本」。不创建会话、不发消息、不碰 SDK、不选工具集。
  */
 
 import { randomBytes } from 'node:crypto'
@@ -119,6 +128,25 @@ export function buildRoleBlock(markdown: string, options: RoleBlockOptions = {})
   }
 
   return `${ROLE_BLOCK_MARKER}\n\n${body}`
+}
+
+/**
+ * 把角色 Markdown 转成 system 提示词正文。
+ *
+ * 步骤：剥离 frontmatter → 剥离名字行 → `trim`。不加祈使语气标记 —— 它已经在
+ * system 层，本身就是最高优先级指令，加标记只会污染正文。
+ *
+ * 空输入、或剥离后正文为空 → 返回 `undefined`。调用方据此跳过注入而不抛错：
+ * 缺一份角色提示词不该让进程起不来（`buildRoleBlock` 抛错是因为它用于「必须
+ * 有角色块」的显式注入路径）。
+ */
+export function buildRolePrompt(
+  markdown: string,
+  options: RoleBlockOptions = {},
+): string | undefined {
+  if (typeof markdown !== 'string' || markdown.trim() === '') return undefined
+  const body = stripNameHeading(stripFrontmatter(markdown), options.name).trim()
+  return body === '' ? undefined : body
 }
 
 /**

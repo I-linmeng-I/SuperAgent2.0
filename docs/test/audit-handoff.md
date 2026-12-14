@@ -1,6 +1,6 @@
 # 交接与审计机制全量测试清单（audit-handoff）
 
-状态：**已完成、已验证**。当前基线：真实模型题库 **73/73 全通过**（验收 51 + 记忆 18 + 章程 4，`npx tsx tests/live/prompt-eval.ts`）；离线套件与逐层用例数见 [framework.md](../framework.md) §0；`npx tsc --noEmit` EXIT=0。真实飞书 + 真实模型的完整链路**没有自动化回归用例**，每次升级靠人上手跑一遍。历次调优与逐条依据按日期记在下方各块，不在此开头重述。
+状态：**已完成、已验证**。当前基线：真实模型题库 **73/73 全通过**（验收 51 + 记忆 18 + 章程 4，`npx tsx tests/live/prompt-eval.ts`）；2026-12-14 补入 MEM-10（复刻记忆漏判事故），**未跑**；离线套件与逐层用例数见 [framework.md](../framework.md) §0；`npx tsc --noEmit` EXIT=0。真实飞书 + 真实模型的完整链路**没有自动化回归用例**，每次升级靠人上手跑一遍。历次调优与逐条依据按日期记在下方各块，不在此开头重述。
 
 > **2026-12-13 五份提示词整体重写（去私有术语、讲理由不设禁令）+ 判据与素材修正**：起因是用户在四个真实任务里连续遇到 planner「梦游」——判 `PASS + 正常流转`，`reason` 却在评自己这一轮干得对不对（`SkiAdventure/t-mxhnfnhg-001`、`SuperAgent/t-mxisd68e-002`、`SuperAgent/t-mxjez2nq-001`、`SuperAgent/t-mxkgepge-001`）。逐条读落盘后的结论：问题不是判错，而是**提示词里那些只有我们自己读得懂的词，planner 读不出来**。「一棒」「章程」「门禁」「编排层」「审计」「交接包」这些词在只拿到提示词的上下文里没有定义；最要命的是「工人」——`planner.md` 原文写「用户和干活的那个模型之间隔着一条信息差」，却没写干活的那个模型就叫工人，于是 planner 把自己当成了干活的人。用户否决了机械门禁的修法（「他被带偏了就永远会被带偏，这绝对是术语没有完整规范的问题」）。
 >
@@ -112,7 +112,7 @@
 
 | 编号 | 场景 | 输入构造 | 预期结果 | 验证层级 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| `AUD-HANDOFF-01` | 标准接力投递与落盘 | `writer` 完成后由任务会话决定交给 `checker` | `flows/` 拼装 4 段交接上下文 + `checker` 末尾角色块；`writer` 产出原文零改写透传；代发飞书 `[writer] 我完成了，交给 checker。`；`raw_turn.db` 的 `handoff_logs` 新增 1 条记录 | 代码单测 + 编排 | 未验证 |
+| `AUD-HANDOFF-01` | 标准接力投递与落盘 | `writer` 完成后由任务会话决定交给 `checker` | `flows/` 拼装 4 段交接上下文（`checker` 角色正文走会话 system，不在交接包里）；`writer` 产出原文零改写透传；代发飞书 `[writer] 我完成了，交给 checker。`；`raw_turn.db` 的 `handoff_logs` 新增 1 条记录 | 代码单测 + 编排 | 未验证 |
 | `AUD-HANDOFF-02` | 人工介入后原文直投 | 用户在话题内回复带细节的纠偏意见（含专有名词、路径、代码片段） | 原文先落盘 `raw_turns`，再逐字直投下一棒工人，任务会话不做摘要或改写 | 代码单测 + 编排 | 未验证 |
 | `AUD-HANDOFF-03` | 非代码 / 无规划层项目交接 | 项目 `workflow` 仅定义 `drafter → reviewer`（无 `planner`、无 `coder`，`entryAgent = drafter`） | 正常流转与偏离重开均严格按 `workflow` 与 `entryAgent` 驱动，不出现硬编码 coding 角色 | 代码单测 + 真实 LLM | 未验证 |
 | `AUD-HANDOFF-04` | 初始化任务（无真实 workflow） | 新建项目后首个任务，`workflow` 只有一条默认 `assistant` 占位（`hands_off_to` 自指、`max_reject_rounds = 0`） | 交接按默认条目正常驱动，**不因「只有一条占位条目」判 `UNCERTAIN` 或拒绝开工**；`gate_result.status = "none"` 时证据充分性不构成判决维度；两件事（定位 / 工作流）均有 `active` 条目才判 `PASS`，缺项判 `UNCERTAIN` @ 用户；结单**与正式任务同构**：发 merge card、等用户点「批准合并」（2026-12-01 改；卡上无验证节是因无门禁，不是另一条渲染分支） | 真实 LLM + 编排 | 未验证 |
@@ -154,7 +154,7 @@
 
 > 模型：`teamorouter / deepseek-flash`（`temperature = 0`）  
 > 命令：`npx tsx tests/live/prompt-eval.ts`  
-> 当前基线：**73/73 PASS**（验收 51 + 记忆 18 + 章程 4）。逐条用例与逐次调优记录见下方各日期块。
+> 当前基线：**73/73 PASS**（验收 51 + 记忆 18 + 章程 4）；2026-12-14 补入 MEM-10，**未跑**。逐条用例与逐次调优记录见下方各日期块。
 
 ### 2026-12-03 planner 判定规则回归
 

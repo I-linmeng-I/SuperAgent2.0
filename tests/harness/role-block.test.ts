@@ -2,7 +2,10 @@
  * F. ROLE —— 角色块注入（4 条，离线）。
  *
  * 对应 docs/test/harness-copilot.md 的 ROLE-01..ROLE-04。
- * 硬约束：角色块绝不进 systemMessage，只追加到当轮 prompt 末尾。
+ * 本文件测的是 `buildRoleBlock` 这条出口：当轮 prompt 末尾的祈使块。
+ * 生产装配改走 `buildRolePrompt` → 会话 system（`append` 模式）；
+ * 「角色块绝不进 systemMessage」的旧约束只对同一会话内轮换角色成立，
+ * 本项目角色与会话一一绑定，前提不成立。
  */
 
 import { describe, expect, it } from 'vitest'

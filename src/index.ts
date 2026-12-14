@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-import { buildRoleBlock, executorRoleBlock } from './agents/role-block.js'
+import { buildRolePrompt } from './agents/role-block.js'
 import { createMemoryAgent } from './agents/memory-agent.js'
 import type { AgentRuntimePort, Role } from './agents/runtime.js'
 import { openBrowser, shouldOpenBrowser } from './cli/browser.js'
@@ -57,6 +57,7 @@ import { createHarnessClientByKind } from './harness/factory.js'
 import type { StructuredCompletion } from './harness/json-repair.js'
 import { disabledServersFor } from './harness/mcp.js'
 import { RuntimeRouter } from './harness/router.js'
+import type { RuntimeRunRequest } from './harness/router.js'
 import type {
   HarnessClient,
   HarnessKind,
@@ -302,11 +303,33 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
   const command = createCommandPort({ maxTailBytes: modules.orchestration.exec.tailBytes })
   const gitRunner = createGitRunner()
 
-  const roleBlocks = new Map<string, string>()
-  for (const agent of ['router', 'planner', 'charter', 'worker']) {
+  /**
+   * 角色提示词正文（已剥 frontmatter / 名字行），按角色名索引。
+   *
+   * 生产装配把它作为**会话 system**（`append` 模式）注入，见 `compileSpec` 与
+   * `docs/framework.md` §4.4。一个角色 = 一个会话，system 全程恒定 → 吃满 KV cache。
+   *
+   * `charter` 单列：章程维护会话复用 `planner` 运行时角色（`role: 'planner'`），
+   * 只能靠 sessionKey 前缀区分，见下方 `systemPromptFor`。
+   */
+  const rolePrompts = new Map<string, string>()
+  for (const agent of ['router', 'planner', 'charter', 'worker', 'memory']) {
     const markdown = await readPrompt(agent)
-    if (markdown) roleBlocks.set(agent, buildRoleBlock(markdown, { name: agent }))
+    const body = markdown === undefined ? undefined : buildRolePrompt(markdown, { name: agent })
+    if (body) rolePrompts.set(agent, body)
   }
+
+  /**
+   * 会话 → 角色提示词正文。
+   *
+   * 章程维护会话用 `role: 'planner'` 跑（`planner.ts` 的 `callCharterUpdater`），
+   * 靠 `charter:` 前缀取回 `charter.md`；不判断就会把审计员的 planner 提示词
+   * 戴到章程维护头上。
+   */
+  const systemPromptFor = (req: RuntimeRunRequest): string | undefined =>
+    req.sessionKey.startsWith('charter:')
+      ? rolePrompts.get('charter')
+      : rolePrompts.get(req.role)
 
   /**
    * MCP server 清单缓存。
@@ -535,6 +558,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
             ? { globallyDisabled: modules.harness.disabledMcpServers }
             : {}),
         })
+
+        // 角色正文进会话 system（append）：会话与角色一一绑定，全程恒定。
+        const systemPrompt = systemPromptFor(req)
+
         return compileSessionSpec({
           role: req.role,
           cwd: {
@@ -545,6 +572,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           ...(req.tools ? { tools: req.tools } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(disabledMcpServers.length > 0 ? { disabledMcpServers } : {}),
+          ...(systemPrompt ? { systemPrompt } : {}),
         })
       },
       onSessionLost: (req, previous) => {
@@ -875,9 +903,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     toolsFor: (projectId, role) =>
       runtimes.get(projectId)?.project.models[role]?.tools ??
       primary.project.models[role]?.tools,
-    roleBlockFor: (agent) => executorRoleBlock(roleBlocks, agent),
-    // router 是管理角色：`executorRoleBlock` 会把它回退成 worker 提示词，这里直接取原文
-    ...(roleBlocks.get('router') ? { routerRoleBlock: roleBlocks.get('router')! } : {}),
+    // 角色提示词已改为**会话 system**注入（见 `compileSpec`），当轮 user 末尾的
+    // 角色块全部停用 —— 两处都注入等于同一份正文出现两次，且 user 侧那份每轮
+    // 重发、把 system 的缓存收益抵掉。恒返回 `undefined` 让 9 处调用点自然跳过。
+    roleBlockFor: () => undefined,
     channel: {
       permissions: (projectId) => lark.checkPermissions(projectId),
       ensurePermissions: (projectId) => lark.ensurePermissions(projectId),

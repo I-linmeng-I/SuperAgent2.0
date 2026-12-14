@@ -35,7 +35,8 @@
 3. **不碰具体实现**。只经 `AgentRuntimePort / MemoryPort / TranscriptPort / LarkPort / GitPort / CommandPort`。
 4. **不自研 agent 循环、不实现工具**（`framework.md` §1）。
 5. **不加守护 / 限流 / 任务级重试队列 / 单实例锁**（`framework.md` §11）。唯一例外是通信层长连接重连，已实现。
-6. **控制面不进 LLM**。`/stop`、`/reset`、`/reject`、`/status` 必须在 `flows/commands.ts` 短路，且能打断在跑的轮次。
+6. **控制面不进 LLM**。`/stop`、`/reset`、`/reject`、`/status` 必须在 `flows/commands.ts` 短路，且能打断
+在跑的轮次。
 7. **不采信工人上报的门禁结果**。命令由 `flows` 自己在 worktree 里执行取退出码（CaMeL 控制流隔离）。
 8. **不让 `lark/` 感知业务**。展示文案由 `flows/notify.ts` 拼，`lark/` 只投递。
 
@@ -80,7 +81,7 @@ flowchart TB
   TR --> GS[gates-file.ts<br/>机械校验]
   GS --> G[gate.ts<br/>直接执行]
   G --> PR[planner<br/>audit_worker（只读 gate_result）]
-  PR --> H[handoff.ts<br/>拼交接包 + 角色块]
+  PR --> H[handoff.ts<br/>拼交接包]
   H --> CI{circuit.ts<br/>熔断}
   CI -->|PASS| W
   CI -->|REJECT| W
@@ -139,7 +140,7 @@ interface AgentRuntimePort {
     role: Role
     sessionKey: string           // 见 §3.1
     cwd: string
-    prompt: string               // 交接包全文，角色块已拼在末尾
+    prompt: string               // 交接包全文（角色正文已由装配层作为 system 注入，不在 prompt 里）
     model: ModelRef
     capabilities: CapabilitySpec
     agentMode?: 'interactive' | 'autopilot'   // v0 恒为 interactive
@@ -267,10 +268,15 @@ interface TranscriptPort {
 [任务进度 <task_progress>]     每轮变：任务的完整清单（已做 / 待办）
 [重开上下文] 或 [用户说的话 <user_message>] + [交回来的内容 <worker_output>]   每轮变
 [本轮结构化自述 <worker_claims>]  每轮变：文件改动 / 本轮完成 / 风险（不含待办）
-[角色块]                       每轮现算，恒在末尾
 ```
 
-**KV cache 已实测，不再是风险项。** 证据：`AGENTS.md`「执行层约束」——system 不变命中 99.6%，角色卡加在 system 最前面命中 **0%**，角色块放当轮 user 末尾命中 **99.5%**。因此 `role-block.ts` 只追加到当轮 user 末尾，绝不写 `systemMessage`。
+**角色正文不在交接包里**：它作为会话 system 注入（`systemMessage: { mode: 'append' }`，`src/flows/spec.ts` 的 `compileSystemMessage`），正文由装配层用 `buildRolePrompt` 从角色 `.md` 现算一次，见 AGENTS.md「会话模型」。
+
+**为什么可以进 system：** KV cache 的杀手是「system 变化」，不是「system 里有角色卡」。会话与角色一一绑定（`project:` / `review:` / `charter:` / `worker:` / `memory:` 各自独立），一个会话一个角色、system 全程恒定 → 吃「system 不变 → 99.6%」那一档（`AGENTS.md`「执行层约束」）。实测里「角色卡加在 system 最前面 → 0%」是**轮转**场景（同一会话换角色），本架构不走那条路。`append` 而非 `replace`：`replace` 会丢掉执行层自带 system 里的工具使用规范与环境上下文。
+
+**整条链路的 cache 命中率未验证**（实测结论仅覆盖「system 不变 / 变 1 字符」这两个受控对比，未在生产装配下测过）。
+
+**codex / zcode 不等价**：两者没有 system 通道，只能退化为「新建会话首轮把正文拼进 prompt」（`src/harness/codex/session.ts` / `src/harness/zcode/session.ts`）。续接时历史已含正文，再拼即重复，所以用「是否 resume」反推是否是新会话。
 
 **首段（`[交接上下文 · 代码拼装]`）有 `dispatch` / `audit` 两种口径**（`handoff.ts` 的 `headerLines(input)`）。原因是这条路径上曾经有过五次同源故障（`t-mxhnfnhg-001`、`t-mxisd68e-002`、`t-mxjez2nq-001`、`t-mxkgepge-001`、`AUD-PICK-01`）：判定轮给 planner 的 prompt 开头写的是「正常流转：`worker → worker`」——`fromAgent`/`toAgent` 都取自「当前动手的角色」，而判定轮里那个角色本身就是工人。planner 读到「动手的是 worker」，就把自己当成工人，于是判 `PASS + 正常流转 + to_agent=worker`、`reason` 写成「开始审计本轮产出，先核实仓库与协作约定」这类自己的工序。
 
@@ -774,7 +780,7 @@ interface TranscriptPort {
 1. 取任务锁（`director`）。
 2. `appendTurn`：本轮输入原文落 `raw_turns`。
 3. 拼上下文：章程 + 记忆注入文本 + workflow。
-4. 调 `worker` / `planner`（角色块在末尾，`agentMode: 'interactive'`）。
+4. 调 `worker` / `planner`（角色正文已在会话 system，`agentMode: 'interactive'`）。
 5. 解析 JSON：调用时带 `responseSchema`（§6.1）；先确定性剥离非法标记（DSML 工具调用标记、思维链、围栏）再解析 → 仍非法 → **先把出错那轮从会话里摘掉**（`abort` + `rewind`）再带错重试 1 次 → 再失败 → `UNCERTAIN`（§9.3 卡片 R2）。重试前隔离会话是硬要求：同会话原样重发会让上一轮泄漏的标记继续污染判断。
 6. 校验合法性：`cited_fact_ids` 必须命中章程；`to_agent` 必须在 workflow 的 `hands_off_to` 内。
 7. **门禁同步**：读工人写的 `gates.json` → 机械校验 → 直接执行（§8.0）。同一棒内完成，所以本棒审计就能拿到证据。
@@ -835,7 +841,7 @@ interface TranscriptPort {
 | `permissionMode`         | **`allow-all`**              | **`allow-all`**       | **`allow-all`**                      | §10.2（四个角色都是 headless）                                            |
 | `trackFileChanges`       | `false`                            | `false`                     | **`true`**                           | `/stop` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
 | `sessionId`              | `flow_effects`                     | `flow_effects`              | `active-tasks` + `flow_effects`          | §3.4                                                                      |
-| `systemMessage`          | 不设                                 | 不设                          | 不设                                         | 角色块进当轮 user 末尾（§3.2）                                            |
+| `systemMessage`          | `append` 角色正文                   | 同                             | 同                                           | 装配层算好传入（§3.2）                                                   |
 | `additionalDirectories`  | 不设                                 | 不设                          | 不设                                         | worktree 已是 cwd，无需附加目录                                            |
 | `model` / `reasoning`  | `models.<role>`                    | 同                            | 同                                           | `config/resolve.ts`（已建）                                              |
 
@@ -1448,7 +1454,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 - **只靠硬约束限制模型发挥会适得其反**：机械禁令（如「每轮只做一步」「不准改/必须改」「做完必须列文件清单」）既会诱导模型重复注水、纯问答也强行建文档，也会让模型在面对模棱两可（「差不多」「大概对了」）或畏手畏脚的普通用户时畏首畏尾、反复打断。
 - **摊开处境与因果，让模型顺理成章地做出好判断**：模型与用户之间的信息差（用户不在终端里、看不见命令输出、不一定懂技术、怕说错话弄坏东西、卡片已自动渲染哪些区块）是模型本身推导不出来的。提示词的核心工作是把**用户的真实处境、不这么做会带来什么具体麻烦、系统机械协议的边界**讲透，而不是堆砌命令。
-- **继续保留第一人称**：角色块注入在当轮 user 末尾，第一人称（「我是…」「我面对的用户…」）不与执行层自带 system prompt 争身份，把规则说成自己的判断依据，配合末尾最近位置效果最稳。
+- **继续保留第一人称**：角色正文以 `append` 追加在系统提示之后，第一人称（「我是…」「我面对的用户…」）恰好补上 SDK 自带 system 不知道的那一层身份，而工具规范与环境上下文仍由 SDK 那段保留。第一人称与第三人称的服从度差异**未验证**（本仓库未在真实模型上做过对比��。
 
 ### 12.2 哪些留作硬协议，哪些改为因果引导
 
@@ -1613,7 +1619,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CIRCUIT-04`   | `nudge_count` 达 2 → `halt`                                                                                 |
 | `ORC-CIRCUIT-05`   | 情况 1/2/3 分流与 `architecture.md` §6.3.1 表格逐行一致                                                       |
 | `ORC-CIRCUIT-06`   | 三计数器互不影响；`RESET` 只清三计数器                                                                         |
-| `ORC-HANDOFF-01`   | 5 段顺序固定，角色块恒在末尾                                                                                     |
+| `ORC-HANDOFF-01`   | 5 段顺序固定，角色正文不进交接包（走会话 system）                                                              |
 | `ORC-HANDOFF-02`   | `worker_output` 原文零改写进入 `<worker_output>`                                                             |
 | `ORC-HANDOFF-03`   | 记忆注入文本按 `ROLE_VISIBLE_BUCKETS` 过滤（router 无 `user-profile` / `auditor-identity` / `workflow`） |
 | `ORC-HANDOFF-04`   | `<worker_output>` 包数据边界并转义闭合标签                                                                     |
@@ -1816,7 +1822,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | 项                                        | 结论                                                                                                                                                            |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 「关键流转只靠 LLM 读自然语言」           | 已由 gate + circuit 代码层关闭                                                                                                                                  |
-| 「KV cache 能否保持」                     | **已实测**：system 不变 99.6%、角色块在末尾 99.5%（`AGENTS.md`）                                                                                        |
+| 「KV cache 能否保持」                     | **已实测**：system 不变 99.6%、system 改 1 字符 0%（`AGENTS.md`）。角色正文进 system 后整链路命中率**未验证**                                                                                        |
 | 「包工头 cwd 会读到本项目 `AGENTS.md`」 | 关闭路径已定：显式 `skipCustomInstructions: true`（§1.3），并加 `LIVE-03` 回归                                                                             |
 | 「第一人称是否优于第二人称」              | **已实测**（§12.5）：planner 一致率 58.8%→73.5%、`reason` 中位 171→44 字、无回归；memory 两侧均 13/15 且 B1 修好 `MEM-05`                          |
 | 「`reason` 是否需要长度上限」           | **已实测**：加限前 86.3% 超 80 字（中位 171），加限后 0% 超限（中位 44），通过率不变                                                                      |

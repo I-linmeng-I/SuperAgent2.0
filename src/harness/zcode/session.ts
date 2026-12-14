@@ -166,7 +166,11 @@ export function wrapZCodeSession(opts: WrapZCodeSessionOptions): SessionHandle {
   const { transport, spec } = opts
   let currentSessionId = opts.snapshot.session.sessionId
   let busy = false
-  let firstTurn = true
+  // 本适配器没有 system 通道（`zcode` 只吃 user 消息），`spec.systemMessage` 只能
+  // 退化成「首轮把正文拼在 prompt 前面」。`spec.sessionId` 只由 create 路径带给
+  // `compileSessionSpec`（resume 传 `undefined`，见 `harness/router.ts` 的 `acquire`），
+  // 所以「有 id = 新建」。续接的会话历史里已有那份正文，再拼一遍就是重复注入。
+  let firstTurn = spec.sessionId !== undefined
   let latestUsage: ContextUsage | undefined
   let contextWindow: number | undefined = opts.snapshot.projection?.contextWindow
 

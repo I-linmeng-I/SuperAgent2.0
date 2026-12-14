@@ -187,7 +187,11 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
   let currentThread: CodexThreadLike = opts.thread
   let currentSessionId = currentThread.id ?? opts.initialSessionId ?? spec.sessionId ?? `codex-${randomUUID()}`
   let busy = false
-  let firstTurn = true
+  // 本适配器没有 system 通道（`codex` 只吃 user 消息），`spec.systemMessage` 只能
+  // 退化成「首轮把正文拼在 prompt 前面」。因此只在**新建**会话的首轮拼一次：
+  // `initialSessionId` 仅由 resume 路径传入，续接的会话历史里已经有那份正文，
+  // 再拼一遍就是重复注入。
+  let firstTurn = opts.initialSessionId === undefined
   let latestUsage: ContextUsage | undefined
   let activeAbortController: AbortController | undefined
 

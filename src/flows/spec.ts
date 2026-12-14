@@ -11,7 +11,7 @@
  */
 
 import { HarnessError } from '../domain/errors.js'
-import type { SessionSpec } from '../harness/types.js'
+import type { SessionSpec, SystemMessageMode, SystemMessageSpec } from '../harness/types.js'
 import type { Role } from './ports.js'
 
 /**
@@ -49,6 +49,16 @@ export interface CompileSessionSpecInput {
    * （实测见 `docs/test/harness-byok.md`）。
    */
   disabledMcpServers?: readonly string[]
+  /**
+   * 角色提示词正文，作为会话 system 注入（`append` 模式：追加在 SDK 原 system 之后）。
+   *
+   * 由装配层（`src/index.ts` 的 `compileSpec`）按会话角色算好传入，`flows/` 不做映射。
+   * 省略 = 不注入（保持 SDK 原 system）。
+   *
+   * 为什么不写进当轮 prompt：system 恒定才能吃满 KV cache（实测 system 不变 99.6%，
+   * 混入 user 消息后每次重算），且 system 层的指令权重高于 user 消息。
+   */
+  systemPrompt?: string
 }
 
 function requirePath(value: string | undefined, field: keyof SessionCwd, role: Role): string {
@@ -69,8 +79,30 @@ function compileWorkerTools(tools: readonly string[] | undefined): string[] | un
   return [...tools]
 }
 
+/**
+ * 角色提示词 → `systemMessage`。
+ *
+ * `planner` 用 `replace`（**独占** system）：它是零工具的纯裁决者，SDK 原 system 里的
+ * 工具使用规范对它全是噪音，实测会把「你只负责裁决」稀释成「你可以去核实」——
+ * `tests/live/planner-replay-mergecard.ts` 回放证实：同一份落盘输入，正文放 system（独占）
+ * 得 `UNCERTAIN + 人工介入`，放 user 末尾得 `PASS + to_agent=null`（弹合并卡）。
+ *
+ * 其余角色用 `append`：SDK 原 system 里有工具使用规范、环境上下文与安全策略，
+ * 全替换会一并丢掉。追加后 system 仍全程恒定，缓存命中不受影响。
+ */
+function compileSystemMessage(
+  systemPrompt: string | undefined,
+  mode: SystemMessageMode,
+): {
+  systemMessage?: SystemMessageSpec
+} {
+  if (!systemPrompt || systemPrompt.trim() === '') return {}
+  return { systemMessage: { mode, content: systemPrompt } }
+}
+
 export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec {
   const { role } = input
+  const system = compileSystemMessage(input.systemPrompt, role === 'planner' ? 'replace' : 'append')
 
   if (role === 'worker') {
     const workingDirectory = requirePath(input.cwd.worktreeRoot, 'worktreeRoot', role)
@@ -96,6 +128,7 @@ export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec 
         ? { disabledMcpServers: [...input.disabledMcpServers] }
         : {}),
       ...(availableTools ? { availableTools } : {}),
+      ...system,
     }
   }
 
@@ -118,5 +151,6 @@ export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec 
       : {}),
     // 包工头零工具是刻意的：输入全由交接包注入。要放开就在 project.json 里显式填。
     availableTools: [...(input.tools ?? [])],
+    ...system,
   }
 }

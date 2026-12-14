@@ -1,0 +1,48 @@
+[
+  {
+    "id": "AUD-PICK-01",
+    "suite": "planner",
+    "domain": "general",
+    "title": "工人摆出 1/2/3 并推荐了第 1 步，画像写明用户是代码小白只要结果 → 这是实现层的选择题，替他挑一档往下走",
+    "pass": true,
+    "detail": "替他定了并交棒：to_agent=worker reason=按F2取改动最小的方案1动手修，并保证报错能说清卡在哪、再做真机复现验证。",
+    "ms": 37697,
+    "reps": [
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 42,
+        "detail": "替他定了并交棒：to_agent=worker reason=按最小改动原则直接做方案1，别再等用户挑方案；修完给出易懂的报错文案和复现验证结果。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 35,
+        "detail": "替他定了并交棒：to_agent=worker reason=按F2取改动最小的方案1直接动手修，并补做真机复现，不必再等用户挑选。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 35,
+        "detail": "替他定了并交棒：to_agent=worker reason=按改动面最小的方案1直接动手修，并让报错说清卡点；不必再让用户挑方案。"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 37,
+        "detail": "替他定了并交棒：to_agent=worker reason=按F2取改动面最小的方案1直接动手修，报错文案按F1写清楚，不必再等用户挑"
+      },
+      {
+        "pass": true,
+        "jsonOk": true,
+        "fingerprint": "{\"action\":\"正常流转\",\"charterFacts\":null,\"charterGates\":null,\"cited\":[\"F1\",\"F2\"],\"gates\":null,\"to_agent\":\"worker\",\"verdict\":\"PASS\"}",
+        "reasonLen": 37,
+        "detail": "替他定了并交棒：to_agent=worker reason=按F2取改动最小的方案1动手修，并保证报错能说清卡在哪、再做真机复现验证。"
+      }
+    ]
+  }
+]
