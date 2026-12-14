@@ -7,7 +7,7 @@
 命令：
 
 ```bash
-npx vitest run tests/update tests/panel/update-route.test.ts
+npx vitest run tests/update tests/panel/update-route.test.ts tests/panel/update-button.test.ts
 ```
 
 | 编号 | 用例 | 位置 | 验的是什么 |
@@ -36,6 +36,8 @@ npx vitest run tests/update tests/panel/update-route.test.ts
 | UPD-22 | 错误方法 405；数据源没接更新能力 501 | 同上 | 缺能力时前端可降级 |
 | UPD-23 | 页面含更新按钮；`PANEL_JS` 能被真正解析 | 同上 | 面板脚本是一整段字符串，坏引号只有解析时才暴露 |
 | UPD-24 | GitHub 见过的最新 tag 领先 Gitee 时，回退不提供降级 | `tests/update/service.test.ts` | 回退源可能忘同步，不能拿旧版本冒充 |
+| UPD-25 | 按钮文案：默认「↑ 检查更新」、检查中、`✓ 已是最新`、有新版本时回执让位、失败时可重试 | `tests/panel/update-button.test.ts` | 点了有回执，不同状态不被回执盖住 |
+| UPD-26 | 回执只停 3 秒；hover 有底色 + 按下有位移 + `fresh` 用成功色 | 同上 | 交互反馈真的存在于脚本与样式里 |
 
 ## 实跑证据
 
@@ -46,16 +48,32 @@ npx vitest run tests/update tests/panel/update-route.test.ts
 ✓ tests/update/service.test.ts (12 tests)
 ✓ tests/update/apply.test.ts (3 tests)
 ✓ tests/panel/update-route.test.ts (4 tests)
-Test Files  4 passed (4)
-     Tests  28 passed (28)
+✓ tests/panel/update-button.test.ts (8 tests)
+Test Files  5 passed (5)
+     Tests  36 passed (36)
 ```
+
+**按钮反馈真机验收（2026-12-15，happy path）**
+
+用临时面板（假 `UpdateService`，`/api/update/check` 故意延迟 400ms）在
+`http://127.0.0.1:4400/` 上用 Playwright 实际操作按钮，逐帧采样 `textContent`：
+
+```
+t=0ms      ↑ 检查更新        (class=gear)
+t=1ms      检查更新…         (点下去立刻可见)
+t=415ms    ✓ 已是最新        (class=gear fresh)
+t=3421ms   ↑ 检查更新        (3 秒后自动恢复)
+```
+
+hover 前后 `getComputedStyle` 对比：`color` 139,148,158 → 230,237,243；
+`background` transparent/`--bg-elev` → `rgba(88,166,255,.1)`；`border-color` → 强调色。
 
 **离线全量（排除 `tests/live`）**
 
 ```
 npx vitest run --exclude "tests/live/**"
-Test Files  169 passed (169)
-     Tests  1648 passed | 1 skipped (1649)
+Test Files  172 passed (172)
+     Tests  1670 passed | 1 skipped (1671)
 ```
 
 **GitHub 接口实测（2026-12-15，未登录 + Node `fetch`）**
