@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createThinkingStreamController } from '../../src/flows/thinking-stream.js'
 import {
+  THINKING_CANCEL_ELEMENT_ID,
   THINKING_PANEL_ID,
   buildCollapseThinkingPatch,
   buildThinkingCard,
@@ -20,7 +21,11 @@ import type {
 
 describe('THINKING-CARD 卡片结构', () => {
   it('外层总面板默认展开、内层为空，标题为「思考中」', () => {
-    const card = buildThinkingCard({ agent: 'worker' }) as Record<string, any>
+    const card = buildThinkingCard({
+      projectId: 'p1',
+      taskId: 't1',
+      agent: 'worker',
+    }) as Record<string, any>
     expect(card.schema).toBe('2.0')
     expect(card.config.update_multi).toBe(true)
     expect(card.config.streaming_mode).toBe(true)
@@ -30,6 +35,22 @@ describe('THINKING-CARD 卡片结构', () => {
     expect(panel.expanded).toBe(true)
     expect(panel.header.title.content).toBe('🧠 **[worker] 思考中…**')
     expect(panel.elements).toEqual([])
+  })
+
+  it('底部挂「取消本轮回复」按钮，载荷带 projectId / taskId', () => {
+    const card = buildThinkingCard({ projectId: 'p1', taskId: 't1' }) as Record<string, any>
+    const cancel = card.body.elements[1]
+    expect(cancel.tag).toBe('column_set')
+    expect(cancel.element_id).toBe(THINKING_CANCEL_ELEMENT_ID)
+    const button = cancel.columns[0].elements[0]
+    expect(button.tag).toBe('button')
+    expect(button.text.content).toBe('取消本轮回复')
+    expect(button.type).toBe('danger')
+    expect(button.behaviors[0].value).toEqual({
+      action: 'cancel-round',
+      projectId: 'p1',
+      taskId: 't1',
+    })
   })
 
   it('子折叠段嵌在外层面板内，含一个可流式写入的空 markdown', () => {

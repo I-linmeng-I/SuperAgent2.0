@@ -55,7 +55,7 @@ Test Files  4 passed (4)
 ```
 npx vitest run --exclude "tests/live/**"
 Test Files  169 passed (169)
-     Tests  1639 passed | 1 skipped (1640)
+     Tests  1648 passed | 1 skipped (1649)
 ```
 
 **GitHub 接口实测（2026-12-15，未登录 + Node `fetch`）**

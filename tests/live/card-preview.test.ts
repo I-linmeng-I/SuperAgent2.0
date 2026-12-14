@@ -364,7 +364,7 @@ describe('播报卡真机预览', () => {
         open: async () => {
           const created = await client!.createAndSendStreamingCard({
             chatId,
-            card: buildThinkingCard({ agent: 'worker' }),
+            card: buildThinkingCard({ projectId: 'preview', taskId: 'preview', agent: 'worker' }),
           })
           const cardId = created.cardId
           const messageId = created.messageId

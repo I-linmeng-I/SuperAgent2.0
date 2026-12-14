@@ -129,7 +129,7 @@ describe('buildMergeCard', () => {
     }
   })
 
-  it('MERGE-CARD-06 按钮文案与类型：批准合并 primary / 打回返工 default（驳回只认 /reject 指令）', () => {
+  it('MERGE-CARD-06 按钮文案与类型：批准合并 primary / 打回返工 danger（驳回只认 /reject 指令）', () => {
     const card = buildMergeCard(baseInput())
     const columnSet = elementsOf(card).find((el) => el.tag === 'column_set')
     const buttons = (columnSet?.columns ?? []).map(
@@ -137,7 +137,7 @@ describe('buildMergeCard', () => {
     )
 
     expect(buttons.map((b) => b.text.content)).toEqual(['批准合并', '打回返工'])
-    expect(buttons.map((b) => b.type)).toEqual(['primary', 'default'])
+    expect(buttons.map((b) => b.type)).toEqual(['primary', 'danger'])
   })
 
   it('MERGE-CARD-07 正文与按钮之间有一条分割线，顺序为 markdown → hr → column_set', () => {

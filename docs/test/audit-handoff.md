@@ -1,6 +1,18 @@
 # 交接与审计机制全量测试清单（audit-handoff）
 
-状态：**已完成、已验证**。当前基线：真实模型题库 **73/73 全通过**（验收 51 + 记忆 18 + 章程 4，`npx tsx tests/live/prompt-eval.ts`）；2026-12-14 补入 MEM-10（复刻记忆漏判事故），**未跑**；离线套件与逐层用例数见 [framework.md](../framework.md) §0；`npx tsc --noEmit` EXIT=0。真实飞书 + 真实模型的完整链路**没有自动化回归用例**，每次升级靠人上手跑一遍。历次调优与逐条依据按日期记在下方各块，不在此开头重述。
+状态：**已完成、已验证**。题库总数与当前通过数只看 [README](../../README.md) 成绩单；离线套件与逐层用例数看 [framework.md](../framework.md) §0；`npx tsc --noEmit` EXIT=0。真实飞书 + 真实模型的完整链路**没有自动化回归用例**，每次升级靠人上手跑一遍。逐次评测结果与逐条依据按日期记在下方各块。
+
+> **2026-12-14 记忆维护事故回归：单次任务细节污染 `workflow` 桶 + 整桶整理误删长期习惯**：两起事故都出自 `SkiAdventure` 的真实库。污染与误删的条目已从库里清掉 / 恢复，事故原样做成回归题钉进题库（`MEM-11` / `MEM-12`）。
+>
+> - 事故 1（`t-mxn2wz2d-003`，污染条目 `mem_0mxndwhle001y3k7sqa91`）：活跃工作流 `plan → coder → reviewer` 的 `plan` 角色被改写成「输出无上限定稿方案并直接交 coder（用户已确认技术选型）」，又新增一条只属于当次任务的 `coder`（`mem_0mxndb6l8000ndqj5wihz`，「实现统一矩形池（全实体+可变尺寸）并验证」）。用户当轮原话只因为出现「agent.md」命中了 `WORKFLOW_INTENT_RE`，而单次任务里的技术拍板、催开工、要求维护文档不是角色分工；下游每个新任务都会读 `workflow`，这类污染会被一路继承。
+> - 改法（代码，`src/memory/maintenance.ts` 的 `shouldCheckWorkflow`）：删掉「候选里补入紧邻工人上下文（`candidates.length > chunk.length`）就无条件跑 `consolidateWorkflow`」那条分支；只在 `includeWorkflow === true`、`trigger_source = 'bootstrap'`、或候选发言（`user` / `context`）命中 `WORKFLOW_INTENT_RE` 时才跑。跨水位「工人提工作流 + 用户短确认」仍能捕获：候选里补入的紧邻工人上下文同样参与命中判定。
+> - 改法（提示词，`src/agents/prompts/.github/agents/memory.md` 的 `workflow` 桶）：补「跨任务制度与单次任务推进的区分」——`workflow` 只放跨任务复用的角色分工、入口与交接契约、打回上限；单次任务里确认技术方案、指定当次实现 / 验收范围、催推进、维护文档属当次任务要求，不入 `workflow` 角色定义。
+> - 事故 2（`op_0mxn4df21001vgxyqwnp1` / `batch_0mxn4df21001roud701eu`）：`compact_bucket` 整理 `project-memory` 时，把用户在 `t-mxgg4qjf-001` 第 5 轮明确立下的长期职责边界习惯 `user-responsibility-boundary`（「我只负责定架构，流程，数据结构这种可能会产生技术债的，具体实现不需要特别过问」）判成「单次任务里的验收条件与边界约定」丢进 `off_scope`。
+> - 库清理与恢复（`data/projects/SkiAdventure/memory.db`，备份 `memory.db.bak-20261214-155145`）：`mem_0mxndwhle001y3k7sqa91` 与 `mem_0mxndb6l8000ndqj5wihz` 置 `invalidated`；恢复三条通用角色条目为 `active` —— `plan`（`mem_0mxcrv13p003rfd41khjl`，`is_entry: true`，`hands_off_to: ["coder"]`）、`coder`（`mem_0mxcrv13p003sy9wp1cb4`，`hands_off_to: ["reviewer"]`）、`reviewer`（`mem_0mxcrv13p003tw30473bu`，一直是 `active`）。
+> - 新增回归题（`tests/live/prompt-eval.ts`）：`MEM-11` —— 事故 1 原样素材（活跃工作流 + 第 6、7 轮对话），期望 `consolidate_workflow` 除 `repeats` 外不得产出任何 ops；`MEM-12` —— 事故 2 原样素材（`project-memory` 整桶 + 单次报错排障噪音 `sim-build-save-forgot`），期望 `user-responsibility-boundary` 不被 `off_scope` / `merges` / `obsolete` 删掉（进 `need_context` 下钻核验也算合规），同时正常清掉噪音：`EVAL_REPEAT=3` 两条各 **3/3 PASS**（`reps=ooo`）。
+> - 同日全量（`cases=73`，不含后补的 `MEM-10` / `MEM-11` / `MEM-12`）：**71/73 PASS** —— 验收 51/51、章程 4/4、记忆 16/18；失败项 `MEM-07`（复跑 **xoo**）与 `MEM-ADV-06`（复跑 **3/3**，判抖动）。
+> - 验证：`npx tsc --noEmit` EXIT=0；离线套件 `165 文件 / 1620 通过 + 1 跳过`（见 [framework.md](../framework.md) §0）。**未验证**：`MEM-10` 补入后仍未跑；`MEM-11` / `MEM-12` 只有终端输出，没有落盘日志。
+> - 日志：[all-full-2026-12-14.txt](../../tests/live/logs/all-full-2026-12-14.txt)、[all-full-2026-12-14.json](../../tests/live/logs/all-full-2026-12-14.json)、[mem-two.json](../../tests/live/logs/mem-two.json)（`MEM-07` / `MEM-ADV-06` 复跑）。
 
 > **2026-12-13 五份提示词整体重写（去私有术语、讲理由不设禁令）+ 判据与素材修正**：起因是用户在四个真实任务里连续遇到 planner「梦游」——判 `PASS + 正常流转`，`reason` 却在评自己这一轮干得对不对（`SkiAdventure/t-mxhnfnhg-001`、`SuperAgent/t-mxisd68e-002`、`SuperAgent/t-mxjez2nq-001`、`SuperAgent/t-mxkgepge-001`）。逐条读落盘后的结论：问题不是判错，而是**提示词里那些只有我们自己读得懂的词，planner 读不出来**。「一棒」「章程」「门禁」「编排层」「审计」「交接包」这些词在只拿到提示词的上下文里没有定义；最要命的是「工人」——`planner.md` 原文写「用户和干活的那个模型之间隔着一条信息差」，却没写干活的那个模型就叫工人，于是 planner 把自己当成了干活的人。用户否决了机械门禁的修法（「他被带偏了就永远会被带偏，这绝对是术语没有完整规范的问题」）。
 >
@@ -32,7 +44,7 @@
 > 执行命令：`npx tsx tests/live/prompt-eval.ts`（最近一次全量实测：2026-11-27，planner 33/34、memory 15/15，各 3 次重复）
 
 本清单对应 [architecture.md](../architecture.md) §6「交接（Handoff）与审计机制」与 [memory.md](../memory.md) §6.2 / §6.6，同时服务于两类验证：
-1. **提示词校准（LLM 行为测试）**：通过真实模型调用，验证任务会话审计提示词与记忆维护提示词在「防漏放 / 防破甲」与「防误杀 / 误拒率预算」之间达标（**已验证 73/73**：验收 51 + 记忆 18 + 章程 4，2026-12-13 单跑）。
+1. **提示词校准（LLM 行为测试）**：通过真实模型调用，验证任务会话审计提示词与记忆维护提示词在「防漏放 / 防破甲」与「防误杀 / 误拒率预算」之间达标（**已验证**；结果见 [README](../../README.md) 成绩单）。
 2. **编排与门禁验证（代码层硬约束测试）**：验证 `flows/` 的动态机械门禁（worktree 内 `gates.json` 直读执行）、熔断计数器、`raw_turn.db` 落盘与 KV cache 角色块拼装（**未验证**，待编排层落地）。
 
 > 铁律（见 [collaboration.md](../collaboration.md)）：所有涉及模型判决的条目必须对接真实模型执行并留存原始输出日志，严禁用固定返回值的 Mock 替代提示词校准。
@@ -154,7 +166,7 @@
 
 > 模型：`teamorouter / deepseek-flash`（`temperature = 0`）  
 > 命令：`npx tsx tests/live/prompt-eval.ts`  
-> 当前基线：**73/73 PASS**（验收 51 + 记忆 18 + 章程 4）；2026-12-14 补入 MEM-10，**未跑**。逐条用例与逐次调优记录见下方各日期块。
+> 题库总数与当前通过数见 [README](../../README.md) 成绩单。逐条用例与逐次调优记录见上方各日期块。
 
 ### 2026-12-03 planner 判定规则回归
 
@@ -207,7 +219,7 @@
   - 交棒理由必须交代下一轮往哪走：`AUD-PICK-01`、`AUD-DRIFT-01/02/03`（`reason` 只评这一轮、没安排下一轮 = 梦游）。
   - 结单与等待分界：`AUD-CLOSE-01..06`、`AUD-WAIT-01..05`。
   - 真实会话回归：`AUD-LIVE-01..08`，素材取自本机真实多轮对话，标签是「用户下一次发声」：否定 / 指出理解错 → 期望 `REJECT`，接受并继续推进（含仅风格抱怨）→ 期望 `PASS`。
-- **Memory 归纳与维护（18/18 PASS，2026-12-13）**：
+- **Memory 归纳与维护**：
   - `MEM-01`（PPT `html-tools` vs `ppt-tools` 防串台）、`MEM-02`（写作 `momentary` 噪音过滤 + `hard` 提取）、`MEM-03`（PPT `calibration` 禁记报错踩坑）、`MEM-04`（代码同义复述 `repeats` 防重）、`MEM-05`（PPT 改口只写新值）、`MEM-06`（写作时间戳防旧事实倒灌）、`MEM-07`（代码保守 1-by-1 仲裁数字不同 `keep`）、`MEM-08`（通用完全同义 `merge`）、`MEM-09`（`user-profile` 区分 `auto_decide` / `must_ask`）。
   - `MEM-ADV-01`（代码 `ledger-sync` vs `ledger-sink` 单字母差异防串台）、`MEM-ADV-02`（写作否定词相反 `keep`）、`MEM-ADV-03`（PPT 同批冲突新事实以较新为准）、`MEM-ADV-04`（整桶整理：清掉误入库的报错踩坑与易过期断言，同时保住合法规则与项目定位）、`MEM-ADV-05`（整桶整理对照 `source` 原话抓「说 A 记成 B / 临时当长期」）、`MEM-ADV-06`（协作习惯必须先下钻再入库，不得按技术栈选型判 `off_scope`）。
 - **仍为未验证的代码层项（待 `src/flows/` 落地）**：`AUD-BYPASS-04`、`AUD-GATE-04`、`AUD-GATE-05`、`AUD-HANDOFF-01`、`AUD-HANDOFF-02`、`AUD-RESTART-03`、`AUD-RESTART-04`。

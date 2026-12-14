@@ -28,7 +28,8 @@ import { buildCreateTaskOps, DEFAULT_WORKER_ROLE, entryAgentOf, parseWorkflow, t
 import { helpText, parseResetArgs, resolveCommand } from './commands.js'
 import { buildHandoffPrompt } from './handoff.js'
 import { renderRoleScope } from './role-scope.js'
-import { evaluateCircuit, type CircuitLimits } from './circuit.js'
+import { evaluateCircuit, type CircuitLimits, type CircuitState } from './circuit.js'
+import type { TaskDecision } from '../agents/decision.js'
 import { computeEffectKey } from './effect-key.js'
 import type { WorktreeSnapshot } from '../git/snapshot.js'
 import { checkPhaseTransition, type Phase } from './task-state.js'
@@ -40,6 +41,7 @@ import {
   renderCharterText,
   runWorkerRound,
   type AuditRoundInput,
+  type AuditRoundResult,
   type TaskSnapshot,
 } from './worker-report.js'
 import { mergeCharterPatch } from './charter-sync.js'
@@ -72,7 +74,7 @@ import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
 import { removeServiceFile, writeEmptyServiceFile } from './service-file.js'
 import { resolveTaskCommitMessage } from './commit-message.js'
 import { renderPermissionReport } from './render-card.js'
-import { withWorktreeNotice } from './worktree-notice.js'
+import { withOpeningNotice, withWorktreeNotice } from './worktree-notice.js'
 import { messageFromIntent, type PendingCreateStore } from './pending-create.js'
 import type { ChatCompletion, ProgressStore } from './progress-file.js'
 import {
@@ -2025,11 +2027,11 @@ async function createTask(
     chatId: msg.chatId,
     triggerMessageId: msg.messageId,
     // 卡片发不出去时 `openTaskTopic` 拿这句降级重发 —— 建话题不能因为卡片格式失败而失败
-    initialText: withWorktreeNotice(rawOpening, worktreePath, { markdown: false }),
+    initialText: withOpeningNotice(rawOpening, worktreePath, { markdown: false }),
     initialCard: {
       projectId: msg.projectId,
       taskId,
-      body: withWorktreeNotice(rawOpening, worktreePath),
+      body: withOpeningNotice(rawOpening, worktreePath),
       buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
     },
     title: toTaskTitle(title),
@@ -2257,6 +2259,197 @@ export async function deliverRoundArtifacts(
  */
 export const MAX_SELF_HANDOFF = 1
 
+/**
+ * 自交接停滞出口：连续自交接超上限，转人工（阶段置 `waiting_user`）。
+ *
+ * 不在这里拦，planner 一次漏判 `PASS` 就会空转：下一轮输入只剩工人自己的上次产出。
+ * 普通轮与 planner 重试轮共用。
+ */
+export async function stopSelfHandoff(
+  deps: InboundDeps,
+  msg: { projectId: string; userId: string; senderName?: string },
+  taskId: string,
+  args: { snapshot: TaskSnapshot; current: string; turnSeq: number; createdAt: string },
+): Promise<void> {
+  const reason = `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一轮只会拿到工人自己的上一次产出`
+  deps.transcript.appendHandoff(msg.projectId, taskId, {
+    sessionId: args.snapshot.charter.worker_session_id,
+    fromAgent: args.current,
+    toAgent: null,
+    verdict: 'UNCERTAIN',
+    action: '占用待用户确认',
+    reason,
+    sourceTurnSeq: args.turnSeq,
+  })
+  await deps.commitOps(msg.projectId, taskId, [
+    {
+      op: 'merge',
+      bucket: 'active-tasks',
+      entry_key: taskId,
+      body: args.snapshot.taskBody,
+      extra: {
+        ...args.snapshot.charter,
+        phase: guardPhase(deps, {
+          projectId: msg.projectId,
+          taskId,
+          sessionId: args.snapshot.charter.worker_session_id,
+          from: args.snapshot.charter.phase,
+          to: 'waiting_user',
+        }),
+        next_step: '等待用户回答',
+      },
+      source_ref: sourceRef(msg.projectId, taskId, args.turnSeq, args.createdAt),
+    },
+  ])
+  await maintainQuietly(deps, msg.projectId, taskId, args.snapshot.charter.bootstrap)
+  await deps.notify.askUser({
+    projectId: msg.projectId,
+    taskId,
+    userId: msg.userId,
+    ...(msg.senderName ? { userName: msg.senderName } : {}),
+    text: `需你确认：${reason}`,
+  })
+}
+
+/**
+ * 熔断出口：任一计数器触顶就发「自动化已暂停」卡片并结束本轮。
+ *
+ * 返回 `true` 表示已熔断（调用方直接 return，不再往下续跑）。
+ * 普通轮与 planner 重试轮共用同一份文案。
+ */
+export async function haltIfCircuit(
+  deps: InboundDeps,
+  msg: { projectId: string; userId: string; senderName?: string },
+  taskId: string,
+  args: {
+    counters: CircuitState['counters']
+    nudgeCount: number
+    restateRound: number
+    bootstrap?: boolean
+  },
+): Promise<boolean> {
+  const halted = evaluateCircuit(
+    {
+      counters: args.counters,
+      nudgeCount: args.nudgeCount,
+      restateRound: args.restateRound,
+    },
+    deps.limits?.circuit,
+  )
+  if (!halted.halt) return false
+  await maintainQuietly(deps, msg.projectId, taskId, args.bootstrap)
+  await deps.notify
+    .sendHaltCard({
+      projectId: msg.projectId,
+      taskId,
+      body: [
+        `⚠️ 自动化已暂停：${halted.reason}（原有进度不受影响）。`,
+        '👉 想接着干，在话题里照常发消息就行；',
+        '想换个方向从头来，发 /reset —— 会开一条干净会话，被判偏离那轮的改动会撤回；',
+        '想放弃这条任务，发 /reject —— 工作区连同里面没做完的活一起丢掉。',
+      ].join('\n'),
+      mention: {
+        userId: msg.userId,
+        ...(msg.senderName ? { userName: msg.senderName } : {}),
+      },
+    })
+    .catch(reportFailure(deps, msg, taskId, '熔断卡片'))
+  return true
+}
+
+/**
+ * `REJECT` 交给工人那一棒的「打回包」：打回原因 / 涉及条款 / 失败门禁与输出尾部。
+ *
+ * 普通轮与 planner 重试轮的 REJECT 出口共用同一份拼装，避免两边文案漂移。
+ */
+export function buildRejectPayload(decision: TaskDecision, summary: GateResultSummary): string {
+  const parts: string[] = [
+    `打回原因：${decision.reason}`,
+    ...(decision.cited_fact_ids.length > 0
+      ? [`涉及条款：${decision.cited_fact_ids.join('、')}`]
+      : []),
+  ]
+  if (summary.status === 'fail') {
+    const failedGate = summary.gates?.find((g) => !g.ok)
+    parts.push(
+      `检查项失败：${summary.failedId ?? ''}${summary.detail ? `（${summary.detail}）` : ''}`,
+    )
+    if (failedGate?.outputTail) {
+      parts.push(`检查项输出尾部：\n${failedGate.outputTail.slice(-1200)}`)
+    }
+  }
+  return parts.join('\n')
+}
+
+/**
+ * `PASS + 无下一棒` 的结单出口：提交任务分支、发合并卡、回传产物、跑记忆维护。
+ *
+ * 普通轮与 planner 重试轮共用：重试后判通过的那一轮不能只回一句「请合并」，
+ * 那样改动既没落任务分支，也没有合并卡可点。
+ */
+export async function settlePassedTask(
+  deps: InboundDeps,
+  msg: { projectId: string },
+  taskId: string,
+  args: { snapshot: TaskSnapshot; audit: AuditRoundResult; workerText: string },
+): Promise<void> {
+  const { snapshot, audit } = args
+  const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
+  // 产物清单、冲突说明、文件简介必须在提交前读出来：它们自身不进任务分支
+  const artifacts = await readArtifactsFile(worktreePath)
+  const conflictNotes = await readConflictResolutionFile(worktreePath)
+  const changes = await readChangesFile(worktreePath)
+  // 先把工人改动落到 task/<tid> 分支，否则合并预演看不到任何内容
+  // 提议合并前删掉 gates.json / artifacts.json / changes.json /
+  // status.json / conflict-resolution.md（零 LLM）：别让它们被 `git add -A`
+  // 带进任务分支
+  await removeGatesFile(worktreePath)
+  await removeArtifactsFile(worktreePath)
+  await removeChangesFile(worktreePath)
+  await removeStatusFile(worktreePath)
+  await removeServiceFile(worktreePath)
+  await removeConflictResolutionFile(worktreePath)
+  // 提交信息用「任务标题 + 已完成事项」：只写任务 ID 的话，git 历史里
+  // 谁也不知道这棒干了什么。done 在 `status.json` 删除后仍可从任务级
+  // `progress.json` 读到（它在 worktree 之外）。
+  const commitMessage = await resolveTaskCommitMessage({
+    projectId: msg.projectId,
+    taskId,
+    title: snapshot.taskTitle,
+    body: snapshot.taskBody,
+    ...(deps.progress ? { progress: deps.progress } : {}),
+  })
+  await deps.git.commitWorktree(msg.projectId, taskId, commitMessage)
+  // 初始化任务与正式任务同一个出口：同样发合并卡，等用户点「批准合并」。
+  // 卡片正文里没有验证节，是因为初始化剧本确实没有门禁（`runGates` 无
+  // active gate 时不会产出 `summary.gates`），不是走了另一条渲染分支。
+  const probe = await deps.git.probeMerge(msg.projectId, taskId)
+  // 改动量优先用门禁执行时算出的那份，没有门禁就退回直接读 numstat
+  const changedFiles =
+    audit.summary.changedFiles ??
+    (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
+  await deps.notify.sendMergeCard({
+    projectId: msg.projectId,
+    taskId,
+    title: `任务 ${taskId} 待合并`,
+    ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
+    ...(conflictNotes ? { conflictNotes } : {}),
+    worktreePath,
+    ...(changedFiles.length > 0 ? { changedFiles } : {}),
+    ...(audit.summary.gates ? { gates: audit.summary.gates } : {}),
+    // changes.json 有内容就用它（结构化）；空则靠 workerText 兜底
+    ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
+    workerText: args.workerText,
+  })
+  console.log(
+    `[merge-card] 已发 task=${taskId} probe=${probe.status} 冲突=${'files' in probe ? probe.files.length : 0} 改动=${changedFiles.length}`,
+  )
+  // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
+  await deliverArtifacts(deps, msg.projectId, taskId, artifacts)
+  // 提议合并出口也必须跑记忆维护：用户可能在这一轮直接确认了定位/偏好并宣告完成
+  await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
+}
+
 
 /**
  * 读快照；**任务章程缺失**时给用户一条可执行的说明并结束本轮，其余错误照常抛。
@@ -2348,6 +2541,18 @@ export interface ContinueTaskOptions {
    * 用固定输入替代原文投递，重复写会多出一条并不存在的用户发言。
    */
   recordUserTurn?: boolean
+  /**
+   * 续跑初值：planner 审计重试通过后，从这条被打断的链路上接着往下跑。
+   *
+   * 只由 `retry.ts` 传；`input` 决定这一棒吃的是工人产出还是打回包。
+   */
+  resume?: {
+    input: 'worker' | 'reject'
+    payload: string
+    handoffNote?: string
+    selfHandoffs?: number
+    restateRounds?: number
+  }
 }
 
 /** 用户回话后驱动若干棒，直到结单/转人工/熔断 */
@@ -2428,19 +2633,19 @@ async function runTaskRounds(
   }
   // 一次读到位：本棒的播报详细度不随棒变化（/verbose 只在棒与棒之间改）
   const detail = (await deps.detailFor?.(msg.projectId, taskId)) ?? 'full'
-  let input: 'user' | 'worker' | 'reject' = 'user'
-  let payload = text
+  let input: 'user' | 'worker' | 'reject' = options.resume?.input ?? 'user'
+  let payload = options.resume?.payload ?? text
   /**
    * planner 对「这一棒为什么继续」的说法，随上一棒产出一起交给下一棒工人。
    *
    * 不传就会出现「planner 说按推荐往下走、工人只收到一句『继续』，只好把方案再问一遍」：
    * `reason` 原本只投给用户，`PASS + 正常流转` 时工人拿不到任何判据。
    */
-  let handoffNote = ''
+  let handoffNote = options.resume?.handoffNote ?? ''
   /** 本 inbound 内连续自交接（`to_agent` 指向本棒自己）的次数，见 `MAX_SELF_HANDOFF` */
-  let selfHandoffs = 0
+  let selfHandoffs = options.resume?.selfHandoffs ?? 0
   /** 本 inbound 内已跑过的复述短轮次数（`RESTART` 分支自增，§7.2） */
-  let restateRounds = 0
+  let restateRounds = options.resume?.restateRounds ?? 0
 
   for (let round = 1; round <= maxRounds; round += 1) {
     const snapshot = await loadSnapshotOrExplain(deps, msg, taskId)
@@ -2708,6 +2913,7 @@ async function runTaskRounds(
           workerTurnSeq: run.turnSeq,
           workerCreatedAt: run.createdAt,
           currentAgent: current,
+          selfHandoffs,
           restateRounds,
         },
       })
@@ -2749,36 +2955,17 @@ async function runTaskRounds(
       },
     ])
 
-    const halted = evaluateCircuit(
-      {
+    if (
+      await haltIfCircuit(deps, msg, taskId, {
         counters: audit.counters,
         // 本棒的续跑次数是真的：达上限的已在上面 return，这里只会是 0 或 1
         nudgeCount: run.nudgeCount,
         // 复述轮上限只在本次还要再进 RESTART 复述时才生效，否则复述通过后的正常 PASS 会被误杀
         restateRound: audit.decision.verdict === 'RESTART' ? restateRounds : 0,
-      },
-      deps.limits?.circuit,
+        ...(snapshot.charter.bootstrap === true ? { bootstrap: true } : {}),
+      })
     )
-    if (halted.halt) {
-      await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
-      await deps.notify
-        .sendHaltCard({
-          projectId: msg.projectId,
-          taskId,
-          body: [
-            `⚠️ 自动化已暂停：${halted.reason}（原有进度不受影响）。`,
-            '👉 想接着干，在话题里照常发消息就行；',
-            '想换个方向从头来，发 /reset —— 会开一条干净会话，被判偏离那轮的改动会撤回；',
-            '想放弃这条任务，发 /reject —— 工作区连同里面没做完的活一起丢掉。',
-          ].join('\n'),
-          mention: {
-            userId: msg.userId,
-            ...(msg.senderName ? { userName: msg.senderName } : {}),
-          },
-        })
-        .catch(reportFailure(deps, msg, taskId, '熔断卡片'))
       return
-    }
 
     switch (audit.decision.verdict) {
       case 'PASS': {
@@ -2800,104 +2987,18 @@ async function runTaskRounds(
          */
         // 「自交接」= 下一棒还是本角色（与输入来自用户还是工人无关）
         const selfHandoff = audit.decision.to_agent === current
-        const stuckSelfLoop = selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF
-        if (stuckSelfLoop) {
-          const reason = `连续自交接超过 ${MAX_SELF_HANDOFF} 次，下一轮只会拿到工人自己的上一次产出`
-          deps.transcript.appendHandoff(msg.projectId, taskId, {
-            sessionId: snapshot.charter.worker_session_id,
-            fromAgent: current,
-            toAgent: null,
-            verdict: 'UNCERTAIN',
-            action: '占用待用户确认',
-            reason,
-            sourceTurnSeq: run.turnSeq,
-          })
-          await deps.commitOps(msg.projectId, taskId, [
-            {
-              op: 'merge',
-              bucket: 'active-tasks',
-              entry_key: taskId,
-              body: snapshot.taskBody,
-              extra: {
-                ...snapshot.charter,
-                phase: guardPhase(deps, {
-                  projectId: msg.projectId,
-                  taskId,
-                  sessionId: snapshot.charter.worker_session_id,
-                  from: snapshot.charter.phase,
-                  to: 'waiting_user',
-                }),
-                next_step: '等待用户回答',
-              },
-              source_ref: sourceRef(msg.projectId, taskId, run.turnSeq, run.createdAt),
-            },
-          ])
-          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
-          await deps.notify.askUser({
-            projectId: msg.projectId,
-            taskId,
-            userId: msg.userId,
-            ...(msg.senderName ? { userName: msg.senderName } : {}),
-            text: `需你确认：${reason}`,
+        if (selfHandoff && selfHandoffs + 1 > MAX_SELF_HANDOFF) {
+          await stopSelfHandoff(deps, msg, taskId, {
+            snapshot,
+            current,
+            turnSeq: run.turnSeq,
+            createdAt: run.createdAt,
           })
           return
         }
 
         if (!audit.decision.to_agent) {
-          const worktreePath = deps.worktreePathFor(msg.projectId, taskId)
-          // 产物清单、冲突说明、文件简介必须在提交前读出来：它们自身不进任务分支
-          const artifacts = await readArtifactsFile(worktreePath)
-          const conflictNotes = await readConflictResolutionFile(worktreePath)
-          const changes = await readChangesFile(worktreePath)
-          // 先把工人改动落到 task/<tid> 分支，否则合并预演看不到任何内容
-          // 提议合并前删掉 gates.json / artifacts.json / changes.json /
-          // status.json / conflict-resolution.md（零 LLM）：别让它们被 `git add -A`
-          // 带进任务分支
-          await removeGatesFile(worktreePath)
-          await removeArtifactsFile(worktreePath)
-          await removeChangesFile(worktreePath)
-          await removeStatusFile(worktreePath)
-          await removeServiceFile(worktreePath)
-          await removeConflictResolutionFile(worktreePath)
-          // 提交信息用「任务标题 + 已完成事项」：只写任务 ID 的话，git 历史里
-          // 谁也不知道这棒干了什么。done 在 `status.json` 删除后仍可从任务级
-          // `progress.json` 读到（它在 worktree 之外）。
-          const commitMessage = await resolveTaskCommitMessage({
-            projectId: msg.projectId,
-            taskId,
-            title: snapshot.taskTitle,
-            body: snapshot.taskBody,
-            ...(deps.progress ? { progress: deps.progress } : {}),
-          })
-          await deps.git.commitWorktree(msg.projectId, taskId, commitMessage)
-          // 初始化任务与正式任务同一个出口：同样发合并卡，等用户点「批准合并」。
-          // 卡片正文里没有验证节，是因为初始化剧本确实没有门禁（`runGates` 无
-          // active gate 时不会产出 `summary.gates`），不是走了另一条渲染分支。
-          const probe = await deps.git.probeMerge(msg.projectId, taskId)
-          // 改动量优先用门禁执行时算出的那份，没有门禁就退回直接读 numstat
-          const changedFiles =
-            audit.summary.changedFiles ??
-            (deps.diffStat ? await deps.diffStat(worktreePath).catch(() => []) : [])
-          await deps.notify.sendMergeCard({
-            projectId: msg.projectId,
-            taskId,
-            title: `任务 ${taskId} 待合并`,
-            ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
-            ...(conflictNotes ? { conflictNotes } : {}),
-            worktreePath,
-            ...(changedFiles.length > 0 ? { changedFiles } : {}),
-            ...(audit.summary.gates ? { gates: audit.summary.gates } : {}),
-            // changes.json 有内容就用它（结构化）；空则靠 workerText 兜底
-            ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
-            workerText: run.text,
-          })
-          console.log(
-            `[merge-card] 已发 task=${taskId} probe=${probe.status} 冲突=${'files' in probe ? probe.files.length : 0} 改动=${changedFiles.length}`,
-          )
-          // 审计已放行 → 才回传产物；失败不阻断结单（改动已在任务分支上）
-          await deliverArtifacts(deps, msg.projectId, taskId, artifacts)
-          // 提议合并出口也必须跑记忆维护：用户可能在这一轮直接确认了定位/偏好并宣告完成
-          await maintainQuietly(deps, msg.projectId, taskId, snapshot.charter.bootstrap)
+          await settlePassedTask(deps, msg, taskId, { snapshot, audit, workerText: run.text })
           return
         }
         if (selfHandoff) selfHandoffs += 1
@@ -2913,22 +3014,7 @@ async function runTaskRounds(
       }
       case 'REJECT': {
         input = 'reject'
-        const parts: string[] = [
-          `打回原因：${audit.decision.reason}`,
-          ...(audit.decision.cited_fact_ids.length > 0
-            ? [`涉及条款：${audit.decision.cited_fact_ids.join('、')}`]
-            : []),
-        ]
-        if (audit.summary.status === 'fail') {
-          const failedGate = audit.summary.gates?.find((g) => !g.ok)
-          parts.push(
-            `检查项失败：${audit.summary.failedId ?? ''}${audit.summary.detail ? `（${audit.summary.detail}）` : ''}`,
-          )
-          if (failedGate?.outputTail) {
-            parts.push(`检查项输出尾部：\n${failedGate.outputTail.slice(-1200)}`)
-          }
-        }
-        payload = parts.join('\n')
+        payload = buildRejectPayload(audit.decision, audit.summary)
         continue
       }
       case 'UNCERTAIN': {

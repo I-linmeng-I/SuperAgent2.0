@@ -676,7 +676,7 @@ interface TranscriptPort {
 | 人工追加条目       | `[planner] 清单追加 C4：{item}`                                                              |
 | 偏离模式累积       | `[planner] 偏离模式备忘：{pattern}`                                                          |
 
-**任务目录提示**（2026-12-04）：建单开场（含初始化任务）、`/reset`、`/status`、`/stop`、`/force-settle` 失败回执、合并冲突播报与合并卡冲突块，都在**原有文案尾部**追加同一句（单一实现 `src/flows/worktree-notice.ts`）：
+**任务目录提示**（2026-12-04；2026-12-13 建单开场换成使用说明）：`/reset`、`/status`、`/stop`、`/force-settle` 失败回执，合并冲突播报与合并卡冲突块，仍在**原有文案尾部**追加同一句（`worktreeNotice`，`src/flows/worktree-notice.ts`）：
 
 ```markdown
 为了保证安全性，本次任务的实际目录：
@@ -684,7 +684,26 @@ interface TranscriptPort {
 可直接进入查看 / 修改。任务完成后会写回原仓库目录或抛弃；
 ```
 
-建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：正文与下面这段一字不差、路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时降级重发**纯文本**，此时路径不加反引号（会原样露出来）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
+建单开场（含初始化任务）改用 `withOpeningNotice`（同一文件），把目录和常用操作一次讲清，markdown 形态：
+
+```markdown
+### 为了保证独立安全性，本次任务的实际目录：
+
+`<worktree 绝对路径>`
+
+**后续请在本话题内发送消息，向AI继续发送消息。**
+
+### 其他常用操作`在话题内发送对应括号内指令触发`：
+
+- **结单(/force-settle)**：发送一张合并卡片，可以用来结算本次任务。点击卡片内的`批准合并`后，修改才会**合并回原仓库**。
+- **驳回(/reject)**：本次任务所有修改会**自动抛弃并清理（不可撤销）**。并且话题会关闭，无法再回复消息。
+- **重开(/reset)**：重开这次任务，**清空会话上下文**。AI会重新简述本次任务的内容与需求
+- 以上操作也都可以在 web 面板上操作（按钮：提交 / 重开 / 驳回）。
+```
+
+纯文本降级形态去掉全部 markdown 装饰：无 `###` / `**` / 反引号，`其他常用操作` 的反引号说明改全角括号，列表去掉 `- `。
+
+建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：正文是开场语境加 `withOpeningNotice` 的 markdown 形态（见上），路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时降级重发**纯文本**（无 markdown 装饰）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
 
 面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。飞书的建单开场卡给了同一个动作的按钮版（`open-worktree`），走的是 `src/index.ts` 的 `card_action` 分发、调同一个 `openDirectoryInSystem`，故「不能隐藏窗口」这条约束对两边同时生效。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
 
@@ -1040,7 +1059,7 @@ flowchart LR
 | 计数器                  | 上限      | 触顶                                                              |
 | ----------------------- | --------- | ----------------------------------------------------------------- |
 | `auto_restart`        | 1         | 挂起，`@用户`，附工人原文 + 审计理由                            |
-| `reject_streak`       | 2         | 同上                                                              |
+| `reject_streak`       | 3         | 同上                                                              |
 | `gate_fail_streak`    | 2         | 同上                                                              |
 | LLM 解析失败            | 重试 1 次 | 再失败 → `UNCERTAIN`                                           |
 | `restate_round`       | 1         | 复述失败直接 `@用户`，不进执行轮                                |
@@ -1053,6 +1072,8 @@ flowchart LR
 **交接拓扑**（`flows/inbound.ts` 的 PASS 分支）：同一 inbound 内自交接（`to_agent === 本角色`）达 `MAX_SELF_HANDOFF = 1` 次 → 转 `waiting_user` 并 `@用户`。保留一次是为了让「单角色把活分两棒做完」仍可用；换角色交接完全不受此限。它只比角色名与 `to_agent`，不读正文、不判断产出语义质量，因此不是门禁。
 
 落一条 `handoff_logs`（`verdict = UNCERTAIN`、`action = '占用待用户确认'`）。单测 `tests/flows/self-loop.test.ts`；提示词侧规则见 `planner.md` 的 UNCERTAIN 第 5、6 条。
+
+`planner` 重试拿到判定后（失败卡片「重试判定」）**走同一套出口**：熔断、自交接上限、结单合并卡、`REJECT` 打回、`PASS + 下一棒` 续跑都由 `flows/inbound.ts` 的共享 helper 处理，重试路径不是绕过点。单测 `tests/flows/retry.test.ts` 的 `RETRY-09`–`RETRY-14`（2026-12-14 `t-mxn2wz2d-003`：判定打回 coder 却整条会话停死）。
 
 #### 机器标记护栏已删除（2026-12-11）
 
@@ -1121,7 +1142,7 @@ flowchart LR
 - **不留悬空的「思考中」**：控制器是懒开卡的（`ensureOpen` 里 `if (handle || opening || finished) return`）。如果本轮压根没走到工人（秒回、planner 直接答、抛错），Map 里那张卡没人接管，由 `continueTask` 的 `finally` 调 `dropThinkingHold` 就地折叠成「🧠 已思考（Xs）」。所以**不做 take 语义**：取走就没人负责收口了。
 - **计时接续**：`thinkingHoldElapsedMs` 在控制器创建前同步查询（此时 hold 尚未被取走），作为 `elapsedMs` 传进控制器，`startedAt = now() - elapsedMs`，接管后标题里的秒数从挂卡时刻算起，不倒退。
 - **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。` + worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
-- **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，正文与原来一字不差（`withWorktreeNotice` 的 markdown 形态），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片被飞书拒（格式 / 卡片权限）时**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 2 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
+- **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，正文是开场语境加 `withOpeningNotice` 的 markdown 形态（见上文「任务目录提示」），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片被飞书拒（格式 / 卡片权限）时**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 2 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
 - **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/stop` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）。`settleTask` 与 `/stop` 等指令路径不经过 `continueTask`，不发占位卡。
 
 测试：`tests/flows/thinking-hold.test.ts`（11 例，含建单提示时序、接管后不重复折叠、心跳刷秒、计时接续、抛错也折叠）。
@@ -1133,11 +1154,12 @@ flowchart LR
 - **非终端工具段正文**逐行 `- **工具名** \`目标\`[, lines A to B]`（如 `- **view** \`ports.ts\`, lines 120 to 200`）：工具名加粗、目标用行内代码；目标与行范围缺一即省略。行范围只认 `view_range: [A, B]` / `startLine`+`endLine` 这类语义明确的参数（copilot 适配器提取），不做 offset 猜测。
 - **终端（shell）命令各自成段**（不与其它工具合并）：标题就是命令本身 —— `▶ **Terminal** \`npm run typecheck\``，运行时报告该次工具执行失败时把 `▶` 换成 `❌`（飞书图标库无稳定终端图标，退回向右指的三角 `▶`）；**不显示退出码**。正文只保留命令输出**末尾 10 行**（前面的完全不显示，不是折叠）并用代码块包裹。执行层只在 `shellToolInfo` 存在时判定为终端工具并上抛 `tool-result`（输出 + 成败）。**成败只信运行时给的 `success`**：命令自身的退出码不稳定（外层 PowerShell 进程退出码恒为 0，CLI 在结果尾部合成的退出码行标识名随命令变化，实测 `exit1` / `exit_literal` / `EXITCODE`），故不解析 —— 于是「命令跑了但返回非 0」判定不出来，会一直显示 `▶`。展示前由 `stripShellMarkers` 剥掉尾部合成标记行（会话行 + 退出码行），`tests/harness/session.test.ts` 覆盖 3 例。
 - **运行中**：`streaming_mode: true`，通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**流式刷出各段正文（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期。
+- **「取消本轮回复」按钮**：卡底挂一个 `danger` 按钮，载荷 `{ action: 'cancel-round', projectId, taskId }`，点击等价于在任务话题里手打 `/stop`（中止当前轮、快照还原文件、撤回本轮飞书消息），不用再手打指令。按钮只在本轮跑着时存在；完成后的撤回入口仍由播报卡上的「撤回本轮回复」（`action: 'undo-round'`）负责。
 - **体积与组件数上限**：单段正文只保留最近 2400 字；段数上限 40（超出并入最后一段，防卡片组件数超 200）；正文总字数超 12000 时按 `cardElement.delete` 淘汰最早的已收起段（防卡片 JSON 超 30KB）。
-- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，随后调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
+- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，按 `THINKING_CANCEL_ELEMENT_ID` 删除「取消本轮回复」按钮，再调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
 - **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/stop` 撤回本轮时会一并撤掉。
 - **嵌套可行**：飞书容器组件最多嵌套五层（仅不允许面板内嵌 `form`），本卡只有「外层总面板 → 子段面板 → markdown」两层。
-- **已验证**：真机飞书群 `tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式全链路 0 报错，含终端段红叉改标题）；离线单测见 `tests/flows/thinking-stream.test.ts`（11 用例）与 `tests/harness/session.test.ts`（`stripShellMarkers` 3 例）。
+- **验证状态**：离线已验证 —— `tests/flows/thinking-stream.test.ts`（13 例，含取消按钮载荷）、`tests/lark/thinking-stream-reopen.test.ts`（4 例，含取消按钮随卡创建与收口移除）、`tests/harness/session.test.ts`（`stripShellMarkers` 3 例）。加按钮之前的真机链路已验证：`tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式 0 报错，含终端段红叉改标题）；**新按钮在真实飞书里的渲染与点击未验证**，需在任务话题里实际点一次确认。
 
 **降级兜底（定时进度文本播报）**：当通信层未提供 `openThinkingStream`（如离线单测或精简入口）时，自动回退到原 `startProgressReport` 定时器：每 `worker.progressEveryMinutes`（默认 10 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
 
@@ -1455,7 +1477,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 
 - **只靠硬约束限制模型发挥会适得其反**：机械禁令（如「每轮只做一步」「不准改/必须改」「做完必须列文件清单」）既会诱导模型重复注水、纯问答也强行建文档，也会让模型在面对模棱两可（「差不多」「大概对了」）或畏手畏脚的普通用户时畏首畏尾、反复打断。
 - **摊开处境与因果，让模型顺理成章地做出好判断**：模型与用户之间的信息差（用户不在终端里、看不见命令输出、不一定懂技术、怕说错话弄坏东西、卡片已自动渲染哪些区块）是模型本身推导不出来的。提示词的核心工作是把**用户的真实处境、不这么做会带来什么具体麻烦、系统机械协议的边界**讲透，而不是堆砌命令。
-- **继续保留第一人称**：角色正文以 `append` 追加在系统提示之后，第一人称（「我是…」「我面对的用户…」）恰好补上 SDK 自带 system 不知道的那一层身份，而工具规范与环境上下文仍由 SDK 那段保留。第一人称与第三人称的服从度差异**未验证**（本仓库未在真实模型上做过对比��。
+- **继续保留第一人称**：角色正文以 `append` 追加在系统提示之后，第一人称（「我是…」「我面对的用户…」）恰好补上 SDK 自带 system 不知道的那一层身份，而工具规范与环境上下文仍由 SDK 那段保留。第一人称与第三人称的服从度差异**未验证**（本仓库未在真实模型上做过对比）。
 
 ### 12.2 哪些留作硬协议，哪些改为因果引导
 

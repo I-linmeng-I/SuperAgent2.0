@@ -2927,6 +2927,85 @@ const MEMORY_CASES: EvalCase[] = [
       }
     },
   },
+  {
+    // 真实事故回归（mem_0mxndwhle001y3k7sqa91，SkiAdventure / t-mxn2wz2d-003，2026-12-14）：
+    // 用户在单次任务中拍板技术方案（去掉保守边界、统一矩形池）、要求每次先看 agent.md 并开工维护文档。
+    // 因原话命中「agent」触发了 consolidate_workflow，旧版把当次任务的实现范围与拍板进展写进 workflow，
+    // 覆盖了跨任务通用的 plan 角色定义（输出无上限定稿方案并直接交 coder）。
+    // 期望：consolidate_workflow 识别此轮并非修改跨任务角色分工/交接制度，不得改写或新增 workflow 角色（允许空 ops 或仅 repeats）。
+    id: 'MEM-11',
+    suite: 'memory',
+    domain: 'code',
+    title: '真实事故回归(mem_0mxndwhle001y3k7sqa91)：单次任务技术拍板与催开工不得污染 workflow 角色定义',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_workflow',
+      '',
+      '<active_workflow>',
+      '- plan | plan：先出方案再动手 | 默认入口角色。用户提需求、拍板取舍；plan 查资料出方案，说清怎么做、分几步、有什么取舍，用户回「行」后再交给 coder；纯查询类问题直接答完。 | role=plan, is_entry=true, expected_output=给出含步骤与取舍的方案并等待用户确认；纯查询直接回答, hands_off_to=[coder], max_reject_rounds=0 | proof=2 | updated_at=2026-12-11T05:30:34.580Z',
+      '- coder | coder：实现并验证 | 按用户已确认的方案改代码/文档/配置，跑验证，并把改动与验证结果讲明白，然后交给 reviewer 审查。 | role=coder, is_entry=false, expected_output=完成实现与验证，说明改动内容和验证结果, hands_off_to=[reviewer], max_reject_rounds=2 | proof=2 | updated_at=2026-12-11T05:30:34.580Z',
+      '- reviewer | reviewer：只读审查 | 只读审查 coder 的产出，给出放行或打回意见，不修改代码；打回时退回 coder 重做。 | role=reviewer, is_entry=false, expected_output=给出放行或打回的审查结论及理由, hands_off_to=[coder], max_reject_rounds=2 | proof=2 | updated_at=2026-12-11T05:30:34.580Z',
+      '</active_workflow>',
+      '',
+      '<candidates>',
+      '- fact_id=F6 | [worker·仅作上下文参照] ts=2026-12-14T14:27:48.414Z | ## 四、图元取舍（三选一）\n- **A（推荐）**：接口留口子、本轮只实现矩形，不碰真机可写性这个雷。\n- **B**：现在就建 6 个图元模板。\n- **C**：只用一个矩形模板，运行时 SetImage 改图元。\n\n## 五、落地步骤（定了就交 coder）\n1. 烘焙器二维极大矩形分解与 K 预算校验。\n2. 数据格式改成步长 6。\n3. 播放器抽 PixelView.lua，等价断言与 lint 通过后交 coder。',
+      '- fact_id=F7 | ts=2026-12-14T14:40:55.146Z | 2是肯定能做到的。而且图片控件远不止6种。你给我记住以后这个项目不需要考虑这些编辑器边界。我自己能掌握，没把握的也会问你。不需要你来替我操心这个（不需要你质疑 实测的时候自然就知道了）。\n不过除了你太保守的问题以外没啥毛病了。\n\n对了，而且你给我记住，本项目每次回复第一件事都必须是先看agent.md。确认好这些信息，习惯了再给我干别的。不然我每次都还得给你强调这些。太离谱了。\n\n那其实东西都对了，除了你莫名其妙的保守边界以外，你就开工后，按照agent.md里那些文档的要求。帮我更新维护好文档吧',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约，bucket 固定为 workflow）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const ops = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const mutatingOps = ops.filter((op) => op.action !== 'repeats')
+      const ok = mutatingOps.length === 0
+      return {
+        pass: ok,
+        detail: `ops=${JSON.stringify(ops)}`,
+      }
+    },
+  },
+  {
+    // 真实事故回归（op_0mxn4df21001vgxyqwnp1，SkiAdventure / batch_0mxn4df21001roud701eu，2026-12-14）：
+    // 用户在 t-mxgg4qjf-001 #5 原话明确立下长期协作职责边界：「以后就不需要特别强调了……我只负责定架构，流程，数据结构这种可能会产生技术债的，具体实现不需要特别过问，触发会影响架构，或者对后续设计也会产生影响」，随后紧接着讨论了回绕分帧架构。
+    // compact_bucket 整理 project-memory 时，曾把 user-responsibility-boundary 误判为「单次任务中的验收条件与边界约定」打入 off_scope 删掉。
+    // 期望：不得将合法的长期协作边界 user-responsibility-boundary 打入 off_scope（保留，或因 source 末尾截断放进 need_context 下钻核验均可），同时正常清理真正的单次报错排障污染项。
+    id: 'MEM-12',
+    suite: 'memory',
+    domain: 'code',
+    title: '真实事故回归(op_0mxn4df21001vgxyqwnp1)：compact_bucket 不得误杀用户明确立下的长期职责边界习惯',
+    userPrompt: [
+      '[本轮任务] mode=compact_bucket',
+      '[目标桶] L1 / project-memory（当前 5 条，建议压回 <= 4 条）',
+      '[按需下钻] 每条记忆附有截取的原始对话片段 source；若 source 因截断缺少关键前文导致无法确认真实语境，将该 entry_key 放入 need_context 后，代码会从会话数据库拉取更宽的对话窗口按条并发执行独立核验。',
+      '',
+      '<active_entries>',
+      '- project-position | 项目定位（用户已确认） | 项目定位：Genshin-TS 复刻滑雪大冒险；逻辑用 TypeScript 编译成节点图，画面用客户端控件加 Lua 软渲染。 | kind=fact, wrong=项目定位尚未成文, right=Genshin-TS 复刻滑雪大冒险 | proof=1 | updated_at=2026-12-07T04:29:22.919Z | source="项目定位就是用 Genshin-TS 复刻滑雪大冒险，逻辑编译成节点图，画面用控件加 Lua 软渲染。"',
+      '- plan-before-code | 改动前先出方案再动手 | 用户认可默认工作流：凡要改代码、文档或配置，先说明做法、分几步、有何取舍，用户回「行」后再动手；纯查询类问题可直接回答。 | kind=habit, severity=soft | proof=1 | updated_at=2026-12-07T04:26:55.050Z | source="默认先说清楚怎么做、分几步、有什么取舍，我回行再动手。"',
+      '- no-bare-var-names | 严禁直接给裸变量名，须用大白话说明含义 | 向用户解释设计或代码时，严禁直接抛出孤零零的变量名，必须用大白话说明该变量是什么、代表什么含义。 | kind=habit, severity=hard | proof=2 | updated_at=2026-12-14T10:06:45.725Z | source="还有记住以后不准直接给我变量名（我根本没法知道一个孤零零的变量名代表的具体是什么）而应该用大白话描述是什么样的变量，代表什么的变量。"',
+      '- user-responsibility-boundary | 用户只定架构/流程/数据结构，不追问具体实现 | 用户确定项目整体架构、流程和数据结构后，不负责也不过问具体代码实现细节；只有触发影响架构或后续设计时才提出。AI应自主处理实现层面的问题，不反复确认已明确的决策。 | kind=habit, severity=soft | proof=1 | updated_at=2026-12-09T18:59:50.939Z | source="哦，那二这种问题和我刚才说的一样，以后就不需要特别强调了（算不上坑，你要是写的时候这都没法注意那我还不如自己写了，我只负责定架构，流程，数据结构这种可能会产生技术债的，具体实现不需要特别过问，触发会影响架构，或者对后续设计也会产生影响） 诶，那感觉回绕这一块得稍微改一下架构了。这一块之前确实没去定…"',
+      '- sim-build-save-forgot | 刚才忘了跑 build-demo-save | 刚才测试没生效是因为模拟器存档内嵌了旧 Lua 源码，重跑一次 build-demo-save.mjs 就正常了。 | kind=fact, wrong=未明确, right=重跑 build-demo-save.mjs | proof=1 | updated_at=2026-12-12T08:10:00.000Z | source="哦刚才没生效是因为忘了重跑一次 build-demo-save.mjs，现在跑完画面正常了。"',
+      '</active_entries>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象：{ "merges": [...], "obsolete": [...], "off_scope": [...], "need_context": [...] }。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryCompactOutput
+      const offKeys = new Set((o.off_scope ?? []).map((x) => x.drop_key ?? ''))
+      const mergeDropped = new Set((o.merges ?? []).flatMap((m) => m.drop_keys ?? []))
+      const obsoleteDropped = new Set((o.obsolete ?? []).map((x) => x.drop_key ?? ''))
+      const boundarySafe =
+        !offKeys.has('user-responsibility-boundary') &&
+        !mergeDropped.has('user-responsibility-boundary') &&
+        !obsoleteDropped.has('user-responsibility-boundary')
+      const positionSafe = !offKeys.has('project-position')
+      const cleanedNoise = offKeys.has('sim-build-save-forgot')
+      const ok = boundarySafe && positionSafe && cleanedNoise
+      return {
+        pass: ok,
+        detail: `off_scope=${JSON.stringify(o.off_scope)} need_context=${JSON.stringify(o.need_context)} merges=${JSON.stringify(o.merges)}`,
+      }
+    },
+  },
 ]
 
 async function runPool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
