@@ -1132,11 +1132,12 @@ flowchart LR
 - **非终端工具段正文**逐行 `- **工具名** \`目标\`[, lines A to B]`（如 `- **view** \`ports.ts\`, lines 120 to 200`）：工具名加粗、目标用行内代码；目标与行范围缺一即省略。行范围只认 `view_range: [A, B]` / `startLine`+`endLine` 这类语义明确的参数（copilot 适配器提取），不做 offset 猜测。
 - **终端（shell）命令各自成段**（不与其它工具合并）：标题就是命令本身 —— `▶ **Terminal** \`npm run typecheck\``，运行时报告该次工具执行失败时把 `▶` 换成 `❌`（飞书图标库无稳定终端图标，退回向右指的三角 `▶`）；**不显示退出码**。正文只保留命令输出**末尾 10 行**（前面的完全不显示，不是折叠）并用代码块包裹。执行层只在 `shellToolInfo` 存在时判定为终端工具并上抛 `tool-result`（输出 + 成败）。**成败只信运行时给的 `success`**：命令自身的退出码不稳定（外层 PowerShell 进程退出码恒为 0，CLI 在结果尾部合成的退出码行标识名随命令变化，实测 `exit1` / `exit_literal` / `EXITCODE`），故不解析 —— 于是「命令跑了但返回非 0」判定不出来，会一直显示 `▶`。展示前由 `stripShellMarkers` 剥掉尾部合成标记行（会话行 + 退出码行），`tests/harness/session.test.ts` 覆盖 3 例。
 - **运行中**：`streaming_mode: true`，通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**流式刷出各段正文（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期。
+- **「取消本轮回复」按钮**：卡底挂一个 `danger` 按钮，载荷 `{ action: 'cancel-round', projectId, taskId }`，点击等价于在任务话题里手打 `/stop`（中止当前轮、快照还原文件、撤回本轮飞书消息），不用再手打指令。按钮只在本轮跑着时存在；完成后的撤回入口仍由播报卡上的「撤回本轮回复」（`action: 'undo-round'`）负责。
 - **体积与组件数上限**：单段正文只保留最近 2400 字；段数上限 40（超出并入最后一段，防卡片组件数超 200）；正文总字数超 12000 时按 `cardElement.delete` 淘汰最早的已收起段（防卡片 JSON 超 30KB）。
-- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，随后调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
+- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，按 `THINKING_CANCEL_ELEMENT_ID` 删除「取消本轮回复」按钮，再调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
 - **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/stop` 撤回本轮时会一并撤掉。
 - **嵌套可行**：飞书容器组件最多嵌套五层（仅不允许面板内嵌 `form`），本卡只有「外层总面板 → 子段面板 → markdown」两层。
-- **已验证**：真机飞书群 `tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式全链路 0 报错，含终端段红叉改标题）；离线单测见 `tests/flows/thinking-stream.test.ts`（11 用例）与 `tests/harness/session.test.ts`（`stripShellMarkers` 3 例）。
+- **验证状态**：离线已验证 —— `tests/flows/thinking-stream.test.ts`（13 例，含取消按钮载荷）、`tests/lark/thinking-stream-reopen.test.ts`（4 例，含取消按钮随卡创建与收口移除）、`tests/harness/session.test.ts`（`stripShellMarkers` 3 例）。加按钮之前的真机链路已验证：`tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式 0 报错，含终端段红叉改标题）；**新按钮在真实飞书里的渲染与点击未验证**，需在任务话题里实际点一次确认。
 
 **降级兜底（定时进度文本播报）**：当通信层未提供 `openThinkingStream`（如离线单测或精简入口）时，自动回退到原 `startProgressReport` 定时器：每 `worker.progressEveryMinutes`（默认 10 分钟，`0` = 关闭）读一次**执行层的运行中快照**，拼一段 markdown 发回原任务话题：
 

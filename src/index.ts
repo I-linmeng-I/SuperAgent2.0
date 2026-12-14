@@ -1215,23 +1215,33 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           return
         }
         /*
-         * 「撤回本轮回复」按钮：等价于在任务话题里发 `/undo`（复用现有 `/stop` 回退、快照还原与消息撤回链路）。
+         * 「撤回 / 取消本轮回复」按钮：等价于在任务话题里发 `/undo` / `/stop`
+         * （复用现有中止、快照还原与消息撤回链路）。
+         *
+         * - `undo-round` 在播报卡上，本轮已经结束，走 `/undo`；
+         * - `cancel-round` 在思考卡上，本轮还在跑，走 `/stop`（别名同一条流水线）。
          */
-        if (action === 'undo-round' && typeof value?.taskId === 'string') {
+        if (
+          (action === 'undo-round' || action === 'cancel-round') &&
+          typeof value?.taskId === 'string'
+        ) {
+          const command = action === 'cancel-round' ? '/stop' : '/undo'
           try {
             await flows.handleInbound({
               ...message,
               kind: 'message',
               taskId: value.taskId,
-              text: '/undo',
+              text: command,
             })
-            console.log(`[undo] project=${message.projectId} task=${value.taskId} triggered by card button`)
+            console.log(
+              `[${action}] project=${message.projectId} task=${value.taskId} triggered by card button`,
+            )
           } catch (error) {
-            console.error('[undo] 撤回本轮回复失败', error)
+            console.error(`[${action}] 本轮回复操作失败`, error)
             log.write({
               level: 'error',
               source: 'lark',
-              message: 'undo-round 按钮处理失败',
+              message: `${action} 按钮处理失败`,
               detail: {
                 projectId: message.projectId,
                 taskId: value.taskId,
