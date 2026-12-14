@@ -36,52 +36,74 @@ npx vitest run tests/update tests/panel/update-route.test.ts tests/panel/update-
 | UPD-22 | 错误方法 405；数据源没接更新能力 501 | 同上 | 缺能力时前端可降级 |
 | UPD-23 | 页面含更新按钮；`PANEL_JS` 能被真正解析 | 同上 | 面板脚本是一整段字符串，坏引号只有解析时才暴露 |
 | UPD-24 | GitHub 见过的最新 tag 领先 Gitee 时，回退不提供降级 | `tests/update/service.test.ts` | 回退源可能忘同步，不能拿旧版本冒充 |
-| UPD-25 | 按钮文案：默认「↑ 检查更新」、检查中、`✓ 已是最新`、有新版本时回执让位、失败时可重试 | `tests/panel/update-button.test.ts` | 点了有回执，不同状态不被回执盖住 |
+| UPD-25 | 按钮文案：默认「↑ 检查更新」、检查中、`✓ 已是最新`、**发现新版也给「✓ 发现新版 vX」回执**、失败时可重试 | `tests/panel/update-button.test.ts` | 手动点了检查一定有肉眼可见的回执 |
 | UPD-26 | 回执只停 3 秒；hover 有底色 + 按下有位移 + `fresh` 用成功色 | 同上 | 交互反馈真的存在于脚本与样式里 |
+| UPD-27 | 下载中按钮文案：「下载中（42%）（点击暂停）」；没有总长度退回「下载中（3.0 MB）」（不编百分比） | 同上 | 点了更新看得出来在下载 |
+| UPD-28 | 进度条视图：有总长度给百分比、没有走不确定态、暂停改暂停色、安装拉满、空闲/出错隐藏 | 同上 | 进度条只在真需要时占屏幕 |
+| UPD-29 | 点「更新并重启」当场落「准备下载…」，探测源的几秒空窗也有反馈 | 同上 | 点下去到开始收字节之间不能看起来像没反应 |
+| UPD-30 | `PANEL_HTML` 有进度条容器、`PANEL_CSS` 有填充/不确定态/滑动动画 | 同上 | 进度条不是只在 JS 里算了个数 |
 
 ## 实跑证据
 
 **目标用例（2026-12-15）**
 
 ```
+✓ tests/panel/update-button.test.ts (20 tests)
 ✓ tests/update/release.test.ts (9 tests)
-✓ tests/update/service.test.ts (12 tests)
-✓ tests/update/apply.test.ts (3 tests)
+✓ tests/update/release-manifest.test.ts (5 tests)
+✓ tests/update/service.test.ts (13 tests)
+✓ tests/update/apply.test.ts (5 tests)
 ✓ tests/panel/update-route.test.ts (4 tests)
-✓ tests/panel/update-button.test.ts (8 tests)
-Test Files  5 passed (5)
-     Tests  36 passed (36)
+Test Files  6 passed (6)
+     Tests  56 passed (56)
 ```
 
-**按钮反馈真机验收（2026-12-15，happy path）**
+**按钮反馈真机验收（2026-12-15，两条分支都跑）**
 
-用临时面板（假 `UpdateService`，`/api/update/check` 故意延迟 400ms）在
-`http://127.0.0.1:4400/` 上用 Playwright 实际操作按钮，逐帧采样 `textContent`：
+用临时面板（假 `UpdateService`：检查延迟 1.5 秒；页面自动检查报「没有新版本」，之后手动点一次
+「已是最新」、再一次「发现新版」；下载 24 MB / 8 秒；`start()` 故意延迟 1.2 秒模拟探测源）在
+`http://127.0.0.1:4400/` 上用 Playwright 实际点按钮，逐帧采样 `textContent`、进度条宽度与条内文案：
 
 ```
-t=0ms      ↑ 检查更新        (class=gear)
-t=1ms      检查更新…         (点下去立刻可见)
-t=415ms    ✓ 已是最新        (class=gear fresh)
-t=3421ms   ↑ 检查更新        (3 秒后自动恢复)
+加载后              ↑ 检查更新                     条隐藏
+点检查更新 320ms    检查更新…
+1.8s 后            ✓ 已是最新                     条隐藏
++3s                ↑ 检查更新                     (回执自动恢复)
+再点 1.8s 后        ✓ 发现新版 v0.79.0            条隐藏
++3s                ↑ 更新并重启
+点更新并重启 500ms  准备下载…                      条 indeterminate「正在确认更新源…」
++1.2s              下载中（2%）（点击暂停）        条 2%（0.6 MB / 24.0 MB）
++3s                下载中（37%）（点击暂停）       条 37%（9.0 MB / 24.0 MB）
+点暂停 500ms       已暂停（39%）（点击继续）       条 paused，39%
+点继续 500ms       准备下载…                      条 indeterminate
++3s                下载中（20%）（点击暂停）       条 20%（4.8 MB / 24.0 MB，从头下）
 ```
 
-hover 前后 `getComputedStyle` 对比：`color` 139,148,158 → 230,237,243；
-`background` transparent/`--bg-elev` → `rgba(88,166,255,.1)`；`border-color` → 强调色。
+截图随本轮卡片发出（预览服务由 `sandbox/preview/index.ts` 起，`sandbox/` 是本地忽略目录）。
+
+没有总长度时（假服务不给 `total`，与 GitHub / Gitee 的 chunked 归档一致）：
+
+```
+点更新并重启 500ms  准备下载…                      条 indeterminate
++2.5s              下载中（0.6 MB）（点击暂停）      条 indeterminate「已下载 0.6 MB」
++4s                下载中（3.0 MB）（点击暂停）      条 indeterminate「已下载 3.0 MB」
+```
 
 **离线全量（排除 `tests/live`）**
 
 ```
 npx vitest run --exclude "tests/live/**"
 Test Files  172 passed (172)
-     Tests  1670 passed | 1 skipped (1671)
+     Tests  1687 passed | 1 skipped (1688)
 ```
 
 **GitHub 接口实测（2026-12-15，未登录 + Node `fetch`）**
 
 - `GET https://api.github.com/repos/I-linmeng-I/SuperAgent2.0` → 200（仓库存在且公开）。
-- `GET .../releases/latest` → **404**（还没发过 Release），响应头 `X-RateLimit-Limit: 60`。
-- 用一个有 Release 的公开仓库验证 `zipball_url`：200 → 302 到 `codeload.github.com`，
-  下载得到的 zip 外层是 `owner-repo-sha/` 根目录，**没有 `content-length`**（进度只能按已下载 MB 显示）。
+- `GET .../releases/latest` → 200，`tag_name = v0.78.0`；响应头 `X-RateLimit-Limit: 60`。
+- 源码归档 `zipball_url` 200 → 302 到 `codeload.github.com`，外层是 `SuperAgent2.0-0.78.0/` 根目录，
+  **响应头没有 `content-length`（`transfer-encoding: chunked`）、`Range` 被忽略** —— 下载进度只能按已下载
+  MB + 不确定态进度条显示，有总长度时才给百分比。
 
 **Gitee 接口实测（2026-12-15）**
 
@@ -107,8 +129,9 @@ tsx loader ok: function
 
 ## 未验证 / 环境限制
 
-- **真实 Release 端到端没跑**：GitHub 仓库还没有 Release；测试用的是假 `fetch`
-  （GitHub / Gitee 两个源的响应与源码归档根目录都模拟了）。
+- **真实 Release 端到端没跑**：GitHub / Gitee 上都没有比本机更新的 Release（最新 `v0.78.0` = 本机版本），
+  下载与安装这段用的是假 `fetch`（两个源的响应与源码归档根目录都模拟了）。
 - **真实换机更新没跑**：覆盖运行中文件、退出进程、探活这一段由单元测试的假进程控制覆盖。
 - `npm test` 会带上 `tests/live`，其中 3 个文件要读 `data/config.json`；worktree 里没有这份配置，
   报 `ConfigNotInitializedError`。与本改动无关，离线全量已单独跑绿。
+

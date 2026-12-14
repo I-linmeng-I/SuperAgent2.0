@@ -200,6 +200,30 @@ button.gear.fresh {
   color: var(--ok); border-color: var(--ok); background: rgba(63,185,80,.10);
   box-shadow: 0 0 0 1px rgba(63,185,80,.20);
 }
+/* 「下载中」：顶栏下面一条细进度带，下载 / 暂停 / 安装都在这里给反馈 */
+.update-progress {
+  display: flex; align-items: center; gap: 10px; margin-top: 12px;
+  font-size: 12px; color: var(--text-dim);
+}
+.update-progress-track {
+  flex: 1; height: 6px; border-radius: 999px; overflow: hidden;
+  background: var(--bg-elev-2); border: 1px solid var(--border);
+}
+.update-progress-fill {
+  display: block; height: 100%; width: 0; border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #7ee787);
+  transition: width .25s ease;
+}
+/* 源码归档不给总长度：用滑动的色块表示「还在往下走」，不假装知道百分比 */
+.update-progress.indeterminate .update-progress-fill {
+  width: 34%; animation: update-slide 1.1s ease-in-out infinite; transition: none;
+}
+.update-progress.paused .update-progress-fill { background: var(--degraded); }
+.update-progress-text { white-space: nowrap; font-variant-numeric: tabular-nums; }
+@keyframes update-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(330%); }
+}
 
 /* ---------- 指令页（/help） ---------- */
 .help-panel {
@@ -615,14 +639,67 @@ let updateWatching = false;
 let updateFresh = false;
 let updateFreshTimer = null;
 
+function mb(bytes) {
+  return (bytes / 1048576).toFixed(1) + ' MB';
+}
+
 function updatePercent(view) {
   if (!view) return '';
   if (view.total) {
     return Math.max(0, Math.min(100, Math.floor((view.received / view.total) * 100))) + '%';
   }
   // 源码归档常常是 chunked、没有总长度：显示已下载多少 MB
-  if (view.received > 0) return (view.received / 1048576).toFixed(1) + ' MB';
+  if (view.received > 0) return mb(view.received);
   return '';
+}
+
+/** 进度条的填色与文字（纯函数，单测单独抽出来跑） */
+function updateProgress(view) {
+  if (!view) return null;
+  const version = view.latest ? 'v' + view.latest : '新版本';
+  if (view.phase === 'downloading') {
+    if (!view.total) {
+      return {
+        visible: true,
+        indeterminate: true,
+        paused: false,
+        percent: null,
+        text: '正在下载 ' + version + ' · 已下载 ' + mb(view.received),
+      };
+    }
+    const percent = Math.max(0, Math.min(100, Math.floor((view.received / view.total) * 100)));
+    return {
+      visible: true,
+      indeterminate: false,
+      paused: false,
+      percent,
+      text: '正在下载 ' + version + ' · ' + percent + '%（' + mb(view.received) + ' / ' + mb(view.total) + '）',
+    };
+  }
+  if (view.phase === 'paused') {
+    const percent = view.total ? Math.max(0, Math.min(100, Math.floor((view.received / view.total) * 100))) : null;
+    return {
+      visible: true,
+      indeterminate: percent === null,
+      paused: true,
+      percent,
+      text:
+        (percent === null
+          ? '已暂停 · 已下载 ' + mb(view.received)
+          : '已暂停 · ' + percent + '%（' + mb(view.received) + ' / ' + mb(view.total) + '）') +
+        '，点按钮继续',
+    };
+  }
+  if (view.phase === 'applying') {
+    return {
+      visible: true,
+      indeterminate: false,
+      paused: false,
+      percent: 100,
+      text: '下载完成，正在安装 ' + version + '，完成后自动重启',
+    };
+  }
+  return null;
 }
 
 /** 按钮文案与提示（纯函数：面板 JS 是字符串，单测只能把函数抽出来跑） */
@@ -631,15 +708,15 @@ function updateLabel(view, fresh) {
   if (view.phase === 'downloading') {
     const progress = updatePercent(view);
     return {
-      text: '更新并重启' + (progress ? ' ' + progress : '') + '（点击暂停）',
-      title: '再点一次暂停；继续时会从头下载（源码归档不支持断点）',
+      text: '下载中' + (progress ? '（' + progress + '）' : '') + '（点击暂停）',
+      title: '按已写入的字节实时更新；再点一次暂停（源码归档不支持断点，继续时从头下载）',
       disabled: false,
     };
   }
   if (view.phase === 'paused') {
     const progress = updatePercent(view);
     return {
-      text: '已暂停' + (progress ? ' ' + progress : '') + '（点击继续）',
+      text: '已暂停' + (progress ? '（' + progress + '）' : '') + '（点击继续）',
       title: '点击继续下载；下载完自动安装并重启',
       disabled: false,
     };
@@ -649,14 +726,6 @@ function updateLabel(view, fresh) {
       text: '安装中，即将重启…',
       title: '正在覆盖文件并重启服务，完成后页面会自动刷新',
       disabled: true,
-    };
-  }
-  if (view.available) {
-    return {
-      text: '↑ 更新并重启',
-      title:
-        '当前 v' + view.current + ' → v' + (view.latest || '?') + (view.notes ? '：' + view.notes : ''),
-      disabled: false,
     };
   }
   if (view.phase === 'checking') {
@@ -669,10 +738,27 @@ function updateLabel(view, fresh) {
       disabled: false,
     };
   }
+  // 回执要盖住「有新版本」的情况：否则手动点了检查、只是有新版时按钮毫无变化，
+  // 看起来就像「点了没反应」。
+  if (fresh && view.available) {
+    return {
+      text: '✓ 发现新版 v' + (view.latest || '?'),
+      title: '当前 v' + view.current + ' → v' + (view.latest || '?') + '（3 秒后变回「更新并重启」）',
+      disabled: false,
+    };
+  }
   if (fresh) {
     return {
       text: UPDATE_FRESH_LABEL,
       title: '当前 v' + view.current + '，已经是最新版本（3 秒后恢复）',
+      disabled: false,
+    };
+  }
+  if (view.available) {
+    return {
+      text: '↑ 更新并重启',
+      title:
+        '当前 v' + view.current + ' → v' + (view.latest || '?') + (view.notes ? '：' + view.notes : ''),
       disabled: false,
     };
   }
@@ -687,7 +773,7 @@ function clearUpdateFresh() {
   }
 }
 
-/** 检查完成且没有新版本：按钮显示「✓ 已是最新」，3 秒后自己退回原样 */
+/** 手动检查完成：按钮亮 3 秒回执（已是最新 / 发现新版），然后自己退回原样 */
 function armUpdateFresh() {
   updateFresh = true;
   if (updateFreshTimer) clearTimeout(updateFreshTimer);
@@ -699,16 +785,55 @@ function armUpdateFresh() {
   }, UPDATE_FRESH_MS);
 }
 
+function paintUpdateProgress(view) {
+  const wrap = document.getElementById('update-progress');
+  const fill = document.getElementById('update-progress-fill');
+  const text = document.getElementById('update-progress-text');
+  if (!wrap || !fill || !text) return;
+  const info = updateProgress(view);
+  if (!info) {
+    wrap.hidden = true;
+    wrap.classList.remove('indeterminate', 'paused');
+    fill.style.width = '0%';
+    text.textContent = '';
+    return;
+  }
+  wrap.hidden = false;
+  wrap.classList.toggle('indeterminate', info.indeterminate);
+  wrap.classList.toggle('paused', info.paused);
+  fill.style.width = info.indeterminate ? '34%' : (info.percent ?? 0) + '%';
+  text.textContent = info.text;
+}
+
+/** 点「更新并重启」到真正开始收字节之间有探测源 + 检查工作区，先给个「准备下载…」 */
+function showUpdatePreparing() {
+  const btn = document.getElementById('update');
+  if (btn) {
+    btn.textContent = '准备下载…';
+    btn.title = '正在确认更新源与工作区，稍后开始下载';
+  }
+  const wrap = document.getElementById('update-progress');
+  const fill = document.getElementById('update-progress-fill');
+  const text = document.getElementById('update-progress-text');
+  if (!wrap || !fill || !text) return;
+  wrap.hidden = false;
+  wrap.classList.add('indeterminate');
+  wrap.classList.remove('paused');
+  fill.style.width = '34%';
+  text.textContent = '正在确认更新源…';
+}
+
 function paintUpdate(view) {
   updateView = view;
   const btn = document.getElementById('update');
   if (!btn) return;
   if (!view || !view.configured) {
     btn.hidden = true;
+    paintUpdateProgress(null);
     return;
   }
-  const fresh = updateFresh && view.phase === 'idle' && !view.available;
-  // 状态往前走了（出现新版本 / 开始下载）：回执让位，别盖住真正要点的文案
+  const fresh = updateFresh && view.phase === 'idle';
+  // 状态往前走了（开始下载 / 安装 / 出错）：回执让位，别盖住真正要点的文案
   if (updateFresh && !fresh) clearUpdateFresh();
   btn.hidden = false;
   btn.disabled = false;
@@ -723,6 +848,7 @@ function paintUpdate(view) {
     btn.title = label.title;
     btn.disabled = label.disabled;
   }
+  paintUpdateProgress(view);
   if (view.phase === 'applying' && !updateWatching) void watchUpdateRestart();
 }
 
@@ -737,11 +863,16 @@ async function postUpdate(action, options = {}) {
       btn.title = '正在检测服务器上的版本清单…';
     }
   }
+  // 点「更新并重启」：探测源 + 查工作区要几秒，先给可见的「准备下载…」
+  if (options.start) {
+    clearUpdateFresh();
+    showUpdatePreparing();
+  }
   try {
     const res = await fetch(action, { method: 'POST' });
     const body = await res.json().catch(() => ({}));
     if (body.update) {
-      if (options.fresh && body.update.phase === 'idle' && !body.update.available) armUpdateFresh();
+      if (options.fresh && body.update.phase === 'idle') armUpdateFresh();
       paintUpdate(body.update);
     }
     scheduleUpdatePoll(400);
@@ -827,7 +958,7 @@ function updateControls() {
     if (view && view.phase === 'downloading') return postUpdate('/api/update/pause');
     if (view && view.phase === 'error' && view.errorStage === 'check')
       return postUpdate('/api/update/check?force=1', { fresh: true });
-    if (view && view.available) return postUpdate('/api/update/start');
+    if (view && view.available) return postUpdate('/api/update/start', { start: true });
     return postUpdate('/api/update/check?force=1', { fresh: true });
   });
   void refreshUpdate().then((view) => {
@@ -3200,6 +3331,10 @@ export const PANEL_HTML = `<!doctype html>
       <a class="gear" id="help" href="/help">? 指令</a>
       <a class="gear" id="gear" href="/settings">⚙ 设置</a>
     </div>
+  </div>
+  <div class="update-progress" id="update-progress" hidden>
+    <div class="update-progress-track"><span class="update-progress-fill" id="update-progress-fill"></span></div>
+    <span class="update-progress-text" id="update-progress-text"></span>
   </div>
   <div class="search-bar" id="search-bar">
     <input id="project-search" type="search" placeholder="搜索项目 / 仓库路径" autocomplete="off" />
