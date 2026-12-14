@@ -1,4 +1,5 @@
 import AdmZip from 'adm-zip'
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -108,7 +109,10 @@ class FakeSources {
   }) as unknown as typeof fetch
 }
 
-function buildZip(): { bytes: Uint8Array; packageJson: string } {
+function buildZip(options: { manifest?: Record<string, string> } = {}): {
+  bytes: Uint8Array
+  packageJson: string
+} {
   const zip = new AdmZip()
   const packageJson = JSON.stringify({ name: 'superagent', version: NEXT })
   zip.addFile(`${ROOT}/src/index.ts`, Buffer.from('export const version = "0.13.0"\n'))
@@ -117,6 +121,12 @@ function buildZip(): { bytes: Uint8Array; packageJson: string } {
   zip.addFile(`${ROOT}/package-lock.json`, Buffer.from(LOCK))
   zip.addFile(`${ROOT}/data/should-not-copy.txt`, Buffer.from('nope'))
   zip.addFile(`${ROOT}/README.md`, Buffer.from('# readme'))
+  if (options.manifest) {
+    zip.addFile(
+      `${ROOT}/update-manifest.json`,
+      Buffer.from(JSON.stringify({ files: options.manifest })),
+    )
+  }
   return { bytes: new Uint8Array(zip.toBuffer()), packageJson }
 }
 
@@ -406,5 +416,40 @@ describe('update/service', () => {
     expect(update.view().received).toBe(0)
     await waitFor(() => exited)
     expect(server.requests.filter((request) => request.kind === 'github-zip')).toHaveLength(2)
+  })
+
+  it('plans removal of managed files the new version dropped, but keeps user-modified ones', async () => {
+    const dirs = await setup()
+    const oldHash = createHash('sha256').update('old file').digest('hex')
+    await fs.writeFile(path.join(dirs.installDir, 'src', 'old.ts'), 'old file')
+    await fs.writeFile(path.join(dirs.installDir, 'src', 'user-edited.ts'), 'changed by user')
+    await fs.writeFile(
+      path.join(dirs.installDir, 'update-manifest.json'),
+      JSON.stringify({
+        files: {
+          'src/old.ts': oldHash,
+          'src/user-edited.ts': createHash('sha256').update('the original').digest('hex'),
+        },
+      }),
+    )
+    const zip = buildZip({ manifest: { 'src/new.ts': 'new-hash' } })
+    const server = new FakeSources(zip.bytes)
+    let plan: ApplyPlan | undefined
+    let exited = false
+    const update = await service(dirs, server, {
+      launchUpdater: async (value) => {
+        plan = value
+      },
+      exitProcess: async () => {
+        exited = true
+      },
+    })
+
+    await update.check()
+    await update.start()
+    await waitFor(() => exited)
+
+    expect(plan?.removedPaths).toEqual(['src/old.ts'])
+    await fs.access(path.join(plan!.stagedDir, 'update-manifest.json'))
   })
 })

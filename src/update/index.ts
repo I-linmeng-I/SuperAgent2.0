@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import AdmZip from 'adm-zip'
 
 import { UPDATE_MANAGED_PATHS, isUpdatablePath } from './paths.js'
+import { MANIFEST_FILE, planRemovals, readReleaseManifest } from './release-manifest.js'
 import {
   UPDATE_SOURCE,
   giteeArchiveUrl,
@@ -527,6 +528,16 @@ export class UpdateService implements PanelUpdateController {
     // 依赖有没有变看 lock 文件：只改了 package.json 的 version 不该重装一遍依赖
     const needsInstall = await dependenciesChanged(stagedDir, this.installDir)
 
+    // 旧清单在安装目录、新清单随归档解压到了 stagedDir；两者都在才删「已消失」的托管文件
+    const previousManifest = await readReleaseManifest(path.join(this.installDir, MANIFEST_FILE))
+    const nextManifest = await readReleaseManifest(path.join(stagedDir, MANIFEST_FILE))
+    const removedPaths = await planRemovals({
+      installDir: this.installDir,
+      stagedDir,
+      ...(previousManifest ? { previous: previousManifest } : {}),
+      ...(nextManifest ? { next: nextManifest } : {}),
+    })
+
     const plan: ApplyPlan = {
       dataDir: this.dataDir,
       installDir: this.installDir,
@@ -539,6 +550,7 @@ export class UpdateService implements PanelUpdateController {
       port: this.options.panelPort,
       pid: process.pid,
       needsInstall,
+      removedPaths,
     }
     const updateDir = path.join(this.dataDir, 'update')
     await fs.mkdir(updateDir, { recursive: true })

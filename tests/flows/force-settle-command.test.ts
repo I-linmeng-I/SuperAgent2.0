@@ -64,7 +64,7 @@ describe('/force-settle', () => {
     expect(h.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: 'force-settle-card:om_force_1',
-        text: expect.stringContaining('合并卡片已发出'),
+        text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（驳回请手打 /reject）。',
       }),
     )
   })
@@ -81,7 +81,7 @@ describe('/force-settle', () => {
     expect(h.workerPrompts).toHaveLength(0)
   })
 
-  it('失败建议按原因分流：网络不通只说网络，其余不再教用户覆盖文件', async () => {
+  it('失败建议统一：任务产出没丢，可重发或去面板跳过结算', async () => {
     const send = async (message: string) => {
       const h = makeInboundHarness({ decisions: [] })
       h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({ status: 'failed', message }))
@@ -95,16 +95,16 @@ describe('/force-settle', () => {
     const network = await send(
       "git fetch origin main failed: fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
     )
-    expect(network).toContain('网络不通')
-    expect(network).not.toContain('文件冲突')
+    expect(network).toContain('⚠️ 强制结算失败：')
+    expect(network).toContain('任务产出没有丢')
+    expect(network).toContain('网页面板')
 
-    // 真冲突有工人修复轮，基线脏有自助卡 —— 剩下的失败没有一条靠手工覆盖文件能解决
     const conflict = await send('最终合并检查仍有冲突（src/a.ts）')
-    expect(conflict).toContain('任务产出没有丢')
+    expect(conflict).toContain('⚠️ 强制结算失败：最终合并检查仍有冲突（src/a.ts）')
     expect(conflict).not.toContain('覆盖')
   })
 
-  it('基线脏不再是失败播报：只说去卡上选，不教用户覆盖文件', async () => {
+  it('基线脏只由基线处理卡说明，不再补文本', async () => {
     const h = makeInboundHarness({ decisions: [] })
     h.deps.settleTask = vi.fn(
       async (): Promise<SettleTaskResult> => ({
@@ -117,15 +117,12 @@ describe('/force-settle', () => {
     await handleInbound(h.deps, msg())
 
     const texts = h.notify.sendText.mock.calls.map((c) => c[0] as { sourceId: string; text: string })
-    const blocked = texts.find((p) => p.sourceId.startsWith('force-settle-blocked:'))
-    expect(blocked?.text).toContain('未结单')
-    expect(blocked?.text).toContain('基线处理')
-    expect(blocked?.text).not.toContain('覆盖')
+    expect(texts.some((p) => p.sourceId.startsWith('force-settle-blocked:'))).toBe(false)
     // 不再走失败播报
     expect(texts.some((p) => p.sourceId.startsWith('force-settle:'))).toBe(false)
   })
 
-  it('发卡回执不谎称门禁通过：门禁说明只在卡片提醒区里', async () => {
+  it('发卡回执一句话：基线已过，等卡片再选', async () => {
     const h = makeInboundHarness({ decisions: [] })
     h.deps.settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
       status: 'card',
@@ -137,8 +134,9 @@ describe('/force-settle', () => {
     const ack = h.notify.sendText.mock.calls
       .map((c) => c[0] as { sourceId: string; text: string })
       .find((p) => p.sourceId === 'force-settle-card:om_force_1')
-    expect(ack?.text).toContain('提醒区')
-    expect(ack?.text).not.toContain('门禁与基线检查已通过')
+    expect(ack?.text).toBe(
+      '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（驳回请手打 /reject）。',
+    )
   })
 
   it('结算失败时把真实原因发回当前任务', async () => {

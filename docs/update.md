@@ -1,7 +1,8 @@
 # 一键更新（面板右上角「更新并重启」）
 
 分发侧说明书：更新从哪来、怎么发版、点下去发生什么。实现见 `src/update/`
-（`source.ts` 定仓库、`index.ts` 检测与下载、`apply.mjs` 覆盖与回滚）。
+（`source.ts` 定仓库、`index.ts` 检测与下载、`release-manifest.ts` 版本清单、
+`apply.mjs` 覆盖、删除与回滚）。
 
 ## 更新源：GitHub 主，Gitee 回退
 
@@ -22,14 +23,19 @@ export const UPDATE_SOURCE = {
 ## 发版：只发 Release，不用自己打包
 
 更新包就是 Release **自动生成的源码归档**（GitHub 的 zipball / Gitee 的
-`archive/refs/tags/<tag>.zip`），代码从仓库里直接取，不需要 `npm run release`、
-不需要 zip、不需要 `.sha256`。
+`archive/refs/tags/<tag>.zip`），代码从仓库里直接取，不需要 zip、不需要 `.sha256`、
+不需要往 Release 传附件。
+
+版本清单 `update-manifest.json`（仓库根，路径 → sha256）由 `npm run release` 生成，
+提交进 git，随源码归档一起下发 —— 客户端靠它算出「这一版删了哪些旧文件」。
+**忘了跑 `npm run release` 就别发版**，清单过期会导致该删的旧文件残留。
 
 1. 改 `package.json` 的 `version`（推荐和 tag 对齐，例如 `0.13.0`）。
-2. 提交并打 tag：`git tag v0.13.0 && git push origin v0.13.0`。
-3. GitHub → Releases → **Draft a new release** → 选这个 tag → 正文写「这版改了什么」
+2. 跑 `npm run release`，生成 `update-manifest.json`，一起提交。
+3. 打 tag：`git tag v0.13.0 && git push origin v0.13.0`。
+4. GitHub → Releases → **Draft a new release** → 选这个 tag → 正文写「这版改了什么」
    → 发布。**不用上传任何附件。**
-4. （可选，回退用）把同一个 tag 推到 Gitee，并在 Gitee 也发一个 Release
+5. （可选，回退用）把同一个 tag 推到 Gitee，并在 Gitee 也发一个 Release
    （正文可留空）。不同步的话，GitHub 不通时就没有回退源。
 
 更新说明只写在 Release 正文里，不再作为打包命令的参数。
@@ -51,11 +57,15 @@ export const UPDATE_SOURCE = {
 1. 点「↑ 更新并重启」→ 下载源码归档到 `data/update/download/`。
 2. 再点一次 = 暂停；继续时从头下载（GitHub / Gitee 的归档都**不支持 Range**）。
 3. 下载完 → 解压到 `data/update/staged/`（**剥掉归档外层目录**，只留白名单文件）。
-4. 备份当前文件到 `data/update/backup/<旧>-<新>-<时间>/`。
-5. 写 `data/update/plan.json`，关停服务并**退出当前进程**。
-6. 独立更新进程（`data/update/apply-<版本>.mjs`）：等旧进程退出 → 覆盖文件 →
-   `package-lock.json` 变了才 `npm install` → 拉起新版本 → 探活 `/api/state`。
-7. 成功：写 `installedTag`、清理临时文件，页面自动刷新；失败：整套回滚并拉起旧版本。
+4. 比对安装目录的旧 `update-manifest.json` 与解压出的新清单，算出 `removedPaths`
+   （旧清单有、新清单没有、安装目录里的文件 sha256 仍与旧清单一致、且不在本次 staged 里）。
+   任一清单缺失就不删（首次更新、或发版忘了跑 `npm run release`）。
+5. 备份当前文件到 `data/update/backup/<旧>-<新>-<时间>/`（含旧清单，回滚靠它恢复被删文件）。
+6. 写 `data/update/plan.json`，关停服务并**退出当前进程**。
+7. 独立更新进程（`data/update/apply-<版本>.mjs`）：等旧进程退出 → 覆盖文件 →
+   删除 `removedPaths` 里的旧文件（并收走空目录）→ `package-lock.json` 变了才 `npm install` →
+   拉起新版本 → 探活 `/api/state`。
+8. 成功：写 `installedTag`、清理临时文件，页面自动刷新；失败：整套回滚（含把被删的旧文件从备份恢复）并拉起旧版本。
 
 用户数据全程不动：`data/`、`node_modules/`、`.git/` 以及用户自己放进去的文件都不在覆盖范围。
 
@@ -67,10 +77,12 @@ export const UPDATE_SOURCE = {
 src/  tests/  docs/
 package.json  package-lock.json  tsconfig.json  vitest.config.ts
 start.bat  start.sh  start.command  README.md  LICENSE  AGENTS.md
+update-manifest.json
 ```
 
 `docs/private/` 即使在这些目录下也不打包、不覆盖。
-更新只做**覆盖与新增**，不删除旧文件。
+更新做**覆盖、新增，以及按清单删除**：旧清单里有、新清单里没有、且本地内容仍与旧清单
+sha256 一致（用户没改过）的托管文件会被删掉；用户改过的、`data/` 下的、白名单外的都不动。
 
 ## 检测时机与限流
 
@@ -91,9 +103,12 @@ start.bat  start.sh  start.command  README.md  LICENSE  AGENTS.md
 | 「源码归档里没有可覆盖的文件」 | tag 指错了分支/仓库，或 Release 不是这个仓库的 |
 | 更新后窗口关了、服务还在 | 预期行为：更新器在后台拉起新版本，日志在 `data/update/app.log` |
 | 新版本起不来 | 自动回滚到旧版本；看 `data/update/apply-<版本>.log` |
+| 更新后仓库里删掉的旧文件还在 | 发版忘了跑 `npm run release` 提交 `update-manifest.json`，或旧安装里没有旧清单（首次更新不删） |
+| 更新后用户改过的托管文件被删了？ | 不会：本地内容与旧清单 sha256 不一致的文件不删 |
 
 ## 你要提供什么
 
 1. GitHub 仓库公开、能发 Release（已有）。
 2. （回退用）Gitee 仓库公开、同步 tag 并发 Release（已有仓库，按需同步）。
-3. 每次发版：bump 版本 → 打 tag → 在 Release 正文写更新说明。
+3. 每次发版：bump 版本 → `npm run release` 并提交 `update-manifest.json` → 打 tag →
+   在 Release 正文写更新说明。

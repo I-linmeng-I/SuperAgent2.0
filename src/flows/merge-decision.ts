@@ -19,7 +19,6 @@ import { computeEffectKey, type EffectStep } from './effect-key.js'
 import type { GitPort, MemoryPort, TranscriptPort } from './ports.js'
 import type { Notifier } from './notify.js'
 import { buildResetProjectPositionOp, pickProjectPosition } from './project-position.js'
-import { withWorktreeNotice } from './worktree-notice.js'
 import type { ProgressStore } from './progress-file.js'
 import { resolveTaskCommitMessage } from './commit-message.js'
 import type { TaskSnapshot } from './worker-report.js'
@@ -184,15 +183,11 @@ async function reworkForConflict(
   const source = input.sourceId ?? input.taskId
   const mention = await mentionTarget(deps, input)
   const worktreePath = deps.worktreePathFor?.(input.projectId, input.taskId)
-  const notice = (text: string): string =>
-    worktreePath ? withWorktreeNotice(text, worktreePath) : text
   await deps.notify.sendText({
     projectId: input.projectId,
     taskId: input.taskId,
     sourceId: `merge-conflict-start:${source}`,
-    text: notice(
-      `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请你再次决定。`,
-    ),
+    text: `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请等待工人完成。`,
     ...(mention ? { mention } : {}),
   })
   const settled = await deps.settleConflict({
@@ -208,7 +203,11 @@ async function reworkForConflict(
       projectId: input.projectId,
       taskId: input.taskId,
       sourceId: `merge-conflict-failed:${source}`,
-      text: notice(`[planner] 冲突自动修复未完成：${settled.message} 任务未结单。`),
+      text: `[planner] 冲突自动修复未完成：${settled.message} 任务未结单。${
+        worktreePath
+          ? `请前往临时工作区 \`${worktreePath}\` 手动或让AI帮忙修复冲突`
+          : '请前往临时工作区手动或让AI帮忙修复冲突'
+      }`,
       ...(mention ? { mention } : {}),
     })
   }

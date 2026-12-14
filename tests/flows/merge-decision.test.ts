@@ -427,7 +427,7 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
     expect(f.notify.sendText).not.toHaveBeenCalled()
   })
 
-  it('自动修复前先通知冲突清单，并明确还要再次批准', async () => {
+  it('自动修复前先通知冲突清单，只发一句话不带目录噪声', async () => {
     const f = makeFakes()
     f.deps.settleConflict = vi.fn(async () => ({ status: 'card' as const, message: 'ok' }))
     f.git.probeMerge.mockResolvedValueOnce({
@@ -443,14 +443,14 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
 
     const text = f.notify.sendText.mock.calls[0]?.[0] as { text: string; sourceId: string }
     expect(text.sourceId).toBe(`merge-conflict-start:${TASK}`)
-    expect(text.text).toContain('src/a.ts')
-    expect(text.text).toContain('src/b.ts')
-    expect(text.text).toContain('合并冲突')
-    expect(text.text).toContain('再次决定')
+    expect(text.text).toBe(
+      '[planner] 合并冲突（src/a.ts、src/b.ts）。已启动一轮自动修复；完成后会重新发合并卡片，请等待工人完成。',
+    )
   })
 
-  it('自动修复失败：明确通知未结单，不伪造重新发卡', async () => {
+  it('自动修复失败：明确通知未结单并给出临时工作区，不伪造重新发卡', async () => {
     const f = makeFakes()
+    Object.assign(f.deps, { worktreePathFor: () => 'D:/repo/.worktrees/PROJECT/TASK' })
     f.deps.settleConflict = vi.fn(async () => ({
       status: 'failed' as const,
       message: '修复轮没解决冲突',
@@ -468,7 +468,7 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
     expect(f.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: `merge-conflict-failed:${TASK}`,
-        text: expect.stringContaining('修复轮没解决冲突'),
+        text: '[planner] 冲突自动修复未完成：修复轮没解决冲突 任务未结单。请前往临时工作区 `D:/repo/.worktrees/PROJECT/TASK` 手动或让AI帮忙修复冲突',
       }),
     )
   })

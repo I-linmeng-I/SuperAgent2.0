@@ -184,7 +184,7 @@ describe('RESTART 分支的复述短轮', () => {
     expect(h.workerPrompts.length).toBe(3)
     const warned = h.notify.sendText.mock.calls
       .map((call) => (call[0] as { text: string }).text)
-      .some((text) => text.includes('没能把工作区回退到这一轮开始前'))
+      .some((text) => text.includes('没能把工作区文件回退到这一轮开始前'))
     expect(warned).toBe(true)
   })
 

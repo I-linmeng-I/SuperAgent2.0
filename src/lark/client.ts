@@ -17,6 +17,7 @@ import type {
   OutboundMessage,
 } from '../domain/message.js'
 import type { DownloadedAttachmentData } from './attachments.js'
+import { cardToPlainText } from './card-text.js'
 import type { InboundClientCapabilities } from './inbound.js'
 import { PermissionInspector, type AppSubscriptions } from './permissions.js'
 import type { PermissionCheckResult } from '../domain/channel-status.js'
@@ -655,9 +656,15 @@ export class RealLarkBotClient implements LarkBotClient {
           this.managedCards.set(res.messageId, { kind: 'raw-card', cardId, sequence: 0 })
           return { messageId: res.messageId }
         }
-      } catch {
-        const res = await this.channel.send(message.chatId, { card: cardObj }, sendOpts)
-        this.managedCards.set(res.messageId, { kind: 'raw-card', sequence: 0 })
+      } catch (cardError) {
+        // 卡片三条路都发不出去（含被飞书拒收）：降级为纯文本，内容不变只去 markdown 标记
+        const text = cardToPlainText(cardObj)
+        if (text === '') throw cardError
+        console.warn(
+          '[lark] 卡片发送失败，降级为纯文本：',
+          cardError instanceof Error ? cardError.message : cardError,
+        )
+        const res = await this.channel.send(message.chatId, { text }, sendOpts)
         return { messageId: res.messageId }
       }
     }

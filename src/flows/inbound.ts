@@ -74,7 +74,7 @@ import { removeStatusFile, writeEmptyStatusFile } from './status-file.js'
 import { removeServiceFile, writeEmptyServiceFile } from './service-file.js'
 import { resolveTaskCommitMessage } from './commit-message.js'
 import { renderPermissionReport } from './render-card.js'
-import { withOpeningNotice, withWorktreeNotice } from './worktree-notice.js'
+import { withOpeningNotice } from './worktree-notice.js'
 import { messageFromIntent, type PendingCreateStore } from './pending-create.js'
 import type { ChatCompletion, ProgressStore } from './progress-file.js'
 import {
@@ -579,14 +579,10 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
     // 只在「审计此刻在飞」时退 —— 此时会话侧最后一个回退点正好等于被打断那一轮的
     // 起点，退它不会误删**已完成**的审计；审计空闲时一步都不碰 planner（工人被退到
     // 第 k 棒起点、planner 保留第 k 棒审计，正好自洽）。
-    const plannerLast = plannerInFlight
-      ? await discardPlannerRound(deps.runtime, msg.projectId, taskId)
-      : false
-    const plannerNote = plannerInFlight
-      ? plannerLast
-        ? '判定会话也退回到这一轮之前。'
-        : '判定会话没能回退，下次判定可能仍带着被打断的那一轮，必要时用 /reset。'
-      : undefined
+    const plannerNote =
+      plannerInFlight && !(await discardPlannerRound(deps.runtime, msg.projectId, taskId))
+        ? '判定会话没能回退，下次判定可能仍带着被打断的那一轮，必要时用 /reset。'
+        : undefined
 
     // 撤回本轮飞书消息（播报卡 / 服务启动卡 / 合并卡 / 产物图文件）。
     // 时间窗起点 = 本棒快照时间，因此不会碰到上一轮的播报；自己的回执按
@@ -594,6 +590,10 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
     const recall = await recallRoundMessages(deps, msg, taskId, rewind.roundStartedAt)
     // 撤了服务启动卡，却让服务继续跑 = 回退没回干净；本轮发过服务卡就停任务端口。
     const serviceNote = await stopRoundService(deps, msg.projectId, taskId, recall.serviceCards)
+    const stopNote =
+      rewind.rewound && rewind.filesRestored
+        ? '已中止并回退本轮回复，文件已还原到这一轮开始前。'
+        : rewind.note
     const resend = rewind.rewound
       ? '👉 请把要重做的需求重新发送一遍。'
       : '👉 处理完上面的问题后，请把要重做的需求重新发送一遍。'
@@ -603,17 +603,8 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
         projectId: msg.projectId,
         taskId,
         sourceId: `stop:${msg.messageId}`,
-        // 回退会改文件：把 worktree 摆出来，用户能立刻核对还剩什么
-        text: withWorktreeNotice(
-          [
-            rewind.note,
-            recall.note,
-            ...(serviceNote ? [serviceNote] : []),
-            ...(plannerNote ? [plannerNote] : []),
-            resend,
-          ].join('\n'),
-          deps.worktreePathFor(msg.projectId, taskId),
-        ),
+        // 撤回结果不播报（飞书自己会提示撤回了一条消息），只留回退结论与异常
+        text: [stopNote, ...(serviceNote ? [serviceNote] : []), ...(plannerNote ? [plannerNote] : []), resend].join('\n'),
         ...mentionField(msg),
       })
       .catch(reportFailure(deps, msg, taskId, '/stop 回退结果播报'))
@@ -722,25 +713,24 @@ async function interjectIntoRunningWorker(
 
   // 与 `/stop` 同理：回退与重发必须排队 —— 被打断那一轮可能仍在收尾、仍在写轮次与流水。
   await deps.director.run(taskId, async () => {
-    const say = async (body: string, withNotice = true): Promise<void> => {
+    const say = async (body: string): Promise<void> => {
       await deps.notify
         .sendText({
           projectId: msg.projectId,
           taskId,
           sourceId: `steer:${msg.messageId}`,
-          // 成功时只发这一句：用户此刻只关心「话有没有并进去」，回退细节与目录提示都是噪声。
-          text: withNotice ? withWorktreeNotice(body, deps.worktreePathFor(msg.projectId, taskId)) : body,
+          text: body,
           ...mentionField(msg),
         })
         .catch(reportFailure(deps, msg, taskId, '插话结果播报'))
     }
+    const steerFailed =
+      '这一轮已经中止，但自动插话失败了。\n👉 可以发 /stop 先回退再发一遍完整的消息。'
 
     const inFlight = await interruptedWorkerRoundRewindPoint(deps, msg.projectId, taskId)
     if (inFlight === undefined) {
       // 拿不到在飞轮的起点：按「上一棒」回退会连它一起删掉，宁可不退也不退错一轮。
-      await say(
-        '这一轮已经中止，但没能确认它的起点，所以没有回退，也**没有**自动重发这句话。\n👉 请发 /stop 处理，或把整段需求重新发送一遍。',
-      )
+      await say(steerFailed)
       return
     }
     const rewind = await rewindWorkerToEvent(deps, msg.projectId, taskId, inFlight)
@@ -749,17 +739,10 @@ async function interjectIntoRunningWorker(
       'steer-ack',
       'steer',
     ])
-    const serviceNote = await stopRoundService(deps, msg.projectId, taskId, recall.serviceCards)
+    await stopRoundService(deps, msg.projectId, taskId, recall.serviceCards)
     // 回退没做干净就不重发：会话里还留着被打断的那一轮，重发等于在脏上下文上继续跑。
     if (!rewind.rewound) {
-      await say(
-        [
-          rewind.note,
-          recall.note,
-          ...(serviceNote ? [serviceNote] : []),
-          '👉 这句话没有自动重发。请按上面的提示处理后，把整段需求重新发送一遍。',
-        ].join('\n'),
-      )
+      await say(steerFailed)
       return
     }
 
@@ -777,7 +760,7 @@ async function interjectIntoRunningWorker(
       reason: rewind.note,
       ...(merged ? { sourceTurnSeq: merged.turnSeq } : {}),
     })
-    await say('已把这句话并进原需求，重新发送。', false)
+    await say('已把这句话并进原需求，重新发送。')
 
     // 不写 `waiting_user`：这里不是「等用户」，是立刻重开一棒；`continueTask` 自己会把
     // 非 active 的 phase 拉回 active。合并失败（最后一条已不是用户轮次）时退化成新增一条。
@@ -949,20 +932,6 @@ export async function handleInbound(
   return taskId ? { kind: 'created', taskId } : { kind: 'ignored' }
 }
 
-/**
- * 失败原因不同，建议操作不同：断网时让用户去覆盖文件，只会把人带偏。
- *
- * 「把原目录修改的新文件覆盖掉任务工作区的旧文件」这条兜底话已删：基线脏与
- * 真冲突现在各有出路（基线处理卡 / 工人修复轮），剩下的失败里没有一条靠手工
- * 覆盖文件能解决，那句话只会把人引到反向操作上。
- */
-function settleFailureAdvice(message: string): string {
-  if (/unable to access|Could not resolve host|Connection (refused|timed out)/i.test(message)) {
-    return '👉 建议操作：这次是拉取远端基线时网络不通，任务产出没丢。恢复网络后重新发 `/force-settle` 即可。'
-  }
-  return '👉 建议操作：任务产出没有丢，可以重发 `/force-settle` 再试一次；如果还是同样的失败，请把这条消息截图发给管理员。'
-}
-
 async function handleCommand(
   deps: InboundDeps,
   msg: InboundMessage,
@@ -1085,34 +1054,15 @@ async function handleCommand(
         projectId: msg.projectId,
         taskId,
         sourceId: `force-settle:${msg.messageId}`,
-        // 强制结算会回退被中止那一轮的文件 —— 顺带把目录摆出来
-        text: withWorktreeNotice(
-          [
-            `⚠️ 强制结算失败：${result.message}`,
-            settleFailureAdvice(result.message),
-          ].join('\n'),
-          deps.worktreePathFor(msg.projectId, taskId),
-        ),
+        text: [
+          `⚠️ 强制结算失败：${result.message}`,
+          '👉 建议操作：任务产出没有丢，可以重发 `/force-settle` 再试着强制结算一次。或者去网页面板直接强制提交或驳回，跳过结算。',
+        ].join('\n'),
         ...mentionField(msg),
       })
       // 门禁越界不再拦结算，也不再补卡：失败详情已经写在合并卡的提醒区里
     }
-    if (result.status === 'blocked') {
-      // 基线脏不是失败：卡已经在上面发出去了，这里只说去哪点，别再把用户往
-      // 「覆盖文件」那条岔路上引。
-      await deps.notify
-        .sendText({
-          projectId: msg.projectId,
-          taskId,
-          sourceId: `force-settle-blocked:${msg.messageId}`,
-          text: withWorktreeNotice(
-            `⚠️ 未结单：${result.message}`,
-            deps.worktreePathFor(msg.projectId, taskId),
-          ),
-          ...mentionField(msg),
-        })
-        .catch(reportFailure(deps, msg, taskId, '/force-settle 基线脏回执'))
-    }
+    // blocked（基线脏）的基线处理卡由 settleTask 自己发，这里不再补文本
     // merged / rejected 由 merge-decision 自己播报结单，这里只补「卡已发出」这一种
     if (result.status === 'card') {
       await deps.notify
@@ -1120,10 +1070,7 @@ async function handleCommand(
           projectId: msg.projectId,
           taskId,
           sourceId: `force-settle-card:${msg.messageId}`,
-          text: withWorktreeNotice(
-            '✅ 基线检查已通过，合并卡片已发出，请在上面的卡片上选择批准 / 打回（驳回请手打 /reject）。检查项没过的话，卡片提醒区会写明是哪一条。',
-            deps.worktreePathFor(msg.projectId, taskId),
-          ),
+          text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（驳回请手打 /reject）。',
           ...mentionField(msg),
         })
         .catch(reportFailure(deps, msg, taskId, '/force-settle 发卡回执'))
@@ -1226,15 +1173,13 @@ async function handleCommand(
         },
       ])
     }
-    await deps.notify.sendText({
+    await deps.notify.sendWorktreeCard({
       projectId: msg.projectId,
       taskId,
-      sourceId: `reset:${msg.messageId}`,
-      text: withWorktreeNotice(
+      body: withOpeningNotice(
         `已重开（${request.tier}）。新会话已建立。`,
         deps.worktreePathFor(msg.projectId, taskId),
       ),
-      ...mentionField(msg),
     })
     return
   }
@@ -1372,7 +1317,7 @@ function formatElapsed(ms: number): string {
 /**
  * `/status`：章程 + **运行时**（harness 侧到底在不在跑）+ 最近一轮 + 最近交接是否已播报。
  *
- * 后三项是 2026-11-30 补的：当时用户问「任务卡在这不动了」，只看章程（阶段/计数器）
+ * 后三项是 2026-11-30 补的：当时用户问「任务卡在这不动了」，只看章程（角色 / 计数器）
  * 完全看不出「工人正在跑」「跑完了但播报被去重吞掉」这两种截然不同的情况。
  *
  * 全部只读，零 LLM。
@@ -1386,7 +1331,7 @@ export async function describeStatus(
   const charter = await deps.memory.readCharter(projectId, taskId)
   lines.push(
     charter
-      ? `[planner] 阶段 ${charter.phase} · 当前 ${charter.current_agent || '-'} · 计数器 restart ${charter.counters.auto_restart} / reject ${charter.counters.reject_streak} / gate ${charter.counters.gate_fail_streak}`
+      ? `[planner] 当前角色 ${charter.current_agent || '-'}・ 重开 ${charter.counters.auto_restart} /驳回 ${charter.counters.reject_streak}`
       : '[planner] 该任务还没有任务要求。',
   )
 
@@ -1394,20 +1339,20 @@ export async function describeStatus(
   const reviewProgress = deps.runtime.progress(`review:${projectId}/${taskId}`)
   if (workerProgress) {
     lines.push(
-      `运行：工人进行中（${formatElapsed(workerProgress.elapsedMs)}，工具调用 ${workerProgress.toolCalls} 次）`,
+      `运行状态：工人进行中（${formatElapsed(workerProgress.elapsedMs)}，工具调用 ${workerProgress.toolCalls} 次）`,
     )
   } else if (reviewProgress) {
     lines.push(
-      `运行：判定进行中（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）`,
+      `运行状态：判定进行中（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）`,
     )
   } else {
-    lines.push('运行：空闲（没有在跑的会话）')
+    lines.push('运行状态：空闲（没有在跑的会话）')
   }
 
   const lastTurn = deps.transcript.lastTurn(projectId, taskId)
   if (lastTurn) {
-    const who = lastTurn.workerName ? `${lastTurn.speakerRole}(${lastTurn.workerName})` : lastTurn.speakerRole
-    lines.push(`最近一轮：#${lastTurn.turnSeq} ${who} · ${lastTurn.createdAt}`)
+    const who = lastTurn.workerName ? `${lastTurn.speakerRole} (${lastTurn.workerName})` : lastTurn.speakerRole
+    lines.push(`最近一轮：第${lastTurn.turnSeq}轮 ${who}・${lastTurn.createdAt}`)
   }
 
   const lastHandoff = deps.transcript.lastHandoff(projectId, taskId)
@@ -1425,13 +1370,13 @@ export async function describeStatus(
       }),
     )
     lines.push(
-      `最近交接：#${lastHandoff.handoffSeq} ${lastHandoff.verdict} / ${lastHandoff.action} — ` +
+      `最近交接：第${lastHandoff.handoffSeq}次 ${lastHandoff.verdict} / ${lastHandoff.action} — ` +
         (sent ? '已播报' : '**未播报**（交接已落库但没发出去，链路断了）'),
     )
   }
 
   if (charter?.next_step) lines.push(`下一步：${charter.next_step}`)
-  return withWorktreeNotice(lines.join('\n'), deps.worktreePathFor(projectId, taskId))
+  return `${lines.join('\n')}\n\n临时工作目录：\`${deps.worktreePathFor(projectId, taskId)}\``
 }
 
 /**
@@ -1462,6 +1407,8 @@ export async function rewindWorkerToTurnStart(
 export interface RewindResult {
   rewound: boolean
   note: string
+  /** 工作区文件是否真的还原到了本棒开始前 */
+  filesRestored?: boolean
   /**
    * ISO；只在**真的还原了**本棒快照时出现。
    *
@@ -1639,6 +1586,7 @@ async function rewindWorkerRound(
     return {
       rewound: true,
       note: `已中止并回退本轮，${parts.join('，')}。`,
+      filesRestored: files === 'restored',
       ...(roundStartedAt !== undefined ? { roundStartedAt } : {}),
     }
   }
@@ -3179,11 +3127,9 @@ async function restartTaskFlow(
             projectId: msg.projectId,
             taskId,
             sourceId: `deviation-restore:${msg.messageId}`,
-            text: withWorktreeNotice(
-              `偏离重开：没能把工作区回退到这一轮开始前（${reason}）。` +
-                '重开的工人会直接在现有文件上继续，合并前请确认。',
-              deps.worktreePathFor(msg.projectId, taskId),
-            ),
+            text:
+              `偏离重开：没能把工作区文件回退到这一轮开始前（${reason}）。\n` +
+              '⚠️ 请注意：本次重开会保留已经修改的内容。',
             ...mentionField(msg),
           })
           .catch(reportFailure(deps, msg, taskId, '偏离重开的工作区回退还失败通知'))

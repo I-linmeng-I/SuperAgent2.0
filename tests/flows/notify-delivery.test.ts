@@ -307,4 +307,19 @@ describe('⑨ 失败播报可见', () => {
     expect(card.body).toContain('/reset')
     expect(card.body).toContain('/reject')
   })
+
+  it('NOTIFY-WT-01 目录卡与建单开场同规格：无标题栏 + 单个「打开工作目录」按钮', async () => {
+    const { notifier, lark } = makeNotifier()
+
+    await notifier.sendWorktreeCard({ projectId: 'p1', taskId: 't1', body: '已重开（plain）。新会话已建立。' })
+
+    const card = lark.sendMergeCard.mock.calls[0]![0] as {
+      buttons?: unknown[]
+      body?: string
+      title?: string
+    }
+    expect(card.title).toBeUndefined()
+    expect(card.body).toContain('已重开')
+    expect(card.buttons).toEqual([{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }])
+  })
 })

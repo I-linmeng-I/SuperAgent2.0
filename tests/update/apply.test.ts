@@ -131,4 +131,52 @@ describe('update/apply', () => {
     expect(result).toBeInstanceOf(Error)
     expect(await fs.readFile(path.join(plan.installDir as string, 'src', 'a.ts'), 'utf8')).toBe('old a')
   })
+
+  it('deletes files the new version dropped and keeps everything else', async () => {
+    const mod = await loadApply()
+    const { plan, root } = await setup()
+    const installDir = plan.installDir as string
+    const backupDir = plan.backupDir as string
+    await write(path.join(installDir, 'src', 'old.ts'), 'old file')
+    await write(path.join(backupDir, 'src', 'old.ts'), 'old file')
+    await write(path.join(root, 'escape.txt'), 'outside')
+    plan.removedPaths = ['src/old.ts', '../escape.txt']
+
+    const result = await mod.applyPlan(plan, {
+      ...baseDeps(),
+      startApp: async () => ({ pid: 4242 }),
+      probe: async () => true,
+    })
+
+    expect(result.status).toBe('ok')
+    await expect(fs.access(path.join(installDir, 'src', 'old.ts'))).rejects.toThrow()
+    // 越界路径被拒，用户自己的文件不动
+    expect(await fs.readFile(path.join(root, 'escape.txt'), 'utf8')).toBe('outside')
+    expect(
+      await fs.readFile(path.join(installDir, 'data', 'user-config.json'), 'utf8'),
+    ).toBe('{"keep":true}')
+  })
+
+  it('restores deleted files from the backup when rolling back', async () => {
+    const mod = await loadApply()
+    const { plan } = await setup()
+    const installDir = plan.installDir as string
+    const backupDir = plan.backupDir as string
+    await write(path.join(installDir, 'src', 'old.ts'), 'old file')
+    await write(path.join(backupDir, 'src', 'old.ts'), 'old file')
+    plan.removedPaths = ['src/old.ts']
+    let calls = 0
+
+    const result = await mod.applyPlan(plan, {
+      ...baseDeps(),
+      startApp: async () => ({ pid: 4242 }),
+      probe: async () => {
+        calls += 1
+        return calls > 1
+      },
+    })
+
+    expect(result.status).toBe('rolled-back')
+    expect(await fs.readFile(path.join(installDir, 'src', 'old.ts'), 'utf8')).toBe('old file')
+  })
 })

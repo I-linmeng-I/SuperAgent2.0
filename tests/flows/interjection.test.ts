@@ -173,18 +173,21 @@ describe('ORC-STEER-02 不按插话处理的情形一律照常排队', () => {
 })
 
 describe('ORC-STEER-03 回退没做成就不自动重发', () => {
-  it('拿不到在飞轮次的起点 → 只中止，说明没重发，也不退上一棒', async () => {
+  const STEER_FAILED =
+    '这一轮已经中止，但自动插话失败了。\n👉 可以发 /stop 先回退再发一遍完整的消息。'
+
+  it('拿不到在飞轮次的起点 → 只中止，只报一句失败，也不退上一棒', async () => {
     const h = harness({ rewindPoints: [] })
 
     await handleInbound(h.deps, msg(INTERJECTION))
 
     expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
     expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
-    expect(sentTexts(h)).toContainEqual(expect.stringContaining('没能确认它的起点'))
+    expect(sentTexts(h).at(-1)).toBe(STEER_FAILED)
     expect(h.workerPrompts).toEqual([])
   })
 
-  it('会话回退失败 → 如实报原因，不重发', async () => {
+  it('会话回退失败 → 只报一句失败，不重发', async () => {
     const h = harness()
     vi.mocked(h.deps.runtime.rewind).mockResolvedValue({
       outcome: 'unsupported',
@@ -194,8 +197,7 @@ describe('ORC-STEER-03 回退没做成就不自动重发', () => {
 
     await handleInbound(h.deps, msg(INTERJECTION))
 
-    expect(sentTexts(h)).toContainEqual(expect.stringContaining('回退失败（unsupported）'))
-    expect(sentTexts(h)).toContainEqual(expect.stringContaining('这句话没有自动重发'))
+    expect(sentTexts(h).at(-1)).toBe(STEER_FAILED)
     expect(h.workerPrompts).toEqual([])
   })
 })

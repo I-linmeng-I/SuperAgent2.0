@@ -49,6 +49,7 @@ export async function applyPlan(plan, deps = {}) {
   try {
     added = await copy(plan.stagedDir, plan.installDir, log)
     log(`覆盖完成：${added.length} 个文件`)
+    await removeObsolete(plan, log)
     if (plan.needsInstall) {
       log('依赖清单有变化，执行 npm install')
       await npmInstall(plan.installDir, log, NPM_INSTALL_MS)
@@ -111,6 +112,49 @@ export async function copyTree(stagedDir, installDir, log = () => {}) {
   }
   await walk('')
   return added
+}
+
+/**
+ * 删除新版本已经删掉的旧托管文件（`plan.removedPaths`）。
+ * 路径再校验一次：只认相对路径，不带 `..` / 盘符 / 根路径。
+ */
+export async function removeObsolete(plan, log = () => {}) {
+  const removed = []
+  for (const relative of plan.removedPaths ?? []) {
+    if (!isSafeRelative(relative)) {
+      log(`跳过不安全的删除路径：${relative}`)
+      continue
+    }
+    const target = path.join(plan.installDir, relative)
+    if (!existsSync(target)) continue
+    await fs.rm(target, { force: true }).catch(() => undefined)
+    removed.push(relative)
+    await pruneEmptyParents(plan.installDir, path.dirname(target))
+  }
+  if (removed.length > 0) log(`删除旧版本文件：${removed.length} 个`)
+  return removed
+}
+
+function isSafeRelative(relative) {
+  if (typeof relative !== 'string') return false
+  const normalized = relative.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return false
+  return !normalized.split('/').includes('..')
+}
+
+/** 删掉旧文件后留下的空目录一并收走，但不碰安装目录本身 */
+async function pruneEmptyParents(installDir, startDir) {
+  let current = startDir
+  for (;;) {
+    const relative = path.relative(installDir, current)
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
+    try {
+      await fs.rmdir(current)
+    } catch {
+      return
+    }
+    current = path.dirname(current)
+  }
 }
 
 export async function restoreBackup(backupDir, installDir, added, log = () => {}) {

@@ -26,6 +26,7 @@ import {
 } from './inbound-harness.js'
 
 const ROUND_START = '2026-01-01T00:00:00.000Z'
+const REWOUND = '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。'
 
 function msg(text: string): InboundMessage {
   return {
@@ -155,11 +156,12 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
       since: ROUND_START,
       excludeSourceIds: ['stop-ack:om_9', 'stop:om_9'],
     })
+    // 撤回结果不播报（飞书自己会提示撤回了消息），只留结论与重发
     const text = resultText(h)
-    expect(text).toContain('已撤回 2 条本轮消息')
-    expect(text).toContain('请把要重做的需求重新发送一遍')
-    // 回退本身没有被撤回失败拖累
-    expect(text).toContain('文件已还原到这一轮开始前')
+    expect(text).toBe(
+      '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
+    )
+    expect(text).not.toContain('已撤回')
   })
 
   it('/回退 走同一条 Handler，回执保留用户实际输入', async () => {
@@ -175,13 +177,15 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
     expect((ack?.[0] as { text?: string } | undefined)?.text).toContain('/回退')
   })
 
-  it('本轮没有消息可撤时如实说，不报成撤回失败', async () => {
+  it('本轮没有消息可撤时也不播报撤回结果，只给结论', async () => {
     const recall = vi.fn(async () => recallResult())
     const h = harness(recall)
 
     await handleInbound(h.deps, msg('/stop'))
 
-    expect(resultText(h)).toContain('本轮没有可撤回的飞书消息')
+    expect(resultText(h)).toBe(
+      '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
+    )
   })
 })
 
@@ -201,10 +205,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
 
     await handleInbound(h.deps, msg('/stop'))
 
-    const text = resultText(h)
-    expect(text).toContain('已撤回 1 条本轮消息')
-    expect(text).toContain('2 条未撤回')
-    expect(text).toContain('请把要重做的需求重新发送一遍')
+    expect(resultText(h)).toBe(REWOUND)
   })
 
   it('撤回抛错：回退结论照常播报，撤回失败单独说', async () => {
@@ -215,10 +216,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
 
     await handleInbound(h.deps, msg('/stop'))
 
-    const text = resultText(h)
-    expect(text).toContain('文件已还原到这一轮开始前')
-    expect(text).toContain('本轮消息撤回失败')
-    expect(text).toContain('feishu down')
+    expect(resultText(h)).toBe(REWOUND)
   })
 
   it('撤回未接入：如实说未接入，仍提示重发', async () => {
@@ -234,9 +232,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
 
     await handleInbound(h.deps, msg('/stop'))
 
-    const text = resultText(h)
-    expect(text).toContain('撤回未接入')
-    expect(text).toContain('请把要重做的需求重新发送一遍')
+    expect(resultText(h)).toBe(REWOUND)
   })
 
   it('拿不到本轮起点：不猜时间窗口，撤回零条并如实说', async () => {
@@ -250,8 +246,8 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
 
     expect(recall).not.toHaveBeenCalled()
     const text = resultText(h)
-    expect(text).toContain('无法确定本轮起点')
-    expect(text).toContain('请把要重做的需求重新发送一遍')
+    expect(text).toContain('已中止，但本轮起点与工作区快照都不可用，未回退文件。')
+    expect(text).toContain('👉 处理完上面的问题后，请把要重做的需求重新发送一遍。')
   })
 })
 
@@ -275,9 +271,7 @@ describe('ORC-UNDO-03 已完成的轮次也能回退', () => {
     expect(recall).toHaveBeenCalledWith(
       expect.objectContaining({ projectId: PROJECT, taskId: TASK, since: ROUND_START }),
     )
-    const text = resultText(h)
-    expect(text).toContain('会话已回退')
-    expect(text).toContain('已撤回 1 条本轮消息')
+    expect(resultText(h)).toBe(REWOUND)
   })
 })
 
@@ -327,7 +321,7 @@ describe('ORC-UNDO-04 撤回服务启动卡时停掉已启动的进程', () => {
     await handleInbound(h.deps, msg('/undo'))
 
     const text = resultText(h)
-    expect(text).toContain('已撤回 1 条本轮消息')
+    expect(text).toContain('文件已还原到这一轮开始前')
     expect(text).toContain('停止服务失败')
     expect(text).toContain('taskkill failed')
   })

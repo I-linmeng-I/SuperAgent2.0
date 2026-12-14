@@ -433,7 +433,7 @@ interface TranscriptPort {
 | `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
 | `/reject`（别名 `/驳回`）           | `task`    | 否         | 驳回当前任务：丢弃工作区、作废任务，见 §4.2.1                                                                                                                                                                                                              |
 | `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
-| `/status`                            | `task`    | 否         | 阶段、当前棒、计数器、未结事项（话题外发回作用域提示，不再静默）                                                                                                                                   |
+| `/status`                            | `task`    | 否         | 当前角色与重开 / 驳回计数、运行状态、最近一轮、最近交接是否已播报、下一步、临时工作目录（话题外发回作用域提示，不再静默）                                                                                                                                   |
 | `/help`                              | 任意        | 否         | 指令清单（面板 `/help` 页同一份注册表）                                                                                                                                                          |
 | `/perms`                             | `project` | 否         | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。**只列缺失项**（scope / 事件订阅 / 卡片回调），齐全时只回一行通过                                |
 | `/outbox`                            | `project` | 否         | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`）                                                                                                                                |
@@ -464,13 +464,13 @@ interface TranscriptPort {
 
    - 只撤机器人自己发的消息（飞书限制）；播报卡、服务启动卡、合并卡、产物图/文件一视同仁。
    - `sourceId` 为 `stop-ack:<msgId>` / `stop:<msgId>` 的回执排除，不把自己撤掉。
-   - 超过管理员设置的撤回时限（常见 24 h）会失败；撤回失败**不推翻**回退结论，只如实报「N 条未撤回」。
-   - 拿不到本棒快照时间（快照已被上一次中止消费 / 本轮没有快照）时不猜窗口，明确说「无法确定本轮起点，未撤回」。
+   - 超过管理员设置的撤回时限（常见 24 h）会失败；撤回失败**不推翻**回退结论，也不播报（飞书侧自会提示撤回了一条消息）。
+   - 拿不到本棒快照时间（快照已被上一次中止消费 / 本轮没有快照）时不猜窗口，本轮直接不撤回。
    - 断网时本来就发不出飞书消息，**不做积压撤销**（用户明确划为非目标）。
 4. **停掉本轮启动的服务**：撤回结果里 `serviceCards > 0`（服务卡带 `sourceId = service-card:<handoffSeq>`）时，按章程 `web_port` 调 `killPortOwner` 停掉监听进程。没有发过服务卡就**不动**任务端口，避免误杀上一轮仍在跑的服务。
 5. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
 6. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户中止'`。
-7. 话题内回一行：回退结论 + 撤回条数 + 停服务结果 + `👉 请把要重做的需求重新发送一遍。`
+7. 话题内回一行：回退结论（成功且文件已还原时为 `已中止并回退本轮回复，文件已还原到这一轮开始前。`，其余情况为 `rewind.note`）+ 停服务异常 / 审计回退失败（有才说）+ `👉 请把要重做的需求重新发送一遍。`（回退没做成时改为 `👉 处理完上面的问题后，请把要重做的需求重新发送一遍。`）。撤回条数不播报。
 8. 释放任务锁，**不自动派活**。
 
 设计要点：
@@ -516,7 +516,7 @@ interface TranscriptPort {
 8. `continueTask` 用合并后的正文重发，不再 `appendTurn`；合成消息不加任何修饰标记。
 9. 成功时话题里只回一句 `已把这句话并进原需求，重新发送。`：回退细节、撤回条数、停服务结果与任务目录提示都不拼进这条播报，用户只关心「话有没有并进去」。
 
-**回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时，播报里写清「这句话没有自动重发」并让用户改用 `/stop` 或整段重发 —— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
+**回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时统一回两行 `这一轮已经中止，但自动插话失败了。` / `👉 可以发 /stop 先回退再发一遍完整的消息。`（具体原因只进日志）—— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
 
 实现：`src/flows/inbound.ts` 的 `inFlightStage` / `interjectIntoRunningWorker`，接线在 `handleInbound`（初始化任务与普通任务两条路同一处）。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..03）。
 
@@ -546,7 +546,7 @@ interface TranscriptPort {
 3. `hard` / `all` 才动 worktree；`plain` 只提示：`worktree 有 N 个未提交改动，保留。如需丢弃用 /reset hard`。
 4. 首轮注入：`[重开上下文] 用户要求重开整个任务。任务章程如下；<deviation_patterns>。从入口角色 ${entryAgent} 重新开始。`（**不带**旧历史、不带旧的工人产出）
 5. 若 `deviation_patterns` 非空，**自动进入复述短轮**（§7.2），避免重开后立刻再偏。
-6. 话题内回：`已重开。新会话已建立，章程与门禁清单保留。`；若有保留的偏离模式，追加一行 `保留 N 条偏离模式备忘：①… ②…（如需清除用 /reset all purge）`。
+6. 话题内回一张与建单开场**同规格**的卡片（`sendWorktreeCard`：无标题栏、正文 `withOpeningNotice`、底部「📂 打开工作目录」按钮）：开头句换成 `已重开（{档位}）。新会话已建立。`，其余使用说明与目录不变。
 
 设计取舍（用户 2026-11-27 定）：`/reset all` **默认保留** `deviation_patterns`。理由：它是「机器的失败记忆」，`confirmed_facts` 是「人的意图」；用户 `/reset` 时通常想重述意图，不一定想丢掉「上次那台机器怎么错的」。保留但显式播报，用户一眼能判断要不要用 `/reset all purge` 彻底清。
 
@@ -676,15 +676,9 @@ interface TranscriptPort {
 | 人工追加条目       | `[planner] 清单追加 C4：{item}`                                                              |
 | 偏离模式累积       | `[planner] 偏离模式备忘：{pattern}`                                                          |
 
-**任务目录提示**（2026-12-04；2026-12-13 建单开场换成使用说明）：`/reset`、`/status`、`/stop`、`/force-settle` 失败回执，合并冲突播报与合并卡冲突块，仍在**原有文案尾部**追加同一句（`worktreeNotice`，`src/flows/worktree-notice.ts`）：
+**任务目录提示**（2026-12-13 收敛）：只在几处出现 —— 建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（`src/flows/worktree-notice.ts`）把目录和常用操作一次讲清；合并卡冲突块直接写路径；冲突自动修复未完成那条文本（`src/flows/merge-decision.ts`）也带路径；`/status` 末尾只留一行 `临时工作目录：<path>`。其余播报（`/stop`、插话失败、`/force-settle` 失败 / 发卡回执、偏离重开、合并冲突自动启动那条）**不再追加目录句**，基线脏只发卡，不再补文本；旧 `worktreeNotice` / `withWorktreeNotice` 已删。
 
-```markdown
-为了保证安全性，本次任务的实际目录：
-`<worktree 绝对路径>`
-可直接进入查看 / 修改。任务完成后会写回原仓库目录或抛弃；
-```
-
-建单开场（含初始化任务）改用 `withOpeningNotice`（同一文件），把目录和常用操作一次讲清，markdown 形态：
+建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（同一文件），markdown 形态：
 
 ```markdown
 ### 为了保证独立安全性，本次任务的实际目录：
@@ -703,7 +697,7 @@ interface TranscriptPort {
 
 纯文本降级形态去掉全部 markdown 装饰：无 `###` / `**` / 反引号，`其他常用操作` 的反引号说明改全角括号，列表去掉 `- `。
 
-建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：正文是开场语境加 `withOpeningNotice` 的 markdown 形态（见上），路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时降级重发**纯文本**（无 markdown 装饰）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
+建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：正文是开场语境加 `withOpeningNotice` 的 markdown 形态（见上），路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时由通信层统一降级重发**纯文本**（见 §9.2.1「卡片被拒的纯文本降级」）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
 
 面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。飞书的建单开场卡给了同一个动作的按钮版（`open-worktree`），走的是 `src/index.ts` 的 `card_action` 分发、调同一个 `openDirectoryInSystem`，故「不能隐藏窗口」这条约束对两边同时生效。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
 
@@ -1201,6 +1195,8 @@ flowchart LR
 
 **已验证（2026-12-06）**：`npx tsx tests/live/thinking-probe.ts` → `[PASS] THK-01`（exit 0）。BYOK `deepseek-flash` 两次实测均收到 1 个完整推理块（9698 字 / 24.4 s；1435 字 / 38.7 s）。注意该模型的推理是**英文内部独白**（「The user asks in Chinese: …」），播报附的末尾 300 字可能仍是英文；不返回推理的 provider 会自动降级为「最近工具 + 文本尾部」，播报仍可用。单测 `tests/domain/progress-note.test.ts`、`tests/flows/progress-report.test.ts`。
 
+**卡片被拒的纯文本降级**（2026-12-14）：所有卡片（合并卡 / 基线卡 / 权限卡 / 播报卡 / 熔断与报错卡 / 思考卡）统一在通信层 `src/lark/client.ts` 的 `sendMessage` card 分支兜底 —— 建卡、按 cardId 发、按原始 card 对象发三条路全失败时，用 `src/lark/card-text.ts` 的 `cardToPlainText` 把卡面文字按上屏顺序取出并去掉全部 markdown 标记（`<font>`、标题、引用、分隔线、列表前缀、行内反引号、`**`、链接、代码围栏行），再以 `msg_type: text` 重发。纯文本也发不出去时上抛原错误，由 outbox 重试 / 死信；卡片转换出来是空串时上抛原卡错误，不发空消息。`updateMessageId` 流式更新不降级。测试：`tests/lark/card-text.test.ts`（4 例）、`tests/lark/client-card-fallback.test.ts`（`B4-6/7/8`）。
+
 ### 9.3 报错卡片全覆盖（`flows/notify.ts` 唯一出口）
 
 | 编号 | 场景                                 | 卡片                                                                     | 按钮                       |
@@ -1255,8 +1251,8 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 合并，未发卡、未结单」外加一条误导性的「请把原目录修改的新文件覆盖掉任务工作区的旧文件」，
 而卡片的「提交 / 丢弃基线改动并合并」按钮早就存在。现在 `settle.ts` 在同一个出口
 `notify.sendBaselineCard` 并返回 `SettleTaskResult.status = 'blocked'`（新增，与 `failed` 分开：
-这不是错误，点一下卡就能继续），`/force-settle` 据此播报「⚠️ 未结单：…已发「基线处理」卡」，
-不再走失败建议；面板拿到同一句话当回执。`settleFailureAdvice` 里那句「覆盖旧文件」一并删掉
+这不是错误，点一下卡就能继续）。`/force-settle` 拿到 `blocked` 不再补文本（基线处理卡自己
+已把「提交 / 丢弃后合并」讲清），面板拿 `result.message` 当回执。`settleFailureAdvice` 里那句「覆盖旧文件」一并删掉
 —— 基线脏有自助卡、真冲突有修复轮，剩下的失败没有一条靠手工覆盖文件能解决。
 测试：`tests/git/merge-base-into-worktree.test.ts`、`tests/flows/merge-decision.test.ts`（`MD-11`）、
 `tests/lark/merge-card.test.ts`（`MERGE-CARD-09`）、`tests/flows/settle.test.ts`（`SETTLE-10`）、

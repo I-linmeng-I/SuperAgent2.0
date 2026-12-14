@@ -69,6 +69,8 @@ export interface ApplyPlan {
   pid: number
   /** `package-lock.json` 变了才跑 npm install */
   needsInstall: boolean
+  /** 新版本已经删掉的旧托管文件（相对路径）：复制新文件后删除，回滚时从备份恢复 */
+  removedPaths: string[]
 }
 
 /** 面板依赖的最小更新能力（`UpdateService` 结构上满足它） */

@@ -23,6 +23,7 @@ export const UPDATE_MANAGED_PATHS = [
   'README.md',
   'LICENSE',
   'AGENTS.md',
+  'update-manifest.json',
 ] as const
 
 /** 在被管路径里也不打包的子路径（私人草稿等） */

@@ -950,6 +950,19 @@ export class Notifier {
   }
 
   /**
+   * 与建单开场同规格的目录卡（`/reset` 用）：不出标题栏，正文 markdown，
+   * 只带一个「打开工作目录」按钮。
+   */
+  async sendWorktreeCard(input: { projectId: string; taskId: string; body: string }): Promise<void> {
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      body: input.body,
+      buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
+    })
+  }
+
+  /**
    * 发「基线工作区待处理」卡：git 因基线脏拒绝合并时，让用户选提交还是丢弃。
    *
    * 不是审批卡 —— 按钮换成两个自助选项，回复同一个任务，点了就继续合并。

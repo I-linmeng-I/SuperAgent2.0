@@ -48,12 +48,36 @@ class FakeChannel {
   }
 }
 
-function makeClient(): { client: RealLarkBotClient; channel: FakeChannel } {
+function makeClient(
+  channel: FakeChannel = new FakeChannel(),
+): { client: RealLarkBotClient; channel: FakeChannel } {
   const client = new RealLarkBotClient({ appId: 'cli_test', appSecret: 'sec_test' })
-  const channel = new FakeChannel()
   // 构造器内部自建 channel（无网络动作）；测试直接替换成假实现。
   ;(client as unknown as { channel: FakeChannel }).channel = channel
   return { client, channel }
+}
+
+/** 卡片路径（createCard / cardId / raw card）全被拒收，纯文本照常走 */
+class CardRejectingChannel extends FakeChannel {
+  async createCard(): Promise<{ cardId: string }> {
+    throw new Error('card rejected')
+  }
+
+  async send(chatId: string, payload: Record<string, unknown>, opts?: unknown) {
+    if ('cardId' in payload || 'card' in payload) throw new Error('card rejected')
+    return super.send(chatId, payload, opts)
+  }
+}
+
+/** 连纯文本都被拒收 */
+class RejectAllChannel extends FakeChannel {
+  async createCard(): Promise<{ cardId: string }> {
+    throw new Error('card rejected')
+  }
+
+  async send(): Promise<{ messageId: string }> {
+    throw new Error('all rejected')
+  }
 }
 
 function cardMessage(content: string | object, extra: Partial<OutboundMessage> = {}): OutboundMessage {
@@ -118,5 +142,51 @@ describe('lark/client sendMessage 卡片兜底（B4）', () => {
     expect(channel.cardUpdates).toHaveLength(0)
     expect(channel.cardIdUpdates).toHaveLength(0)
     expect(channel.sends[0]?.payload).toEqual({ text: 'bad json' })
+  })
+
+  it('B4-6: 卡片三层都被拒收 → 降级纯文本，文字在且无 markdown 标记', async () => {
+    const channel = new CardRejectingChannel()
+    const { client } = makeClient(channel)
+    const card = {
+      header: { title: { tag: 'plain_text', content: '合并确认' } },
+      body: {
+        elements: [
+          { tag: 'markdown', content: '**已通过门禁**，见 `src/a.ts`' },
+          { tag: 'hr' },
+          {
+            tag: 'column_set',
+            columns: [
+              {
+                tag: 'column',
+                elements: [{ tag: 'button', text: { tag: 'plain_text', content: '批准合并' } }],
+              },
+            ],
+          },
+        ],
+      },
+    }
+
+    const res = await client.sendMessage(cardMessage(card))
+
+    expect(res.messageId).toBe('om_fake_1')
+    expect(channel.created).toHaveLength(0)
+    expect(channel.sends).toHaveLength(1)
+    expect(channel.sends[0]?.payload).toEqual({ text: '合并确认\n已通过门禁，见 src/a.ts\n批准合并' })
+  })
+
+  it('B4-7: 纯文本也被拒收 → 上抛原错误，不静默丢弃', async () => {
+    const { client } = makeClient(new RejectAllChannel())
+
+    const card = { body: { elements: [{ tag: 'markdown', content: '正文' }] } }
+
+    await expect(client.sendMessage(cardMessage(card))).rejects.toThrow('all rejected')
+  })
+
+  it('B4-8: 卡片里取不出文字 → 上抛卡片发送失败，不发空文本', async () => {
+    const channel = new CardRejectingChannel()
+    const { client } = makeClient(channel)
+
+    await expect(client.sendMessage(cardMessage({}))).rejects.toThrow('card rejected')
+    expect(channel.sends).toHaveLength(0)
   })
 })
