@@ -720,13 +720,14 @@ async function interjectIntoRunningWorker(
 
   // 与 `/stop` 同理：回退与重发必须排队 —— 被打断那一轮可能仍在收尾、仍在写轮次与流水。
   await deps.director.run(taskId, async () => {
-    const say = async (body: string): Promise<void> => {
+    const say = async (body: string, withNotice = true): Promise<void> => {
       await deps.notify
         .sendText({
           projectId: msg.projectId,
           taskId,
           sourceId: `steer:${msg.messageId}`,
-          text: withWorktreeNotice(body, deps.worktreePathFor(msg.projectId, taskId)),
+          // 成功时只发这一句：用户此刻只关心「话有没有并进去」，回退细节与目录提示都是噪声。
+          text: withNotice ? withWorktreeNotice(body, deps.worktreePathFor(msg.projectId, taskId)) : body,
           ...mentionField(msg),
         })
         .catch(reportFailure(deps, msg, taskId, '插话结果播报'))
@@ -774,14 +775,7 @@ async function interjectIntoRunningWorker(
       reason: rewind.note,
       ...(merged ? { sourceTurnSeq: merged.turnSeq } : {}),
     })
-    await say(
-      [
-        rewind.note,
-        recall.note,
-        ...(serviceNote ? [serviceNote] : []),
-        '已把这句话并进原需求，重新开工。',
-      ].join('\n'),
-    )
+    await say('已把这句话并进原需求，重新发送。', false)
 
     // 不写 `waiting_user`：这里不是「等用户」，是立刻重开一棒；`continueTask` 自己会把
     // 非 active 的 phase 拉回 active。合并失败（最后一条已不是用户轮次）时退化成新增一条。

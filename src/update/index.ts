@@ -1,24 +1,34 @@
 /**
- * 一键更新：检测（版本清单）→ 下载（可暂停 / 续传）→ 安装并重启。
+ * 一键更新：检测（Release 最新 tag）→ 下载（源码归档）→ 安装并重启。
  *
- * 设计取舍：
- * - **检测只看版本号**，不看 git 提交：解压安装的目录没有 `.git`，git fetch 在国内也不稳。
- * - **安装一律走整包 zip**：一份包跨平台，不维护增量；解压在进程内完成并严格按白名单过滤，
- *   覆盖与重启交给独立更新进程（`apply.mjs`），这样正在运行的代码和依赖不会自己覆盖自己。
- * - **下载完先落盘再退出**：下载失败时用户只是白等，不会停服。
+ * 几条硬约定：
+ * - **源先 GitHub，探测不通再 Gitee**（`tryGithub` 失败/超时才回退；GitHub 正常返回
+ *   404 表示「还没发 Release」，不拿 Gitee 的旧版本冒充）。
+ * - **不自己打包**：直接下 Release 自动生成的源码归档 zip（GitHub `zipball_url` /
+ *   Gitee `archive/refs/tags/<tag>.zip`）。
+ * - **不比对三段版本**：最新 tag 去掉 `v` 与「已安装 tag」字符串不同，就是有更新。
+ * - **检查前、安装前都重新探测一次**；下载失败再试另一个源的同一 tag。
+ * - 覆盖范围严格按 `paths.ts` 白名单，`data/`、`node_modules/`、`.git/` 永不碰。
  *
- * 服务器侧要放什么、清单怎么写，见 `docs/update.md`。
+ * 发版方式与排错见 `docs/update.md`。
  */
 
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { closeSync, createReadStream, existsSync, openSync } from 'node:fs'
+import { closeSync, existsSync, openSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import AdmZip from 'adm-zip'
 
 import { UPDATE_MANAGED_PATHS, isUpdatablePath } from './paths.js'
+import {
+  UPDATE_SOURCE,
+  giteeArchiveUrl,
+  giteeLatestReleaseApiUrl,
+  githubArchiveUrl,
+  githubLatestReleaseApiUrl,
+  type UpdateSource,
+} from './source.js'
 import type {
   ApplyPlan,
   PanelUpdateController,
@@ -31,8 +41,13 @@ import type {
 /** 从 `src/update/index.ts` 推回安装目录（程序源码树根） */
 export const DEFAULT_INSTALL_DIR = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 
-/** 面板默认等待多久算「清单拉取失败」 */
-const MANIFEST_TIMEOUT_MS = 15_000
+/** 拉 Release 的超时：GitHub 慢的时候不能把面板卡住 */
+const RELEASE_TIMEOUT_MS = 10_000
+
+/** 自动检查的最小间隔：未登录的 GitHub / Gitee 都是 60 次/小时，面板反复刷新不该打光额度 */
+const AUTO_CHECK_INTERVAL_MS = 60_000
+
+const USER_AGENT = 'SuperAgent-Updater'
 
 export type CleanCheck = { ok: true } | { ok: false; reason: string }
 
@@ -44,38 +59,50 @@ export interface UpdateServiceOptions {
   currentVersion?: string
   /** 面板端口（更新器探活用） */
   panelPort: number
+  /** 发布仓坐标；缺省 `UPDATE_SOURCE`，测试可换 */
+  source?: UpdateSource
   fetchImpl?: typeof fetch
   now?: () => number
-  /** 首次检测到某个新版本时调用一次（飞书推送），同一版本只推一次 */
+  /** 发现新 tag 时调用一次（飞书推送），同一个 tag 只推一次 */
   notify?: (view: UpdateView) => Promise<void> | void
   /** 拉起外部更新进程；缺省用当前 Node 跑 `apply.mjs` */
   launchUpdater?: (plan: ApplyPlan, planPath: string) => Promise<void>
   /** 关停服务并退出当前进程；缺省 `process.exit(0)` */
   exitProcess?: () => Promise<void>
-  /** 读清单地址；缺省读 `data/config.json` 的 `update.manifestUrl` */
-  resolveManifestUrl?: () => Promise<string | undefined>
   /** 覆盖前的安全检查；缺省：安装目录是 git 仓库且工作区脏就拒绝 */
   assertCleanInstall?: () => Promise<CleanCheck>
+}
+
+/** 落盘的小状态：已安装 tag、已通知 tag、GitHub 上见过的最新 tag */
+export interface UpdateState {
+  installedTag?: string
+  notifiedTag?: string
+  /**
+   * GitHub 上见过的最新 tag。
+   *
+   * GitHub 暂时连不上、只能回退 Gitee 时，用它挡住「Gitee 记得更新，版本更旧」的降级：
+   * Gitee 的 tag 和它不一致就不提供更新。
+   */
+  knownLatestTag?: string
 }
 
 export class UpdateService implements PanelUpdateController {
   private readonly dataDir: string
   private readonly installDir: string
   private readonly currentVersion: string
+  private readonly source: UpdateSource
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
 
   private phase: UpdatePhase = 'idle'
   private manifest: UpdateManifest | undefined
-  private manifestUrl: string | undefined
   private received = 0
   private total: number | undefined
   private error: string | undefined
   private errorStage: UpdateErrorStage | undefined
   private checkedAt: number | undefined
   private downloadVersion: string | undefined
-  private notifiedVersion: string | undefined
-  private notifiedLoaded = false
+  private installedTagValue: string | undefined
   private applying = false
   private abort: AbortController | undefined
   private downloadTask: Promise<void> | undefined
@@ -85,19 +112,18 @@ export class UpdateService implements PanelUpdateController {
     this.dataDir = path.resolve(options.dataDir)
     this.installDir = path.resolve(options.installDir ?? DEFAULT_INSTALL_DIR)
     this.currentVersion = options.currentVersion ?? '0.0.0'
+    this.source = options.source ?? UPDATE_SOURCE
     this.fetchImpl = options.fetchImpl ?? fetch
     this.now = options.now ?? (() => Date.now())
   }
 
   view(): UpdateView {
     return {
-      configured: this.manifestUrl !== undefined,
+      configured: true,
       current: this.currentVersion,
       ...(this.manifest ? { latest: this.manifest.version } : {}),
-      available:
-        this.manifest !== undefined && compareVersions(this.manifest.version, this.currentVersion) > 0,
+      available: this.manifest !== undefined,
       ...(this.manifest?.notes ? { notes: this.manifest.notes } : {}),
-      ...(this.manifest?.publishedAt ? { publishedAt: this.manifest.publishedAt } : {}),
       phase: this.phase,
       received: this.received,
       ...(this.total !== undefined ? { total: this.total } : {}),
@@ -118,8 +144,19 @@ export class UpdateService implements PanelUpdateController {
     this.errorStage = undefined
   }
 
-  async check(): Promise<UpdateView> {
+  async check(options: { force?: boolean } = {}): Promise<UpdateView> {
     if (this.checkTask) return this.checkTask
+    if (this.phase === 'downloading' || this.phase === 'applying') return this.view()
+    // 自动检查有 60 秒地板；手动点按钮带 force，永远真查。
+    if (
+      !options.force &&
+      this.checkedAt !== undefined &&
+      this.phase !== 'error' &&
+      this.phase !== 'paused' &&
+      this.now() - this.checkedAt < AUTO_CHECK_INTERVAL_MS
+    ) {
+      return this.view()
+    }
     this.checkTask = this.runCheck().finally(() => {
       this.checkTask = undefined
     })
@@ -128,32 +165,54 @@ export class UpdateService implements PanelUpdateController {
 
   async start(): Promise<UpdateView> {
     if (this.applying || this.phase === 'downloading') return this.view()
-    // 上一段下载若还在收尾（暂停后立刻点继续），先等它彻底结束，
-    // 否则它的 finally 会把新的 AbortController 清掉。
+    // 上一段下载若还在收尾（暂停后立刻点继续），先等它彻底结束
     if (this.downloadTask) await this.downloadTask.catch(() => undefined)
-    const manifest = this.manifest
-    if (!manifest) {
-      this.fail('download', '还没有检测到新版本，先点一次检查更新')
+
+    // 「安装之前 ping 一下」：重新探测源，GitHub 不通就换 Gitee
+    const fresh = await this.resolveRelease()
+    if (fresh === 'down') {
+      this.fail('download', 'GitHub 和 Gitee 现在都连不上，稍后再试')
       return this.view()
     }
-    if (!isUpdatablePackage(manifest)) {
-      this.fail('download', '更新清单里的包校验信息不完整（缺 sha256）')
+    if (!fresh) {
+      this.fail('download', '两个源都没有可用的 Release')
       return this.view()
     }
+    if (typeof fresh === 'object' && 'stale' in fresh) {
+      this.fail(
+        'download',
+        `Gitee 上的版本落后于已知最新 ${fresh.stale}，GitHub 暂时连不上；稍后再试`,
+      )
+      return this.view()
+    }
+    if (this.manifest && this.manifest.version !== fresh.version) {
+      // 检测之后源变了（例如 GitHub 掉线、Gitee 是另一个版本）：不偷偷换版本，要求重新检查
+      this.manifest = undefined
+      this.fail('download', '更新源在检测后换了一个版本（GitHub 不可用时会回退 Gitee），请重新检查')
+      return this.view()
+    }
+    this.manifest = fresh
+    if (fresh.version === (await this.installedTag())) {
+      this.clearError()
+      this.manifest = undefined
+      this.phase = 'idle'
+      return this.view()
+    }
+
     const clean = await (this.options.assertCleanInstall ?? (() => assertCleanInstall(this.installDir)))()
     if (!clean.ok) {
       this.fail('download', clean.reason)
       return this.view()
     }
+
     this.clearError()
-    this.downloadVersion = manifest.version
-    const partial = await statSize(this.downloadFile(manifest.version))
-    this.received = partial
-    this.total = manifest.package.size ?? (partial > 0 ? undefined : this.total)
+    this.downloadVersion = fresh.version
+    this.received = 0
+    this.total = undefined
     this.phase = 'downloading'
     const abort = new AbortController()
     this.abort = abort
-    const task: Promise<void> = this.runDownload(manifest, abort)
+    const task: Promise<void> = this.runDownload(fresh, abort)
       .catch((error: unknown) => {
         if (isAbortError(error)) {
           this.phase = 'paused'
@@ -178,121 +237,211 @@ export class UpdateService implements PanelUpdateController {
   }
 
   // ---------------------------------------------------------------------------
-  // 检测
+  // 检测：GitHub 优先，探测不通再 Gitee
   // ---------------------------------------------------------------------------
 
   private async runCheck(): Promise<UpdateView> {
-    const busy = this.phase === 'downloading' || this.applying
-    if (!busy) this.phase = 'checking'
+    this.phase = 'checking'
     try {
-      const url = await (
-        this.options.resolveManifestUrl ?? (() => readConfiguredManifestUrl(this.dataDir))
-      )()
-      this.manifestUrl = url
-      if (!url) {
-        if (!busy) this.phase = 'idle'
+      const release = await this.resolveRelease()
+      this.checkedAt = this.now()
+      if (release === 'down') {
         this.manifest = undefined
+        this.fail('check', 'GitHub 和 Gitee 现在都连不上')
+        return this.view()
+      }
+      if (release && typeof release === 'object' && 'stale' in release) {
+        this.manifest = undefined
+        this.fail(
+          'check',
+          `Gitee 上的版本落后于已知最新 ${release.stale}，GitHub 暂时连不上；稍后再试（不提供降级）`,
+        )
+        return this.view()
+      }
+      if (!release) {
+        this.manifest = undefined
+        this.phase = 'idle'
         this.clearError()
         return this.view()
       }
-      const response = await this.fetchImpl(url, {
-        headers: { accept: 'application/json', 'cache-control': 'no-cache' },
-        signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS),
-      })
-      if (!response.ok) throw new Error(`更新清单返回 HTTP ${response.status}`)
-      const manifest = parseManifest(await response.json())
-      const changed = this.downloadVersion !== manifest.version
-      this.manifest = manifest
-      this.checkedAt = this.now()
+      this.manifest = release
+      const installed = await this.installedTag()
+      const available = release.version !== installed
+      if (!available) this.manifest = undefined
       this.clearError()
-      if (this.phase === 'paused' && changed) {
-        this.phase = 'idle'
-        this.received = 0
-        this.total = undefined
-      } else if (!busy && this.phase !== 'paused') {
-        this.phase = 'idle'
-      }
-      if (compareVersions(manifest.version, this.currentVersion) > 0) await this.notifyOnce()
+      this.phase = 'idle'
+      if (available) await this.notifyOnce()
       return this.view()
     } catch (error: unknown) {
-      if (!busy) this.fail('check', errorMessage(error))
+      this.fail('check', errorMessage(error))
       this.checkedAt = this.now()
       return this.view()
     }
   }
 
-  /** 同一版本只推一次飞书：靠 `data/update/state.json` 记已通知版本 */
+  /**
+   * 解析最新 Release。
+   *
+   * - `UpdateManifest`：拿到了
+   * - `undefined`：源可用，但没有 Release（或只有 prerelease）
+   * - `'down'`：两个源都探测不通
+   * - `{ stale }`：GitHub 不通，Gitee 的 tag 又落后于 GitHub 上见过的最新版本（不提供降级）
+   */
+  private async resolveRelease(): Promise<UpdateManifest | 'down' | { stale: string } | undefined> {
+    const github = await this.tryGithub()
+    if (github !== 'down') return github
+    const gitee = await this.tryGitee()
+    if (gitee && gitee !== 'down') {
+      const state = await readUpdateState(this.dataDir)
+      if (state.knownLatestTag && normalizeTag(state.knownLatestTag) !== gitee.version) {
+        return { stale: state.knownLatestTag }
+      }
+    }
+    return gitee
+  }
+
+  private async tryGithub(): Promise<UpdateManifest | 'down' | undefined> {
+    let response: Response
+    try {
+      response = await this.fetchImpl(githubLatestReleaseApiUrl(this.source), {
+        headers: {
+          accept: 'application/vnd.github+json',
+          'user-agent': USER_AGENT,
+          'cache-control': 'no-cache',
+        },
+        signal: AbortSignal.timeout(RELEASE_TIMEOUT_MS),
+      })
+    } catch {
+      // 网络不通 / 超时 / 被墙：交给 Gitee
+      return 'down'
+    }
+    // 404 = 仓库在、但没发过 Release。这是「没有更新」，不是「源不可用」，
+    // 不能拿 Gitee 上可能更旧的版本冒充新版本。
+    if (response.status === 404) return undefined
+    if (!response.ok) return 'down'
+    let parsed: ParsedRelease
+    try {
+      parsed = parseGithubRelease(await response.json())
+    } catch {
+      return undefined
+    }
+    if (parsed.prerelease) return undefined
+    // 记下 GitHub 见过的最新 tag：GitHub 掉线时用它判断 Gitee 是不是已经落后
+    await writeUpdateState(this.dataDir, { knownLatestTag: parsed.tag }).catch(() => undefined)
+    return {
+      tag: parsed.tag,
+      version: parsed.version,
+      ...(parsed.notes ? { notes: parsed.notes } : {}),
+      zipUrl: parsed.zipUrl ?? githubArchiveUrl(parsed.tag, this.source),
+      fallbackZipUrl: giteeArchiveUrl(parsed.tag, this.source),
+      source: 'github',
+    }
+  }
+
+  private async tryGitee(): Promise<UpdateManifest | 'down' | undefined> {
+    let response: Response
+    try {
+      response = await this.fetchImpl(giteeLatestReleaseApiUrl(this.source), {
+        headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+        signal: AbortSignal.timeout(RELEASE_TIMEOUT_MS),
+      })
+    } catch {
+      return 'down'
+    }
+    if (response.status === 404) return undefined
+    if (!response.ok) return 'down'
+    let parsed: ParsedRelease
+    try {
+      parsed = parseGiteeRelease(await response.json())
+    } catch {
+      return undefined
+    }
+    if (parsed.prerelease) return undefined
+    return {
+      tag: parsed.tag,
+      version: parsed.version,
+      ...(parsed.notes ? { notes: parsed.notes } : {}),
+      zipUrl: parsed.zipUrl ?? giteeArchiveUrl(parsed.tag, this.source),
+      fallbackZipUrl: githubArchiveUrl(parsed.tag, this.source),
+      source: 'gitee',
+    }
+  }
+
+  /** 同一个 tag 只推一次飞书：靠 `data/update/state.json` 记已通知 tag */
   private async notifyOnce(): Promise<void> {
     const manifest = this.manifest
     if (!manifest) return
-    if (!this.notifiedLoaded) {
-      this.notifiedLoaded = true
-      this.notifiedVersion = await readNotifiedVersion(this.dataDir)
-    }
-    if (this.notifiedVersion === manifest.version) return
-    this.notifiedVersion = manifest.version
+    const state = await readUpdateState(this.dataDir)
+    if (state.notifiedTag && normalizeTag(state.notifiedTag) === manifest.version) return
     try {
       await this.options.notify?.(this.view())
     } catch (error: unknown) {
-      // 推送失败不挡检测：下一次检测会重试（写盘在推送之后）
-      this.notifiedVersion = undefined
+      // 推送失败不挡检测：下一次检测会重试
       console.warn('[update] 飞书推送失败（忽略）', errorMessage(error))
       return
     }
-    await writeNotifiedVersion(this.dataDir, manifest.version).catch(() => undefined)
+    await writeUpdateState(this.dataDir, { notifiedTag: manifest.tag }).catch(() => undefined)
+  }
+
+  private async installedTag(): Promise<string> {
+    if (this.installedTagValue === undefined) {
+      const state = await readUpdateState(this.dataDir)
+      this.installedTagValue = normalizeTag(state.installedTag ?? this.currentVersion)
+    }
+    return this.installedTagValue
   }
 
   // ---------------------------------------------------------------------------
-  // 下载（可暂停 / 续传，下完自动安装）
+  // 下载（源码归档；两个源都不支持断点，暂停后继续从头下）
   // ---------------------------------------------------------------------------
 
   private async runDownload(manifest: UpdateManifest, abort: AbortController): Promise<void> {
     const file = this.downloadFile(manifest.version)
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    let offset = await statSize(file)
-    if (manifest.package.size !== undefined && offset > manifest.package.size) {
-      await fs.rm(file, { force: true })
-      offset = 0
+    const candidates = [manifest.zipUrl, manifest.fallbackZipUrl].filter(
+      (url): url is string => typeof url === 'string' && url.length > 0,
+    )
+    let lastError: unknown
+    for (const [index, url] of candidates.entries()) {
+      try {
+        await this.downloadOne(url, file, abort)
+        await this.apply(manifest, file)
+        return
+      } catch (error: unknown) {
+        if (isAbortError(error)) throw error
+        lastError = error
+        // 主源下载失败：换另一个源的同一 tag 再试一次
+        if (index === candidates.length - 1) break
+        console.warn(`[update] 下载失败，换备用源：${errorMessage(error)}`)
+        this.received = 0
+        this.total = undefined
+      }
     }
-    this.received = offset
-    const base = this.manifestUrl
-    if (!base) throw new Error('更新清单地址不见了，请重新检测')
-    const target = resolvePackageUrl(manifest.package.url, base)
-    const headers: Record<string, string> = {
-      accept: 'application/octet-stream',
-      'cache-control': 'no-cache',
-    }
-    if (offset > 0) headers.range = `bytes=${offset}-`
-    let response = await this.fetchImpl(target, { headers, signal: abort.signal })
-    if (response.status === 416) {
-      // 服务器认为断点已越过末尾：文件是坏的，从头来
-      await fs.rm(file, { force: true })
-      offset = 0
-      this.received = 0
-      delete headers.range
-      response = await this.fetchImpl(target, { headers, signal: abort.signal })
-    }
-    if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
-    if (offset > 0 && response.status !== 206) {
-      // 服务器不支持 Range：只能丢掉断点重下
-      offset = 0
-      this.received = 0
-    }
-    let total = manifest.package.size
-    if (total === undefined) {
-      const length = Number(response.headers.get('content-length') ?? '')
-      if (Number.isFinite(length) && length > 0) total = offset + length
-    }
-    this.total = total
+    await fs.rm(file, { force: true }).catch(() => undefined)
+    throw lastError ?? new Error('下载失败')
+  }
 
-    const handle = await fs.open(file, offset > 0 ? 'a' : 'w')
+  private async downloadOne(url: string, file: string, abort: AbortController): Promise<void> {
+    const target = assertHttpUrl(url)
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    const response = await this.fetchImpl(target, {
+      headers: {
+        accept: 'application/zip, application/octet-stream',
+        'user-agent': USER_AGENT,
+        'cache-control': 'no-cache',
+      },
+      signal: abort.signal,
+    })
+    if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
+    this.received = 0
+    const length = Number(response.headers.get('content-length') ?? '')
+    this.total = Number.isFinite(length) && length > 0 ? length : undefined
+
+    const handle = await fs.open(file, 'w')
     let paused = false
     try {
       const reader = response.body?.getReader()
       if (!reader) throw new Error('下载响应没有正文')
       for (;;) {
-        // 暂停除了 abort 之外再看一眼状态：不同实现取消流的时机不一样，
-        // 这里多一道保险，保证暂停后不再往文件里写。
         if (this.phase !== 'downloading') {
           paused = true
           await reader.cancel().catch(() => undefined)
@@ -312,17 +461,7 @@ export class UpdateService implements PanelUpdateController {
     } finally {
       await handle.close()
     }
-    if (paused) return
-
-    const expected = manifest.package.sha256.trim().toLowerCase()
-    const actual = await sha256File(file)
-    if (actual !== expected) {
-      await fs.rm(file, { force: true })
-      this.received = 0
-      throw new Error('下载包校验失败（sha256 不一致），已删除，请重试')
-    }
-
-    await this.apply(manifest, file)
+    if (paused) throw abortError()
   }
 
   // ---------------------------------------------------------------------------
@@ -339,6 +478,8 @@ export class UpdateService implements PanelUpdateController {
       await launch(plan, planPath)
       await (this.options.exitProcess ?? (() => exitForUpdate()))()
     } catch (error: unknown) {
+      // 下载下来的归档坏了 / 解压失败：删掉，别让下一次继续用坏包
+      await fs.rm(zipPath, { force: true }).catch(() => undefined)
       this.applying = false
       this.fail('apply', errorMessage(error))
     }
@@ -352,18 +493,26 @@ export class UpdateService implements PanelUpdateController {
     await fs.rm(stagedDir, { recursive: true, force: true })
     await fs.mkdir(stagedDir, { recursive: true })
 
+    // Release 的源码归档外层还有一个根目录（`owner-repo-sha/` 或 `repo-tag/`），先剥掉。
+    // 只剥「所有条目共用的唯一首段」，避免把 `src/` 这种正常目录当壳剥掉。
     const zip = new AdmZip(zipPath)
+    const files = zip.getEntries().filter((entry) => !entry.isDirectory)
+    const names = files.map((entry) => entry.entryName.replace(/\\/g, '/'))
+    const roots = new Set(names.map((name) => name.split('/')[0] ?? ''))
+    const stripRoot =
+      roots.size === 1 && names.every((name) => name.includes('/')) ? `${[...roots][0]}/` : ''
+
     let extracted = 0
-    for (const entry of zip.getEntries()) {
-      if (entry.isDirectory) continue
-      const name = entry.entryName.replace(/\\/g, '/')
-      if (!isUpdatablePath(name)) continue
-      const target = path.join(stagedDir, name)
+    for (const [index, entry] of files.entries()) {
+      const name = names[index] ?? ''
+      const relative = stripRoot && name.startsWith(stripRoot) ? name.slice(stripRoot.length) : name
+      if (!isUpdatablePath(relative)) continue
+      const target = path.join(stagedDir, relative)
       await fs.mkdir(path.dirname(target), { recursive: true })
       await fs.writeFile(target, entry.getData())
       extracted += 1
     }
-    if (extracted === 0) throw new Error('更新包里没有可覆盖的文件，请检查打包内容')
+    if (extracted === 0) throw new Error('源码归档里没有可覆盖的文件，请检查 Release 的 tag')
 
     const stamp = new Date(this.now()).toISOString().replace(/[:.]/g, '-')
     const backupDir = path.join(
@@ -375,15 +524,8 @@ export class UpdateService implements PanelUpdateController {
     await fs.mkdir(backupDir, { recursive: true })
     for (const rel of UPDATE_MANAGED_PATHS) await copyManaged(this.installDir, rel, backupDir)
 
-    const needsInstall =
-      (await filesDiffer(
-        path.join(stagedDir, 'package.json'),
-        path.join(this.installDir, 'package.json'),
-      )) ||
-      (await filesDiffer(
-        path.join(stagedDir, 'package-lock.json'),
-        path.join(this.installDir, 'package-lock.json'),
-      ))
+    // 依赖有没有变看 lock 文件：只改了 package.json 的 version 不该重装一遍依赖
+    const needsInstall = await dependenciesChanged(stagedDir, this.installDir)
 
     const plan: ApplyPlan = {
       dataDir: this.dataDir,
@@ -393,6 +535,7 @@ export class UpdateService implements PanelUpdateController {
       zipPath,
       fromVersion: this.currentVersion,
       toVersion: manifest.version,
+      toTag: manifest.tag,
       port: this.options.panelPort,
       pid: process.pid,
       needsInstall,
@@ -446,8 +589,18 @@ export async function createUpdateService(
 }
 
 // ---------------------------------------------------------------------------
-// 纯函数与小工具（导出给测试）
+// 解析与纯函数（导出给测试）
 // ---------------------------------------------------------------------------
+
+export interface ParsedRelease {
+  tag: string
+  version: string
+  notes?: string
+  prerelease: boolean
+  /** GitHub 用 zipball_url；Gitee 用归档附件（没有就按 tag 拼） */
+  zipUrl?: string
+  assets: Array<{ name: string; url: string }>
+}
 
 export async function readCurrentVersion(installDir: string): Promise<string> {
   try {
@@ -459,96 +612,124 @@ export async function readCurrentVersion(installDir: string): Promise<string> {
   }
 }
 
-/** 三段数字比较；解析不了的一律视为「不比对方新」，避免误报更新 */
-export function compareVersions(a: string, b: string): number {
-  const left = versionParts(a)
-  const right = versionParts(b)
-  if (!left || !right) return 0
-  const length = Math.max(left.length, right.length)
-  for (let index = 0; index < length; index += 1) {
-    const x = left[index] ?? 0
-    const y = right[index] ?? 0
-    if (x !== y) return x > y ? 1 : -1
-  }
-  return 0
+/** tag 去掉前缀 `v` 后就是版本；不做三段比较 */
+export function normalizeTag(value: string): string {
+  return value.trim().replace(/^v/i, '')
 }
 
-function versionParts(value: string): number[] | undefined {
-  const matched = /^v?(\d+(?:\.\d+)*)/i.exec(value.trim())
-  if (!matched?.[1]) return undefined
-  return matched[1].split('.').map((part) => Number(part))
-}
-
-export function parseManifest(raw: unknown): UpdateManifest {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('更新清单不是 JSON 对象')
-  }
-  const record = raw as Record<string, unknown>
-  const version = typeof record.version === 'string' ? record.version.trim() : ''
-  if (!version) throw new Error('更新清单缺少 version')
-  const pkg = record.package
-  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
-    throw new Error('更新清单缺少 package')
-  }
-  const fields = pkg as Record<string, unknown>
-  const url = typeof fields.url === 'string' ? fields.url.trim() : ''
-  if (!url) throw new Error('更新清单缺少 package.url')
-  const sha256 = typeof fields.sha256 === 'string' ? fields.sha256.trim() : ''
-  if (!/^[0-9a-f]{64}$/i.test(sha256)) {
-    throw new Error('更新清单的 package.sha256 必须是 64 位十六进制')
-  }
-  const size =
-    typeof fields.size === 'number' && Number.isFinite(fields.size) && fields.size > 0
-      ? fields.size
-      : undefined
-  const notes = typeof record.notes === 'string' ? record.notes.trim() : ''
-  const publishedAt = typeof record.publishedAt === 'string' ? record.publishedAt.trim() : ''
+export function parseGithubRelease(raw: unknown): ParsedRelease {
+  const record = asRecord(raw, 'GitHub Release')
+  const tag = stringField(record, 'tag_name')
+  if (!tag) throw new Error('GitHub Release 缺少 tag_name')
+  const body = typeof record.body === 'string' ? record.body.trim() : ''
+  const zipUrl = typeof record.zipball_url === 'string' ? record.zipball_url.trim() : ''
   return {
-    version,
-    ...(notes ? { notes } : {}),
-    ...(publishedAt ? { publishedAt } : {}),
-    package: { url, sha256, ...(size !== undefined ? { size } : {}) },
+    tag,
+    version: normalizeTag(tag),
+    ...(body ? { notes: truncate(body, 600) } : {}),
+    prerelease: record.prerelease === true,
+    ...(zipUrl ? { zipUrl } : {}),
+    assets: readAssets(record.assets),
   }
 }
 
-/** 相对地址按清单地址解析；只认 http/https */
-export function resolvePackageUrl(packageUrl: string, manifestUrl: string): string {
-  let resolved: URL
+export function parseGiteeRelease(raw: unknown): ParsedRelease {
+  const record = asRecord(raw, 'Gitee Release')
+  const tag = stringField(record, 'tag_name')
+  if (!tag) throw new Error('Gitee Release 缺少 tag_name')
+  const body = typeof record.body === 'string' ? record.body.trim() : ''
+  const assets = readAssets(record.assets)
+  const archive = pickGiteeArchive(assets)
+  return {
+    tag,
+    version: normalizeTag(tag),
+    ...(body ? { notes: truncate(body, 600) } : {}),
+    prerelease: record.prerelease === true,
+    ...(archive ? { zipUrl: archive } : {}),
+    assets,
+  }
+}
+
+/** Gitee 的源码归档附件：`.../archive/refs/tags/<tag>.zip` */
+export function pickGiteeArchive(
+  assets: readonly { name: string; url: string }[],
+): string | undefined {
+  return assets.find(
+    (asset) => asset.url.includes('/archive/refs/tags/') && asset.name.toLowerCase().endsWith('.zip'),
+  )?.url
+}
+
+/** 只认 http/https 的绝对下载地址 */
+export function assertHttpUrl(raw: string): string {
+  let url: URL
   try {
-    resolved = new URL(packageUrl, manifestUrl)
+    url = new URL(raw)
   } catch {
-    throw new Error(`更新包地址不合法：${packageUrl}`)
+    throw new Error(`下载地址不合法：${raw}`)
   }
-  if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
-    throw new Error(`更新包地址必须是 http/https：${resolved.toString()}`)
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`下载地址必须是 http/https：${url.toString()}`)
   }
-  return resolved.toString()
+  return url.toString()
 }
 
-export async function sha256File(file: string): Promise<string> {
-  const hash = createHash('sha256')
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(file)
-    stream.on('data', (chunk) => hash.update(chunk))
-    stream.on('error', reject)
-    stream.on('end', () => resolve())
-  })
-  return hash.digest('hex')
-}
-
-/** 读 `data/config.json` 的 `update.manifestUrl`；读不到 / 非 http(s) = 未配置 */
-export async function readConfiguredManifestUrl(dataDir: string): Promise<string | undefined> {
+export async function readUpdateState(dataDir: string): Promise<UpdateState> {
   try {
-    const raw = await fs.readFile(path.join(dataDir, 'config.json'), 'utf8')
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as { update?: { manifestUrl?: unknown } }
-    const value = parsed.update?.manifestUrl
-    if (typeof value !== 'string') return undefined
-    const trimmed = value.trim()
-    if (!trimmed || !/^https?:\/\//i.test(trimmed)) return undefined
-    return trimmed
+    const raw = await fs.readFile(path.join(dataDir, 'update', 'state.json'), 'utf8')
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as Record<string, unknown>
+    return {
+      ...(typeof parsed.installedTag === 'string' && parsed.installedTag.trim()
+        ? { installedTag: parsed.installedTag.trim() }
+        : {}),
+      ...(typeof parsed.notifiedTag === 'string' && parsed.notifiedTag.trim()
+        ? { notifiedTag: parsed.notifiedTag.trim() }
+        : {}),
+      ...(typeof parsed.knownLatestTag === 'string' && parsed.knownLatestTag.trim()
+        ? { knownLatestTag: parsed.knownLatestTag.trim() }
+        : {}),
+    }
   } catch {
-    return undefined
+    return {}
   }
+}
+
+export async function writeUpdateState(
+  dataDir: string,
+  patch: Partial<UpdateState>,
+): Promise<void> {
+  const state = { ...(await readUpdateState(dataDir)), ...patch }
+  const dir = path.join(dataDir, 'update')
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+}
+
+function readAssets(raw: unknown): Array<{ name: string; url: string }> {
+  if (!Array.isArray(raw)) return []
+  const assets: Array<{ name: string; url: string }> = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const item = entry as Record<string, unknown>
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    const url = typeof item.browser_download_url === 'string' ? item.browser_download_url.trim() : ''
+    if (name && url) assets.push({ name, url })
+  }
+  return assets
+}
+
+function asRecord(raw: unknown, label: string): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${label} 不是 JSON 对象`)
+  }
+  return raw as Record<string, unknown>
+}
+
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function truncate(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max)}…`
 }
 
 async function assertCleanInstall(installDir: string): Promise<CleanCheck> {
@@ -583,13 +764,14 @@ function exitForUpdate(): Promise<void> {
   })
 }
 
-async function statSize(file: string): Promise<number> {
-  try {
-    const stat = await fs.stat(file)
-    return stat.isFile() ? stat.size : 0
-  } catch {
-    return 0
-  }
+async function dependenciesChanged(stagedDir: string, installDir: string): Promise<boolean> {
+  const stagedLock = await readMaybe(path.join(stagedDir, 'package-lock.json'))
+  const installLock = await readMaybe(path.join(installDir, 'package-lock.json'))
+  if (stagedLock && installLock) return !stagedLock.equals(installLock)
+  return filesDiffer(
+    path.join(stagedDir, 'package.json'),
+    path.join(installDir, 'package.json'),
+  )
 }
 
 async function filesDiffer(a: string, b: string): Promise<boolean> {
@@ -630,28 +812,10 @@ function safeSegment(value: string): string {
   return value.replace(/[^0-9A-Za-z._-]/g, '-')
 }
 
-function isUpdatablePackage(manifest: UpdateManifest): boolean {
-  return /^[0-9a-f]{64}$/i.test(manifest.package.sha256.trim())
-}
-
-async function readNotifiedVersion(dataDir: string): Promise<string | undefined> {
-  try {
-    const raw = await fs.readFile(path.join(dataDir, 'update', 'state.json'), 'utf8')
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as { notifiedVersion?: unknown }
-    return typeof parsed.notifiedVersion === 'string' ? parsed.notifiedVersion : undefined
-  } catch {
-    return undefined
-  }
-}
-
-async function writeNotifiedVersion(dataDir: string, version: string): Promise<void> {
-  const dir = path.join(dataDir, 'update')
-  await fs.mkdir(dir, { recursive: true })
-  await fs.writeFile(
-    path.join(dir, 'state.json'),
-    `${JSON.stringify({ notifiedVersion: version }, null, 2)}\n`,
-    'utf8',
-  )
+function abortError(): Error {
+  const error = new Error('已暂停')
+  error.name = 'AbortError'
+  return error
 }
 
 function isAbortError(error: unknown): boolean {

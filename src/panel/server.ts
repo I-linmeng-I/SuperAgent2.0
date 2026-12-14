@@ -1449,9 +1449,10 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       try {
+        const force = requestUrl.searchParams.get('force') === '1'
         const view =
           url === '/api/update/check'
-            ? await update.check()
+            ? await update.check({ force })
             : url === '/api/update/start'
               ? await update.start()
               : update.pause()

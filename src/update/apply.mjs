@@ -57,6 +57,7 @@ export async function applyPlan(plan, deps = {}) {
     log(`新进程已拉起（pid ${started?.pid ?? '?'}），探活中`)
     if (!(await probe(plan.port, HEALTH_MS))) throw new Error('新版本 120 秒内没有探活成功')
     log('新版本探活成功')
+    await recordInstalledTag(plan, log)
     await writeResult(plan, { status: 'ok', message: '更新完成' }, log)
     await cleanup(plan, log)
     return { status: 'ok' }
@@ -266,6 +267,29 @@ function runCommand(command, args, cwd, log, timeoutMs) {
       resolve(code ?? 1)
     })
   })
+}
+
+/**
+ * 更新成功后把「已安装 tag」写进 `data/update/state.json`。
+ *
+ * 之后检测就按这个 tag 比，不再依赖 `package.json` 的 version —— 发版忘了 bump
+ * 版本号也不会导致同一版反复提示更新。
+ */
+async function recordInstalledTag(plan, log) {
+  try {
+    const file = path.join(plan.dataDir, 'update', 'state.json')
+    let state = {}
+    try {
+      state = JSON.parse(await fs.readFile(file, 'utf8'))
+    } catch {
+      /* 还没有状态文件 */
+    }
+    state.installedTag = plan.toTag ?? plan.toVersion
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+  } catch (error) {
+    log(`写 installedTag 失败（忽略）：${error instanceof Error ? error.message : error}`)
+  }
 }
 
 async function writeResult(plan, result, log) {

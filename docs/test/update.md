@@ -12,35 +12,42 @@ npx vitest run tests/update tests/panel/update-route.test.ts
 
 | 编号 | 用例 | 位置 | 验的是什么 |
 | :--- | :--- | :--- | :--- |
-| UPD-01 | 三段版本比较 / `v` 前缀 / 不可解析版本不误报 | `tests/update/manifest.test.ts` | 检测只在新版本更大时成立 |
-| UPD-02 | 清单解析：缺 `version` / `url` / `sha256` 都拒绝 | 同上 | 半截清单不会被当成更新 |
-| UPD-03 | 相对包地址按清单地址解析，非 http(s) 拒绝 | 同上 | 分发目录可整体搬家 |
-| UPD-04 | 覆盖白名单：`data/`、`node_modules/`、`.git/`、`../`、`docs/private` 全拒绝 | 同上 | 更新不会碰用户数据 |
-| UPD-05 | 检测到新版、视图可用、同一版本只推一次飞书（落 `state.json`） | `tests/update/service.test.ts` | 检测 + 防刷屏 |
-| UPD-06 | 版本相同 / 更旧时 `available=false` | 同上 | 不误报 |
-| UPD-07 | 没配清单地址时 `configured=false` | 同上 | 面板隐藏按钮 |
-| UPD-08 | 下载 → 校验 → 解压（只留白名单）→ 备份 → 写 plan → 拉起更新器 → 退出 | 同上 | 一键更新的完整前半程 |
-| UPD-09 | 下载中途暂停，字节数停在断点；再点继续走 `Range` 续传 | 同上 | 「再点一次暂停」 |
-| UPD-10 | `sha256` 不一致：删包、报错、不安装 | 同上 | 坏包不会装进安装目录 |
-| UPD-11 | 更新器覆盖成功：新文件生效、`data/` 不动、临时文件清理、结果写 `result.json` | `tests/update/apply.test.ts` | 安装后半程 |
-| UPD-12 | 新版本探活失败 → 还原备份、删掉新增文件、把旧版本拉起来 | 同上 | 回滚 |
-| UPD-13 | 旧进程 60 秒没退出 → 拒绝覆盖任何文件 | 同上 | 不在文件被占用时硬写 |
-| UPD-14 | `/api/update` 读视图；`check/start/pause` 各走各的 | `tests/panel/update-route.test.ts` | 面板接口 |
-| UPD-15 | 错误方法 405；数据源没接更新能力 501 | 同上 | 缺能力时前端可降级 |
-| UPD-16 | 页面含更新按钮；`PANEL_JS` 能被真正解析 | 同上 | 面板脚本是一整段字符串，坏引号只有解析时才暴露 |
-| UPD-17 | 清单拉取失败标成「检查失败」（`errorStage=check`），不冒充更新失败 | `tests/update/service.test.ts` | 按钮文案与重试动作对得上 |
+| UPD-01 | tag 只去掉前缀 `v`，不做三段比较 | `tests/update/release.test.ts` | 版本判断方式 |
+| UPD-02 | GitHub Release 解析：`tag_name` / `body` / `zipball_url` / prerelease | 同上 | 主源数据 |
+| UPD-03 | Gitee Release 解析：tag / body / 归档附件；非归档 zip 不当源码包 | 同上 | 回退源数据 |
+| UPD-04 | 两个源的 API 与归档地址都由 `source.ts` 生成 | 同上 | 换仓库只改代码 |
+| UPD-05 | 下载地址只认 http(s) | 同上 | 不跟本地路径 |
+| UPD-06 | 覆盖白名单：`data/`、`node_modules/`、`.git/`、`../`、`docs/private` 全拒绝 | 同上 | 不碰用户数据 |
+| UPD-07 | GitHub 可用时读 tag、`available=true`、同 tag 只推一次飞书；不碰 Gitee | `tests/update/service.test.ts` | 主源 + 防刷屏 |
+| UPD-08 | 已安装 tag 与最新 tag 相同 → 无更新（字符串相等） | 同上 | 不做三段比较 |
+| UPD-09 | GitHub 网络错误 / 403 → 回退 Gitee | 同上 | 「不能用 GitHub 再用 Gitee」 |
+| UPD-10 | GitHub 404（没发 Release）→ 没有更新，**不回退** | 同上 | 不拿 Gitee 旧版本冒充 |
+| UPD-11 | 两个源都连不上 → 检查失败 | 同上 | 错误可见 |
+| UPD-12 | 自动检查 60 秒地板；`force` 绕过 | 同上 | 60 次/小时限流 |
+| UPD-13 | 下载源码归档 → 剥掉外层根目录 → 白名单过滤 → 备份 → plan → 拉起更新器 → 退出 | 同上 | 安装前半程 |
+| UPD-14 | GitHub 下载失败 → 自动用 Gitee 同 tag 归档重试 | 同上 | 安装前的回退 |
+| UPD-15 | GitHub 不通时以 Gitee 为主源；没归档附件时按 tag 拼地址 | 同上 | 回退源可用 |
+| UPD-16 | 检测后源换版本 → 拒绝安装，要求重新检查 | 同上 | 不偷偷降级 |
+| UPD-17 | 暂停后字节数停住；继续时从头下（归档不支持 Range） | 同上 | 「再点一次暂停」 |
+| UPD-18 | 更新器覆盖成功、写 `installedTag`、清理临时文件、写 `result.json` | `tests/update/apply.test.ts` | 安装后半程 |
+| UPD-19 | 新版本探活失败 → 还原备份、删掉新增文件、拉起旧版本 | 同上 | 回滚 |
+| UPD-20 | 旧进程 60 秒没退出 → 拒绝覆盖任何文件 | 同上 | 不在文件被占用时硬写 |
+| UPD-21 | `/api/update` 读视图；`check/start/pause` 各走各的 | `tests/panel/update-route.test.ts` | 面板接口 |
+| UPD-22 | 错误方法 405；数据源没接更新能力 501 | 同上 | 缺能力时前端可降级 |
+| UPD-23 | 页面含更新按钮；`PANEL_JS` 能被真正解析 | 同上 | 面板脚本是一整段字符串，坏引号只有解析时才暴露 |
+| UPD-24 | GitHub 见过的最新 tag 领先 Gitee 时，回退不提供降级 | `tests/update/service.test.ts` | 回退源可能忘同步，不能拿旧版本冒充 |
 
 ## 实跑证据
 
-**目标用例（2026-12-14）**
+**目标用例（2026-12-15）**
 
 ```
-✓ tests/update/manifest.test.ts (7 tests)
+✓ tests/update/release.test.ts (9 tests)
+✓ tests/update/service.test.ts (12 tests)
 ✓ tests/update/apply.test.ts (3 tests)
 ✓ tests/panel/update-route.test.ts (4 tests)
-✓ tests/update/service.test.ts (7 tests)
 Test Files  4 passed (4)
-     Tests  21 passed (21)
+     Tests  28 passed (28)
 ```
 
 **离线全量（排除 `tests/live`）**
@@ -48,25 +55,28 @@ Test Files  4 passed (4)
 ```
 npx vitest run --exclude "tests/live/**"
 Test Files  169 passed (169)
-     Tests  1632 passed | 1 skipped (1633)
+     Tests  1639 passed | 1 skipped (1640)
 ```
+
+**GitHub 接口实测（2026-12-15，未登录 + Node `fetch`）**
+
+- `GET https://api.github.com/repos/I-linmeng-I/SuperAgent2.0` → 200（仓库存在且公开）。
+- `GET .../releases/latest` → **404**（还没发过 Release），响应头 `X-RateLimit-Limit: 60`。
+- 用一个有 Release 的公开仓库验证 `zipball_url`：200 → 302 到 `codeload.github.com`，
+  下载得到的 zip 外层是 `owner-repo-sha/` 根目录，**没有 `content-length`**（进度只能按已下载 MB 显示）。
+
+**Gitee 接口实测（2026-12-15）**
+
+- 仓库 `i-linmeng-i/SuperAgent2.0` 存在且公开；`releases/latest` → 404（没有 Release）。
+- Release 的自动源码归档形如 `https://gitee.com/<owner>/<repo>/archive/refs/tags/<tag>.zip`；
+  上传的其它附件在 `assets` 里，靠 URL 区分。
+- 未登录 60 次/小时；下载会 302 到 `foruda.gitee.com`，**`Range` 被忽略**。
 
 **类型检查**
 
 ```
 npm run typecheck   # 退出码 0
 ```
-
-**发版脚本**
-
-```
-npm run release -- "验证发版脚本"
-版本：0.12.13（529 个文件，4553.5 KB）
-release/superagent-0.12.13.zip
-release/latest.json   # version / sha256 / size / notes 齐全
-```
-
-zip 实测不含 `data/`、`node_modules/`、`docs/private/`、`release/`；含 `src/update/*`。
 
 **启动命令**
 
@@ -79,9 +89,8 @@ tsx loader ok: function
 
 ## 未验证 / 环境限制
 
-- **真实换机更新没跑**：`npm test` 会带上 `tests/live`，其中 3 个文件要读 `data/config.json`；
-  worktree 里没有这份配置，报 `ConfigNotInitializedError`。与本改动无关，离线全量已单独跑绿。
-- **真实服务器下载没跑**：测试用的是假 `fetch`（含 `Range` 分支）。真实 nginx / 对象存储的
-  `Range` 行为需上线前实测一次。
-- **Windows 上覆盖运行中文件**：单元测试走的是假进程退出；真实场景由更新器等 PID 消失后
-  再复制（带 `EBUSY` 重试），需在一次真机更新里确认。
+- **真实 Release 端到端没跑**：GitHub 仓库还没有 Release；测试用的是假 `fetch`
+  （GitHub / Gitee 两个源的响应与源码归档根目录都模拟了）。
+- **真实换机更新没跑**：覆盖运行中文件、退出进程、探活这一段由单元测试的假进程控制覆盖。
+- `npm test` 会带上 `tests/live`，其中 3 个文件要读 `data/config.json`；worktree 里没有这份配置，
+  报 `ConfigNotInitializedError`。与本改动无关，离线全量已单独跑绿。

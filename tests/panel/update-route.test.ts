@@ -49,7 +49,8 @@ afterEach(async () => {
 describe('panel/update routes', () => {
   it('ships the update button and a syntactically valid panel script', () => {
     expect(PANEL_HTML).toContain('id="update"')
-    expect(PANEL_HTML).toContain('更新并重启')
+    // 按钮文案随状态变化（有新版本时才显示「更新并重启」），所以查脚本而不是初始 HTML
+    expect(PANEL_JS).toContain('↑ 更新并重启')
     // 面板 JS 是一整段字符串：模拟的坏引号不会让编译失败，只有真正解析它才发现
     expect(() => new Function(PANEL_JS)).not.toThrow()
   })

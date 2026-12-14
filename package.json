@@ -12,7 +12,6 @@
   },
   "scripts": {
     "start": "tsx src/index.ts",
-    "release": "tsx scripts/release.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run tests/lark",

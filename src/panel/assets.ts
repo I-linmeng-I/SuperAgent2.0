@@ -594,9 +594,13 @@ let updatePollTimer = null;
 let updateWatching = false;
 
 function updatePercent(view) {
-  if (!view || !view.total) return '';
-  const percent = Math.max(0, Math.min(100, Math.floor((view.received / view.total) * 100)));
-  return percent + '%';
+  if (!view) return '';
+  if (view.total) {
+    return Math.max(0, Math.min(100, Math.floor((view.received / view.total) * 100))) + '%';
+  }
+  // 源码归档常常是 chunked、没有总长度：显示已下载多少 MB
+  if (view.received > 0) return (view.received / 1048576).toFixed(1) + ' MB';
+  return '';
 }
 
 function paintUpdate(view) {
@@ -614,10 +618,12 @@ function paintUpdate(view) {
     Boolean(view.available) || view.phase === 'downloading' || view.phase === 'paused',
   );
   if (view.phase === 'downloading') {
-    btn.textContent = '更新并重启 ' + (updatePercent(view) || '0%') + '（点击暂停）';
-    btn.title = '再点一次暂停；暂停后再点继续，会从断点续传';
+    const progress = updatePercent(view);
+    btn.textContent = '更新并重启' + (progress ? ' ' + progress : '') + '（点击暂停）';
+    btn.title = '再点一次暂停；继续时会从头下载（源码归档不支持断点）';
   } else if (view.phase === 'paused') {
-    btn.textContent = '已暂停 ' + (updatePercent(view) || '') + '（点击继续）';
+    const progress = updatePercent(view);
+    btn.textContent = '已暂停' + (progress ? ' ' + progress : '') + '（点击继续）';
     btn.title = '点击继续下载；下载完自动安装并重启';
   } else if (view.phase === 'applying') {
     btn.textContent = '安装中，即将重启…';
@@ -655,6 +661,11 @@ async function postUpdate(action) {
 async function refreshUpdate() {
   try {
     const res = await fetch('/api/update', { cache: 'no-store' });
+    if (res.status === 501) {
+      const btn = document.getElementById('update');
+      if (btn) btn.hidden = true;
+      return null;
+    }
     if (!res.ok) return null;
     const body = await res.json();
     if (!body.update) return null;
@@ -721,9 +732,9 @@ function updateControls() {
     const view = updateView;
     if (view && view.phase === 'applying') return;
     if (view && view.phase === 'downloading') return postUpdate('/api/update/pause');
-    if (view && view.phase === 'error' && view.errorStage === 'check') return postUpdate('/api/update/check');
+    if (view && view.phase === 'error' && view.errorStage === 'check') return postUpdate('/api/update/check?force=1');
     if (view && view.available) return postUpdate('/api/update/start');
-    return postUpdate('/api/update/check');
+    return postUpdate('/api/update/check?force=1');
   });
   void refreshUpdate().then((view) => {
     if (view && view.phase === 'applying' && !updateWatching) void watchUpdateRestart();
@@ -3089,7 +3100,7 @@ export const PANEL_HTML = `<!doctype html>
       </div>
     </div>
     <div class="header-actions">
-      <button class="gear" id="update" type="button" hidden>↑ 更新并重启</button>
+      <button class="gear" id="update" type="button">↑ 检查更新</button>
       <button class="gear" id="restart" type="button" hidden>↻ 重启</button>
       <button class="gear" id="onboard" type="button">🧭 引导</button>
       <a class="gear" id="help" href="/help">? 指令</a>

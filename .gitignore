@@ -2,9 +2,6 @@
 node_modules/
 dist/
 
-# 发版产物（`npm run release` 生成，传服务器用，不进仓库）
-release/
-
 # 运行时数据（docs/framework.md §2：data/ 全部 gitignore）
 data/
 # 任务 git worktree（与 data/ 平级，见 docs/framework.md §4.6）

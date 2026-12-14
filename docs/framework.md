@@ -19,11 +19,11 @@
 | `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 67 文件 / 742 用例 |
 | `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
 | `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 20 文件 / 227 用例 |
-| `src/update/` 一键更新 | 已完成；离线已验证，真实服务器下载与换机重启**未验证** | `tests/update/` 3 文件 / 17 用例 + 面板路由 4 条；见 [test/update.md](test/update.md) |
+| `src/update/` 一键更新 | 已完成；离线已验证，真实 Release 端到端与换机重启**未验证** | `tests/update/` 3 文件 / 24 用例 + 面板路由 4 条；见 [test/update.md](test/update.md) |
 | `src/cli/` 命令行入口 | 已完成、已验证 | `tests/cli/` 1 文件 / 4 用例 |
 | `src/log/` 日志 | 已完成、已验证 | `tests/log/` 1 文件 / 5 用例 |
 
-**合计（2026-12-14 实跑 `npx vitest run --exclude 'tests/live/**'`）：169 文件 / 1633 用例，1632 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
+**合计（2026-12-15 实跑 `npx vitest run --exclude 'tests/live/**'`）：169 文件 / 1640 用例，1639 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
 
 ## 1. 总原则
 
@@ -90,7 +90,7 @@ SuperAgent2.0/
 | `session/` | 2 | 原始会话与交接流水（永久留档）、会话 id 持久化 | `transcript.ts`、`session-registry.ts` |
 | `flows/` | 43 | 编排层：把上面各层装成一条完整流水线 | 见下 |
 | `panel/` | 13 | Web 面板：项目增删改、设置页、新手引导、任务一键开目录、本地预览、一键更新入口 | `server.ts`、`projects.ts`、`settings.ts`、`onboard.ts`、`guide.ts`、`snapshot.ts` … |
-| `update/` | 4 | 一键更新：版本清单检测、可暂停下载、独立更新进程覆盖与回滚 | `index.ts`、`apply.mjs`、`paths.ts`、`types.ts`；见 [update.md](update.md) |
+| `update/` | 5 | 一键更新：GitHub Release 检测（Gitee 回退）、源码归档下载、独立更新进程覆盖与回滚 | `source.ts`、`index.ts`、`apply.mjs`、`paths.ts`、`types.ts`；见 [update.md](update.md) |
 
 `flows/` 按流水线的阶段分组（43 个文件）：
 
@@ -116,7 +116,7 @@ SuperAgent2.0/
 | `tests/harness/` | 22 | 执行层三种适配的封装、失败分类、按轮回退 |
 | `tests/panel/` | 20 | 面板快照、引导、设置页、更新路由 |
 | `tests/git/` | 9 | worktree、合并预演、快照回退 |
-| `tests/update/` | 3 | 版本比较、清单校验、下载暂停续传、更新器覆盖与回滚 |
+| `tests/update/` | 3 | GitHub/Gitee Release 解析、源回退、归档解压剥根、下载暂停、更新器覆盖与回滚 |
 | `tests/config/` | 5 | 配置解析与校验 |
 | `tests/memory/` | 5 | 记忆读写、判决、维护管道 |
 | `tests/domain/` | 4 | 纯类型与机械上限 |
@@ -341,7 +341,7 @@ data/
 
 顶栏两个入口：`? 指令` → `/help`、`⚙ 设置` → `/settings`；各页把自己的入口换成「← 观察面」。顶栏还有个 `↻ 重启`（`POST /api/restart`，进程内 shutdown → start，重读 `data/*.json` 与角色提示词，**不重读已 import 的模块代码**）：**重启成功后页面自动刷新**（等到 `/api/state` 连续两次探通后 `location.reload()`），因为旧标签页跑的是旧 JS、界面上看不出差异，用户会以为按钮没生效；探不通时按钮还原并提示「重启超时」。用户从终端重启时没有这一步，页面顶栏仍会显示「面板已更新，当前页面仍是旧版」的兜底横幅。
 
-顶栏还有 `↑ 更新并重启`（`docs/update.md`）：点一次开始下载，再点暂停 / 继续；下载完自动安装并**真退出再拉起新进程**（进程内重启不会重新加载模块，所以更新走独立更新进程 `data/update/apply-<版本>.mjs`）。检测时机是「每次打开面板 + 每次开新任务 + 手动点」，有新版会推一条飞书到默认项目群（同版本只推一次）。没配 `data/config.json` 的 `update.manifestUrl` 时按钮不显示。
+顶栏还有 `↑ 更新并重启`（`docs/update.md`）：点一次开始下载，再点暂停 / 继续；下载完自动安装并**真退出再拉起新进程**（进程内重启不会重新加载模块，所以更新走独立更新进程 `data/update/apply-<版本>.mjs`）。更新源写在 `src/update/source.ts` 的仓库坐标里（随 git 走，不落 `data/`、不进 `config`）；检查与安装前都先探测，**GitHub 优先、不通回退 Gitee**。更新包直接用 Release 自动生成的源码归档，不自己打包；最新 tag 与已安装 tag 字符串不同就是有更新（不做三段比较）。检测时机是「每次打开面板 + 每次开新任务 + 手动点」（自动检查有 60 秒地板），有新版会推一条飞书到默认项目群（同 tag 只推一次）。
 
 **内建「软件订阅」让添加仓库不再依赖 BYOK 登记**：服务商列表恒带内建项「软件订阅」（使用 Copilot / ZCode / Codex 自己登录的订阅，不落 `config.json`），模型下拉在展开时现问对应 harness 的订阅清单（Copilot 恒含 `auto`；Codex 走 `codex debug models`）。因此 `providers` / `models[]` 为空也能创建项目；只有用户选择 BYOK 服务商时才要求该服务商与模型已登记（后端 `createProjectConfig` 返回 `invalid` 并说明原因）。
 

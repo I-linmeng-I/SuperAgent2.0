@@ -1,24 +1,24 @@
 /**
  * 一键更新的契约（只放类型，零 IO）。
  *
- * 「检测」与「安装」解耦：检测只看服务器上的版本清单（`latest.json`），
- * 安装一律走整包 zip —— 解压安装的目录没有 `.git`，git 提交比对靠不住。
+ * 检测 = 读 Release 的最新 tag（GitHub 优先，Gitee 回退）；安装 = 下它的源码归档 zip。
+ * 不自己打包、不算 sha256、不做三段版本比较 —— tag 不同就是有新版本。
  */
 
-/** 更新清单（服务器上的 `latest.json`） */
+/** 解析后的更新目标（一个 Release） */
 export interface UpdateManifest {
-  /** 版本号，与 `package.json` 的 `version` 同格式（三段数字，可带 `v` 前缀） */
+  /** Release 原始 tag，例如 `v0.13.0` */
+  tag: string
+  /** 去掉 `v` 的版本，用来和「已安装 tag」做字符串比较 */
   version: string
-  /** 更新说明，纯文本，面板上作为 tooltip / 飞书推送正文 */
+  /** Release 正文（这版改了什么） */
   notes?: string
-  /** 发布时间（ISO 8601），只用于展示 */
-  publishedAt?: string
-  /** 整包 zip。`url` 可相对清单地址；`sha256` 必填（防止半包 / CDN 串包） */
-  package: {
-    url: string
-    sha256: string
-    size?: number
-  }
+  /** 源码归档下载地址（GitHub zipball / Gitee 归档） */
+  zipUrl: string
+  /** 主源下载失败时试一次另一个源的同一 tag（Gitee 没同步 tag 就会 404） */
+  fallbackZipUrl?: string
+  /** 这次是从哪个源解析出来的 */
+  source: 'github' | 'gitee'
 }
 
 export type UpdatePhase = 'idle' | 'checking' | 'downloading' | 'paused' | 'applying' | 'error'
@@ -28,18 +28,17 @@ export type UpdateErrorStage = 'check' | 'download' | 'apply'
 
 /** 面板右上角按钮与 `/api/update` 共用的一份视图 */
 export interface UpdateView {
-  /** 有没有配置清单地址（没配 = 面板不显示更新按钮） */
+  /** 更新能力是否可用（当前恒为 true：更新源写在 `src/update/source.ts`，不由用户配置） */
   configured: boolean
-  /** 本机版本（`package.json` 的 `version`） */
+  /** 本机版本（`package.json` 的 `version`；没有更新记录时用它当已安装 tag） */
   current: string
+  /** 最新 Release 的版本（去 `v`） */
   latest?: string
   available: boolean
   notes?: string
-  publishedAt?: string
   phase: UpdatePhase
-  /** 已接收字节数（暂停后保留，续传从它开始） */
+  /** 已接收字节数；源码归档不给总长度时界面显示 MB */
   received: number
-  /** 总字节数；服务器没给且清单没写时缺省 */
   total?: number
   error?: string
   /** 出错发生在哪一段（`phase === 'error'` 时才有意义） */
@@ -62,18 +61,21 @@ export interface ApplyPlan {
   zipPath: string
   fromVersion: string
   toVersion: string
+  /** 目标 Release 的原始 tag；成功后写进 `state.json` 的 `installedTag` */
+  toTag: string
   /** 面板端口：更新器用它探活 */
   port: number
   /** 当前进程 PID：更新器等它退出后再覆盖文件 */
   pid: number
-  /** `package.json` / `package-lock.json` 变了才跑 npm install */
+  /** `package-lock.json` 变了才跑 npm install */
   needsInstall: boolean
 }
 
 /** 面板依赖的最小更新能力（`UpdateService` 结构上满足它） */
 export interface PanelUpdateController {
   view(): UpdateView
-  check(): Promise<UpdateView>
+  /** `force` = 手动点按钮，绕过自动检查的 60 秒地板 */
+  check(options?: { force?: boolean }): Promise<UpdateView>
   /** 开始 / 继续下载；下载完成后自动安装并重启 */
   start(): Promise<UpdateView>
   pause(): UpdateView

@@ -47,6 +47,7 @@ async function setup(): Promise<{ plan: Record<string, unknown>; root: string }>
       zipPath,
       fromVersion: '0.12.0',
       toVersion: '0.13.0',
+      toTag: 'v0.13.0',
       port: 4321,
       pid: 1,
       needsInstall: false,
@@ -88,6 +89,12 @@ describe('update/apply', () => {
       await fs.readFile(path.join(plan.dataDir as string, 'update', 'result.json'), 'utf8'),
     ) as { status: string; from: string; to: string }
     expect(resultFile).toMatchObject({ status: 'ok', from: '0.12.0', to: '0.13.0' })
+
+    // 成功后记下已安装 tag：之后检测按 tag 比，不再依赖 package.json
+    const state = JSON.parse(
+      await fs.readFile(path.join(plan.dataDir as string, 'update', 'state.json'), 'utf8'),
+    ) as { installedTag?: string }
+    expect(state.installedTag).toBe('v0.13.0')
   })
 
   it('rolls back to the backup when the new version never becomes healthy', async () => {

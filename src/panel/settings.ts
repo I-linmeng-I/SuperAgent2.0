@@ -80,12 +80,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         options: BROWSER_OPEN_MODES,
         hint: 'bootstrap = 仅首次初始化时打开；always = 每次启动都打开；never = 只打印 URL',
       },
-      {
-        path: 'update.manifestUrl',
-        label: '更新清单地址',
-        kind: 'string',
-        hint: '你服务器上 latest.json 的完整地址（http/https）。留空 = 关闭更新检测，面板不显示更新按钮。见 docs/update.md',
-      },
     ],
   },
   {

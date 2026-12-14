@@ -95,7 +95,11 @@ describe('ORC-STEER-01 工人轮在跑：先回执，再中止 + 回退 + 合并
     expect(h.workerPrompts[0]).toContain(INTERJECTION)
     // 合并进原话 = 不新增用户轮次（`raw_turns` 与真实流程对得上）
     expect(h.turns.filter((turn) => turn.speakerRole === 'user')).toEqual([])
-    expect(sentTexts(h)).toContainEqual(expect.stringContaining('已把这句话并进原需求，重新开工。'))
+    // 成功回执只发这一句：回退细节与任务目录提示都不发给用户
+    const result = h.notify.sendText.mock.calls.find(
+      (call) => (call[0] as { sourceId: string }).sourceId === 'steer:om_9',
+    )
+    expect(result?.[0]).toMatchObject({ text: '已把这句话并进原需求，重新发送。' })
   })
 
   it('插话不留痕为一轮新交接：只追加一行「插话回退重发」', async () => {

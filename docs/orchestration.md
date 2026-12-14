@@ -514,6 +514,7 @@ interface TranscriptPort {
 6. `transcript.mergeIntoLastTurn` 把插话并回**同一条**用户轮次正文。`raw_turns` 是 append-only，这是**唯一例外**，理由写在 `src/session/transcript.ts` 文件头：不另起一轮，落盘才与真实流程对得上。
 7. `handoff_logs` 追加 `verdict='REJECT'` / `action='插话回退重发'`：留痕而不是改写历史（不占 `reject_streak`，不计交接）。
 8. `continueTask` 用合并后的正文重发，不再 `appendTurn`；合成消息不加任何修饰标记。
+9. 成功时话题里只回一句 `已把这句话并进原需求，重新发送。`：回退细节、撤回条数、停服务结果与任务目录提示都不拼进这条播报，用户只关心「话有没有并进去」。
 
 **回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时，播报里写清「这句话没有自动重发」并让用户改用 `/stop` 或整段重发 —— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
 

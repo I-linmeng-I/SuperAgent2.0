@@ -1,8 +1,11 @@
 /**
- * 更新包的覆盖范围（**唯一来源**：运行时解压过滤与 `scripts/release.ts` 打包共用）。
+ * 更新包的覆盖范围（运行时解压过滤的唯一来源）。
  *
  * 只覆盖程序自身的文件；`data/`（项目配置、记忆、任务）、`node_modules/`、`.git/`
  * 和用户自己放进去的东西一律不动 —— 更新失败也不该弄丢用户数据。
+ *
+ * 注意：Release 的源码归档里没有 `node_modules/` 和 `data/`（都被 gitignore），
+ * 所以这里只列仓库里的程序路径。
  */
 
 /** 允许被更新包覆盖的顶层路径 */
@@ -10,7 +13,6 @@ export const UPDATE_MANAGED_PATHS = [
   'src',
   'tests',
   'docs',
-  'scripts',
   'package.json',
   'package-lock.json',
   'tsconfig.json',
