@@ -1176,10 +1176,8 @@ async function handleCommand(
     await deps.notify.sendWorktreeCard({
       projectId: msg.projectId,
       taskId,
-      body: withOpeningNotice(
-        `已重开（${request.tier}）。新会话已建立。`,
-        deps.worktreePathFor(msg.projectId, taskId),
-      ),
+      title: `已重开（${request.tier}）。新会话已建立。`,
+      body: withOpeningNotice('', deps.worktreePathFor(msg.projectId, taskId)),
     })
     return
   }
@@ -1979,7 +1977,8 @@ async function createTask(
     initialCard: {
       projectId: msg.projectId,
       taskId,
-      body: withOpeningNotice(rawOpening, worktreePath),
+      title: rawOpening,
+      body: withOpeningNotice('', worktreePath),
       buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
     },
     title: toTaskTitle(title),

@@ -546,7 +546,7 @@ interface TranscriptPort {
 3. `hard` / `all` 才动 worktree；`plain` 只提示：`worktree 有 N 个未提交改动，保留。如需丢弃用 /reset hard`。
 4. 首轮注入：`[重开上下文] 用户要求重开整个任务。任务章程如下；<deviation_patterns>。从入口角色 ${entryAgent} 重新开始。`（**不带**旧历史、不带旧的工人产出）
 5. 若 `deviation_patterns` 非空，**自动进入复述短轮**（§7.2），避免重开后立刻再偏。
-6. 话题内回一张与建单开场**同规格**的卡片（`sendWorktreeCard`：无标题栏、正文 `withOpeningNotice`、底部「📂 打开工作目录」按钮）：开头句换成 `已重开（{档位}）。新会话已建立。`，其余使用说明与目录不变。
+6. 话题内回一张与建单开场**同规格**的卡片（`sendWorktreeCard`：标题栏写 `已重开（{档位}）。新会话已建立。`、正文 `withOpeningNotice`、底部「📂 打开工作目录」按钮），其余使用说明与目录不变。
 
 设计取舍（用户 2026-11-27 定）：`/reset all` **默认保留** `deviation_patterns`。理由：它是「机器的失败记忆」，`confirmed_facts` 是「人的意图」；用户 `/reset` 时通常想重述意图，不一定想丢掉「上次那台机器怎么错的」。保留但显式播报，用户一眼能判断要不要用 `/reset all purge` 彻底清。
 
@@ -678,7 +678,7 @@ interface TranscriptPort {
 
 **任务目录提示**（2026-12-13 收敛）：只在几处出现 —— 建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（`src/flows/worktree-notice.ts`）把目录和常用操作一次讲清；合并卡冲突块直接写路径；冲突自动修复未完成那条文本（`src/flows/merge-decision.ts`）也带路径；`/status` 末尾只留一行 `临时工作目录：<path>`。其余播报（`/stop`、插话失败、`/force-settle` 失败 / 发卡回执、偏离重开、合并冲突自动启动那条）**不再追加目录句**，基线脏只发卡，不再补文本；旧 `worktreeNotice` / `withWorktreeNotice` 已删。
 
-建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（同一文件），markdown 形态：
+建单开场（含初始化任务）与 `/reset` 卡片的开场句（`[planner] 收到，开始拆解这条任务。`、`[planner] 收到，这条任务用默认单角色流程处理。`、初始化任务 `[初始化] 刚接手这个项目…`（`BOOTSTRAP_OPENING`）、`已重开（{档位}）。新会话已建立。` 等）写进卡片 `header` 标题，正文只放 `withOpeningNotice`（不再重复开场句）；纯文本降级没有标题栏，仍在正文开头带开场句。`withOpeningNotice`（同一文件）的 markdown 形态：
 
 ```markdown
 ### 为了保证独立安全性，本次任务的实际目录：
@@ -695,9 +695,9 @@ interface TranscriptPort {
 > 以上操作也都可以在 web 面板上操作（按钮：提交 / 重开 / 驳回）。
 ```
 
-纯文本降级形态去掉全部 markdown 装饰：无 `###` / `**` / 反引号，`其他常用操作` 的反引号说明改全角括号，列表去掉 `- `。
+纯文本降级形态去掉全部 markdown 装饰：无 `###` / `**` / 反引号，`其他常用操作` 的反引号说明改全角括号，列表去掉 `- `；开场句保留在正文开头（纯文本没有标题栏）。
 
-建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：正文是开场语境加 `withOpeningNotice` 的 markdown 形态（见上），路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时由通信层统一降级重发**纯文本**（见 §9.2.1「卡片被拒的纯文本降级」）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
+建单开场走 `replyInThread` 的**交互卡片**（2026-12-12 起，见 §9.2.1「开场消息带『📂 打开工作目录』按钮」）：标题栏是开场句，正文是 `withOpeningNotice` 的 markdown 形态（见上），路径**加反引号**（卡片 body 认 markdown），底部一个按钮直接在本机文件管理器打开该 worktree。卡片被飞书拒时由通信层统一降级重发**纯文本**（见 §9.2.1「卡片被拒的纯文本降级」）。其余播报走 markdown 文本。**不另发独立消息**，避免每轮刷屏。用户可在工人跑着时直接进目录看 / 改 —— 与直接用任一 harness 的体验一致，编排层不为它加额外防护（冲突由现有合并链路兜底）。
 
 面板「Active 任务」显示同一路径（`FlowTask.worktreePath`），渲染为链接：点击 → `POST /api/open-path` → 本机后台用系统文件管理器打开（`panel/open-path.ts`；仅回环、仅绝对路径且已存在的目录，`execFile` 传 argv 不拼 shell）。飞书的建单开场卡给了同一个动作的按钮版（`open-worktree`），走的是 `src/index.ts` 的 `card_action` 分发、调同一个 `openDirectoryInSystem`，故「不能隐藏窗口」这条约束对两边同时生效。**打开文件夹的子进程不能隐藏窗口**（2026-12-09）：`windowsHide: true` 会被 Node 落成子进程的 `STARTF_USESHOWWINDOW=SW_HIDE`，`explorer.exe` 照着把文件夹窗口建成**隐藏窗口** —— 接口回 200、用户却什么都看不到（实测该窗口在 `Shell.Application.Windows()` 里 `Visible = False`，同一目录不隐藏时是 `True`）；`explorer.exe` 是 GUI 子系统程序，本来不产生控制台窗口，不隐藏也不会闪黑框。回归用例 `tests/panel/open-path.test.ts` 的 `OPEN-05`。
 
@@ -1135,8 +1135,8 @@ flowchart LR
 - **同一张卡，不是两张**：占位卡的 handle 存在 `Notifier` 内部的 `thinkingHolds` Map（键 `<projectId>/<taskId>`）。工人那一棒第一次产生思考块或工具调用时，`openThinkingStream` 先查这个 Map，命中就直接接管那张卡继续写 —— 于是用户看到的是一条卡从头长到尾。工人侧代码零改动。
 - **不留悬空的「思考中」**：控制器是懒开卡的（`ensureOpen` 里 `if (handle || opening || finished) return`）。如果本轮压根没走到工人（秒回、planner 直接答、抛错），Map 里那张卡没人接管，由 `continueTask` 的 `finally` 调 `dropThinkingHold` 就地折叠成「🧠 已思考（Xs）」。所以**不做 take 语义**：取走就没人负责收口了。
 - **计时接续**：`thinkingHoldElapsedMs` 在控制器创建前同步查询（此时 hold 尚未被取走），作为 `elapsedMs` 传进控制器，`startedAt = now() - elapsedMs`，接管后标题里的秒数从挂卡时刻算起，不倒退。
-- **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。` + worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
-- **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，正文是开场语境加 `withOpeningNotice` 的 markdown 形态（见上文「任务目录提示」），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片被飞书拒（格式 / 卡片权限）时**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 2 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
+- **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。`（卡片标题）与 worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
+- **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，标题栏是开场句，正文是 `withOpeningNotice` 的 markdown 形态（见上文「任务目录提示」），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片发送失败先等 1 秒重试一次，连续两次失败（含被飞书拒：格式 / 卡片权限）才**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 3 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本 / 一次失败重试成功不降级）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
 - **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/stop` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）。`settleTask` 与 `/stop` 等指令路径不经过 `continueTask`，不发占位卡。
 
 测试：`tests/flows/thinking-hold.test.ts`（11 例，含建单提示时序、接管后不重复折叠、心跳刷秒、计时接续、抛错也折叠）。
@@ -1195,7 +1195,7 @@ flowchart LR
 
 **已验证（2026-12-06）**：`npx tsx tests/live/thinking-probe.ts` → `[PASS] THK-01`（exit 0）。BYOK `deepseek-flash` 两次实测均收到 1 个完整推理块（9698 字 / 24.4 s；1435 字 / 38.7 s）。注意该模型的推理是**英文内部独白**（「The user asks in Chinese: …」），播报附的末尾 300 字可能仍是英文；不返回推理的 provider 会自动降级为「最近工具 + 文本尾部」，播报仍可用。单测 `tests/domain/progress-note.test.ts`、`tests/flows/progress-report.test.ts`。
 
-**卡片被拒的纯文本降级**（2026-12-14）：所有卡片（合并卡 / 基线卡 / 权限卡 / 播报卡 / 熔断与报错卡 / 思考卡）统一在通信层 `src/lark/client.ts` 的 `sendMessage` card 分支兜底 —— 建卡、按 cardId 发、按原始 card 对象发三条路全失败时，用 `src/lark/card-text.ts` 的 `cardToPlainText` 把卡面文字按上屏顺序取出并去掉全部 markdown 标记（`<font>`、标题、引用、分隔线、列表前缀、行内反引号、`**`、链接、代码围栏行），再以 `msg_type: text` 重发。纯文本也发不出去时上抛原错误，由 outbox 重试 / 死信；卡片转换出来是空串时上抛原卡错误，不发空消息。`updateMessageId` 流式更新不降级。测试：`tests/lark/card-text.test.ts`（4 例）、`tests/lark/client-card-fallback.test.ts`（`B4-6/7/8`）。
+**卡片被拒的纯文本降级**（2026-12-14）：所有卡片（合并卡 / 基线卡 / 权限卡 / 播报卡 / 熔断与报错卡 / 思考卡）统一在通信层 `src/lark/client.ts` 的 `sendMessage` card 分支兜底 —— 建卡、按 cardId 发、按原始 card 对象发；整轮失败后间隔 `CARD_RETRY_DELAY_MS`（1 秒）重试一次，**连续两次失败**才降级（DNS 瞬断这类错误重试一次通常就能发出去，避免一次抖动就把卡片踢成文本）：用 `src/lark/card-text.ts` 的 `cardToPlainText` 把卡面文字按上屏顺序取出并去掉全部 markdown 标记（`<font>`、标题、引用、分隔线、列表前缀、行内反引号、`**`、链接、代码围栏行），再以 `msg_type: text` 重发。纯文本也发不出去时上抛原错误，由 outbox 重试 / 死信；卡片转换出来是空串时上抛原卡错误，不发空消息。`updateMessageId` 流式更新不降级。流式思考卡建卡（`createAndSendStreamingCard`）与开场卡片（`openTaskTopic`）同样两次尝试，第二次失败才抛错 / 降级。测试：`tests/lark/card-text.test.ts`（4 例）、`tests/lark/client-card-fallback.test.ts`（`B4-6` ~ `B4-12`）。
 
 ### 9.3 报错卡片全覆盖（`flows/notify.ts` 唯一出口）
 

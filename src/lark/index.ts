@@ -32,10 +32,13 @@ import type {
 } from '../domain/ports.js'
 import { AttachmentService, BurstAttachmentBuffer } from './attachments.js'
 import {
+  CARD_RETRY_DELAY_MS,
   isReplyAnchorGone,
   RealLarkBotClient,
   type LarkBotClient,
   type MessageRecalledEvent,
+  type ReplyInThreadResult,
+  waitCardRetryDelay,
 } from './client.js'
 import { RecallIndex, type RecalledUserMessage } from './recall-index.js'
 import { DEFAULT_LARK_CONFIG } from '../config/defaults.js'
@@ -774,28 +777,46 @@ export class LarkCommLayer implements LarkPort {
     if (!rt) {
       throw new Error(`Unknown projectId "${input.projectId}"`)
     }
-    const replyRes = input.initialCard
-      ? await rt.client
-          .replyInThread({
-            replyToMessageId: input.triggerMessageId,
-            card: buildMergeCard(input.initialCard),
-          })
-          .catch(async (error: unknown) => {
-            // 建话题是任务的地基：卡片被飞书拒（格式 / 卡片权限）不该让任务建不起来
-            console.warn(
-              `[lark] 开场卡片发送失败，降级为纯文本 project=${input.projectId} task=${input.taskId}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            )
-            return rt.client.replyInThread({
-              replyToMessageId: input.triggerMessageId,
-              text: input.initialText,
-            })
-          })
-      : await rt.client.replyInThread({
+    let replyRes: ReplyInThreadResult
+    if (!input.initialCard) {
+      replyRes = await rt.client.replyInThread({
+        replyToMessageId: input.triggerMessageId,
+        text: input.initialText,
+      })
+    } else {
+      // 建话题是任务的地基：卡片被飞书拒（格式 / 卡片权限）不该让任务建不起来。
+      // 偶尔的 DNS 瞬断先重试一次，连续两次失败才降级纯文本。
+      const card = buildMergeCard(input.initialCard)
+      try {
+        replyRes = await rt.client.replyInThread({
           replyToMessageId: input.triggerMessageId,
-          text: input.initialText,
+          card,
         })
+      } catch (firstError) {
+        console.warn(
+          `[lark] 开场卡片发送失败，${CARD_RETRY_DELAY_MS}ms 后重试一次 project=${input.projectId} task=${input.taskId}: ${
+            firstError instanceof Error ? firstError.message : String(firstError)
+          }`,
+        )
+        await waitCardRetryDelay()
+        try {
+          replyRes = await rt.client.replyInThread({
+            replyToMessageId: input.triggerMessageId,
+            card,
+          })
+        } catch (cardError) {
+          console.warn(
+            `[lark] 开场卡片发送失败（已重试一次），降级为纯文本 project=${input.projectId} task=${input.taskId}: ${
+              cardError instanceof Error ? cardError.message : String(cardError)
+            }`,
+          )
+          replyRes = await rt.client.replyInThread({
+            replyToMessageId: input.triggerMessageId,
+            text: input.initialText,
+          })
+        }
+      }
+    }
     if (replyRes.messageId) {
       rt.inbound.recordSentMessageId(replyRes.messageId)
     }

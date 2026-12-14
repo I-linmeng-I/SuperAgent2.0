@@ -6,9 +6,9 @@
  * 现在解析失败降级为文本发送。
  */
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { RealLarkBotClient } from '../../src/lark/client.js'
+import { CARD_RETRY_DELAY_MS, RealLarkBotClient } from '../../src/lark/client.js'
 import type { OutboundMessage } from '../../src/domain/message.js'
 
 interface SendCall {
@@ -80,6 +80,17 @@ class RejectAllChannel extends FakeChannel {
   }
 }
 
+/** 第一次建卡失败（模拟 DNS 瞬断），重试则成功 */
+class FlakyCardChannel extends FakeChannel {
+  cardAttempts = 0
+
+  async createCard(card: object) {
+    this.cardAttempts += 1
+    if (this.cardAttempts === 1) throw new Error('getaddrinfo ENOTFOUND open.feishu.cn')
+    return super.createCard(card)
+  }
+}
+
 function cardMessage(content: string | object, extra: Partial<OutboundMessage> = {}): OutboundMessage {
   return {
     projectId: 'p1',
@@ -89,6 +100,10 @@ function cardMessage(content: string | object, extra: Partial<OutboundMessage> =
     ...extra,
   }
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('lark/client sendMessage 卡片兜底（B4）', () => {
   it('B4-1: 非 JSON 字符串内容 → 降级为文本发送，不抛错', async () => {
@@ -144,7 +159,8 @@ describe('lark/client sendMessage 卡片兜底（B4）', () => {
     expect(channel.sends[0]?.payload).toEqual({ text: 'bad json' })
   })
 
-  it('B4-6: 卡片三层都被拒收 → 降级纯文本，文字在且无 markdown 标记', async () => {
+  it('B4-6: 卡片连续两次都被拒收 → 降级纯文本，文字在且无 markdown 标记', async () => {
+    vi.useFakeTimers()
     const channel = new CardRejectingChannel()
     const { client } = makeClient(channel)
     const card = {
@@ -166,7 +182,9 @@ describe('lark/client sendMessage 卡片兜底（B4）', () => {
       },
     }
 
-    const res = await client.sendMessage(cardMessage(card))
+    const pending = client.sendMessage(cardMessage(card))
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS)
+    const res = await pending
 
     expect(res.messageId).toBe('om_fake_1')
     expect(channel.created).toHaveLength(0)
@@ -175,18 +193,84 @@ describe('lark/client sendMessage 卡片兜底（B4）', () => {
   })
 
   it('B4-7: 纯文本也被拒收 → 上抛原错误，不静默丢弃', async () => {
+    vi.useFakeTimers()
     const { client } = makeClient(new RejectAllChannel())
 
     const card = { body: { elements: [{ tag: 'markdown', content: '正文' }] } }
-
-    await expect(client.sendMessage(cardMessage(card))).rejects.toThrow('all rejected')
+    const pending = client.sendMessage(cardMessage(card))
+    const assertion = expect(pending).rejects.toThrow('all rejected')
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS)
+    await assertion
   })
 
   it('B4-8: 卡片里取不出文字 → 上抛卡片发送失败，不发空文本', async () => {
+    vi.useFakeTimers()
     const channel = new CardRejectingChannel()
     const { client } = makeClient(channel)
 
-    await expect(client.sendMessage(cardMessage({}))).rejects.toThrow('card rejected')
+    const pending = client.sendMessage(cardMessage({}))
+    const assertion = expect(pending).rejects.toThrow('card rejected')
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS)
+    await assertion
     expect(channel.sends).toHaveLength(0)
+  })
+
+  it('B4-9: 卡片第一次发送失败、等待 1 秒后重试成功 → 不降级纯文本', async () => {
+    vi.useFakeTimers()
+    const channel = new FlakyCardChannel()
+    const { client } = makeClient(channel)
+    const card = { body: { elements: [{ tag: 'markdown', content: '正文' }] } }
+
+    const pending = client.sendMessage(cardMessage(card))
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS)
+    const res = await pending
+
+    expect(channel.cardAttempts).toBe(2)
+    expect(channel.sends).toHaveLength(1)
+    expect(channel.sends[0]?.payload).toEqual({ cardId: 'card_fake_1' })
+    expect(res.messageId).toBe('om_fake_1')
+  })
+
+  it('B4-10: 未到 1 秒不发起第二次尝试', async () => {
+    vi.useFakeTimers()
+    const channel = new FlakyCardChannel()
+    const { client } = makeClient(channel)
+
+    const pending = client.sendMessage(cardMessage({}))
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS - 1)
+    expect(channel.cardAttempts).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(channel.cardAttempts).toBe(2)
+  })
+
+  it('B4-11: 流式卡片第一次建卡失败、重试成功', async () => {
+    vi.useFakeTimers()
+    const channel = new FlakyCardChannel()
+    const { client } = makeClient(channel)
+
+    const pending = client.createAndSendStreamingCard({
+      chatId: 'oc_chat',
+      card: { body: { elements: [] } },
+    })
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS)
+    const res = await pending
+
+    expect(channel.cardAttempts).toBe(2)
+    expect(res.cardId).toBe('card_fake_1')
+  })
+
+  it('B4-12: 流式卡片连续两次失败 → 抛错', async () => {
+    vi.useFakeTimers()
+    const channel = new CardRejectingChannel()
+    const { client } = makeClient(channel)
+
+    const pending = client.createAndSendStreamingCard({
+      chatId: 'oc_chat',
+      card: { body: { elements: [] } },
+    })
+    const assertion = expect(pending).rejects.toThrow('card rejected')
+    await vi.advanceTimersByTimeAsync(CARD_RETRY_DELAY_MS)
+    await assertion
   })
 })

@@ -950,13 +950,19 @@ export class Notifier {
   }
 
   /**
-   * 与建单开场同规格的目录卡（`/reset` 用）：不出标题栏，正文 markdown，
+   * 与建单开场同规格的目录卡（`/reset` 用）：标题栏写开场句，正文 markdown，
    * 只带一个「打开工作目录」按钮。
    */
-  async sendWorktreeCard(input: { projectId: string; taskId: string; body: string }): Promise<void> {
+  async sendWorktreeCard(input: {
+    projectId: string
+    taskId: string
+    title: string
+    body: string
+  }): Promise<void> {
     await this.deps.lark.sendMergeCard({
       projectId: input.projectId,
       taskId: input.taskId,
+      title: input.title,
       body: input.body,
       buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
     })

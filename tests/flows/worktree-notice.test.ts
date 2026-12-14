@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { InboundMessage } from '../../src/domain/message.js'
+import { BOOTSTRAP_OPENING } from '../../src/flows/bootstrap.js'
 import { handleInbound } from '../../src/flows/inbound.js'
 import { renderMergeCardBody } from '../../src/flows/render-card.js'
 import { withOpeningNotice } from '../../src/flows/worktree-notice.js'
@@ -68,6 +69,8 @@ describe('WTN 目录提示句', () => {
     const card = h.openedTopics[0]?.initialCard
     expect(card?.taskId).toBe(h.openedTopics[0]?.taskId)
     expect(card?.projectId).toBe(PROJECT)
+    expect(card?.title).toBe(BOOTSTRAP_OPENING)
+    expect(card?.body).not.toContain('[初始化] 刚接手这个项目')
     expect(card?.body).toContain(h.worktree)
     expect(card?.body).toContain('### 为了保证独立安全性，本次任务的实际目录：')
     expect(card?.body).toContain(`\`${h.worktree}\``)
@@ -109,8 +112,9 @@ describe('WTN 目录提示句', () => {
 
     await handleInbound(h.deps, msg({ text: '/reset', taskId: TASK }))
 
-    const card = h.notify.sendWorktreeCard.mock.calls.at(-1)?.[0] as { body: string }
-    expect(card.body.startsWith('已重开（plain）。新会话已建立。')).toBe(true)
+    const card = h.notify.sendWorktreeCard.mock.calls.at(-1)?.[0] as { title: string; body: string }
+    expect(card.title).toBe('已重开（plain）。新会话已建立。')
+    expect(card.body).not.toContain('已重开')
     expect(card.body).toContain(`\`${h.worktree}\``)
     expect(card.body).toContain('后续请在本话题内发送消息')
     expect(h.notify.sendText).not.toHaveBeenCalled()

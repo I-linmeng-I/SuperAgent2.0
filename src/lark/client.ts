@@ -81,6 +81,13 @@ export type RecallMessageResult =
   | { ok: true }
   | { ok: false; code?: number; message: string }
 
+/** 卡片发送失败后重试前的等待：DNS 瞬断这类错误需要一点恢复时间，紧挨着重试命中率低 */
+export const CARD_RETRY_DELAY_MS = 1_000
+
+export function waitCardRetryDelay(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, CARD_RETRY_DELAY_MS))
+}
+
 /**
  * 这条发送失败是否因为「回复的那条消息已被撤回」。
  *
@@ -645,7 +652,9 @@ export class RealLarkBotClient implements LarkBotClient {
         return { messageId: message.updateMessageId }
       }
 
-      try {
+      // 连试两次（间隔 CARD_RETRY_DELAY_MS）：DNS 瞬断这类错误重试一次通常就能发出去，
+      // 两次都失败才降级纯文本，避免一次抖动就把卡片踢成文本
+      const sendCardOnce = async (): Promise<{ messageId: string }> => {
         const { cardId } = await this.channel.createCard(cardObj)
         try {
           const res = await this.channel.send(message.chatId, { cardId }, sendOpts)
@@ -656,17 +665,31 @@ export class RealLarkBotClient implements LarkBotClient {
           this.managedCards.set(res.messageId, { kind: 'raw-card', cardId, sequence: 0 })
           return { messageId: res.messageId }
         }
-      } catch (cardError) {
-        // 卡片三条路都发不出去（含被飞书拒收）：降级为纯文本，内容不变只去 markdown 标记
-        const text = cardToPlainText(cardObj)
-        if (text === '') throw cardError
-        console.warn(
-          '[lark] 卡片发送失败，降级为纯文本：',
-          cardError instanceof Error ? cardError.message : cardError,
-        )
-        const res = await this.channel.send(message.chatId, { text }, sendOpts)
-        return { messageId: res.messageId }
       }
+      let lastCardError: unknown
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          return await sendCardOnce()
+        } catch (error) {
+          lastCardError = error
+          if (attempt === 1) {
+            console.warn(
+              `[lark] 卡片发送失败，${CARD_RETRY_DELAY_MS}ms 后重试一次：`,
+              error instanceof Error ? error.message : error,
+            )
+            await waitCardRetryDelay()
+          }
+        }
+      }
+      // 卡片连续两次都发不出去（含被飞书拒收）：降级为纯文本，内容不变只去 markdown 标记
+      const text = cardToPlainText(cardObj)
+      if (text === '') throw lastCardError
+      console.warn(
+        '[lark] 卡片发送失败（已重试一次），降级为纯文本：',
+        lastCardError instanceof Error ? lastCardError.message : lastCardError,
+      )
+      const res = await this.channel.send(message.chatId, { text }, sendOpts)
+      return { messageId: res.messageId }
     }
 
     if (message.format === 'file') {
@@ -711,10 +734,25 @@ export class RealLarkBotClient implements LarkBotClient {
           ...(params.replyInThread ? { replyInThread: true } : {}),
         }
       : undefined
-    const { cardId } = await this.channel.createCard(params.card)
-    const res = await this.channel.send(params.chatId, { cardId }, sendOpts)
-    this.managedCards.set(res.messageId, { kind: 'card-id', cardId, sequence: 0 })
-    return { cardId, messageId: res.messageId }
+    let lastError: unknown
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const { cardId } = await this.channel.createCard(params.card)
+        const res = await this.channel.send(params.chatId, { cardId }, sendOpts)
+        this.managedCards.set(res.messageId, { kind: 'card-id', cardId, sequence: 0 })
+        return { cardId, messageId: res.messageId }
+      } catch (error) {
+        lastError = error
+        if (attempt === 1) {
+          console.warn(
+            `[lark] 流式卡片创建/发送失败，${CARD_RETRY_DELAY_MS}ms 后重试一次：`,
+            error instanceof Error ? error.message : error,
+          )
+          await waitCardRetryDelay()
+        }
+      }
+    }
+    throw lastError
   }
 
   async streamCardElementContent(

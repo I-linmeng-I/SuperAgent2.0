@@ -378,7 +378,33 @@ describe('L9 开任务话题', () => {
       initialCard: { projectId: 'proj-a', taskId: 't1', body: '收到' },
     })
 
-    expect(formats).toEqual(['card', 'text'])
+    expect(formats).toEqual(['card', 'card', 'text'])
+    expect(opened.binding.topicId).toBe('omt_real')
+
+    await comm.stop()
+  })
+
+  it('开场卡片第一次失败、1 秒后重试成功 → 不降级纯文本', async () => {
+    const { comm, fake } = await createComm()
+    await comm.start(async () => {})
+
+    const formats: string[] = []
+    fake.replyInThread = async (params) => {
+      formats.push(params.card ? 'card' : 'text')
+      if (formats.length === 1) throw new Error('getaddrinfo ENOTFOUND open.feishu.cn')
+      return { messageId: 'om_reply', threadId: 'omt_real', rootId: 'om_trigger' }
+    }
+
+    const opened = await comm.openTaskTopic({
+      projectId: 'proj-a',
+      taskId: 't1',
+      chatId: 'oc_chat',
+      triggerMessageId: 'om_trigger',
+      initialText: '收到',
+      initialCard: { projectId: 'proj-a', taskId: 't1', body: '收到' },
+    })
+
+    expect(formats).toEqual(['card', 'card'])
     expect(opened.binding.topicId).toBe('omt_real')
 
     await comm.stop()
