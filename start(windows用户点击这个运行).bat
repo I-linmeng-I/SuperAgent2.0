@@ -220,9 +220,9 @@ if errorlevel 1 (
   echo 请先安装 Git，或安装 Windows 应用程序安装程序 winget 后重试。
   exit /b 1
 )
-choice /C YN /N /M "未检测到 Git，是否自动安装？[Y/N] "
-if errorlevel 2 exit /b 1
-winget install --id Git.Git --exact --accept-package-agreements --accept-source-agreements
+call :askYes "未检测到 Git，是否自动安装？"
+if errorlevel 1 exit /b 1
+winget install --id Git.Git --source winget --exact --accept-package-agreements --accept-source-agreements
 set "WINGET_RC=%ERRORLEVEL%"
 call :refreshPath
 if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
@@ -241,21 +241,21 @@ if errorlevel 1 (
   echo 请打开 %NODE_MANUAL% 下载安装 Node.js LTS，装好后重新双击本文件。
   exit /b 1
 )
-choice /C YN /N /M "未检测到可用的 Node.js，是否自动安装 Node.js LTS？[Y/N] "
-if errorlevel 2 exit /b 1
+call :askYes "未检测到可用的 Node.js，是否自动安装 Node.js LTS？"
+if errorlevel 1 exit /b 1
 set "WINGET_RC=1"
 where node >nul 2>nul
 if not errorlevel 1 goto nodeUpgrade
 if exist "%ProgramFiles%\nodejs\node.exe" goto nodeUpgrade
 if exist "%LocalAppData%\Programs\nodejs\node.exe" goto nodeUpgrade
-winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
+winget install --id OpenJS.NodeJS.LTS --source winget --exact --accept-package-agreements --accept-source-agreements
 set "WINGET_RC=%ERRORLEVEL%"
 goto nodeAfterInstall
 :nodeUpgrade
-winget upgrade --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
+winget upgrade --id OpenJS.NodeJS.LTS --source winget --exact --accept-package-agreements --accept-source-agreements
 set "WINGET_RC=%ERRORLEVEL%"
 if "%WINGET_RC%"=="0" goto nodeAfterInstall
-winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
+winget install --id OpenJS.NodeJS.LTS --source winget --exact --accept-package-agreements --accept-source-agreements
 set "WINGET_RC=%ERRORLEVEL%"
 :nodeAfterInstall
 call :refreshPath
@@ -273,14 +273,31 @@ if errorlevel 1 (
 )
 exit /b 0
 
+:askYes
+set "ANSWER="
+set /p "ANSWER=%~1（输入 Y 确认，输入 N 退出；什么都不输入直接回车默认为 Y）："
+if not defined ANSWER set "ANSWER=Y"
+if /i "%ANSWER%"=="Y" exit /b 0
+if /i "%ANSWER%"=="N" exit /b 1
+echo 请输入 Y 或 N。
+goto askYes
+
 :refreshPath
 for /f "usebackq delims=" %%A in (`powershell -NoProfile -NonInteractive -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')" 2^>nul`) do set "PATH=%%A"
 exit /b 0
 
 :restartSelf
+if defined SA_RESTARTED (
+  echo.
+  echo 安装完成，但当前环境仍未识别新安装的程序。
+  echo 请关闭本窗口后，重新双击本文件启动。
+  pause
+  exit /b 1
+)
+set "SA_RESTARTED=1"
 echo.
 echo 安装完成，正在自动打开新窗口继续启动…
-start "" cmd /c ""%~f0""
+start "" /d "%~dp0" "%~f0"
 exit /b 0
 
 :setupFailed

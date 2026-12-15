@@ -2,11 +2,11 @@
 cd "$(dirname "$0")" || exit 1
 
 confirm() {
-  printf '%s [y/N]: ' "$1"
-  IFS= read -r answer || return 1
+  printf '%s（输入 Y 确认，输入 N 退出；什么都不输入直接回车默认为 Y）：' "$1"
+  IFS= read -r answer || answer=""
   case "$answer" in
-    y|Y|yes|YES) return 0 ;;
-    *) return 1 ;;
+    n|N|no|NO) return 1 ;;
+    *) return 0 ;;
   esac
 }
 
