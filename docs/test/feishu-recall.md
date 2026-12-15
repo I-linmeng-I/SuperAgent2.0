@@ -21,7 +21,7 @@
 | `tests/flows/notify-delivery.test.ts` | NOTIFY-SRC-01..03 | `sourceId` 从 Notifier 透传到 `sendToTask` / `askUser`；服务卡固定带 `service-card:<handoffSeq>` | 已验证 |
 | `tests/flows/service-card-delivery.test.ts` | SVC-NOTIFY-01 | 服务卡原料交给通信层时带 `sourceId = service-card:<handoffSeq>`（撤回时识别服务卡） | 已验证 |
 | `tests/panel/help.test.ts` | PANEL-HELP | 面板 `/help` 与飞书 `/help` 都能看到 `/stop` 的停止本轮输出说明、`/undo` 的撤回输出说明、`/回退`、`/撤回` 别名，以及蓝色停止 / 红色撤回的按钮说明 | 已验证 |
-| `tests/flows/interjection.test.ts` | ORC-STEER-01..03 | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并、不改写已有用户轮次；已 stop 的同一工人会话不重复 stop、直接正常发送；空闲 / 审计在跑不触碰；带附件与末尾工人轮次同样先 stop 再发送 | 已验证 |
+| `tests/flows/interjection.test.ts` | ORC-STEER-01..04 | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并、不改写已有用户轮次；已 stop 的同一工人会话不重复 stop、直接正常发送；空闲 / 审计在跑不触碰；带附件与末尾工人轮次同样先 stop 再发送；stop 后发送直接进原角色块（`current_agent` 对应工人会话），不经过 router / planner 路由，planner 仅在该棒输出后常规审计 | 已验证 |
 | `tests/flows/planner-format-retry.test.ts` | ABORT-01 | planner 被 `/stop` 中止（`code='aborted'`）不重试、不摘回退点，原样上抛 | 已验证 |
 | `tests/harness/factory-and-router.test.ts` | wasStopped | `abort()` 后标记该会话已停止；轮次结束不清除；下一轮 `run()` 开始时自动清除 | 已验证 |
 | `tests/harness/codex/session-and-client.test.ts` | CODEX-ABORT | `abort()` 后 `send()` 统一以 `aborted` 结束：子进程 SIGTERM 退出或事件流提前正常收尾都归一为 `aborted`（全 harness 一致） | 已验证 |
@@ -54,16 +54,16 @@ Test Files  7 passed (7)
 tests/flows/planner-format-retry.test.ts     7 passed
 tests/harness/factory-and-router.test.ts     4 passed
 tests/flows/stop-undo-recall.test.ts        20 passed
-tests/flows/interjection.test.ts             7 passed
+tests/flows/interjection.test.ts             8 passed
 tests/flows/stop-rewind.test.ts             21 passed
 tests/harness/codex/session-and-client.test.ts 10 passed
 tests/harness/zcode/transport-and-session.test.ts  6 passed
 
 Test Files  7 passed (7)
-     Tests  75 passed (75)
+     Tests  76 passed (76)
 ```
 
-最新全量离线回归（`tests/agents tests/cli tests/config tests/domain tests/flows tests/git tests/harness tests/lark tests/memory tests/panel tests/session tests/update tests/log`）：174 个测试文件、1722 条通过 + 1 条跳过（共 1723 条）。
+最新全量离线回归（`tests/agents tests/cli tests/config tests/domain tests/flows tests/git tests/harness tests/lark tests/memory tests/panel tests/session tests/update tests/log`）：174 个测试文件、1723 条通过 + 1 条跳过（共 1724 条）。
 
 类型检查：
 

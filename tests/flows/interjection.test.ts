@@ -148,8 +148,7 @@ describe('ORC-STEER-02 不触碰运行中轮次的情形与附件', () => {
   })
 })
 
-describe('ORC-STEER-03 已 stop 后发消息：不再重复 stop，直接正常发送', () => {
-  it('/stop 后再发消息 → 不再次 abort，也不回退合并，直接新增用户轮次', async () => {
+describe('ORC-STEER-03 已 stop 后发消息：不再重复 stop，直接正常发送', () => {  it('/stop 后再发消息 → 不再次 abort，也不回退合并，直接新增用户轮次', async () => {
     const h = harness()
     await handleInbound(h.deps, msg('/stop', { messageId: 'om_stop' }))
     expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
@@ -179,5 +178,49 @@ describe('ORC-STEER-03 已 stop 后发消息：不再重复 stop，直接正常�
     expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
     const userTurns = h.turns.filter((turn) => turn.speakerRole === 'user')
     expect(userTurns.map((turn) => turn.content)).toEqual([INTERJECTION, '再补一句'])
+  })
+})
+
+describe('ORC-STEER-04 stop 后的发送直接交给原角色块，不经过 planner 中转', () => {
+  it('工作流原角色 writer：/stop 后新消息直接进入 writer 那一棒，planner 不在发送前被调用', async () => {
+    let plannerCallsBeforeWorker = -1
+    let h!: ReturnType<typeof harness>
+    h = harness({
+      workflow: [
+        {
+          role: 'writer',
+          isEntry: true,
+          expectedOutput: '写出初稿',
+          handsOffTo: ['checker'],
+          maxRejectRounds: 1,
+        },
+        {
+          role: 'checker',
+          isEntry: false,
+          expectedOutput: '检查初稿',
+          handsOffTo: [],
+          maxRejectRounds: 1,
+        },
+      ],
+      charter: { current_agent: 'writer' },
+      onWorkerRound: () => {
+        plannerCallsBeforeWorker = h.plannerPrompts.length
+      },
+    })
+
+    await handleInbound(h.deps, msg('/stop', { messageId: 'om_stop' }))
+    h.plannerPrompts.length = 0
+    h.routerPrompts.length = 0
+
+    await handleInbound(h.deps, msg(INTERJECTION, { messageId: 'om_msg2' }))
+
+    // 发送阶段不经过 router / planner 判定，也不被改派到别的角色
+    expect(h.routerPrompts).toEqual([])
+    expect(plannerCallsBeforeWorker).toBe(0)
+    expect(h.workerPrompts).toHaveLength(1)
+    expect(h.workerPrompts[0]).toContain('写出初稿')
+    expect(h.workerPrompts[0]).toContain(INTERJECTION)
+    // 这一棒跑完后 planner 仅作为常规审计被调用一次（不参与发送 / 路由）
+    expect(h.plannerPrompts).toHaveLength(1)
   })
 })
