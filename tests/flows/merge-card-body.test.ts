@@ -71,17 +71,18 @@ describe('CARD-BODY-02 冲突块：措辞分「已处理」与「尚未处理」
     expect(body).not.toContain('工人尚未处理冲突')
   })
 
-  it('没 conflictNotes → 尚未处理，需解决', () => {
+  it('没 conflictNotes → 提示点批准合并，让工人自动修复', () => {
     const body = renderMergeCardBody(base)
     expect(body).toContain(
-      '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人尚未处理冲突，需在 任务工作区 内解决）：**',
+      '**⚠️ 存在冲突，原仓库的文件和任务工作区的文件冲突，请点击批准合并让工人进入自动修复：**',
     )
     expect(body).not.toContain('工人已处理冲突')
+    expect(body).not.toContain('需在 任务工作区 内解决')
   })
 
   it('空白 notes 视同没写（不替工人背书）', () => {
     const body = renderMergeCardBody({ ...base, conflictNotes: '   \n  ' })
-    expect(body).toContain('工人尚未处理冲突')
+    expect(body).toContain('请点击批准合并让工人进入自动修复')
   })
 
   it('冲突块排在「本轮修改」之前', () => {

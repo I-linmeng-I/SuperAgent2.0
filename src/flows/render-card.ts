@@ -566,10 +566,10 @@ export function renderMergeCardBody(input: {
   if (conflictFiles.length > 0) {
     const notes = input.conflictNotes?.trim() ?? ''
     // 有说明 = 工人动过手；没说明 = 工人没碰。不写「已解决」：合并预演仍是冲突，
-    // 说「已解决」等于替工人背书
+    // 说「已解决」等于替工人背书。没说明时不要叫用户进目录处理，直接指向「批准合并」。
     const head = notes
       ? '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人已处理冲突，需在 任务工作区 内复核）：**'
-      : '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人尚未处理冲突，需在 任务工作区 内解决）：**'
+      : '**⚠️ 存在冲突，原仓库的文件和任务工作区的文件冲突，请点击批准合并让工人进入自动修复：**'
     const stats = new Map(changedFiles.map((file) => [file.path, file]))
     const lines = [head]
     // 冲突要在目录里处理：路径直接摆在冲突块里，不另起一段

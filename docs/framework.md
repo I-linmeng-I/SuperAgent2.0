@@ -19,7 +19,7 @@
 | `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 68 文件 / 762 用例 |
 | `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
 | `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 20 文件 / 227 用例 |
-| `src/update/` 一键更新 | 已完成；离线已验证，真实 Release 端到端与换机重启**未验证** | `tests/update/` 3 文件 / 24 用例 + 面板路由 4 条；见 [test/update.md](test/update.md) |
+| `src/update/` 一键更新 | 已完成；离线已验证，真实 Release 端到端与换机重启**未验证** | `tests/update/` 4 文件 / 34 用例 + 面板路由 4 条；见 [test/update.md](test/update.md) |
 | `src/cli/` 命令行入口 | 已完成、已验证 | `tests/cli/` 1 文件 / 4 用例 |
 | `src/log/` 日志 | 已完成、已验证 | `tests/log/` 1 文件 / 5 用例 |
 

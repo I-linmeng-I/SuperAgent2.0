@@ -1,4 +1,5 @@
 import AdmZip from 'adm-zip'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -177,7 +178,6 @@ function service(
     currentVersion: CURRENT,
     panelPort: 4321,
     fetchImpl: overrides.fetchImpl ?? server.fetch,
-    assertCleanInstall: async () => ({ ok: true }),
     now: () => Date.UTC(2026, 11, 15, 8, 0, 0),
     ...(overrides.notify ? { notify: overrides.notify } : {}),
     ...(overrides.launchUpdater ? { launchUpdater: overrides.launchUpdater } : {}),
@@ -315,6 +315,32 @@ describe('update/service', () => {
     const updateDir = path.join(dirs.dataDir, 'update')
     await fs.access(path.join(updateDir, 'plan.json'))
     await fs.access(path.join(updateDir, `apply-${NEXT}.mjs`))
+    expect(server.requests.some((request) => request.kind === 'github-zip')).toBe(true)
+  })
+
+  it('updates a git install through the same archive flow, even with uncommitted changes', async () => {
+    const dirs = await setup()
+    const git = (args: string[]) =>
+      execFileSync('git', args, { cwd: dirs.installDir, stdio: 'ignore', windowsHide: true })
+    git(['init', '-q'])
+    git(['add', '-A'])
+    git(['-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '-m', 'init'])
+    await fs.writeFile(path.join(dirs.installDir, 'src', 'index.ts'), 'user local edit')
+
+    const server = new FakeSources(buildZip().bytes)
+    let exited = false
+    const update = await service(dirs, server, {
+      launchUpdater: async () => {},
+      exitProcess: async () => {
+        exited = true
+      },
+    })
+
+    await update.check()
+    const started = await update.start()
+    // 有 .git、有未提交改动也照样开始下载，不提示提交 / 还原
+    expect(started.phase).toBe('downloading')
+    await waitFor(() => exited)
     expect(server.requests.some((request) => request.kind === 'github-zip')).toBe(true)
   })
 
