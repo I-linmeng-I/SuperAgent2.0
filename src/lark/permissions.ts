@@ -14,7 +14,9 @@ export const REQUIRED_SCOPES: PermissionScopeSpec[] = [
   { scope: 'im:resource', description: '获取与上传图片或文件资源', required: true },
   { scope: 'im:message:send_as_bot', description: '以应用的身份发消息', required: true },
   { scope: 'im:message:update', description: '更新消息', required: true },
-  { scope: 'im:message:recall', description: '撤回消息', required: true },
+  // 撤回消息（im:message:recall）不再单列为必检：飞书「撤回消息」接口允许
+  // im:message / im:message:recall / im:message:send_as_bot 任一权限调用，
+  // 而 send_as_bot 已在必检里。之前把它单列，应用信息接口一旦滞后就会永远误报缺权限。
   { scope: 'cardkit:card:read', description: '获取卡片信息', required: true },
   { scope: 'cardkit:card:write', description: '创建与更新卡片', required: true },
 ]

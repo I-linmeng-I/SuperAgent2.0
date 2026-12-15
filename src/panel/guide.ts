@@ -42,6 +42,7 @@ export const GUIDE_CSS = `
 .onb-x:hover { color: var(--text); border-color: var(--accent); }
 .onb-tip h2 { font-size: 19px; font-weight: 600; margin: 0 0 4px; }
 .onb-goal { color: var(--text-dim); font-size: 13px; margin: 0 0 12px; }
+.onb-red-strong { color: #ff6b6b; font-weight: 700; }
 .onb-body { font-size: 13.5px; }
 .onb-body p { margin: 0 0 8px; }
 .onb-body ul { margin: 6px 0 10px; padding-left: 20px; }
@@ -562,6 +563,19 @@ export const GUIDE_JS = `
     else NEXT.title = READY_HINTS[step.id] || '这一步还没完成';
   }
 
+  /** 目的句里的关键词标红：个人飞书账号建出来的机器人用不了，必须提醒到位 */
+  function setGoal(text) {
+    var node = document.getElementById('onb-goal');
+    var source = String(text || '');
+    var keyword = '企业级飞书账号';
+    var idx = source.indexOf(keyword);
+    node.replaceChildren();
+    if (idx < 0) { node.textContent = source; return; }
+    node.append(document.createTextNode(source.slice(0, idx)));
+    node.append(el('span', 'onb-red-strong', keyword));
+    node.append(document.createTextNode(source.slice(idx + keyword.length)));
+  }
+
   function render() {
     if (!S) return;
     var idx = STEPS.indexOf(CUR) >= 0 ? STEPS.indexOf(CUR) : 0;
@@ -571,7 +585,7 @@ export const GUIDE_JS = `
 
     document.getElementById('onb-count').textContent = '第 ' + (idx + 1) + ' / ' + STEPS.length + ' 步';
     document.getElementById('onb-title').textContent = step.title;
-    document.getElementById('onb-goal').textContent = step.goal;
+    setGoal(step.goal);
 
     var body = document.getElementById('onb-body');
     body.replaceChildren();
@@ -1177,7 +1191,7 @@ export const GUIDE_JS = `
     consoleLink.rel = 'noreferrer';
     consoleRow.append(el('span', null, '👉 先打开飞书开发者后台（权限管理 / 事件与回调）：'), consoleLink);
     ctx.body.append(consoleRow);
-    ctx.body.append(el('div', 'onb-note', '下面列的是它现在缺的能力 —— 去飞书后台补上，改完记得点击「创建版本并发布」才会生效。'));
+    ctx.body.append(el('div', 'onb-note', '下面列的是它现在缺的能力 —— 去飞书后台补上。开通 / 订阅后点右侧的 ↻ 重新检测；如果还提示缺，去「版本管理与发布」创建版本并发布，再点一次 ↻。'));
     var out = el('div');
     ctx.body.append(out);
     // 截图一行一张（F60）
@@ -1289,6 +1303,9 @@ export const GUIDE_JS = `
         nodes.push(headRow('✓ 权限都齐了。', true));
       }
       appendSubscriptions(nodes, result);
+      if (missingTotal) {
+        nodes.push(el('div', 'onb-note', '开通 / 订阅后点右侧的 ↻ 重新检测；还提示缺就去「版本管理与发布」创建版本并发布，再检测一次。'));
+      }
       out.replaceChildren.apply(out, nodes);
       DRAFT.permResult = result;
 

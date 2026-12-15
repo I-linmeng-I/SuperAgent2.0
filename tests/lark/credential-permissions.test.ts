@@ -20,8 +20,8 @@ afterEach(() => {
 })
 
 describe('inspectCredentialsPermissions', () => {
-  it('缺撤回消息权限与撤回事件时如实列出缺失项', async () => {
-    const grantedScopes = REQUIRED_SCOPES.map((s) => s.scope).filter((s) => s !== 'im:message:recall')
+  it('缺一项权限与撤回事件时如实列出缺失项', async () => {
+    const grantedScopes = REQUIRED_SCOPES.map((s) => s.scope).filter((s) => s !== 'im:message:update')
     const events = REQUIRED_EVENTS.map((e) => e.event).filter((e) => e !== 'im.message.recalled_v1')
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('tenant_access_token')) return jsonResponse({ code: 0, tenant_access_token: 't' })
@@ -41,7 +41,7 @@ describe('inspectCredentialsPermissions', () => {
 
     const result = await inspectCredentialsPermissions({ appId: 'cli_x', appSecret: 's' })
     expect(result.ok).toBe(false)
-    expect(result.missingRequired.map((s) => s.scope)).toContain('im:message:recall')
+    expect(result.missingRequired.map((s) => s.scope)).toContain('im:message:update')
     expect(result.missingEvents?.map((e) => e.event)).toContain('im.message.recalled_v1')
   })
 
@@ -75,7 +75,7 @@ describe('inspectCredentialsPermissions', () => {
 
   it('应用信息滞后时用最新版本的 scopes 补上：已开通不再误报缺失', async () => {
     const events = REQUIRED_EVENTS.map((e) => e.event)
-    const appScopes = REQUIRED_SCOPES.map((s) => s.scope).filter((s) => s !== 'im:message:recall')
+    const appScopes = REQUIRED_SCOPES.map((s) => s.scope).filter((s) => s !== 'im:message:update')
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
@@ -92,7 +92,7 @@ describe('inspectCredentialsPermissions', () => {
                 {
                   // 刚开通的权限还停在草稿版本里：并集要能拿到
                   status: 2,
-                  scopes: [{ scope: 'im:message:recall' }],
+                  scopes: [{ scope: 'im:message:update' }],
                 },
               ],
             },
@@ -107,7 +107,7 @@ describe('inspectCredentialsPermissions', () => {
     )
 
     const result = await inspectCredentialsPermissions({ appId: 'cli_x', appSecret: 's' })
-    expect(result.missingRequired.map((s) => s.scope)).not.toContain('im:message:recall')
+    expect(result.missingRequired.map((s) => s.scope)).not.toContain('im:message:update')
     expect(result.ok).toBe(true)
   })
 

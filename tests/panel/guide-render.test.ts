@@ -172,6 +172,27 @@ describe('引导浮层的真实渲染', () => {
     expect(text).toContain('重新检测')
   })
 
+  it('「创建机器人」这一步把「企业级飞书账号」标红', async () => {
+    await bootGuide('feishu')
+    const goal = document.getElementById('onb-goal') as HTMLElement
+    const red = goal.querySelector('.onb-red-strong') as HTMLElement | null
+    expect(red?.textContent).toBe('企业级飞书账号')
+  })
+
+  it('权限/事件有缺失时，提示「开通后点右侧重新检测」与发布版本', async () => {
+    await bootGuide('permissions', {}, {
+      ok: false,
+      scopes: [],
+      eventsChecked: true,
+      callbacksChecked: true,
+      missingEvents: [{ event: 'im.message.recalled_v1', description: '消息撤回（用户撤回首条消息 = 回滚本任务）', required: true }],
+      missingCallbacks: [],
+    })
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('开通 / 订阅后点右侧的 ↻ 重新检测')
+    expect(text).toContain('版本管理与发布')
+  })
+
   it('事件 / 回调能检测时只列缺的，不再把整份清单甩给用户', async () => {
     await bootGuide('permissions', {}, {
       ok: false,
