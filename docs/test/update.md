@@ -42,6 +42,7 @@ npx vitest run tests/update tests/panel/update-route.test.ts tests/panel/update-
 | UPD-28 | 进度条视图：有总长度给百分比、没有走不确定态、暂停改暂停色、安装拉满、空闲/出错隐藏 | 同上 | 进度条只在真需要时占屏幕 |
 | UPD-29 | 点「更新并重启」当场落「准备下载…」，探测源的几秒空窗也有反馈 | 同上 | 点下去到开始收字节之间不能看起来像没反应 |
 | UPD-30 | `PANEL_HTML` 有进度条容器、`PANEL_CSS` 有填充/不确定态/滑动动画 | 同上 | 进度条不是只在 JS 里算了个数 |
+| UPD-31 | git 安装（目录有 `.git`、工作区有未提交改动）点更新也直接走压缩包覆盖，不提示提交 / 还原 | `tests/update/service.test.ts` | 面板更新不区分安装方式 |
 
 ## 实跑证据
 
@@ -51,11 +52,11 @@ npx vitest run tests/update tests/panel/update-route.test.ts tests/panel/update-
 ✓ tests/panel/update-button.test.ts (20 tests)
 ✓ tests/update/release.test.ts (9 tests)
 ✓ tests/update/release-manifest.test.ts (5 tests)
-✓ tests/update/service.test.ts (13 tests)
-✓ tests/update/apply.test.ts (5 tests)
+✓ tests/update/service.test.ts (14 tests)
+✓ tests/update/apply.test.ts (6 tests)
 ✓ tests/panel/update-route.test.ts (4 tests)
 Test Files  6 passed (6)
-     Tests  56 passed (56)
+     Tests  58 passed (58)
 ```
 
 **按钮反馈真机验收（2026-12-15，两条分支都跑）**
@@ -94,7 +95,7 @@ Test Files  6 passed (6)
 ```
 npx vitest run --exclude "tests/live/**"
 Test Files  172 passed (172)
-     Tests  1687 passed | 1 skipped (1688)
+     Tests  1689 passed | 1 skipped (1690)
 ```
 
 **GitHub 接口实测（2026-12-15，未登录 + Node `fetch`）**

@@ -805,12 +805,12 @@ function paintUpdateProgress(view) {
   text.textContent = info.text;
 }
 
-/** 点「更新并重启」到真正开始收字节之间有探测源 + 检查工作区，先给个「准备下载…」 */
+/** 点「更新并重启」到真正开始收字节之间有探测源，先给个「准备下载…」 */
 function showUpdatePreparing() {
   const btn = document.getElementById('update');
   if (btn) {
     btn.textContent = '准备下载…';
-    btn.title = '正在确认更新源与工作区，稍后开始下载';
+    btn.title = '正在确认更新源，稍后开始下载';
   }
   const wrap = document.getElementById('update-progress');
   const fill = document.getElementById('update-progress-fill');
@@ -863,7 +863,7 @@ async function postUpdate(action, options = {}) {
       btn.title = '正在检测服务器上的版本清单…';
     }
   }
-  // 点「更新并重启」：探测源 + 查工作区要几秒，先给可见的「准备下载…」
+  // 点「更新并重启」：探测源要几秒，先给可见的「准备下载…」
   if (options.start) {
     clearUpdateFresh();
     showUpdatePreparing();

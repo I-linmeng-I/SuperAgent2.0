@@ -8,6 +8,8 @@
  *   Gitee `archive/refs/tags/<tag>.zip`）。
  * - **不比对三段版本**：最新 tag 去掉 `v` 与「已安装 tag」字符串不同，就是有更新。
  * - **检查前、安装前都重新探测一次**；下载失败再试另一个源的同一 tag。
+ * - **不区分安装方式**：安装目录里有 `.git` 也走同一套压缩包覆盖，不做 `git pull` /
+ *   合并 / 冲突处理，也不检查未提交的改动。会用 git 的开发者自己用 git 更新。
  * - 覆盖范围严格按 `paths.ts` 白名单，`data/`、`node_modules/`、`.git/` 永不碰。
  *
  * 发版方式与排错见 `docs/update.md`。
@@ -50,8 +52,6 @@ const AUTO_CHECK_INTERVAL_MS = 60_000
 
 const USER_AGENT = 'SuperAgent-Updater'
 
-export type CleanCheck = { ok: true } | { ok: false; reason: string }
-
 export interface UpdateServiceOptions {
   dataDir: string
   /** 安装目录；缺省按本文件位置推回源码树根 */
@@ -70,8 +70,6 @@ export interface UpdateServiceOptions {
   launchUpdater?: (plan: ApplyPlan, planPath: string) => Promise<void>
   /** 关停服务并退出当前进程；缺省 `process.exit(0)` */
   exitProcess?: () => Promise<void>
-  /** 覆盖前的安全检查；缺省：安装目录是 git 仓库且工作区脏就拒绝 */
-  assertCleanInstall?: () => Promise<CleanCheck>
 }
 
 /** 落盘的小状态：已安装 tag、已通知 tag、GitHub 上见过的最新 tag */
@@ -197,12 +195,6 @@ export class UpdateService implements PanelUpdateController {
       this.clearError()
       this.manifest = undefined
       this.phase = 'idle'
-      return this.view()
-    }
-
-    const clean = await (this.options.assertCleanInstall ?? (() => assertCleanInstall(this.installDir)))()
-    if (!clean.ok) {
-      this.fail('download', clean.reason)
       return this.view()
     }
 
@@ -742,28 +734,6 @@ function stringField(record: Record<string, unknown>, key: string): string {
 
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}…`
-}
-
-async function assertCleanInstall(installDir: string): Promise<CleanCheck> {
-  if (!existsSync(path.join(installDir, '.git'))) return { ok: true }
-  const result = await new Promise<{ code: number | null; out: string; failed?: string }>((resolve) => {
-    const child = spawn('git', ['-C', installDir, 'status', '--porcelain'], { windowsHide: true })
-    let out = ''
-    child.stdout?.on('data', (chunk) => {
-      out += String(chunk)
-    })
-    child.once('error', (error) => resolve({ code: null, out: '', failed: error.message }))
-    child.once('close', (code) => resolve({ code, out }))
-  })
-  // git 不可用就不拦：解压安装的用户本来就没有 .git，这条只是给开发机的保险
-  if (result.failed || result.code !== 0) return { ok: true }
-  if (result.out.trim()) {
-    return {
-      ok: false,
-      reason: '安装目录是 git 仓库且有未提交的改动：面板更新会直接覆盖它们。请先提交 / 还原，或手动 git pull。',
-    }
-  }
-  return { ok: true }
 }
 
 function exitForUpdate(): Promise<void> {
