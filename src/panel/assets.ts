@@ -1578,7 +1578,7 @@ async function openProjectEditor(row) {
   roleSection.append(roleHead);
   if (hasRunningRound) {
     roleSection.append(
-      el('div', 'sec-hint', '当前有轮次正在执行：供应商暂时锁定，等这一轮跑完或先发 /stop 再切换。'),
+      el('div', 'sec-hint', '当前有轮次正在执行：供应商暂时锁定，等这一轮跑完或先发 /stop 停止本轮输出再切换。'),
     );
   }
   // 供应商被删掉的角色：提示已退化（列表里已改为「软件订阅」，直接保存即写回盘）
@@ -1628,7 +1628,7 @@ async function openProjectEditor(row) {
     if (providerSel.dataset.invalidProvider) {
       missingProviders[role] = providerSel.dataset.invalidProvider;
     }
-    if (hasRunningRound) providerSel.title = '当前有轮次在跑，等这一轮跑完或先发 /stop 再切换供应商';
+    if (hasRunningRound) providerSel.title = '当前有轮次在跑，等这一轮跑完或先发 /stop 停止本轮输出再切换供应商';
 
     const modelInput = el('select');
     wireModelPicker({

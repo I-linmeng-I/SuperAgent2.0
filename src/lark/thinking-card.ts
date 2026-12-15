@@ -6,7 +6,7 @@
  *   （运行中 `🧠 [worker] 思考中…`，结束后 `🧠 [worker] 已思考（Xs · N 次工具调用）`）；
  * - 内层按事件顺序**动态追加**若干子折叠段：一段推理 = 一段、连续工具调用合并成一段；
  *   最新段展开、旧段收起（由 `flows/thinking-stream.ts` 驱动）；
- * - 卡片底部挂一个「停止输出」按钮（等价于 `/stop`），本轮跑着的时候用户不用手打指令；
+ * - 卡片底部挂「停止本轮输出」（蓝色，`/stop`）与「撤回输出」（红色，`/undo`）两个按钮，本轮跑着的时候用户不用手打指令；
  * - 结束后收起外层总面板、移除取消按钮并关闭 `streaming_mode`，最终播报仍另发一张新卡以触发通知。
  */
 
@@ -14,7 +14,7 @@ import type { ThinkingSegmentKind } from '../domain/ports.js'
 
 export const THINKING_PANEL_ID = 'think_panel'
 
-/** 「停止输出」按钮容器的元素 id（收口时按它整块删除） */
+/** 思考卡底部操作按钮容器的元素 id（收口时按它整块删除） */
 export const THINKING_CANCEL_ELEMENT_ID = 'think_cancel'
 
 /** 单卡体积上限 30KB；单段正文只保留最近 2400 字，防单段撑爆 */
@@ -126,13 +126,44 @@ export function formatToolLine(input: {
   return `- **${input.name}**${targetPart}${linesPart}`
 }
 
+function buildThinkingButton(input: {
+  projectId: string
+  taskId: string
+  action: 'cancel-round' | 'undo-round'
+  text: string
+  type: 'primary' | 'danger'
+}): Record<string, unknown> {
+  return {
+    tag: 'column',
+    width: 'auto',
+    elements: [
+      {
+        tag: 'button',
+        text: { tag: 'plain_text', content: input.text },
+        type: input.type,
+        behaviors: [
+          {
+            type: 'callback',
+            value: {
+              action: input.action,
+              projectId: input.projectId,
+              taskId: input.taskId,
+            },
+          },
+        ],
+      },
+    ],
+  }
+}
+
 /**
- * 「停止输出」按钮（等价于在任务话题里发 `/stop`）。
+ * 思考卡底部的两个操作按钮：
+ * - 「停止本轮输出」（蓝色 `primary`）等价于发 `/stop`：只停止生成/思考，不撤回消息、不回退文件；
+ * - 「撤回输出」（红色 `danger`）等价于发 `/undo`：中止并回退文件、撤回本轮飞书消息。
  *
- * 只停止生成/思考，不撤回已发消息、不回退文件；撤回入口由播报卡上的「撤回本轮回复」负责。
  * 只在思考卡存在期间可见：卡片收口时通信层按 `THINKING_CANCEL_ELEMENT_ID` 整块删除。
  */
-export function buildThinkingCancelButton(input: {
+export function buildThinkingActionButtons(input: {
   projectId: string
   taskId: string
 }): Record<string, unknown> {
@@ -142,27 +173,20 @@ export function buildThinkingCancelButton(input: {
     flex_mode: 'none',
     horizontal_spacing: 'small',
     columns: [
-      {
-        tag: 'column',
-        width: 'auto',
-        elements: [
-          {
-            tag: 'button',
-            text: { tag: 'plain_text', content: '停止输出' },
-            type: 'danger',
-            behaviors: [
-              {
-                type: 'callback',
-                value: {
-                  action: 'cancel-round',
-                  projectId: input.projectId,
-                  taskId: input.taskId,
-                },
-              },
-            ],
-          },
-        ],
-      },
+      buildThinkingButton({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        action: 'cancel-round',
+        text: '停止本轮输出',
+        type: 'primary',
+      }),
+      buildThinkingButton({
+        projectId: input.projectId,
+        taskId: input.taskId,
+        action: 'undo-round',
+        text: '撤回输出',
+        type: 'danger',
+      }),
     ],
   }
 }
@@ -212,7 +236,7 @@ export function buildThinkingCard(input: {
           padding: '8px 8px 8px 8px',
           elements: [],
         },
-        buildThinkingCancelButton({ projectId: input.projectId, taskId: input.taskId }),
+        buildThinkingActionButtons({ projectId: input.projectId, taskId: input.taskId }),
       ],
     },
   }

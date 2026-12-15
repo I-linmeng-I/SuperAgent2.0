@@ -1264,10 +1264,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           return
         }
         /*
-         * 「撤回本轮回复 / 停止输出」按钮：等价于在任务话题里发 `/undo` / `/stop`。
+         * 「撤回输出（红）/ 停止本轮输出（蓝）」按钮：等价于在任务话题里发 `/undo` / `/stop`。
          *
-         * - `undo-round` 在播报卡上，本轮已经结束，走 `/undo`（撤回：中止、回退文件与消息）；
-         * - `cancel-round` 在思考卡上，本轮还在跑，走 `/stop`（只停止输出，不撤回消息）。
+         * - `undo-round` 红色按钮，走 `/undo`（中止、回退文件、撤回本轮飞书消息）；
+         * - `cancel-round` 蓝色按钮，走 `/stop`（只停止本轮生成/思考，不撤回消息）。
          */
         if (
           (action === 'undo-round' || action === 'cancel-round') &&

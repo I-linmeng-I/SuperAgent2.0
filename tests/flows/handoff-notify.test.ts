@@ -270,7 +270,7 @@ describe('转人工播报：@ 合并进同一条消息', () => {
     expect(sent).toEqual(['sendMergeCard', 'sendMergeCard'])
   })
 
-  it('播报卡底部末尾自带「撤回本轮回复」按钮（有服务时与启动服务并排）', async () => {
+  it('播报卡底部末尾自带红色「撤回输出」按钮（有服务时与启动服务并排）', async () => {
     const cards: Record<string, unknown>[] = []
     const notifier = new Notifier({
       lark: {
@@ -302,7 +302,8 @@ describe('转人工播报：@ 合并进同一条消息', () => {
       return els[els.length - 1]
     }
     const plainButtons = lastOf(0)!.columns.map((c: any) => c.elements[0])
-    expect(plainButtons.map((b: any) => b.text.content)).toEqual(['撤回本轮回复'])
+    expect(plainButtons.map((b: any) => b.text.content)).toEqual(['撤回输出'])
+    expect(plainButtons[0].type).toBe('danger')
     expect(plainButtons[0].behaviors[0].value).toEqual({
       action: 'undo-round',
       projectId: 'p1',
@@ -310,7 +311,7 @@ describe('转人工播报：@ 合并进同一条消息', () => {
     })
 
     const serviceButtons = lastOf(1)!.columns.map((c: any) => c.elements[0])
-    expect(serviceButtons.map((b: any) => b.text.content)).toEqual(['启动服务', '撤回本轮回复'])
+    expect(serviceButtons.map((b: any) => b.text.content)).toEqual(['启动服务', '撤回输出'])
   })
 
   it('工人原文块：保留换行与 Markdown，空值不炸', () => {

@@ -519,7 +519,7 @@ describe('ORC-STOP-09 `/undo` 顺带回退审计会话', () => {
     expect(h.deps.runtime.rewind).toHaveBeenCalledWith('p1', 'review:p1/t1', 'ev_turn3', 'conversation')
 
     const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
-    expect(text).toBe('已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。')
+    expect(text).toBe('已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。')
   })
 
   it('审计空闲时不动 review 会话', async () => {

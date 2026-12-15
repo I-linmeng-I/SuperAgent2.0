@@ -36,7 +36,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'undo',
     aliases: ['回退', '撤回'],
     scope: 'task',
-    description: '撤回本轮回复：中止并回退本轮，还原文件、撤回本轮飞书消息，然后提示你重新发送',
+    description: '撤回输出：中止并回退本轮，还原文件、撤回本轮飞书消息，然后提示你重新发送',
   },
   {
     name: 'force-settle',

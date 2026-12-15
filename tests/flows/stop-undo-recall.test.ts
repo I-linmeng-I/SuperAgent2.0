@@ -1,12 +1,12 @@
 /**
- * ORC-UNDO-* / ORC-STOP-SEP-*：`/undo` 的撤回半场与 `/stop` 的停止输出语义
+ * ORC-UNDO-* / ORC-STOP-SEP-*：`/undo` 的撤回半场与 `/stop` 的停止本轮输出语义
  * （docs/orchestration.md §4.1）。
  *
  * 覆盖：
  * - `/回退`、`/撤回` 归一为 `/undo`（同一 Handler，回执里保留用户实际输入）；
  * - 回退后按「这一轮快照时间 → 当前」撤回本轮消息，并排除自己的回执；
  * - 撤回失败 / 未接入 / 拿不到本轮起点都如实播报，不推翻回退结论；
- * - `/stop` 只停止输出：不撤回消息、不回退文件与会话。
+ * - `/stop` 只停止本轮输出：不撤回消息、不回退文件与会话。
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -28,7 +28,7 @@ import {
 } from './inbound-harness.js'
 
 const ROUND_START = '2026-01-01T00:00:00.000Z'
-const REWOUND = '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。'
+const REWOUND = '已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。'
 
 function msg(text: string): InboundMessage {
   return {
@@ -155,7 +155,7 @@ describe('ORC-CMD-10 撤回指令别名', () => {
   })
 })
 
-describe('ORC-STOP-SEP /stop 只停止输出，不撤回本轮回复', () => {
+describe('ORC-STOP-SEP /stop 只停止本轮输出，不撤回输出', () => {
   it('工人轮在飞：中止生成，但不回退文件/会话、不撤回消息、不停服务', async () => {
     const recall = vi.fn(async () => recallResult({ recalled: 2, serviceCards: 1 }))
     const killServicePort = vi.fn(async () => [1234])
@@ -181,7 +181,7 @@ describe('ORC-STOP-SEP /stop 只停止输出，不撤回本轮回复', () => {
     const result = h.notify.sendText.mock.calls.find(
       (call) => (call[0] as { sourceId?: string }).sourceId === 'stop:om_9',
     )?.[0] as { text?: string }
-    expect(result?.text).toContain('已停止输出')
+    expect(result?.text).toContain('已停止本轮输出')
     expect(result?.text).toContain('/undo')
   })
 
@@ -234,9 +234,9 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
     // 撤回结果不播报（飞书自己会提示撤回了消息），只留结论与重发
     const text = resultText(h)
     expect(text).toBe(
-      '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
+      '已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
     )
-    expect(text).not.toContain('已撤回')
+    expect(text).not.toContain('条本轮消息')
   })
 
   it('/回退 走同一条 Handler，回执保留用户实际输入', async () => {
@@ -259,7 +259,7 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
     await handleInbound(h.deps, msg('/undo'))
 
     expect(resultText(h)).toBe(
-      '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
+      '已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
     )
   })
 })

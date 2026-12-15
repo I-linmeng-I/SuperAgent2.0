@@ -430,7 +430,7 @@ interface TranscriptPort {
 | 指令                                   | 作用域      | 是否进 LLM | 说明                                                                                                                                                                                               |
 | -------------------------------------- | ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/stop` | `task`    | 否         | 停止本轮输出：立刻停住生成/思考，不撤回已发消息、不回退文件，见 §4.1                                                                                                                                   |
-| `/undo`（别名 `/回退`、`/撤回`） | `task`    | 否         | 撤回本轮回复：中止并回退本轮，还原文件、撤回本轮飞书消息，见 §4.1                                                                                                                                   |
+| `/undo`（别名 `/回退`、`/撤回`） | `task`    | 否         | 撤回输出：中止并回退本轮，还原文件、撤回本轮飞书消息，见 §4.1                                                                                                                                   |
 | `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
 | `/reject`（别名 `/驳回`）           | `task`    | 否         | 驳回当前任务：丢弃工作区、作废任务，见 §4.2.1                                                                                                                                                                                                              |
 | `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
@@ -445,12 +445,12 @@ interface TranscriptPort {
 
 指令的**唯一来源**是 `flows/commands.ts` 的 `COMMANDS`：`/help`（飞书）与面板 `/help` 页都由它现算，不维护第二份清单。
 
-### 4.1 `/stop` 停止输出与 `/undo` 撤回本轮回复
+### 4.1 `/stop` 停止本轮输出与 `/undo` 撤回输出
 
 两条指令语义互相独立：
 
-- **`/stop`（停止输出）**：只中止此刻在跑的工人 / 审计轮次（停住生成与思考），**不**撤回已发消息、**不**回退文件与工人会话。已发出的内容、文件和对话上下文全部保留；任务阶段写回 `waiting_user`，回执与结果都会提示「要撤回本轮回复请发 `/undo`」。空闲时如实回「当前没有正在输出的轮次」。
-- **`/undo`（别名 `/回退`、`/撤回`，撤回本轮回复）**：定义：**中止在跑的轮次（空闲时就撤销刚完成的那一棒），把工人会话退回「本棒开始前」，还原工作区，撤回本轮已发的飞书消息并停掉本轮启动的服务，然后停下等用户重发。** 回执里保留用户实际输入。已完成的轮次同样适用：空闲时取 `lastWorkerTurn` 落库的起点事件 id 回退，效果等同「这次提问没发生过」。真实模型证据：`tests/live/undo-completed-round-probe.ts`（UNDO-LIVE-01..04）。
+- **`/stop`（停止本轮输出）**：只中止此刻在跑的工人 / 审计轮次（停住生成与思考），**不**撤回已发消息、**不**回退文件与工人会话。已发出的内容、文件和对话上下文全部保留；任务阶段写回 `waiting_user`，回执与结果都会提示「要撤回输出请发 `/undo`」。空闲时如实回「当前没有正在输出的轮次」。
+- **`/undo`（别名 `/回退`、`/撤回`，撤回输出）**：定义：**中止在跑的轮次（空闲时就撤销刚完成的那一棒），把工人会话退回「本棒开始前」，还原工作区，撤回本轮已发的飞书消息并停掉本轮启动的服务，然后停下等用户重发。** 回执里保留用户实际输入。已完成的轮次同样适用：空闲时取 `lastWorkerTurn` 落库的起点事件 id 回退，效果等同「这次提问没发生过」。真实模型证据：`tests/live/undo-completed-round-probe.ts`（UNDO-LIVE-01..04）。
 
 `/undo` 执行序列（全部代码，≤ 5 s + 撤回条数次 API 调用）：
 
@@ -472,7 +472,7 @@ interface TranscriptPort {
 4. **停掉本轮启动的服务**：撤回结果里 `serviceCards > 0`（服务卡带 `sourceId = service-card:<handoffSeq>`）时，按章程 `web_port` 调 `killPortOwner` 停掉监听进程。没有发过服务卡就**不动**任务端口，避免误杀上一轮仍在跑的服务。
 5. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
 6. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户撤回'`。
-7. 话题内回一行：回退结论（成功且文件已还原时为 `已中止并回退本轮回复，文件已还原到这一轮开始前。`，其余情况为 `rewind.note`）+ 停服务异常 / 审计回退失败（有才说）+ `👉 请把要重做的需求重新发送一遍。`（回退没做成时改为 `👉 处理完上面的问题后，请把要重做的需求重新发送一遍。`）。撤回条数不播报。
+7. 话题内回一行：回退结论（成功且文件已还原时为 `已撤回本轮输出，文件已还原到这一轮开始前。`，其余情况为 `rewind.note`）+ 停服务异常 / 审计回退失败（有才说）+ `👉 请把要重做的需求重新发送一遍。`（回退没做成时改为 `👉 处理完上面的问题后，请把要重做的需求重新发送一遍。`）。撤回条数不播报。
 8. 释放任务锁，**不自动派活**。
 
 设计要点：
@@ -1139,7 +1139,7 @@ flowchart LR
 - **计时接续**：`thinkingHoldElapsedMs` 在控制器创建前同步查询（此时 hold 尚未被取走），作为 `elapsedMs` 传进控制器，`startedAt = now() - elapsedMs`，接管后标题里的秒数从挂卡时刻算起，不倒退。
 - **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。`（卡片标题）与 worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
 - **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，标题栏是开场句，正文是 `withOpeningNotice` 的 markdown 形态（见上文「任务目录提示」），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片发送失败先等 1 秒重试一次，连续两次失败（含被飞书拒：格式 / 卡片权限）才**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 3 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本 / 一次失败重试成功不降级）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
-- **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/undo` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）；`/stop` 只停止输出，不撤回它。`settleTask` 与 `/stop`、`/undo` 等指令路径不经过 `continueTask`，不发占位卡。
+- **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/undo` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）；`/stop` 只停止本轮输出，不撤回它。`settleTask` 与 `/stop`、`/undo` 等指令路径不经过 `continueTask`，不发占位卡。
 
 测试：`tests/flows/thinking-hold.test.ts`（11 例，含建单提示时序、接管后不重复折叠、心跳刷秒、计时接续、抛错也折叠）。
 
@@ -1150,9 +1150,9 @@ flowchart LR
 - **非终端工具段正文**逐行 `- **工具名** \`目标\`[, lines A to B]`（如 `- **view** \`ports.ts\`, lines 120 to 200`）：工具名加粗、目标用行内代码；目标与行范围缺一即省略。行范围只认 `view_range: [A, B]` / `startLine`+`endLine` 这类语义明确的参数（copilot 适配器提取），不做 offset 猜测。
 - **终端（shell）命令各自成段**（不与其它工具合并）：标题就是命令本身 —— `▶ **Terminal** \`npm run typecheck\``，运行时报告该次工具执行失败时把 `▶` 换成 `❌`（飞书图标库无稳定终端图标，退回向右指的三角 `▶`）；**不显示退出码**。正文只保留命令输出**末尾 10 行**（前面的完全不显示，不是折叠）并用代码块包裹。执行层只在 `shellToolInfo` 存在时判定为终端工具并上抛 `tool-result`（输出 + 成败）。**成败只信运行时给的 `success`**：命令自身的退出码不稳定（外层 PowerShell 进程退出码恒为 0，CLI 在结果尾部合成的退出码行标识名随命令变化，实测 `exit1` / `exit_literal` / `EXITCODE`），故不解析 —— 于是「命令跑了但返回非 0」判定不出来，会一直显示 `▶`。展示前由 `stripShellMarkers` 剥掉尾部合成标记行（会话行 + 退出码行），`tests/harness/session.test.ts` 覆盖 3 例。
 - **运行中**：`streaming_mode: true`，通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**流式刷出各段正文（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期。
-- **「停止输出」按钮**：卡底挂一个 `danger` 按钮，载荷 `{ action: 'cancel-round', projectId, taskId }`，点击等价于在任务话题里手打 `/stop`（只中止当前轮的生成/思考，不撤回已发消息、不回退文件），不用再手打指令。按钮只在本轮跑着时存在；撤回入口由播报卡上的「撤回本轮回复」（`action: 'undo-round'`，等价于 `/undo`）负责。
+- **「停止本轮输出」（蓝）/「撤回输出」（红）按钮**：卡底并排挂两个独立按钮 —— 蓝色 `primary`「停止本轮输出」（载荷 `{ action: 'cancel-round', projectId, taskId }`，等价 `/stop`，只中止当前轮的生成/思考，不撤回已发消息、不回退文件）与红色 `danger`「撤回输出」（载荷 `{ action: 'undo-round', projectId, taskId }`，等价 `/undo`，回退文件并撤回本轮消息）。按钮只在本轮跑着时存在；完成后的撤回入口仍由播报卡上的红色「撤回输出」负责。
 - **体积与组件数上限**：单段正文只保留最近 2400 字；段数上限 40（超出并入最后一段，防卡片组件数超 200）；正文总字数超 12000 时按 `cardElement.delete` 淘汰最早的已收起段（防卡片 JSON 超 30KB）。
-- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，按 `THINKING_CANCEL_ELEMENT_ID` 删除「停止输出」按钮，再调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
+- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，按 `THINKING_CANCEL_ELEMENT_ID` 删除「停止本轮输出」与「撤回输出」两个按钮，再调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
 - **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/undo` 撤回本轮时会一并撤掉。
 - **嵌套可行**：飞书容器组件最多嵌套五层（仅不允许面板内嵌 `form`），本卡只有「外层总面板 → 子段面板 → markdown」两层。
 - **验证状态**：离线已验证 —— `tests/flows/thinking-stream.test.ts`（13 例，含取消按钮载荷）、`tests/lark/thinking-stream-reopen.test.ts`（4 例，含取消按钮随卡创建与收口移除）、`tests/harness/session.test.ts`（`stripShellMarkers` 3 例）。加按钮之前的真机链路已验证：`tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式 0 报错，含终端段红叉改标题）；**新按钮在真实飞书里的渲染与点击未验证**，需在任务话题里实际点一次确认。
@@ -1631,7 +1631,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CMD-05`       | `/stop@bot` 带 @ 占位符也能识别                                                                                |
 | `ORC-CMD-06`       | 非 `/` 开头一律不进控制面                                                                                      |
 | `ORC-CMD-10`       | `/undo`、`/回退`、`/撤回` 归一为 `/undo`；`/stop` 与 `/undo` 是两条独立指令；话题外仍报作用域违规；`/help` 带出别名 |
-| `ORC-STOP-SEP`     | `/stop` 只中止在跑的工人/审计轮次（停止输出），不调用 rewind、不还原文件、不撤回消息、不停服务；`/undo` 才走完整回退+撤回（`tests/flows/stop-undo-recall.test.ts`） |
+| `ORC-STOP-SEP`     | `/stop` 只中止在跑的工人/审计轮次（停止本轮输出），不调用 rewind、不还原文件、不撤回消息、不停服务；`/undo` 才走完整回退+撤回（`tests/flows/stop-undo-recall.test.ts`） |
 | `ORC-CMD-12`       | `/reject`（别名 `/驳回`）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 reject，任务已结单 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
 | `ORC-UNDO-01`      | `/undo` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
 | `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |
@@ -1781,7 +1781,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `E2E-04` | 门禁失败 → R3 卡片 → 用户点重试 → 续跑                                                                                                                                              |
 | `E2E-05` | 干净合并 → 卡片 → 批准 → commit + 删 worktree                                                                                                                                       |
 | `E2E-06` | 冲突合并 → 卡片带冲突文件 → 打回                                                                                                                                                     |
-| `E2E-07` | `/stop` → 停止输出、保留消息与文件；`/undo` → 回退 + 撤回消息 + 等用户；`/reset` → 新会话重开                                                                                                                                   |
+| `E2E-07` | `/stop` → 停止本轮输出、保留消息与文件；`/undo` → 回退 + 撤回消息 + 等用户；`/reset` → 新会话重开                                                                                                                                   |
 | `E2E-08` | 纯讨论任务（`gate_types=['none']`）完整结单                                                                                                                                          |
 | `E2E-09` | 新建项目 → 拉 bot 进群 → 初始化任务自动开启，聊完两件事后 `memory.db` 有 `project-position` + 真实 `workflow` 角色条目（用户提到协作约定时才有 `collaboration-preferences`） |
 | `E2E-10` | 初始化结单后紧接着提一个真实任务，`planner` 能按新归纳的 `workflow` 正确派活（不返回默认 `assistant` 占位）                                                                      |

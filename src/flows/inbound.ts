@@ -592,7 +592,7 @@ async function undoTask(deps: InboundDeps, msg: UndoContext): Promise<void> {
     const serviceNote = await stopRoundService(deps, msg.projectId, taskId, recall.serviceCards)
     const stopNote =
       rewind.rewound && rewind.filesRestored
-        ? '已中止并回退本轮回复，文件已还原到这一轮开始前。'
+        ? '已撤回本轮输出，文件已还原到这一轮开始前。'
         : rewind.note
     const resend = rewind.rewound
       ? '👉 请把要重做的需求重新发送一遍。'
@@ -652,8 +652,8 @@ export interface StopOutputContext extends NotifyTarget {
 }
 
 /**
- * `/stop`：只停止本轮输出（中止在跑的工人 / 审计生成），**不**撤回消息、
- * **不**回退文件与会话。撤回是独立指令 `/undo`。
+ * `/stop`：只停止本轮输出（中止在跑的工人 / 审计生成），**不**撤回输出、
+ * **不**回退文件与会话。撤回输出是独立指令 `/undo`。
  */
 async function stopOutputTask(deps: InboundDeps, msg: StopOutputContext): Promise<void> {
   const { taskId } = msg
@@ -724,9 +724,9 @@ async function stopOutputTask(deps: InboundDeps, msg: StopOutputContext): Promis
 
   const text = wasRunning
     ? aborted
-      ? '已停止输出。已发出的消息和文件都保留；要撤回本轮回复请发 /undo。'
+      ? '已停止本轮输出。已发出的消息和文件都保留；要撤回输出请发 /undo。'
       : `已发出停止信号，但执行层 ${STOP_ABORT_TIMEOUT_MS / 1000} 秒内未确认停止；已发出的消息和文件都保留，可再发 /stop。`
-    : '当前没有正在输出的轮次。要撤回上一轮的回复，请发 /undo。'
+    : '当前没有正在输出的轮次。要撤回上一轮输出，请发 /undo。'
   await deps.notify
     .sendText({
       projectId: msg.projectId,
@@ -889,7 +889,7 @@ export async function handleRecalledUserMessage(
   if (!charter) return
   await undoTask(deps, {
     ...input,
-    ackText: '收到消息撤回，正在中止并撤回本轮回复…（结果随后发）',
+    ackText: '收到消息撤回，正在撤回本轮输出…（结果随后发）',
   })
 }
 
@@ -1242,7 +1242,7 @@ async function handleCommand(
       messageId: msg.messageId,
       ...(msg.userId ? { userId: msg.userId } : {}),
       ...(msg.senderName ? { senderName: msg.senderName } : {}),
-      ackText: `收到 ${typed}，正在中止并撤回本轮回复…（结果随后发）`,
+      ackText: `收到 ${typed}，正在撤回本轮输出…（结果随后发）`,
     })
     return
   }

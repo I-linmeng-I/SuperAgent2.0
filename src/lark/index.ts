@@ -1423,8 +1423,10 @@ export class LarkCommLayer implements LarkPort {
             action === 'open-worktree'
               ? '正在打开工作目录…'
               : action === 'cancel-round'
-                ? '正在停止输出…'
-                : '已收到',
+                ? '正在停止本轮输出…'
+                : action === 'undo-round'
+                  ? '正在撤回输出…'
+                  : '已收到',
         },
       }
     })

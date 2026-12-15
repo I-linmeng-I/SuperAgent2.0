@@ -37,17 +37,27 @@ describe('THINKING-CARD 卡片结构', () => {
     expect(panel.elements).toEqual([])
   })
 
-  it('底部挂「停止输出」按钮，载荷带 projectId / taskId', () => {
+  it('底部挂「停止本轮输出」（蓝）与「撤回输出」（红）两个按钮，载荷带 projectId / taskId', () => {
     const card = buildThinkingCard({ projectId: 'p1', taskId: 't1' }) as Record<string, any>
-    const cancel = card.body.elements[1]
-    expect(cancel.tag).toBe('column_set')
-    expect(cancel.element_id).toBe(THINKING_CANCEL_ELEMENT_ID)
-    const button = cancel.columns[0].elements[0]
-    expect(button.tag).toBe('button')
-    expect(button.text.content).toBe('停止输出')
-    expect(button.type).toBe('danger')
-    expect(button.behaviors[0].value).toEqual({
+    const actions = card.body.elements[1]
+    expect(actions.tag).toBe('column_set')
+    expect(actions.element_id).toBe(THINKING_CANCEL_ELEMENT_ID)
+    expect(actions.columns).toHaveLength(2)
+    const stopButton = actions.columns[0].elements[0]
+    expect(stopButton.tag).toBe('button')
+    expect(stopButton.text.content).toBe('停止本轮输出')
+    expect(stopButton.type).toBe('primary')
+    expect(stopButton.behaviors[0].value).toEqual({
       action: 'cancel-round',
+      projectId: 'p1',
+      taskId: 't1',
+    })
+    const undoButton = actions.columns[1].elements[0]
+    expect(undoButton.tag).toBe('button')
+    expect(undoButton.text.content).toBe('撤回输出')
+    expect(undoButton.type).toBe('danger')
+    expect(undoButton.behaviors[0].value).toEqual({
+      action: 'undo-round',
       projectId: 'p1',
       taskId: 't1',
     })
