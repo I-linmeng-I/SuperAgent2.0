@@ -1,5 +1,5 @@
 /**
- * ORC-STOP-01..05：`/stop` 的会话回退（docs/orchestration.md §4.1 步骤 2）。
+ * ORC-STOP-01..05：`/undo` 的会话回退（docs/orchestration.md §4.1 步骤 2）。
  *
  * 两条链：
  * - `runWorkerRound` 必须把本棒起点（`entryEventId`）按 `turn_seq` 落进 `flow_effects`；
@@ -323,7 +323,7 @@ describe('ORC-STOP-03 回退失败不静默', () => {
   })
 })
 
-describe('ORC-STOP-07 `/stop` 先回执再干活', () => {
+describe('ORC-STOP-07 `/undo` 先回执再干活', () => {
   function msg(text: string): InboundMessage {
     return {
       kind: 'message',
@@ -362,27 +362,27 @@ describe('ORC-STOP-07 `/stop` 先回执再干活', () => {
   it('回执排在最前：abort / 排队 / 回退再慢，用户也不会看不到反应', async () => {
     const h = harness()
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     const ids = sentIds(h)
-    expect(ids[0]).toBe('stop-ack:om_9')
-    expect(ids).toContain('stop:om_9')
+    expect(ids[0]).toBe('undo-ack:om_9')
+    expect(ids).toContain('undo:om_9')
   })
 
-  it('回执本身发不出去（话题绑定已摘）也不吞掉这次 /stop：回退结果照发', async () => {
+  it('回执本身发不出去（话题绑定已摘）也不吞掉这次 /undo：回退结果照发', async () => {
     const h = harness()
     h.notify.sendText.mockRejectedValueOnce(new Error('topic binding with chatId not found'))
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(h.notify.sendFailure).toHaveBeenCalled()
-    expect(sentIds(h)).toContain('stop:om_9')
+    expect(sentIds(h)).toContain('undo:om_9')
   })
 })
 
 /**
  * 指令结果与失败都是「要人看一眼」的播报：发指令的那个人必须被叫到，
- * 否则 /stop 回退完、/status 出结果，用户只会在群里翻半天。
+ * 否则 /undo 回退完、/status 出结果，用户只会在群里翻半天。
  */
 describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
   function msg(text: string): InboundMessage {
@@ -415,10 +415,10 @@ describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
     })
   }
 
-  it('/stop 的回执与回退结果都 @ 发送者', async () => {
+  it('/undo 的回执与回退结果都 @ 发送者', async () => {
     const h = harness()
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     for (const call of h.notify.sendText.mock.calls) {
       expect(call[0]).toMatchObject({
@@ -450,7 +450,7 @@ describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
     const h = harness()
     h.notify.sendText.mockRejectedValueOnce(new Error('topic binding not found'))
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(h.notify.sendFailure.mock.calls[0]?.[0]).toMatchObject({
       mention: { userId: 'u1' },
@@ -458,7 +458,7 @@ describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
   })
 })
 
-describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
+describe('ORC-STOP-09 `/undo` 顺带回退审计会话', () => {
   function msg(text: string): InboundMessage {
     return {
       kind: 'message',
@@ -511,7 +511,7 @@ describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
     const h = stopHarness(true)
     seedTurn3RewindPoint(h)
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     const aborted = vi.mocked(h.deps.runtime.abort).mock.calls.map((c) => c[0])
     expect(aborted).toContain('worker:p1/t1')
@@ -526,7 +526,7 @@ describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
     const h = stopHarness(false)
     seedTurn3RewindPoint(h)
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     const aborted = vi.mocked(h.deps.runtime.abort).mock.calls.map((c) => c[0])
     expect(aborted).not.toContain('review:p1/t1')
@@ -545,7 +545,7 @@ describe('ORC-STOP-09 `/stop` 顺带回退审计会话', () => {
       return { fileChangeTrackingEnabled: true, points: [] }
     })
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     const text = h.notify.sendText.mock.calls.at(-1)?.[0]?.text ?? ''
     expect(text).toContain('判定会话没能回退')

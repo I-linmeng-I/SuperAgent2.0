@@ -1,7 +1,7 @@
 /**
  * SENTLOG-01..04：出站消息台账（`src/lark/sent-log.ts`）。
  *
- * 台账是 `/stop` 撤回本轮消息的唯一依据：只记发送成功的消息，按任务分文件落盘。
+ * 台账是 `/undo` 撤回本轮消息的唯一依据：只记发送成功的消息，按任务分文件落盘。
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

@@ -151,7 +151,7 @@ interface AgentRuntimePort {
     toolCalls: number
     elapsedMs: number
     timedOut: boolean
-    /** 轮次开始前的事件 id，供 /stop 精确 rewind */
+    /** 轮次开始前的事件 id，供 /undo 精确 rewind */
     entryEventId?: string
   }>
   abort(sessionKey: string): Promise<void>
@@ -304,7 +304,7 @@ interface TranscriptPort {
 - **位置在指令短路之后**：`/help` `/reset` `/reinit` 等始终可用，用户不会被初始化卡死。
 - **判定零 LLM**：`calibration` 里存在 active 的 `project-position` 即已初始化；否则一律走初始化任务，不调 `router`、不猜归属。
 - **剧本固定、原话照常落盘**：用户说什么都不改变本棒产出要求（剧本在 `expected_output` 里），原话只作为 `<user_message>` 数据投递；但**必须**写进 `raw_turn.db` —— 否则 `memory-agent` 拿不到 `speaker_role = "user"` 的轮次，`project-position` 永远归纳不出来。
-  - **2026-11-30 修正**：这条原先只在建单时写一条，后续回话**全部没落盘**（`continueTask` 没有写入点）。现在 `continueTask` 每条用户消息都 `appendTurn({ speakerRole: 'user' })`，建单那条传 `recordUserTurn: false` 避免重复写。`/stop` 因此改用 `lastWorkerTurn` 取本棒起点（用 `lastTurn` 会取到用户轮，rewind 键算错）。
+  - **2026-11-30 修正**：这条原先只在建单时写一条，后续回话**全部没落盘**（`continueTask` 没有写入点）。现在 `continueTask` 每条用户消息都 `appendTurn({ speakerRole: 'user' })`，建单那条传 `recordUserTurn: false` 避免重复写。`/undo` 因此改用 `lastWorkerTurn` 取本棒起点（用 `lastTurn` 会取到用户轮，rewind 键算错）。
 
 **一个项目只服务一个群。** 已绑定 `larkChatId` 时再次收到其他群的 `botAdded`，直接回一句拒绝，不切换、不迁就、不在业务侧做多群抽象。
 
@@ -388,7 +388,7 @@ interface TranscriptPort {
 
 ### 3.4 `sessionKey` → `sessionId`：生成、持久化与失效（实现级空档，2026-11-28 补）
 
-§3.1 只定义了**逻辑键** `sessionKey`。物理键 `sessionId` 存哪，直接决定三件事：崩溃续跑、`/reset` 换新 id、`/stop` 精确 rewind。
+§3.1 只定义了**逻辑键** `sessionKey`。物理键 `sessionId` 存哪，直接决定三件事：崩溃续跑、`/reset` 换新 id、`/undo` 精确 rewind。
 
 **不用「由 `sessionKey` 确定性推导」的方案。** 确定性 id 无法表达「同一个 key 换一条新会话」，而那正是 `/reset` 的全部意义。
 
@@ -407,7 +407,7 @@ interface TranscriptPort {
 6. **首棒之后必须把真实 `sessionId` 回写进章程**（2026-12-01 补）。建单时
    `worker_session_id` 只能写占位值 `pending-<taskId>`（真实 id 要等 harness 跑完第一棒
    才存在），原先没人回写，于是**整个任务生命周期里这个字段永远是占位值**：
-   `raw_turns.session_id` 带着假 id、`/stop` 的 rewind 事件也记着假 id，事后无法从任何
+   `raw_turns.session_id` 带着假 id、`/undo` 的 rewind 事件也记着假 id，事后无法从任何
    一张表还原「这一棒跑在哪个会话里」。修法是 `writeBackWorkerSession`
    （`src/flows/inbound.ts:1197`）：每棒结束后与 `run.sessionId` 比对，不同才写一条
    `active-tasks` 的 `merge`（同样要原样带回正文，见 §4.1），已相同则**不写**——
@@ -429,7 +429,8 @@ interface TranscriptPort {
 
 | 指令                                   | 作用域      | 是否进 LLM | 说明                                                                                                                                                                                               |
 | -------------------------------------- | ----------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/stop`（别名 `/undo`、`/回退`） | `task`    | 否         | 中止在跑的轮次、回退文件与工人会话，并撤回本轮飞书消息，见 §4.1                                                                                                                                   |
+| `/stop` | `task`    | 否         | 停止本轮输出：立刻停住生成/思考，不撤回已发消息、不回退文件，见 §4.1                                                                                                                                   |
+| `/undo`（别名 `/回退`、`/撤回`） | `task`    | 否         | 撤回本轮回复：中止并回退本轮，还原文件、撤回本轮飞书消息，见 §4.1                                                                                                                                   |
 | `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
 | `/reject`（别名 `/驳回`）           | `task`    | 否         | 驳回当前任务：丢弃工作区、作废任务，见 §4.2.1                                                                                                                                                                                                              |
 | `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
@@ -444,13 +445,14 @@ interface TranscriptPort {
 
 指令的**唯一来源**是 `flows/commands.ts` 的 `COMMANDS`：`/help`（飞书）与面板 `/help` 页都由它现算，不维护第二份清单。
 
-### 4.1 `/stop`：双会话回退 + 撤回本轮飞书消息 + 等用户
+### 4.1 `/stop` 停止输出与 `/undo` 撤回本轮回复
 
-定义：**中止在跑的轮次（空闲时就撤销刚完成的那一棒），把工人会话退回「本棒开始前」，还原工作区，撤回本轮已发的飞书消息并停掉本轮启动的服务，然后停下等用户重发。**
+两条指令语义互相独立：
 
-`/undo`、`/回退` 是 `/stop` 的别名（同一 Handler，回执里保留用户实际输入）；不新增第二套语义。已完成的轮次同样适用：空闲时取 `lastWorkerTurn` 落库的起点事件 id 回退，效果等同「这次提问没发生过」。真实模型证据：`tests/live/undo-completed-round-probe.ts`（UNDO-LIVE-01..04）。
+- **`/stop`（停止输出）**：只中止此刻在跑的工人 / 审计轮次（停住生成与思考），**不**撤回已发消息、**不**回退文件与工人会话。已发出的内容、文件和对话上下文全部保留；任务阶段写回 `waiting_user`，回执与结果都会提示「要撤回本轮回复请发 `/undo`」。空闲时如实回「当前没有正在输出的轮次」。
+- **`/undo`（别名 `/回退`、`/撤回`，撤回本轮回复）**：定义：**中止在跑的轮次（空闲时就撤销刚完成的那一棒），把工人会话退回「本棒开始前」，还原工作区，撤回本轮已发的飞书消息并停掉本轮启动的服务，然后停下等用户重发。** 回执里保留用户实际输入。已完成的轮次同样适用：空闲时取 `lastWorkerTurn` 落库的起点事件 id 回退，效果等同「这次提问没发生过」。真实模型证据：`tests/live/undo-completed-round-probe.ts`（UNDO-LIVE-01..04）。
 
-执行序列（全部代码，≤ 5 s + 撤回条数次 API 调用）：
+`/undo` 执行序列（全部代码，≤ 5 s + 撤回条数次 API 调用）：
 
 1. `AgentRuntimePort.abort('worker:<pid>/<tid>')`（若在跑）。
 2. 取本棒 `entryEventId`（handoff 时落 `flow_effects`，见 §11.2）：
@@ -463,13 +465,13 @@ interface TranscriptPort {
 3. **撤回本轮飞书消息**：出站消息发送成功后落台账（`data/projects/<pid>/<tid>/sent-messages.jsonl`，`src/lark/sent-log.ts`），按「本棒快照 `takenAt` → 当前」取本轮记录，逐条调用飞书 `DELETE /im/v1/messages/:message_id`。
 
    - 只撤机器人自己发的消息（飞书限制）；播报卡、服务启动卡、合并卡、产物图/文件一视同仁。
-   - `sourceId` 为 `stop-ack:<msgId>` / `stop:<msgId>` 的回执排除，不把自己撤掉。
+   - `sourceId` 为 `undo-ack:<msgId>` / `undo:<msgId>` 的回执排除，不把自己撤掉。
    - 超过管理员设置的撤回时限（常见 24 h）会失败；撤回失败**不推翻**回退结论，也不播报（飞书侧自会提示撤回了一条消息）。
    - 拿不到本棒快照时间（快照已被上一次中止消费 / 本轮没有快照）时不猜窗口，本轮直接不撤回。
    - 断网时本来就发不出飞书消息，**不做积压撤销**（用户明确划为非目标）。
 4. **停掉本轮启动的服务**：撤回结果里 `serviceCards > 0`（服务卡带 `sourceId = service-card:<handoffSeq>`）时，按章程 `web_port` 调 `killPortOwner` 停掉监听进程。没有发过服务卡就**不动**任务端口，避免误杀上一轮仍在跑的服务。
 5. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
-6. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户中止'`。
+6. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户撤回'`。
 7. 话题内回一行：回退结论（成功且文件已还原时为 `已中止并回退本轮回复，文件已还原到这一轮开始前。`，其余情况为 `rewind.note`）+ 停服务异常 / 审计回退失败（有才说）+ `👉 请把要重做的需求重新发送一遍。`（回退没做成时改为 `👉 处理完上面的问题后，请把要重做的需求重新发送一遍。`）。撤回条数不播报。
 8. 释放任务锁，**不自动派活**。
 
@@ -477,13 +479,13 @@ interface TranscriptPort {
 
 - `conversation-and-files` 需要建会话时 `trackFileChanges: true`（`SessionSpec` 已支持），且必须**从首轮开启**，否则回退点无文件快照（`RewindUnavailableReason: 'file-change-tracking-disabled'`）。
 - rewind 返回 `outcome !== 'success'` 时**不重试**，改为提示：`回退失败（${outcome}），已停在当前状态，请检查后 /reset`。**绝不静默当作成功。**
-- `/stop` 不新建 sessionId。这是它与 `/reset` 的唯一区别。
+- `/undo` 不新建 sessionId。这是它与 `/reset` 的唯一区别。
 - **写回 `active-tasks` 必须原样带回任务正文**（2026-12-01 修）。`normalizeBatch` 里
   `merge` 的 `body` 是**必填**字段、整段覆盖条目正文，所以「只改 `extra`」的写回一旦
-  塞进标记串（`（用户 /stop 中止）` 之类），用户写的任务目标就被这一句永久覆盖，
+  塞进标记串（`（用户 /undo 撤回）` 之类），用户写的任务目标就被这一句永久覆盖，
   之后 planner 与工人读到的 `taskBody` 只剩标记，且**没有任何表能还原原文**。
-  `/stop`（`src/flows/inbound.ts:580`）、`/reset`（`:611`）、`/default`（`:923`）统一走
-  `currentTaskBody(deps, projectId, taskId)`（`:1176`）：从 `active-tasks` 桶按
+  `/stop`、`/undo`、`/reset`、`/default` 这些只想改 `extra` 的写回统一走
+  `currentTaskBody(deps, projectId, taskId)`：从 `active-tasks` 桶按
   `entryKey === taskId` 取回当前正文再带回；取不到时是**空串**，绝不退化成标记。
   测试：`tests/flows/command-body-preservation.test.ts`（`CMD-01`–`CMD-04`）。
 
@@ -516,13 +518,13 @@ interface TranscriptPort {
 8. `continueTask` 用合并后的正文重发，不再 `appendTurn`；合成消息不加任何修饰标记。
 9. 成功时话题里只回一句 `已把这句话并进原需求，重新发送。`：回退细节、撤回条数、停服务结果与任务目录提示都不拼进这条播报，用户只关心「话有没有并进去」。
 
-**回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时统一回两行 `这一轮已经中止，但自动插话失败了。` / `👉 可以发 /stop 先回退再发一遍完整的消息。`（具体原因只进日志）—— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
+**回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时统一回两行 `这一轮已经中止，但自动插话失败了。` / `👉 可以发 /undo 先回退再发一遍完整的消息。`（具体原因只进日志）—— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
 
 实现：`src/flows/inbound.ts` 的 `inFlightStage` / `interjectIntoRunningWorker`，接线在 `handleInbound`（初始化任务与普通任务两条路同一处）。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..03）。
 
 ### 4.2 `/reset`：重开整个任务（用户要求新增）
 
-存在理由：**任务会话自身偏离且不自知时，没有任何审计能发现它**（审计员就是它自己）。`/stop` 保留同一 `sessionId`，救不了「整个会话的前提就错了」。`/reset` 给用户一个从根上重开的开关。
+存在理由：**任务会话自身偏离且不自知时，没有任何审计能发现它**（审计员就是它自己）。`/undo` 保留同一 `sessionId`，救不了「整个会话的前提就错了」。`/reset` 给用户一个从根上重开的开关。
 
 三档作用范围（默认 `plain`，不带参数）：
 
@@ -541,7 +543,7 @@ interface TranscriptPort {
 
 执行序列：
 
-1. `abort` 在跑的轮次（同 `/stop` 第 1 步）。
+1. `abort` 在跑的轮次（同 `/undo` 第 1 步）。
 2. `restart('review:…')`、`restart('charter:…')`、`restart('worker:…')` → 三个新 sessionId，写回 `active-tasks.worker_session_id`（flow 独占字段）。
 3. `hard` / `all` 才动 worktree；`plain` 只提示：`worktree 有 N 个未提交改动，保留。如需丢弃用 /reset hard`。
 4. 首轮注入：`[重开上下文] 用户要求重开整个任务。任务章程如下；<deviation_patterns>。从入口角色 ${entryAgent} 重新开始。`（**不带**旧历史、不带旧的工人产出）
@@ -556,7 +558,7 @@ interface TranscriptPort {
 | -------------------- | ------------------------ | :----------: | -------------- | :-----------------------------------: |
 | 情况 1 rewind        | 用户觉得不对，且审计未判 |      否      | 无             |                  是                  |
 | 情况 2/3 RESTART     | 审计判偏离               |      是      | **1 次** |                  是                  |
-| `/stop`            | 用户                     |      否      | 无             |                  是                  |
+| `/undo`（或 `/stop`） | 用户                     |      否      | 无             |                  是                  |
 | **`/reset`** | **用户**           | **是** | **无**   | `plain`/`hard` 保留，`all` 清空 |
 
 `/reset` 不受熔断计数器限制——它是用户对审计器本身的否决权（`architecture.md` §6.3.2 Override 的加强形态）。
@@ -676,7 +678,7 @@ interface TranscriptPort {
 | 人工追加条目       | `[planner] 清单追加 C4：{item}`                                                              |
 | 偏离模式累积       | `[planner] 偏离模式备忘：{pattern}`                                                          |
 
-**任务目录提示**（2026-12-13 收敛）：只在几处出现 —— 建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（`src/flows/worktree-notice.ts`）把目录和常用操作一次讲清；合并卡冲突块直接写路径；冲突自动修复未完成那条文本（`src/flows/merge-decision.ts`）也带路径；`/status` 末尾只留一行 `临时工作目录：<path>`。其余播报（`/stop`、插话失败、`/force-settle` 失败 / 发卡回执、偏离重开、合并冲突自动启动那条）**不再追加目录句**，基线脏只发卡，不再补文本；旧 `worktreeNotice` / `withWorktreeNotice` 已删。
+**任务目录提示**（2026-12-13 收敛）：只在几处出现 —— 建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（`src/flows/worktree-notice.ts`）把目录和常用操作一次讲清；合并卡冲突块直接写路径；冲突自动修复未完成那条文本（`src/flows/merge-decision.ts`）也带路径；`/status` 末尾只留一行 `临时工作目录：<path>`。其余播报（`/stop`、`/undo`、插话失败、`/force-settle` 失败 / 发卡回执、偏离重开、合并冲突自动启动那条）**不再追加目录句**，基线脏只发卡，不再补文本；旧 `worktreeNotice` / `withWorktreeNotice` 已删。
 
 建单开场（含初始化任务）与 `/reset` 卡片的开场句（`[planner] 收到，开始拆解这条任务。`、`[planner] 收到，这条任务用默认单角色流程处理。`、初始化任务 `[初始化] 刚接手这个项目…`（`BOOTSTRAP_OPENING`）、`已重开（{档位}）。新会话已建立。` 等）写进卡片 `header` 标题，正文只放 `withOpeningNotice`（不再重复开场句）；纯文本降级没有标题栏，仍在正文开头带开场句。`withOpeningNotice`（同一文件）的 markdown 形态：
 
@@ -853,7 +855,7 @@ interface TranscriptPort {
 | `enableConfigDiscovery`  | `true`                             | `true`                      | `true`                                     | MCP 全开、hooks 可生效                                                     |
 | `skipCustomInstructions` | **`true`（显式）**           | **`true`（显式）**    | `false`                                    | §1.3 硬约束                                                               |
 | `permissionMode`         | **`allow-all`**              | **`allow-all`**       | **`allow-all`**                      | §10.2（四个角色都是 headless）                                            |
-| `trackFileChanges`       | `false`                            | `false`                     | **`true`**                           | `/stop` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
+| `trackFileChanges`       | `false`                            | `false`                     | **`true`**                           | `/undo` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
 | `sessionId`              | `flow_effects`                     | `flow_effects`              | `active-tasks` + `flow_effects`          | §3.4                                                                      |
 | `systemMessage`          | `append` 角色正文                   | 同                             | 同                                           | 装配层算好传入（§3.2）                                                   |
 | `additionalDirectories`  | 不设                                 | 不设                          | 不设                                         | worktree 已是 cwd，无需附加目录                                            |
@@ -873,7 +875,7 @@ interface TranscriptPort {
 | ------------------------- | --------------------------------- | ---------------------------------------------- |
 | `active`                | 建任务 / 打回 / `/reset`        | `reviewing` / `waiting_user` / `blocked` |
 | `reviewing`             | `proposeMerge` + 试合并         | `merged` / `rejected` / `active`         |
-| `waiting_user`          | `UNCERTAIN` / 熔断 / `/stop`  | `active`（用户答）                           |
+| `waiting_user`          | `UNCERTAIN` / 熔断 / `/stop`、`/undo`  | `active`（用户答）                           |
 | `blocked`               | 环境失败（门禁不可用 / git 报错） | `waiting_user`                               |
 | `merged` / `rejected` | 用户裁决                          | 终态（保留 `raw_turn.db`）                   |
 
@@ -1137,7 +1139,7 @@ flowchart LR
 - **计时接续**：`thinkingHoldElapsedMs` 在控制器创建前同步查询（此时 hold 尚未被取走），作为 `elapsedMs` 传进控制器，`startedAt = now() - elapsedMs`，接管后标题里的秒数从挂卡时刻算起，不倒退。
 - **时序（用户明确要求）**：新建任务时那句 `[planner] 收到，开始拆解这条任务。`（卡片标题）与 worktree 路径由 `createTask` 先发（`taskTopic.open`），占位卡开在 `continueTask` 开头，必然排在其后。**router 判定阶段不发卡** —— 那会排到建单提示前面。
 - **开场消息带「📂 打开工作目录」按钮（2026-12-12）**：那条建单提示改成一张卡片，标题栏是开场句，正文是 `withOpeningNotice` 的 markdown 形态（见上文「任务目录提示」），底部一个按钮直接在本机资源管理器打开该任务的 worktree —— 用户不必为了看一眼目录去开网页面板。按钮载荷只带 `{ action: 'open-worktree', projectId, taskId }`，**路径由进程现算**（`join(dataDir, '..', '.worktrees', projectId, taskId)`），不搬运回调里的任何路径。点击后的处理在装配层 `src/index.ts` 的 `card_action` 分发（`flows/` 不 import `panel/`，故不复用 `/api/open-path` 那套端口）；打开失败（worktree 已随结单删掉）回一句纯文本说明并指向面板。该动作在 `isRepeatableCardAction` 里放行，点几次都能用。**建话题仍必须走 `im.v1.message.reply`**，所以 `replyInThread` 新增 `card` 参数（CardKit 2.0 卡片在 `reply_in_thread` 下照常带 thread 语义）；卡片发送失败先等 1 秒重试一次，连续两次失败（含被飞书拒：格式 / 卡片权限）才**降级重发纯文本**，任务照常建起来 —— 建话题是任务地基，不能因为卡片格式失败就没任务。测试：`tests/lark/hardening.test.ts` L9 3 例（卡片载荷只带定位坐标 / 卡片被拒降级纯文本 / 一次失败重试成功不降级）、`tests/flows/worktree-notice.test.ts` `WTN-09`、`tests/lark/inbound-formats.test.ts`（重复点击）。
-- **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/stop` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）。`settleTask` 与 `/stop` 等指令路径不经过 `continueTask`，不发占位卡。
+- **开关**：占位卡随流式思考卡走。`worker.progressEveryMinutes = 0` 时通信层仍会开卡但没人接管，整轮结束才折叠。`/undo` 能撤回它（已登记 `sentLog`，`sourceId: 'thinking-stream'`）；`/stop` 只停止输出，不撤回它。`settleTask` 与 `/stop`、`/undo` 等指令路径不经过 `continueTask`，不发占位卡。
 
 测试：`tests/flows/thinking-hold.test.ts`（11 例，含建单提示时序、接管后不重复折叠、心跳刷秒、计时接续、抛错也折叠）。
 
@@ -1148,10 +1150,10 @@ flowchart LR
 - **非终端工具段正文**逐行 `- **工具名** \`目标\`[, lines A to B]`（如 `- **view** \`ports.ts\`, lines 120 to 200`）：工具名加粗、目标用行内代码；目标与行范围缺一即省略。行范围只认 `view_range: [A, B]` / `startLine`+`endLine` 这类语义明确的参数（copilot 适配器提取），不做 offset 猜测。
 - **终端（shell）命令各自成段**（不与其它工具合并）：标题就是命令本身 —— `▶ **Terminal** \`npm run typecheck\``，运行时报告该次工具执行失败时把 `▶` 换成 `❌`（飞书图标库无稳定终端图标，退回向右指的三角 `▶`）；**不显示退出码**。正文只保留命令输出**末尾 10 行**（前面的完全不显示，不是折叠）并用代码块包裹。执行层只在 `shellToolInfo` 存在时判定为终端工具并上抛 `tool-result`（输出 + 成败）。**成败只信运行时给的 `success`**：命令自身的退出码不稳定（外层 PowerShell 进程退出码恒为 0，CLI 在结果尾部合成的退出码行标识名随命令变化，实测 `exit1` / `exit_literal` / `EXITCODE`），故不解析 —— 于是「命令跑了但返回非 0」判定不出来，会一直显示 `▶`。展示前由 `stripShellMarkers` 剥掉尾部合成标记行（会话行 + 退出码行），`tests/harness/session.test.ts` 覆盖 3 例。
 - **运行中**：`streaming_mode: true`，通过 `cardkit.v1.cardElement.content` 以 **400ms 节流**流式刷出各段正文（远低于飞书 10 次/秒限制）；超 9 分钟自动调 `card.settings` 续期。
-- **「取消本轮回复」按钮**：卡底挂一个 `danger` 按钮，载荷 `{ action: 'cancel-round', projectId, taskId }`，点击等价于在任务话题里手打 `/stop`（中止当前轮、快照还原文件、撤回本轮飞书消息），不用再手打指令。按钮只在本轮跑着时存在；完成后的撤回入口仍由播报卡上的「撤回本轮回复」（`action: 'undo-round'`）负责。
+- **「停止输出」按钮**：卡底挂一个 `danger` 按钮，载荷 `{ action: 'cancel-round', projectId, taskId }`，点击等价于在任务话题里手打 `/stop`（只中止当前轮的生成/思考，不撤回已发消息、不回退文件），不用再手打指令。按钮只在本轮跑着时存在；撤回入口由播报卡上的「撤回本轮回复」（`action: 'undo-round'`，等价于 `/undo`）负责。
 - **体积与组件数上限**：单段正文只保留最近 2400 字；段数上限 40（超出并入最后一段，防卡片组件数超 200）；正文总字数超 12000 时按 `cardElement.delete` 淘汰最早的已收起段（防卡片 JSON 超 30KB）。
-- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，按 `THINKING_CANCEL_ELEMENT_ID` 删除「取消本轮回复」按钮，再调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
-- **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/stop` 撤回本轮时会一并撤掉。
+- **结束后**：`finally` 保证收口，调 `cardElement.patch` 收起所有段与外层总面板，按 `THINKING_CANCEL_ELEMENT_ID` 删除「停止输出」按钮，再调 `card.settings` 关闭 `streaming_mode: false`；最终播报仍另发一张新卡片以触发飞书新消息提醒。
+- **撤回兼容**：思考卡发出后即记入 `sentLog`（`sourceId: 'thinking-stream'`），`/undo` 撤回本轮时会一并撤掉。
 - **嵌套可行**：飞书容器组件最多嵌套五层（仅不允许面板内嵌 `form`），本卡只有「外层总面板 → 子段面板 → markdown」两层。
 - **验证状态**：离线已验证 —— `tests/flows/thinking-stream.test.ts`（13 例，含取消按钮载荷）、`tests/lark/thinking-stream-reopen.test.ts`（4 例，含取消按钮随卡创建与收口移除）、`tests/harness/session.test.ts`（`stripShellMarkers` 3 例）。加按钮之前的真机链路已验证：`tests/live/card-preview.test.ts -t "流式思考过程卡"`（开卡 → 追加子段 → 流式更新 → 逐段收起 → 关流式 0 报错，含终端段红叉改标题）；**新按钮在真实飞书里的渲染与点击未验证**，需在任务话题里实际点一次确认。
 
@@ -1376,7 +1378,7 @@ CREATE TABLE flow_effects (
 用途：
 
 1. 发消息、合并、删 worktree 前后登记副作用，`duplicate` 直接跳过（崩溃重启不重复副作用）。
-2. 记录每棒 `entryEventId`（`/stop` 精确 rewind 的依据）。
+2. 记录每棒 `entryEventId`（`/undo` 精确 rewind 的依据）。
 3. 记录 `nudge_count` 与 `restate_round` 的跨进程来源。
 
 **投递语义 = at-least-once，不是 at-most-once**（2026-12-01 改）。顺序固定为
@@ -1417,7 +1419,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `charter-write`                  | `handoff_seq`        | 同批第 n 个 op 组    | 防重复写章程                                                      |
 | `nudge`                          | `turn_seq`           | 第 n 次 nudge        | §9.2                                                             |
 | `restate`                        | `turn_seq`           | `0`                | §7.2 复述短轮                                                    |
-| `rewind-point`                   | `turn_seq`           | `0`                | §4.1 `/stop` 回退点（payload 存 `eventId` / `sessionKey`） |
+| `rewind-point`                   | `turn_seq`           | `0`                | §4.1 `/undo` 回退点（payload 存 `eventId` / `sessionKey`） |
 | `merge-commit` / `merge-abort` | 卡片 `messageId`     | `0`                | §9.3 R5                                                          |
 | `worktree-remove`                | `taskId`             | `0`                | 结单                                                              |
 | `memory-update`                  | `handoff_seq`        | 桶序号 `0–2`      | 防重复归纳                                                        |
@@ -1628,9 +1630,10 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CMD-04`       | 话题外 `/stop`（无 taskId）报作用域违规                                                                        |
 | `ORC-CMD-05`       | `/stop@bot` 带 @ 占位符也能识别                                                                                |
 | `ORC-CMD-06`       | 非 `/` 开头一律不进控制面                                                                                      |
-| `ORC-CMD-10`       | `/undo`、`/回退` 归一为 `/stop`；话题外仍报作用域违规；`/help` 带出别名                                  |
+| `ORC-CMD-10`       | `/undo`、`/回退`、`/撤回` 归一为 `/undo`；`/stop` 与 `/undo` 是两条独立指令；话题外仍报作用域违规；`/help` 带出别名 |
+| `ORC-STOP-SEP`     | `/stop` 只中止在跑的工人/审计轮次（停止输出），不调用 rewind、不还原文件、不撤回消息、不停服务；`/undo` 才走完整回退+撤回（`tests/flows/stop-undo-recall.test.ts`） |
 | `ORC-CMD-12`       | `/reject`（别名 `/驳回`）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 reject，任务已结单 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
-| `ORC-UNDO-01`      | `/stop` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
+| `ORC-UNDO-01`      | `/undo` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
 | `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |
 | `ORC-CIRCUIT-01`   | `auto_restart` 达 1 → `halt`                                                                                |
 | `ORC-CIRCUIT-02`   | `reject_streak` 达 2 → `halt`                                                                               |
@@ -1667,12 +1670,12 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-LOOP-04`    | 章程变更单独播报（新增 / 改口 / 门禁 / 追加 / 偏离模式）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `ORC-LOOP-05`    | `to_agent` 不在 workflow → 判 `UNCERTAIN` 而非派活                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `ORC-LOOP-06`    | 非法 JSON → 重试 1 次 → 仍失败走 R2 卡片                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `ORC-LOOP-07`    | `/stop` 双会话 rewind 被调，`outcome !== success` 时不当作成功                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ORC-LOOP-07`    | `/undo` 双会话 rewind 被调，`outcome !== success` 时不当作成功                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `ORC-LOOP-08`    | `/reset` 三档：会话必换 id、`plain` 保 worktree、`hard` 重置、`all` 清章程                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `IDM-01`         | 同 `effectKey` 第二次发消息 → `duplicate`，不重复发                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `IDM-02`         | 同任务并发两次入站 → 串行，第二次排队                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `IDM-03`         | 不同任务并发 → 真并行                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `IDM-04`         | `entryEventId` 落库，`/stop` 能精确取到                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `IDM-04`         | `entryEventId` 落库，`/undo` 能精确取到                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `IDM-05`         | 未分类异常 → R1 卡片，不静默吞                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `ORC-CHARTER-01` | `confirmed_facts` 只来自 `speaker_role='user'` 轮次，`source_turn` 必须在 `raw_turns` 真实存在（否则整批拒绝）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `ORC-CHARTER-02` | `flows` 写 `phase` / `counters` / `worker_session_id` 成功；`planner` 同批写这些字段被拒（`caller` 分权）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -1778,7 +1781,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `E2E-04` | 门禁失败 → R3 卡片 → 用户点重试 → 续跑                                                                                                                                              |
 | `E2E-05` | 干净合并 → 卡片 → 批准 → commit + 删 worktree                                                                                                                                       |
 | `E2E-06` | 冲突合并 → 卡片带冲突文件 → 打回                                                                                                                                                     |
-| `E2E-07` | `/stop` → 回退 + 等用户；`/reset` → 新会话重开                                                                                                                                   |
+| `E2E-07` | `/stop` → 停止输出、保留消息与文件；`/undo` → 回退 + 撤回消息 + 等用户；`/reset` → 新会话重开                                                                                                                                   |
 | `E2E-08` | 纯讨论任务（`gate_types=['none']`）完整结单                                                                                                                                          |
 | `E2E-09` | 新建项目 → 拉 bot 进群 → 初始化任务自动开启，聊完两件事后 `memory.db` 有 `project-position` + 真实 `workflow` 角色条目（用户提到协作约定时才有 `collaboration-preferences`） |
 | `E2E-10` | 初始化结单后紧接着提一个真实任务，`planner` 能按新归纳的 `workflow` 正确派活（不返回默认 `assistant` 占位）                                                                      |

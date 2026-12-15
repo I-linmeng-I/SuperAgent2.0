@@ -199,7 +199,7 @@ export interface InboundDeps {
     recallTaskMessages?(input: RecallTaskMessagesInput): Promise<RecallTaskMessagesResult>
   }
   /**
-   * 停掉任务端口上的监听进程（`/stop` 撤回服务启动卡时用）。
+   * 停掉任务端口上的监听进程（`/undo` 撤回服务启动卡时用）。
    *
    * 返回被杀掉的 PID；空数组 = 端口上本来就没有进程。缺省 = 停止服务未接入。
    */
@@ -264,7 +264,7 @@ export interface InboundOutcome {
 const DEFAULT_MAX_ROUNDS = DEFAULT_ORCHESTRATION_CONFIG.inbound.maxRounds
 
 /**
- * `/stop` 的 `abort` 最多等多久。
+ * `/stop` / `/undo` 的 `abort` 最多等多久。
  *
  * RPC 没有取消接口：请求发出后会话若已僵死，`raw.abort()` 可能永不返回。
  * 等不到就不等 —— 回执与回退不能被它一起拖住（否则用户看到的仍然是「发了指令没反应」）。
@@ -503,21 +503,21 @@ function replyTargetFrom(msg: InboundMessage): ReplyTarget {
 }
 
 /**
- * `/stop` 与「用户撤回话题内最后一条消息」共用的中止-回退上下文。
+ * `/undo`（撤回）与「用户撤回话题内最后一条消息」共用的中止-回退上下文。
  *
  * 字段刻意与 `NotifyTarget` + `projectId`/`messageId` 对齐，所以下面这具身体可以
- * 原样沿用 `/stop` 的写法（`msg.projectId` / `msg.messageId` / `mentionField(msg)`）。
+ * 原样沿用 `msg.projectId` / `msg.messageId` / `mentionField(msg)`。
  */
-export interface StopContext extends NotifyTarget {
+export interface UndoContext extends NotifyTarget {
   taskId: string
-  /** 触发这次中止的消息 id；用作回执与结果播报的幂等键 */
+  /** 触发这次撤回的消息 id；用作回执与结果播报的幂等键 */
   messageId: string
-  /** 回执正文。撤回触发时没有指令，文案不同 */
+  /** 回执正文。用户撤回消息触发时没有指令，文案不同 */
   ackText: string
 }
 
-/** 中止本轮 → 回退工人 → 撤回本轮消息 → 写回 `waiting_user`。 */
-async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
+/** 撤回本轮：中止在跑的轮次 → 回退工人/审计会话与文件 → 撤回本轮消息 → 写回 `waiting_user`。 */
+async function undoTask(deps: InboundDeps, msg: UndoContext): Promise<void> {
   const { taskId } = msg
   // **先回执再干活**：abort 卡住、director 排队、回退慢，任何一步都不该让用户
   // 只看到「发了指令毫无反应」。这条不排队、不等任何 RPC，失败也要继续往下走。
@@ -525,14 +525,14 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
     .sendText({
       projectId: msg.projectId,
       taskId,
-      sourceId: `stop-ack:${msg.messageId}`,
+      sourceId: `undo-ack:${msg.messageId}`,
       text: msg.ackText,
       ...mentionField(msg),
     })
-    .catch(reportFailure(deps, msg, taskId, '/stop 回执'))
+    .catch(reportFailure(deps, msg, taskId, '/undo 回执'))
 
   // 中止信号**不进队列**：它的作用就是打断此刻正在跑的那一轮，排进 `director`
-  // 等于「等它跑完再中止」，`/stop` 就彻底失效了。
+  // 等于「等它跑完再中止」，`/undo` 就彻底失效了。
   //
   // 审计轮（`review:`）也要一起中止：原先只中止工人会话，planner 会把这一轮审计
   // 继续跑完（2026-12-12 补的设计缺口）—— 用户随后重发的需求，是在一份
@@ -545,29 +545,29 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
     Promise.all([
       deps.runtime
         .abort(`worker:${msg.projectId}/${taskId}`)
-        .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话')),
+        .catch(reportFailure(deps, msg, taskId, '/undo 中止工人会话')),
       ...(plannerInFlight
         ? [
             deps.runtime
               .abort(plannerKey)
-              .catch(reportFailure(deps, msg, taskId, '/stop 中止审计会话')),
+              .catch(reportFailure(deps, msg, taskId, '/undo 中止审计会话')),
           ]
         : []),
     ]).then(() => undefined),
   )
   // 超时不再等：会话可能仍在收尾，回退结果由下面的 `rewind.note` 如实带出。
   if (!aborted) {
-    console.warn(`[stop] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回，继续回退 task=${taskId}`)
+    console.warn(`[undo] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回，继续回退 task=${taskId}`)
   }
 
   // 回退与阶段写回**必须**排队：被打断的那一轮可能仍在收尾、仍在写轮次与流水，
-  // 不排队就会和它抢同一条任务（`/stop` 后才写回 phase，收尾又改回去 = 状态错乱）。
+  // 不排队就会和它抢同一条任务（`/undo` 后才写回 phase，收尾又改回去 = 状态错乱）。
   await deps.director.run(taskId, async () => {
     // §4.1 步骤 2：回退到本棒开始前。事件 id 只从 `flow_effects` 取回，不猜。
     // 必须取**工人**轮次：用户回话也落 `raw_turns`，拿用户轮算出的键找不到本棒起点。
     const lastTurn = deps.transcript.lastWorkerTurn(msg.projectId, taskId)
     // 正在跑的那一轮没有轮次记录，`lastTurn` 是**上一棒已完成轮**；在飞的轮次存在时
-    // 必须退在飞的那一轮，否则 /stop 删的是上一棒的产出（与 /force-settle 同一根因）。
+    // 必须退在飞的那一轮，否则 /undo 删的是上一棒的产出（与 /force-settle 同一根因）。
     // 空闲时（没有更新的回退点）保持原语义：撤销最后一棒。
     const inFlight = await interruptedWorkerRoundRewindPoint(deps, msg.projectId, taskId)
     const rewind =
@@ -602,12 +602,12 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
       .sendText({
         projectId: msg.projectId,
         taskId,
-        sourceId: `stop:${msg.messageId}`,
+        sourceId: `undo:${msg.messageId}`,
         // 撤回结果不播报（飞书自己会提示撤回了一条消息），只留回退结论与异常
         text: [stopNote, ...(serviceNote ? [serviceNote] : []), ...(plannerNote ? [plannerNote] : []), resend].join('\n'),
         ...mentionField(msg),
       })
-      .catch(reportFailure(deps, msg, taskId, '/stop 回退结果播报'))
+      .catch(reportFailure(deps, msg, taskId, '/undo 回退结果播报'))
 
     const charter = await deps.memory.readCharter(msg.projectId, taskId)
     if (!charter || !lastTurn) return
@@ -617,7 +617,7 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
       fromAgent: null,
       toAgent: null,
       verdict: 'REJECT',
-      action: '用户中止',
+      action: '用户撤回',
       reason: rewind.note,
       sourceTurnSeq: lastTurn.turnSeq,
     })
@@ -640,8 +640,102 @@ async function stopTask(deps: InboundDeps, msg: StopContext): Promise<void> {
         },
         source_ref: sourceRef(msg.projectId, taskId, lastTurn.turnSeq, lastTurn.createdAt),
       },
+    ]).catch(reportFailure(deps, msg, taskId, '/undo 写回任务阶段'))
+  })
+}
+
+/** `/stop` 的入参：定位任务、回执与结果播报。 */
+export interface StopOutputContext extends NotifyTarget {
+  taskId: string
+  messageId: string
+  ackText: string
+}
+
+/**
+ * `/stop`：只停止本轮输出（中止在跑的工人 / 审计生成），**不**撤回消息、
+ * **不**回退文件与会话。撤回是独立指令 `/undo`。
+ */
+async function stopOutputTask(deps: InboundDeps, msg: StopOutputContext): Promise<void> {
+  const { taskId } = msg
+  // 先回执再干活：abort 最长要等 15 s，这期间用户不该只看到自己的消息。
+  await deps.notify
+    .sendText({
+      projectId: msg.projectId,
+      taskId,
+      sourceId: `stop-ack:${msg.messageId}`,
+      text: msg.ackText,
+      ...mentionField(msg),
+    })
+    .catch(reportFailure(deps, msg, taskId, '/stop 回执'))
+
+  // 中止信号不进队列：它的作用就是打断此刻正在跑的那一轮。
+  // 审计轮（`review:`）在飞时一起中止，避免思考/判定继续输出。
+  const workerKey = `worker:${msg.projectId}/${taskId}`
+  const plannerKey = `review:${msg.projectId}/${taskId}`
+  const workerInFlight = deps.runtime.progress(workerKey) !== undefined
+  const plannerInFlight = deps.runtime.progress(plannerKey) !== undefined
+  const wasRunning = workerInFlight || plannerInFlight
+  const aborted = await settleWithin(
+    STOP_ABORT_TIMEOUT_MS,
+    Promise.all([
+      deps.runtime
+        .abort(workerKey)
+        .catch(reportFailure(deps, msg, taskId, '/stop 中止工人会话')),
+      ...(plannerInFlight
+        ? [
+            deps.runtime
+              .abort(plannerKey)
+              .catch(reportFailure(deps, msg, taskId, '/stop 中止审计会话')),
+          ]
+        : []),
+    ]).then(() => undefined),
+  )
+  if (!aborted) {
+    console.warn(`[stop] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回 task=${taskId}`)
+  }
+
+  // 只改阶段（等用户下一步），不碰文件、会话与消息。
+  await deps.director.run(taskId, async () => {
+    const charter = await deps.memory.readCharter(msg.projectId, taskId).catch(() => undefined)
+    const lastTurn =
+      deps.transcript.lastTurn(msg.projectId, taskId) ??
+      deps.transcript.lastWorkerTurn(msg.projectId, taskId)
+    if (!charter || !lastTurn) return
+    await deps.commitOps(msg.projectId, taskId, [
+      {
+        op: 'merge',
+        bucket: 'active-tasks',
+        entry_key: taskId,
+        body: await currentTaskBody(deps, msg.projectId, taskId),
+        extra: {
+          ...charter,
+          phase: guardPhase(deps, {
+            projectId: msg.projectId,
+            taskId,
+            sessionId: charter.worker_session_id,
+            from: charter.phase,
+            to: 'waiting_user',
+          }),
+        },
+        source_ref: sourceRef(msg.projectId, taskId, lastTurn.turnSeq, lastTurn.createdAt),
+      },
     ]).catch(reportFailure(deps, msg, taskId, '/stop 写回任务阶段'))
   })
+
+  const text = wasRunning
+    ? aborted
+      ? '已停止输出。已发出的消息和文件都保留；要撤回本轮回复请发 /undo。'
+      : `已发出停止信号，但执行层 ${STOP_ABORT_TIMEOUT_MS / 1000} 秒内未确认停止；已发出的消息和文件都保留，可再发 /stop。`
+    : '当前没有正在输出的轮次。要撤回上一轮的回复，请发 /undo。'
+  await deps.notify
+    .sendText({
+      projectId: msg.projectId,
+      taskId,
+      sourceId: `stop:${msg.messageId}`,
+      text,
+      ...mentionField(msg),
+    })
+    .catch(reportFailure(deps, msg, taskId, '/stop 结果播报'))
 }
 
 /**
@@ -667,7 +761,7 @@ function inFlightStage(
  * 为什么不排队：真实 harness（Copilot / codex / zcode）里用户在一轮的中途补一句话，
  * 得到的都是「撤回上一句 + 把两句并成一句重新提交」，而不是「等这一轮跑完再发下一条」。
  * 三家 harness 的轮中插话能力并不统一（只有 copilot 有 `mode:'immediate'` 的 steering），
- * 而体验必须统一，所以走三家都支持的路径：`/stop` 那套完整回退（git 文件快照还原 +
+ * 而体验必须统一，所以走三家都支持的路径：`/undo` 那套完整回退（git 文件快照还原 +
  * 工人会话 rewind + 撤回本轮飞书消息）→ 合并进原话 → 重发。
  *
  * 返回 `false` = 不按插话处理，交回原排队路径。不处理的情形：
@@ -711,7 +805,7 @@ async function interjectIntoRunningWorker(
     console.warn(`[steer] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回，继续回退 task=${taskId}`)
   }
 
-  // 与 `/stop` 同理：回退与重发必须排队 —— 被打断那一轮可能仍在收尾、仍在写轮次与流水。
+  // 与 `/undo` 同理：回退与重发必须排队 —— 被打断那一轮可能仍在收尾、仍在写轮次与流水。
   await deps.director.run(taskId, async () => {
     const say = async (body: string): Promise<void> => {
       await deps.notify
@@ -725,7 +819,7 @@ async function interjectIntoRunningWorker(
         .catch(reportFailure(deps, msg, taskId, '插话结果播报'))
     }
     const steerFailed =
-      '这一轮已经中止，但自动插话失败了。\n👉 可以发 /stop 先回退再发一遍完整的消息。'
+      '这一轮已经中止，但自动插话失败了。\n👉 可以发 /undo 先回退再发一遍完整的消息。'
 
     const inFlight = await interruptedWorkerRoundRewindPoint(deps, msg.projectId, taskId)
     if (inFlight === undefined) {
@@ -783,7 +877,7 @@ export interface RecalledUserMessageInput {
 }
 
 /**
- * 用户撤回了话题内**最后一条**用户消息 = 回滚，与 `/stop` 同一条流水线。
+ * 用户撤回了话题内**最后一条**用户消息 = 撤回，与 `/undo` 同一条流水线。
  *
  * 中间消息由调用方（lark 层）过滤，这里不再判。任务已结单则没有可回滚的东西。
  */
@@ -793,9 +887,9 @@ export async function handleRecalledUserMessage(
 ): Promise<void> {
   const charter = await deps.memory.readCharter(input.projectId, input.taskId)
   if (!charter) return
-  await stopTask(deps, {
+  await undoTask(deps, {
     ...input,
-    ackText: '收到消息撤回，正在中止本轮、撤回本轮消息并回退…（结果随后发）',
+    ackText: '收到消息撤回，正在中止并撤回本轮回复…（结果随后发）',
   })
 }
 
@@ -1126,15 +1220,29 @@ async function handleCommand(
   }
 
   if (command.cmd.name === 'stop') {
-    // 用户实际输入的叫法（`/stop`、`/undo`、`/回退`），回执里原样带出
+    // 用户实际输入的叫法（`/stop`），回执里原样带出
     const typed = (command.cmd.raw.split(/\s+/)[0] ?? '/stop').split('@')[0] ?? '/stop'
-    await stopTask(deps, {
+    await stopOutputTask(deps, {
       projectId: msg.projectId,
       taskId,
       messageId: msg.messageId,
       ...(msg.userId ? { userId: msg.userId } : {}),
       ...(msg.senderName ? { senderName: msg.senderName } : {}),
-      ackText: `收到 ${typed}，正在中止本轮、撤回本轮消息并回退…（结果随后发）`,
+      ackText: `收到 ${typed}，正在停止本轮输出…`,
+    })
+    return
+  }
+
+  if (command.cmd.name === 'undo') {
+    // 用户实际输入的叫法（`/undo`、`/回退`、`/撤回`），回执里原样带出
+    const typed = (command.cmd.raw.split(/\s+/)[0] ?? '/undo').split('@')[0] ?? '/undo'
+    await undoTask(deps, {
+      projectId: msg.projectId,
+      taskId,
+      messageId: msg.messageId,
+      ...(msg.userId ? { userId: msg.userId } : {}),
+      ...(msg.senderName ? { senderName: msg.senderName } : {}),
+      ackText: `收到 ${typed}，正在中止并撤回本轮回复…（结果随后发）`,
     })
     return
   }
@@ -1378,7 +1486,7 @@ export async function describeStatus(
 }
 
 /**
- * `/stop` 的回退（§4.1 步骤 2）。
+ * `/undo` 的回退（§4.1 步骤 2）。
  *
  * 两半各自独立、各自降级：
  * - **会话**：只回退工人会话（任务会话的回退点没有落库）。事件 id 只从
@@ -1401,7 +1509,7 @@ export async function rewindWorkerToTurnStart(
   return rewindWorkerRound(deps, projectId, taskId, eventId)
 }
 
-/** `/stop` 回退结果。`roundStartedAt` = 本轮开始前的快照时间（撤回本轮消息的时间窗起点）。 */
+/** `/undo` 回退结果。`roundStartedAt` = 本轮开始前的快照时间（撤回本轮消息的时间窗起点）。 */
 export interface RewindResult {
   rewound: boolean
   note: string
@@ -1609,7 +1717,7 @@ async function rewindWorkerRound(
  * 回执按 `sourceId` 排除。撤回失败**不推翻**回退结论：回退与撤回是两件事，
  * 一件失败不能把另一件的真实结果改写成成功或失败。
  *
- * `ownPrefixes`：本次触发者的幂等键前缀（`/stop` 用缺省的 `stop-ack`/`stop`，
+ * `ownPrefixes`：本次触发者的幂等键前缀（`/undo` 用缺省的 `undo-ack`/`undo`，
  * 插话用 `steer-ack`/`steer`）—— 自己的回执与结果卡也在时间窗内，不该被自己撤掉。
  */
 async function recallRoundMessages(
@@ -1617,7 +1725,7 @@ async function recallRoundMessages(
   msg: Pick<InboundMessage, 'projectId' | 'messageId'>,
   taskId: string,
   since: string | undefined,
-  ownPrefixes: readonly [string, string] = ['stop-ack', 'stop'],
+  ownPrefixes: readonly [string, string] = ['undo-ack', 'undo'],
 ): Promise<{ note: string; serviceCards: number }> {
   const recall = deps.channel?.recallTaskMessages
   if (recall === undefined) return { note: '本轮消息撤回未接入。', serviceCards: 0 }
@@ -2428,7 +2536,7 @@ async function loadSnapshotOrExplain(
  * 读当前任务的条目正文（= 建单时用户写的任务目标原文）。
  *
  * `merge` 操作必须带 `body`，所以早期几处指令处置图省事直接塞了一句标记
- * （如「（用户 /stop 中止）」）—— 后果是用户的任务目标被**永久覆盖**，后续每一棒
+ * （如「（用户 /undo 撤回）」）—— 后果是用户的任务目标被**永久覆盖**，后续每一棒
  * 看到的「目标」都变成了那句话。指令只该改 `extra`，正文必须原样带回。
  */
 async function currentTaskBody(
@@ -2445,7 +2553,7 @@ async function currentTaskBody(
  *
  * 建单时只能写占位值 `pending-${taskId}` —— 真实 `sessionId` 由 harness 在第一棒
  * 返回后才存在。原先没人回写，后果是**整个任务生命周期**里 `worker_session_id`
- * 永远是占位值：`raw_turns.session_id` 带着假的 id、`/stop` 的 rewind 事件也记着它，
+ * 永远是占位值：`raw_turns.session_id` 带着假的 id、`/undo` 的 rewind 事件也记着它，
  * 事后无法从任何一张表还原「这一棒到底跑在哪个会话里」。
  *
  * 回写必须发生在下一棒开始**之前**（本函数在 `runWorkerRound` 返回后立即调用），
@@ -2730,7 +2838,7 @@ async function runTaskRounds(
       throw error
     }
 
-    // ⑩ 首棒之后把真实会话 id 写回章程：后续轮次、`/stop` rewind、审计包都靠它
+    // ⑩ 首棒之后把真实会话 id 写回章程：后续轮次、`/undo` rewind、审计包都靠它
     await writeBackWorkerSession(deps, msg, taskId, snapshot, run)
     // 回写必须同步内存快照：本棒后面的 `commitOps` 以 `...snapshot.charter` 为底组
     // `extra`，不同步就会把刚写进去的真实 id 覆盖回占位值 `pending-<taskId>`。

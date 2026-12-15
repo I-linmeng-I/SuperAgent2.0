@@ -38,7 +38,7 @@ import {
 export interface FailureReport {
   projectId: string
   taskId: string
-  /** 失败场景描述（面向用户的中文短语，例：`/stop 中止工人`） */
+  /** 失败场景描述（面向用户的中文短语，例：`/undo 中止工人`） */
   scene: string
   failure: HarnessFailure
   /**
@@ -88,7 +88,7 @@ export interface NotifyLarkPort {
     taskId: string
     format: OutboundFormat
     content: string | object | OutboundFileContent | OutboundImageContent
-    /** 出站来源键（`/stop` 撤回本轮时排除自己的回执） */
+    /** 出站来源键（`/undo` 撤回本轮时排除自己的回执） */
     sourceId?: string
   }): Promise<void>
   askUser(input: {
@@ -100,7 +100,7 @@ export interface NotifyLarkPort {
     text: string
     /** 缺省 `text`；`markdown` 走飞书富文本（保留粗体 / 列表 / 代码块） */
     format?: 'text' | 'markdown'
-    /** 出站来源键（`/stop` 撤回本轮时排除自己的回执） */
+    /** 出站来源键（`/undo` 撤回本轮时排除自己的回执） */
     sourceId?: string
   }): Promise<void>
   sendMergeCard(input: MergeCardInput): Promise<void>

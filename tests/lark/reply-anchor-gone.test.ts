@@ -185,7 +185,7 @@ describe('话题根被撤回 → 任务作废', () => {
     }
   })
 
-  it('ANCHOR-GONE-06 撤回的是话题根：作废任务，不走 /stop 回滚', async () => {
+  it('ANCHOR-GONE-06 撤回的是话题根：作废任务，不走 /undo 回滚', async () => {
     const { comm, project, abandoned, stopped } = await createComm()
     try {
       const internal = comm as unknown as {

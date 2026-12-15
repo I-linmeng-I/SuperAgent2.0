@@ -134,7 +134,7 @@ describe('思考卡流式模式过期兜底', () => {
     expect(fake.streamingCards).toHaveLength(1)
   })
 
-  it('THINK-REOPEN-04：「取消本轮回复」按钮随卡创建、收口时移除', async () => {
+  it('THINK-REOPEN-04：「停止输出」按钮随卡创建、收口时移除', async () => {
     const { comm, fake, project } = await createComm()
     const handle = await comm.openThinkingStream({ projectId: project.id, taskId: 't1' })
     const card = fake.streamingCards[0]!

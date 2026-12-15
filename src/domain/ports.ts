@@ -210,7 +210,7 @@ export interface SendToTaskInput {
 }
 
 /**
- * 撤回某任务在时间窗内发出的飞书消息（`/stop` 的回退）。
+ * 撤回某任务在时间窗内发出的飞书消息（`/undo` 的回退）。
  *
  * `since` = 本轮开始前的工作区快照时间（ISO）；只撤这条之后发出的消息，
  * 因此不会碰到上一轮的播报卡。`excludeSourceIds` 用来跳过本次指令自己的回执
