@@ -337,7 +337,8 @@ describe('/onboard 引导与状态', () => {
     expect(js).toContain('datalist')
     expect(js).toContain('直接手输')
     // 四个角色统一一个工具：先选、读不到订阅模型就给高亮提示 + 刷新标
-    expect(js).toContain('四个角色统一用同一个AI工具')
+    expect(js).toContain('目前支持的工具：codex、copilot(vs code)、zcode。')
+    expect(js).toContain('国内用户推荐使用zcode。')
     expect(js).toContain('onb-refresh')
     expect(js).toContain('得启动并登录才读得到模型')
     // 工具卡上不再重复「四个角色都用它」（一处说明就够，重复三遍反而糊）

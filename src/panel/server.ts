@@ -19,6 +19,7 @@ import { GUIDE_CSS, GUIDE_JS } from './guide.js'
 import {
   AGENT_EXPLANATIONS,
   FEISHU_OPEN_PLATFORM_URL,
+  HARNESS_DOWNLOADS,
   ONBOARD_CALLBACKS,
   ONBOARD_EVENTS,
   ONBOARD_ROLES,
@@ -674,6 +675,7 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
           })),
           reasoning: REASONING_INFO,
           harnessDefault: 'copilot',
+          harnessDownloads: HARNESS_DOWNLOADS,
           screenshots: ONBOARD_SCREENSHOTS,
           feishuUrl: FEISHU_OPEN_PLATFORM_URL,
           permissions: {
