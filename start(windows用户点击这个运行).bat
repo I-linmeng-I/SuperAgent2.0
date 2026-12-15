@@ -1,5 +1,6 @@
 @echo off
 setlocal
+chcp 936 >nul
 cd /d "%~dp0"
 
 rem === 安装阶段：检测到缺 Git / Node / 依赖就装。
