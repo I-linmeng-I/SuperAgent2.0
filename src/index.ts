@@ -1113,7 +1113,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
               degraded.map((item) => ({
                 role: item.role,
                 provider: SOFTWARE_SUBSCRIPTION_PROVIDER,
-                model: SUBSCRIPTION_FALLBACK_MODEL,
+                model: item.model,
               })),
               join(dataDir, 'projects'),
             ).catch((error: unknown) => {
@@ -1185,7 +1185,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       { text: '[superagent] ' },
       { text: '目前支持的工具：codex、copilot(vs code)、zcode', green: true },
     ])
-    console.log('[superagent] 请在浏览器打开面板，确认程序运行情况。')
+    console.log('[superagent] 浏览器会自动打开面板，确认程序运行情况。')
     console.log(BANNER_RULE)
     console.log('')
     if (

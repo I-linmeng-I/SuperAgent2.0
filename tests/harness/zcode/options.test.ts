@@ -15,6 +15,7 @@ import {
   mapToolList,
   mapToolName,
   normalizeMcpServers,
+  rememberProbedSubscriptionProviders,
   resolveSubscriptionProviderId,
   zcodeProviderId,
 } from '../../../src/harness/zcode/options.js'
@@ -285,5 +286,51 @@ describe('zcode/options 翻译与校验', () => {
       providerId: 'account:bigmodel-individual-coding-plan',
       modelId: 'GLM-5.4',
     })
+  })
+
+  it('实测探测结果优先于静态映射：resolveSubscriptionProviderId 命中探测到的 provider', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'zcode-builtin-probe-'))
+    const file = join(dir, 'zcode-builtin.json')
+    try {
+      writeFileSync(
+        file,
+        JSON.stringify({
+          config: {
+            providerConfigRules: {
+              providerRules: [
+                {
+                  providerId: 'account:bigmodel-individual-coding-plan',
+                  config: {
+                    access: { type: 'zhipu-account' },
+                    builtinModelIds: ['GLM-5.4', 'GLM-5.3', 'GLM-5.2'],
+                  },
+                },
+                {
+                  providerId: 'account:bigmodel-team-coding-plan',
+                  config: {
+                    access: { type: 'zhipu-account' },
+                    builtinModelIds: ['GLM-5.4', 'GLM-5.3'],
+                  },
+                },
+              ],
+            },
+          },
+        }),
+        'utf8',
+      )
+      try {
+        rememberProbedSubscriptionProviders(['account:bigmodel-team-coding-plan'])
+        expect(resolveSubscriptionProviderId('GLM-5.4', file)).toBe(
+          'account:bigmodel-team-coding-plan',
+        )
+      } finally {
+        rememberProbedSubscriptionProviders([])
+      }
+      expect(resolveSubscriptionProviderId('GLM-5.2', file)).toBe(
+        'account:bigmodel-individual-coding-plan',
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

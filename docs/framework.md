@@ -436,7 +436,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```jsonc
 // data/config.json —— 全局唯一设置：服务商连接 + 模型登记
 {
-  "web": { "port": 4321, "openBrowser": "bootstrap" },
+  "web": { "port": 4321, "openBrowser": "always" },
   "defaultProjectId": "<无 @ 时接管消息的项目>",
   "providers": {
     "my-provider": {
@@ -453,7 +453,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
 - `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
-- `web.openBrowser` 控制启动时是否自动打开面板：`bootstrap`（缺省，仅首次初始化打开）/ `always`（每次）/ `never`（只打印 URL）。两个模式下都会在终端打印面板 URL。
+- `web.openBrowser` 控制启动时是否自动打开面板：`always`（缺省，每次启动都打开）/ `bootstrap`（仅首次初始化打开）/ `never`（只打印 URL）。三种模式下都会在终端打印面板 URL。
 - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
 - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：
   1. `config.json` 顶层 `models[].contextLength` —— 模型级默认；

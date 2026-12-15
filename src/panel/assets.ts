@@ -1594,7 +1594,7 @@ async function openProjectEditor(row) {
   for (const role of PROJECT_ROLES) {
     const cfg = (view.models && view.models[role]) || {
       provider: SUBSCRIPTION_PROVIDER,
-      model: 'auto',
+      model: (view.harness || 'copilot') === 'copilot' ? 'auto' : '',
       harness: view.harness || 'copilot',
       reasoning: '',
     };

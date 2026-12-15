@@ -28,6 +28,8 @@ export interface ProviderDegradation {
   role: ProjectRoleName
   /** 被替换掉的旧供应商名 */
   provider: string
+  /** 退化后写盘的模型：copilot 用 `auto`；zcode / codex 没有万能值，保留原模型名 */
+  model: string
 }
 
 export interface RoleConfig {
@@ -176,9 +178,13 @@ export function degradeInvalidProviders(
       const provider = typeof roleConfig.provider === 'string' ? roleConfig.provider.trim() : ''
       if (!provider || isSoftwareSubscriptionProvider(provider)) continue
       if (providers && Object.prototype.hasOwnProperty.call(providers, provider)) continue
-      degraded.push({ projectId: project.id, role, provider })
+      // copilot 的订阅有万能 auto（BYOK 模型名在订阅里不存在）；zcode / codex 没有，保留原模型名，
+      // 模型真不在订阅里时由执行层报「找不到这个模型」而不是编一个 auto 出来
+      const model =
+        resolveRoleHarness(project, role) === 'copilot' ? SUBSCRIPTION_FALLBACK_MODEL : roleConfig.model
+      degraded.push({ projectId: project.id, role, provider, model })
       roleConfig.provider = SOFTWARE_SUBSCRIPTION_PROVIDER
-      roleConfig.model = SUBSCRIPTION_FALLBACK_MODEL
+      roleConfig.model = model
     }
   }
   return degraded

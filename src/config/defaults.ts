@@ -242,7 +242,7 @@ export const TASK_WEB_PORT_END = 4499
 export const BROWSER_OPEN_MODES = ['bootstrap', 'always', 'never'] as const
 export type BrowserOpenMode = (typeof BROWSER_OPEN_MODES)[number]
 
-/** 默认：仅首次初始化时自动打开 */
+/** 默认：每次启动都自动打开 */
 export const DEFAULT_BROWSER_OPEN_MODE: BrowserOpenMode = 'always'
 
 /**

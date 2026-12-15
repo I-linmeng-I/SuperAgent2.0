@@ -113,6 +113,21 @@ export function toZCodeHarnessError(error: unknown): HarnessError {
     if (lower.includes('not found') && lower.includes('model')) {
       return new HarnessError('model-not-found', error.message, error)
     }
+    // ZCode 账号侧没有可用订阅 / 模型不在计划里：原文「Provider Registry 中不存在 X」用户看不懂
+    if (error.message.includes('中不存在 Provider')) {
+      return new HarnessError(
+        'invalid-options',
+        `ZCode 账号当前没有可用订阅（原文：${error.message}）。请在 ZCode 里确认已登录且订阅生效后重试。`,
+        error,
+      )
+    }
+    if (error.message.includes('中不存在 Model')) {
+      return new HarnessError(
+        'model-not-found',
+        `ZCode 账号里用不了这个模型（原文：${error.message}）。该模型可能不在当前订阅计划里，或订阅还没生效；请在 ZCode 里确认后重试。`,
+        error,
+      )
+    }
     const classified = classifyError(error)
     return new HarnessError(classified === 'unknown' ? 'runtime' : classified, error.message, error)
   }

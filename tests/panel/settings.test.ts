@@ -98,13 +98,13 @@ describe('readSettings', () => {
     expect(field.value).toBe('demo')
   })
 
-  it('启动时打开面板：未设置时默认 bootstrap', async () => {
+  it('启动时打开面板：未设置时默认 always', async () => {
     const view = await readSettings(dataDir)
     const global = view.sections.find((s) => s.id === 'global')!
     const field = global.fields.find((f) => f.path === 'web.openBrowser')!
     expect(field.kind).toBe('enum')
-    expect(field.value).toBe('bootstrap')
-    expect(field.defaultValue).toBe('bootstrap')
+    expect(field.value).toBe('always')
+    expect(field.defaultValue).toBe('always')
     expect(field.options).toEqual(['bootstrap', 'always', 'never'])
   })
 

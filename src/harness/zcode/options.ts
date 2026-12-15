@@ -149,7 +149,7 @@ interface BuiltinModelRule {
 
 const builtinRulesCache = new Map<string, BuiltinModelRule[]>()
 
-interface BuiltinProviderRule {
+export interface BuiltinProviderRule {
   providerId: string
   modelIds: string[]
   family: string
@@ -214,7 +214,7 @@ function readBuiltinProviderRules(builtinConfigPath?: string): BuiltinProviderRu
 }
 
 /** 只保留当前厂商家族的 provider；没有家族信息时退化为全部账号 provider。 */
-function matchedProviderRules(builtinConfigPath?: string): BuiltinProviderRule[] {
+export function matchedProviderRules(builtinConfigPath?: string): BuiltinProviderRule[] {
   const rules = readBuiltinProviderRules(builtinConfigPath)
   const family = readZCodeProviderFamily()
   if (!family) return rules
@@ -240,6 +240,44 @@ export function listBuiltinSubscriptionModels(
   return models
 }
 
+/** `setting.json` 里 `providerFamilyConnectionSelections.<family>.kind` → builtin providerId 后缀。 */
+const CONNECTION_KIND_SUFFIX: Record<string, string> = {
+  'start-plan': 'start-plan',
+  'individual-coding-plan': 'individual-coding-plan',
+  'team-coding-plan': 'team-coding-plan',
+  'off-peak': 'offpeak-idle-plan',
+  highspeed: 'highspeed-card',
+}
+
+/** ZCode 桌面端当前选中的连接类型对应的账号 providerId；读不到时返回 undefined。 */
+function readSelectedConnectionProviderId(): string | undefined {
+  try {
+    const setting = JSON.parse(
+      readFileSync(join(homedir(), '.zcode', 'v2', 'setting.json'), 'utf8'),
+    ) as {
+      providerFamilyDomain?: unknown
+      providerFamilyConnectionSelections?: Record<string, { kind?: unknown } | undefined>
+    }
+    const familyRaw = setting.providerFamilyDomain
+    const family =
+      typeof familyRaw === 'string' && familyRaw.trim() ? familyRaw.trim().toLowerCase() : undefined
+    if (!family) return undefined
+    const kind = setting.providerFamilyConnectionSelections?.[family]?.kind
+    const suffix = typeof kind === 'string' ? CONNECTION_KIND_SUFFIX[kind] : undefined
+    return suffix ? `account:${family}-${suffix}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** `provider/testModelConnectivity` 实测注册成功的账号 providerId（进程级缓存）。 */
+let probedProviderIds: string[] | undefined
+
+/** 记录实测结果，让 `resolveSubscriptionProviderId` 优先选到真正可用的 provider。 */
+export function rememberProbedSubscriptionProviders(ids: readonly string[]): void {
+  probedProviderIds = [...ids]
+}
+
 /** 把订阅模型映射回 ZCode 的账号 provider（`providerId` 用于 `session/create`）。 */
 export function resolveSubscriptionProviderId(
   modelId: string,
@@ -252,6 +290,18 @@ export function resolveSubscriptionProviderId(
       'ZCode 内置订阅配置不可用，无法确定订阅 provider；请确认 ZCode 已安装并登录',
     )
   }
+  // 1. 实测注册成功的（`listSubscriptionModels` 探测得到，最可信）
+  const probed = rules.find(
+    (rule) => probedProviderIds?.includes(rule.providerId) && rule.modelIds.includes(modelId),
+  )
+  if (probed) return probed.providerId
+  // 2. ZCode 里用户当前选中的连接类型（买的是哪个套餐就用哪个 provider）
+  const selectedId = readSelectedConnectionProviderId()
+  const selected = selectedId
+    ? rules.find((rule) => rule.providerId === selectedId && rule.modelIds.includes(modelId))
+    : undefined
+  if (selected) return selected.providerId
+  // 3. 模型在哪个 provider 的清单里就用哪个
   const exact = rules.find((rule) => rule.modelIds.includes(modelId))
   if (exact) return exact.providerId
   // 模型可能来自旧版目录：仍交给当前家族的首个 provider，由 ZCode 自己校验

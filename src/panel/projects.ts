@@ -800,9 +800,10 @@ export async function createProjectConfig(
   const fallback = registry.models[0]
   // 没有 BYOK 登记表也能建项目：默认走内建「软件订阅」
   const fallbackProvider = fallback?.provider ?? SOFTWARE_SUBSCRIPTION_PROVIDER
-  const fallbackModel = fallback?.id ?? 'auto'
 
   const projectHarness = normalizeHarness(input.harness, 'copilot')
+  // zcode / codex 没有 auto：没有登记模型时留空，交给下面按角色报错
+  const fallbackModel = fallback?.id ?? (projectHarness === 'copilot' ? 'auto' : '')
   const models: Record<string, unknown> = {}
   for (const role of PANEL_ROLES) {
     const desired = isRecord(input.models) ? (input.models as Record<string, unknown>)[role] : undefined
@@ -812,12 +813,13 @@ export async function createProjectConfig(
     const desiredModel =
       typeof entry.model === 'string' && entry.model.trim() ? entry.model.trim() : undefined
 
+    const roleHarness = normalizeHarness(entry.harness, projectHarness)
     let provider: string
     let modelId: string
     if (desiredProvider !== undefined) {
       provider = desiredProvider
       if (isSoftwareSubscriptionProvider(provider)) {
-        modelId = desiredModel ?? 'auto'
+        modelId = desiredModel ?? (roleHarness === 'copilot' ? 'auto' : '')
       } else {
         if (!registry.providers.includes(provider)) {
           throw new ProjectEditError(
@@ -851,7 +853,13 @@ export async function createProjectConfig(
       modelId = fallbackModel
     }
 
-    const roleHarness = normalizeHarness(entry.harness, projectHarness)
+    if (!modelId || (modelId === 'auto' && roleHarness !== 'copilot')) {
+      throw new ProjectEditError(
+        'invalid',
+        `角色 "${role}" 没有可用的模型：${roleHarness} 不支持 auto，请选一个具体模型（订阅模型读不到时先登录 ${roleHarness} 再重试）`,
+      )
+    }
+
     const roleConfig: Record<string, unknown> = {
       provider,
       model: modelId,

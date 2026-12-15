@@ -178,7 +178,7 @@ function groupByProject(
     list.push({
       role: item.role,
       provider: SOFTWARE_SUBSCRIPTION_PROVIDER,
-      model: SUBSCRIPTION_FALLBACK_MODEL,
+      model: item.model,
     })
     grouped.set(item.projectId, list)
   }

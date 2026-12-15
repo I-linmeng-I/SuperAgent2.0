@@ -20,8 +20,8 @@ describe('shouldOpenBrowser', () => {
     expect(shouldOpenBrowser('never', false)).toBe(false)
   })
 
-  it('缺省等价于 bootstrap', () => {
+  it('缺省等价于 always', () => {
     expect(shouldOpenBrowser(undefined, true)).toBe(true)
-    expect(shouldOpenBrowser(undefined, false)).toBe(false)
+    expect(shouldOpenBrowser(undefined, false)).toBe(true)
   })
 })

@@ -32,6 +32,8 @@ import {
   buildZCodeCreateParams,
   buildZCodeResumeParams,
   listBuiltinSubscriptionModels,
+  matchedProviderRules,
+  rememberProbedSubscriptionProviders,
 } from './options.js'
 import {
   ZCODE_METHODS,
@@ -46,6 +48,9 @@ import {
   resolveZCodeLaunch,
   type ZCodeLaunchSpec,
 } from './transport.js'
+
+/** 探测账号 provider 是否注册成功用的假模型 id；ZCode 校验它会本地报「Model 不存在」而不联网。 */
+const ZCODE_PROBE_MODEL_ID = '__superagent_probe__'
 
 export interface ZCodeClientOptions extends HarnessClientOptions {
   /** 测试可注入自定义启动命令（如 fake app-server） */
@@ -332,8 +337,48 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
       }
     },
 
-    listSubscriptionModels(): Promise<HarnessModelInfo[]> {
-      return Promise.resolve(listBuiltinSubscriptionModels(getLaunch().builtinConfigPath))
+    async listSubscriptionModels(): Promise<HarnessModelInfo[]> {
+      const rules = matchedProviderRules(getLaunch().builtinConfigPath)
+      const fallback = listBuiltinSubscriptionModels(getLaunch().builtinConfigPath)
+      if (rules.length === 0) return fallback
+
+      // 用不存在的哨兵模型逐个探测账号 provider：ZCode 本地校验先报「Provider 不存在」(未注册) 或
+      // 「Model 不存在」(provider 已注册)，不发网络请求，因此能区分哪些订阅真的生效。
+      try {
+        const active = await ensureTransport()
+        const workspace = buildWorkspace(options.baseDirectory || process.cwd())
+        const registered: string[] = []
+        for (const rule of rules) {
+          try {
+            await active.request(ZCODE_METHODS.providerTestModelConnectivity, {
+              workspace,
+              selection: { providerId: rule.providerId, modelId: ZCODE_PROBE_MODEL_ID },
+            })
+            registered.push(rule.providerId)
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            if (message.includes('中不存在 Provider')) continue
+            if (message.includes('中不存在 Model')) registered.push(rule.providerId)
+            else throw error
+          }
+        }
+        rememberProbedSubscriptionProviders(registered)
+        if (registered.length === 0) return []
+        const seen = new Set<string>()
+        const models: HarnessModelInfo[] = []
+        for (const rule of rules) {
+          if (!registered.includes(rule.providerId)) continue
+          for (const id of rule.modelIds) {
+            if (seen.has(id)) continue
+            seen.add(id)
+            models.push({ id })
+          }
+        }
+        return models
+      } catch {
+        // 旧版 ZCode 没有该探测接口或启动失败：退回 builtin 静态清单
+        return fallback
+      }
     },
 
     async stop(): Promise<Error[]> {

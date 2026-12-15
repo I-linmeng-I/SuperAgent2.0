@@ -968,10 +968,10 @@ export const GUIDE_JS = `
     }
 
     function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h; }
-    function withAuto(list) {
-      // 订阅才带 auto；自填服务商必须点名一个真实模型 —— 「auto」在登记表里不存在，
+    function withAuto(list, harness) {
+      // 只有 copilot 认 auto：自填服务商和 zcode / codex 的模型表里都没有 auto，
       // 带着它去建项目会被打回（这就是「检测成功却建不出项目、下一步点不动」的根因）
-      if (useByokProvider()) return list.slice();
+      if (harness !== 'copilot' || useByokProvider()) return list.slice();
       return list.indexOf('auto') < 0 ? ['auto'].concat(list) : list.slice();
     }
     function providerLabel() { return useByokProvider() ? (selectedProvider() || '自定义服务商') : '软件订阅'; }
@@ -991,12 +991,12 @@ export const GUIDE_JS = `
       return api('/api/harness-models?harness=' + encodeURIComponent(harness), { cache: 'no-store' })
         .then(function (d) {
           var ids = ((d && d.models) || []).map(function (x) { return x.id || x.name; }).filter(Boolean);
-          if (hasPanel) { setHint(ids.length ? '' : noModelsHint(harness)); refill(ids); }
+          if (hasPanel) { setHint(ids.length ? '' : noModelsHint(harness)); refill(ids, harness); }
           else buildPanel(harness, ids, ids.length ? '' : noModelsHint(harness));
         })
         .catch(function () {
           // 读不到就是没有：不当作「工具没装」，给一句高亮提示 + 一个刷新标
-          if (hasPanel) { setHint(noModelsHint(harness)); refill([]); }
+          if (hasPanel) { setHint(noModelsHint(harness)); refill([], harness); }
           else buildPanel(harness, [], noModelsHint(harness));
         });
     }
@@ -1019,16 +1019,17 @@ export const GUIDE_JS = `
       hintEl.append(re);
     }
 
-    function refill(ids) {
+    function refill(ids, harness) {
       if (!selects) return;
-      var list = withAuto(useByokProvider() ? byokModels() : ids);
+      var list = withAuto(useByokProvider() ? byokModels() : ids, harness);
+      var empty = harness === 'copilot' ? 'auto' : (list[0] || '');
       S.agents.forEach(function (a) {
         var sel = selects[a.name] && selects[a.name].model;
         if (!sel) return;
         var keep = sel.value;
         sel.replaceChildren();
         list.forEach(function (id) { sel.append(opt(id)); });
-        sel.value = list.indexOf(keep) >= 0 ? keep : 'auto';
+        sel.value = list.indexOf(keep) >= 0 ? keep : empty;
       });
     }
 
@@ -1039,7 +1040,7 @@ export const GUIDE_JS = `
       setHint(hint);
       var wrap = el('div');
       zone.replaceChildren(hintEl, wrap);
-      var list = withAuto(useByokProvider() ? byokModels() : ids);
+      var list = withAuto(useByokProvider() ? byokModels() : ids, harness);
       S.agents.forEach(function (a) {
         var card = el('div', 'onb-agent');
         var head = el('div', 'onb-agent-head');
@@ -1080,7 +1081,7 @@ export const GUIDE_JS = `
         DRAFT.models[a.name] = {
           harness: harness,
           provider: label,
-          model: sel.model.value || 'auto',
+          model: sel.model.value || (harness === 'copilot' ? 'auto' : ''),
           reasoning: sel.reasoning.value
         };
       });

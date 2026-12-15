@@ -80,4 +80,29 @@ describe('zcode/errors 错误分类', () => {
     )
     expect(unrelated.code).toBe('runtime')
   })
+
+  it('Provider Registry 缺 Provider / Model 时翻译成可操作的中文提示', () => {
+    const noProvider = toZCodeHarnessError(
+      new ZCodeRpcError(
+        { code: -32603, message: 'Provider Registry 中不存在 Provider: account:bigmodel-start-plan' },
+        'session/create',
+      ),
+    )
+    expect(noProvider.code).toBe('invalid-options')
+    expect(noProvider.message).toContain('ZCode 里确认已登录')
+    expect(noProvider.message).toContain('account:bigmodel-start-plan')
+
+    const noModel = toZCodeHarnessError(
+      new ZCodeRpcError(
+        {
+          code: -32603,
+          message: 'Provider Registry 中不存在 Model: account:bigmodel-start-plan/GLM-5.3-Flash',
+        },
+        'session/create',
+      ),
+    )
+    expect(noModel.code).toBe('model-not-found')
+    expect(noModel.message).toContain('订阅计划')
+    expect(noModel.message).toContain('GLM-5.3-Flash')
+  })
 })
