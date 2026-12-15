@@ -14,12 +14,15 @@
 
 export const GUIDE_CSS = `
 .onb-layer { position: fixed; inset: 0; z-index: 90; }
+.onb-tip-layer { z-index: 96; pointer-events: none; }
+.onb-tip-layer .onb-tip { pointer-events: auto; }
 .onb-veil { position: absolute; inset: 0; width: 100%; height: 100%; }
 .onb-veil-hit { position: absolute; inset: 0; }
 .onb-doodle { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .onb-stroke { fill: none; stroke: #e6edf3; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .onb-stroke.dim2 { opacity: .5; stroke-width: 1.6; }
 .onb-label { fill: #e6edf3; font-size: 13.5px; font-weight: 600; font-family: inherit; }
+.onb-label-bg { fill: rgba(3,6,12,.94); stroke: rgba(230,237,243,.28); stroke-width: 1; }
 
 .onb-tip {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-.35deg);
@@ -56,6 +59,16 @@ export const GUIDE_CSS = `
 .onb-opt.on { border-color: var(--accent); background: rgba(88,166,255,.12); }
 .onb-opt .t { font-weight: 600; font-size: 13.5px; }
 .onb-opt .h { color: var(--text-dim); font-size: 12px; margin-top: 3px; }
+.onb-harness-list { grid-template-columns: 1fr; }
+.onb-opt-row { display: flex; align-items: stretch; gap: 8px; }
+.onb-opt-row .onb-opt { flex: 1; min-width: 0; display: flex; align-items: center; }
+.onb-rec { flex: none; align-self: center; color: var(--accent); font-size: 12.5px; white-space: nowrap; }
+.onb-dl {
+  flex: none; align-self: center; display: inline-flex; align-items: center; gap: 4px;
+  border: 1px dashed var(--border); border-radius: 999px; padding: 6px 11px;
+  font-size: 12px; color: var(--text-dim); text-decoration: none; white-space: nowrap;
+}
+.onb-dl:hover { color: var(--text); border-color: var(--accent); }
 .onb-field { margin: 9px 0; }
 .onb-field > label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
 input.onb-in, select.onb-in {
@@ -158,8 +171,10 @@ export const GUIDE_JS = `
   if (window.__onboardGuide) return;
 
   var STEPS = ['provider', 'agents', 'repo', 'feishu', 'permissions', 'group'];
-  // 第 3 步（选仓库）不挖洞：这一步在卡片里填完就走，指到面板上反而只挡一半、看不出要干什么
-  var TARGETS = { provider: '#gear', group: '#help' };
+  // 每一步的箭头指到面板上的哪个控件（第 3 步指「＋ 添加仓库」）
+  var TARGETS = { provider: '#gear', repo: '.add-card', group: '#help' };
+  // 重启完的最后一步改指顶栏「🧭 引导」，并在箭头旁写上这句话（想再看一遍随时回来）
+  var FINAL_POINTER = '想再看一遍引导？随时回来';
   // 指路的那句话：直接显示在卡片里（不再浮在面板上，免得压住卡片本身）
   var POINTERS = {
     provider: '👉 服务商与模型，也可以在面板右上「⚙ 设置」里改。',
@@ -309,18 +324,33 @@ export const GUIDE_JS = `
   doodle.setAttribute('class', 'onb-doodle');
   doodle.innerHTML = '<path id="onb-box" class="onb-stroke"></path><path id="onb-box2" class="onb-stroke dim2"></path>' +
     '<path id="onb-arrow" class="onb-stroke"></path><path id="onb-head" class="onb-stroke"></path>' +
+    '<rect id="onb-pointer-bg" class="onb-label-bg" rx="7" width="0" height="0"></rect>' +
     '<text id="onb-pointer" class="onb-label"></text>';
   var tip = el('div', 'onb-tip');
   tip.id = 'onb-tip';
   tip.innerHTML = '<div class="onb-tip-top"><span class="onb-brand">🧭 新手引导</span><span class="onb-count" id="onb-count"></span><button class="onb-x" id="onb-x" type="button">取消</button></div>' +
     '<h2 id="onb-title"></h2><p class="onb-goal" id="onb-goal"></p><div class="onb-body" id="onb-body"></div><div class="onb-foot" id="onb-foot"></div>';
-  layer.append(veil, doodle, tip);
-  document.body.append(layer);
+  // 卡片单独占一层、压在「被挖洞的目标控件」上面：目标为了能点会临时提到 95，卡片在 96 才不会被它盖住
+  var tipLayer = el('div', 'onb-layer onb-tip-layer');
+  tipLayer.hidden = true;
+  tipLayer.append(tip);
+  layer.append(veil, doodle);
+  document.body.append(layer, tipLayer);
+
+  function show() { layer.hidden = false; tipLayer.hidden = false; }
+  function hide() { layer.hidden = true; tipLayer.hidden = true; }
 
   document.getElementById('onb-x').addEventListener('click', function () { stop(); });
 
+  /** 重启完的最后一张卡：箭头改指顶栏「🧭 引导」，让人知道随时能再看一遍 */
+  function isFinalHop(step) { return step === 'group' && DRAFT.restarted === true; }
+  function selectorOf(step) { return isFinalHop(step) ? '#onboard' : TARGETS[step]; }
+  function arrowLabelOf(step) { return isFinalHop(step) ? FINAL_POINTER : ''; }
+  // 最后一步的话写在箭头旁，卡片里不再重复（卡片里已经列了「忘了指令」那几条）
+  function pointerTextOf(step) { return isFinalHop(step) ? '' : (POINTERS[step] || ''); }
+
   function targetOf(step) {
-    var sel = TARGETS[step];
+    var sel = selectorOf(step);
     if (!sel) return null;
     var found = document.querySelector(sel);
     if (!found) return null;
@@ -341,7 +371,7 @@ export const GUIDE_JS = `
   /** 点高亮处：先收起引导（保留「开着」的标记），让用户去那一页 / 那个弹窗干活 */
   function suspend() {
     suspended = true;
-    layer.hidden = true;
+    hide();
     restoreBump();
   }
 
@@ -357,6 +387,8 @@ export const GUIDE_JS = `
 
   function onTargetClick(ev) {
     if (layer.hidden) return;
+    // 最后一步指的就是「🧭 引导」本身：点它就是要再走一遍，交给顶栏按钮自己的处理，别把引导收起来
+    if (isFinalHop(CUR)) return;
     if (CUR === 'provider') {
       // 服务商与模型这一步：直接落到设置页的「服务商」那一节，不用用户再去左边栏点一次
       ev.preventDefault();
@@ -407,6 +439,7 @@ export const GUIDE_JS = `
       arrow.setAttribute('d', '');
       headEl.setAttribute('d', '');
       pointer.textContent = '';
+      tip.style.marginLeft = '';
       return;
     }
     if (bumped !== target) {
@@ -427,9 +460,20 @@ export const GUIDE_JS = `
     box2.setAttribute('d', wobblyRect(bx + 1, by + 1, bw - 2, bh - 2, 23));
     // 提示语已移到卡片里（见 render()）；这里只留抖动框 + 箭头指向目标
     pointer.textContent = '';
-
-    // 箭头：从卡片边框「朝目标那一侧」出发，指向目标边框
+    // 目标压在卡片底下（例如第 3 步的「＋ 添加仓库」）时，箭头会倒插回卡片里、看起来像「没有箭头」。
+    // 这时把卡片横着挪到另一边，留出一段能看见的箭头。每次都从原位量起，免得挪动结果自我累加。
+    tip.style.marginLeft = '';
     var tipRect = tip.getBoundingClientRect();
+    if (r.left < tipRect.right && r.right > tipRect.left && r.top < tipRect.bottom && r.bottom > tipRect.top) {
+      var gap = 90;
+      var shift = (r.left + r.width / 2) > (tipRect.left + tipRect.width / 2)
+        ? r.left - gap - tipRect.right
+        : r.right + gap - tipRect.left;
+      shift = Math.min(Math.max(shift, 12 - tipRect.left), w - 12 - tipRect.right);
+      tip.style.marginLeft = shift.toFixed(1) + 'px';
+      tipRect = tip.getBoundingClientRect();
+    }
+    // 箭头：从卡片边框「朝目标那一侧」出发，指向目标边框
     var cx = tipRect.left + tipRect.width / 2, cy = tipRect.top + tipRect.height / 2;
     var tx = r.left + r.width / 2, ty = r.top + r.height / 2;
     var dx = tx - cx, dy = ty - cy;
@@ -442,10 +486,35 @@ export const GUIDE_JS = `
       (r.width / 2 + pad) / Math.max(Math.abs(dx), eps),
       (r.height / 2 + pad) / Math.max(Math.abs(dy), eps)
     );
+    // 兜底：目标贴得比卡片边缘还近时，别让起点跑到终点外面去（箭头会朝反方向）
+    if (sCard >= sTarget) sCard = Math.max(sTarget * 0.5, 0);
     var fromX = cx + dx * sCard, fromY = cy + dy * sCard;
     var toX = tx - dx * sTarget, toY = ty - dy * sTarget;
     arrow.setAttribute('d', curve(fromX, fromY, toX, toY, 31));
     headEl.setAttribute('d', head(fromX, fromY, toX, toY));
+
+    // 只有最后一步在箭头旁留一句话（见 arrowLabelOf）；其余步骤的指路语在卡片里
+    var label = arrowLabelOf(CUR);
+    var labelBg = document.getElementById('onb-pointer-bg');
+    pointer.textContent = label;
+    labelBg.setAttribute('width', 0);
+    labelBg.setAttribute('height', 0);
+    if (!label) return;
+    var labW = label.length * 13.5;
+    try { labW = pointer.getComputedTextLength() || labW; } catch (e) { /* 量不到就按字数估 */ }
+    // 这句话写在按钮边上（箭头落点旁），放在箭头中段会跟面板上的字搅在一起
+    var labY = toY + 26 > h - 12 ? toY - 16 : toY + 26;
+    pointer.setAttribute('text-anchor', 'start');
+    pointer.setAttribute('x', Math.min(toX + 12, w - labW - 12).toFixed(1));
+    pointer.setAttribute('y', labY.toFixed(1));
+    // 箭头会从面板内容上穿过：给这行字垫一块深色底，免得跟背后的字搅在一起
+    try {
+      var tb = pointer.getBBox();
+      labelBg.setAttribute('x', (tb.x - 9).toFixed(1));
+      labelBg.setAttribute('y', (tb.y - 5).toFixed(1));
+      labelBg.setAttribute('width', (tb.width + 18).toFixed(1));
+      labelBg.setAttribute('height', (tb.height + 10).toFixed(1));
+    } catch (e) { /* 量不到就不画底 */ }
   }
 
   window.addEventListener('resize', function () { if (!layer.hidden) layout(); });
@@ -519,7 +588,8 @@ export const GUIDE_JS = `
     LEAVE_HOOK = null;
     (renderers[step.id] || function () {})(ctx);
     // 指路的那句话直接放卡片里（不再浮在面板上，免得压住卡片本身）
-    if (POINTERS[step.id]) body.prepend(el('div', 'onb-point', POINTERS[step.id]));
+    var pointText = pointerTextOf(step.id);
+    if (pointText) body.prepend(el('div', 'onb-point', pointText));
 
     var nextId = STEPS[idx + 1] || 'welcome';
     var left = el('div', 'onb-fleft');
@@ -841,10 +911,12 @@ export const GUIDE_JS = `
   }
 
   function renderAgents(ctx) {
-    ctx.body.append(el('div', 'onb-note', '目前支持的工具：codex、copilot(vs code)、zcode。四个角色统一用同一个AI工具，选一个就行。'));
+    ctx.body.append(el('div', 'onb-note', '目前支持的工具：codex、copilot(vs code)、zcode。'));
 
     var picked = DRAFT.harnessPicked ? DRAFT.harness : '';
-    var opts = el('div', 'onb-opts');
+    // 还没选工具时标题是「请先选择一个AI工具」，选定工具、进到配模型了才换回本步原标题
+    applyTitle();
+    var opts = el('div', 'onb-opts onb-harness-list');
     opts.id = 'onb-harness-opts';
     var zone = el('div');
     ctx.body.append(opts, zone);
@@ -854,22 +926,50 @@ export const GUIDE_JS = `
     var hintEl = null;         // 订阅模型读不到时那条高亮提示（含刷新标）
 
     ['copilot', 'zcode', 'codex'].forEach(function (h) {
+      var row = el('div', 'onb-opt-row');
       var card = el('div', 'onb-opt' + (picked === h ? ' on' : ''));
       // 工具卡上只留名字：上面那句已经交代过「四个角色统一」，卡片里再逐张重复反而糊
       card.append(el('div', 't', harnessLabel(h)));
       card.addEventListener('click', function () {
         DRAFT.harness = h;
         DRAFT.harnessPicked = true;
+        applyTitle();
         syncNext(ctx.step);
-        Array.prototype.forEach.call(opts.children, function (node) { node.classList.remove('on'); });
+        Array.prototype.forEach.call(opts.querySelectorAll('.onb-opt'), function (node) { node.classList.remove('on'); });
         card.classList.add('on');
         check(h);
       });
-      opts.append(card);
+      row.append(downloadLink(h), card, recommendationFor(h));
+      opts.append(row);
     });
 
     if (picked) check(picked);
     else zone.append(el('div', 'onb-note', '选好你要用的AI工具。'));
+
+    function applyTitle() {
+      var node = document.getElementById('onb-title');
+      if (node) node.textContent = DRAFT.harnessPicked ? ctx.step.title : '请先选择一个AI工具';
+    }
+    /** 工具卡右边的「下载」：跟「选用」是两个动作，形状、颜色都和卡片分开 */
+    function downloadLink(h) {
+      var url = (S.harnessDownloads || {})[h] || '';
+      var a = document.createElement('a');
+      a.className = 'onb-dl';
+      a.textContent = '⤓ 下载';
+      a.href = url || '#';
+      a.target = '_blank';
+      a.rel = 'noreferrer';
+      a.title = '还没装 ' + harnessLabel(h) + ' 的话，点这里去下载（装好、登录后再回来选它）';
+      a.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      return a;
+    }
+    /** 「国内用户推荐使用zcode」这句话就贴在 zcode 这一行按钮边上 */
+    function recommendationFor(h) {
+      if (h !== 'zcode') return el('span', 'onb-rec');
+      var tip = el('span', 'onb-rec', '国内用户推荐使用zcode。');
+      tip.title = '国内网络用 zcode 更顺';
+      return tip;
+    }
 
     function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h; }
     function withAuto(list) {
@@ -1194,7 +1294,6 @@ export const GUIDE_JS = `
       ctx.body.append(el('div', 'onb-ok-line', '在群里 @ 你的机器人发一句话让他开始了解你的项目。'));
       ctx.body.append(el('div', 'onb-tips-strong', '我们帮你把一个「项目」交给一个对应机器人，你在群内@哪个机器人发消息，就是跟哪个项目说话。'));
       ctx.body.append(el('div', 'onb-tips-strong', '一个「话题」就是一个任务会话，在话题内发消息，就等于在这个任务会话里发消息。'));
-      ctx.body.append(el('div', 'onb-tips-strong', '想要把完成的改动合并进原本的文件夹，可以用「指令」也可以直接告诉机器人想合并结单了。'));
       ctx.body.append(el('div', 'onb-note', '以后这些事都回面板做：'));
       var tipsDone = el('ul', 'onb-tips-dim');
       ['改设置（服务商 / 模型 ）：面板右上「⚙ 设置」。',
@@ -1300,7 +1399,7 @@ export const GUIDE_JS = `
    * 这时再有人把引导打开（点了按钮 / 老书签带 ?guide=1），落在第 6 步毫无意义（F73）。
    */
   function open(data, step) {
-    layer.hidden = false;
+    show();
     S = data;
     if (step && STEPS.indexOf(step) >= 0) CUR = step;
     else if (!CUR) CUR = data.next || STEPS[0];
@@ -1315,13 +1414,13 @@ export const GUIDE_JS = `
       return ack({ guideOpen: true });
     }).catch(function (e) {
       if (typeof console !== 'undefined' && console.error) console.error('[guide] render failed', e)
-      layer.hidden = false;
+      show();
       document.getElementById('onb-body').replaceChildren(el('div', 'onb-warn', '加载状态失败：' + e.message));
     });
   }
 
   function stop() {
-    layer.hidden = true;
+    hide();
     restoreBump();
     void ack({ guideOpen: false });
   }
