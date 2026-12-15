@@ -1,10 +1,12 @@
 /**
- * ORC-UNDO-*：`/stop` 的撤回半场（docs/orchestration.md §4.1）。
+ * ORC-UNDO-* / ORC-STOP-SEP-*：`/undo` 的撤回半场与 `/stop` 的停止本轮输出语义
+ * （docs/orchestration.md §4.1）。
  *
  * 覆盖：
- * - `/undo`、`/回退` 归一为 `/stop`（同一 Handler，回执里保留用户实际输入）；
+ * - `/回退`、`/撤回` 归一为 `/undo`（同一 Handler，回执里保留用户实际输入）；
  * - 回退后按「这一轮快照时间 → 当前」撤回本轮消息，并排除自己的回执；
- * - 撤回失败 / 未接入 / 拿不到本轮起点都如实播报，不推翻回退结论。
+ * - 撤回失败 / 未接入 / 拿不到本轮起点都如实播报，不推翻回退结论；
+ * - `/stop` 只停止本轮输出：不撤回消息、不回退文件与会话。
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -26,7 +28,7 @@ import {
 } from './inbound-harness.js'
 
 const ROUND_START = '2026-01-01T00:00:00.000Z'
-const REWOUND = '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。'
+const REWOUND = '已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。'
 
 function msg(text: string): InboundMessage {
   return {
@@ -77,6 +79,7 @@ function harness(
   extra: {
     webPort?: number
     killServicePort?: InboundDeps['killServicePort']
+    runtimeProgress?: (sessionKey: string) => { elapsedMs: number; toolCalls: number } | undefined
   } = {},
 ) {
   return makeInboundHarness({
@@ -88,6 +91,7 @@ function harness(
     lastWorkerTurn: { turnSeq: 3, createdAt: '2026-01-01T00:00:03.000Z' },
     ...(extra.webPort === undefined ? {} : { charter: { web_port: extra.webPort } }),
     ...(extra.killServicePort ? { killServicePort: extra.killServicePort } : {}),
+    ...(extra.runtimeProgress ? { runtimeProgress: extra.runtimeProgress } : {}),
     ...(recall ? { channel: channelWith(recall) } : {}),
   })
 }
@@ -113,32 +117,103 @@ function seedCompletedRound(
 
 function resultText(h: ReturnType<typeof harness>): string {
   const call = h.notify.sendText.mock.calls.find(
-    (item) => (item[0] as { sourceId?: string }).sourceId === 'stop:om_9',
+    (item) => (item[0] as { sourceId?: string }).sourceId === 'undo:om_9',
   )
   return (call?.[0] as { text?: string } | undefined)?.text ?? ''
 }
 
-describe('ORC-CMD-10 回退指令别名', () => {
-  it('/undo、/回退 归一为 /stop', () => {
-    for (const text of ['/undo', '/回退']) {
+describe('ORC-CMD-10 撤回指令别名', () => {
+  it('/undo、/回退、/撤回 归一为 /undo', () => {
+    for (const text of ['/undo', '/回退', '/撤回']) {
       const resolved = resolveCommand(text, { hasTask: true })
       expect(resolved?.kind).toBe('ok')
       if (resolved?.kind === 'ok') {
-        expect(resolved.spec.name).toBe('stop')
-        expect(resolved.cmd.name).toBe('stop')
+        expect(resolved.spec.name).toBe('undo')
+        expect(resolved.cmd.name).toBe('undo')
       }
     }
+  })
+
+  it('/stop 与 /undo 是两条独立指令', () => {
+    const stop = resolveCommand('/stop', { hasTask: true })
+    const undo = resolveCommand('/undo', { hasTask: true })
+    expect(stop?.kind === 'ok' ? stop.spec.name : '').toBe('stop')
+    expect(undo?.kind === 'ok' ? undo.spec.name : '').toBe('undo')
   })
 
   it('别名在话题外仍报作用域违规', () => {
     expect(resolveCommand('/undo', { hasTask: false })?.kind).toBe('scope-violation')
     expect(resolveCommand('/回退', { hasTask: false })?.kind).toBe('scope-violation')
+    expect(resolveCommand('/撤回', { hasTask: false })?.kind).toBe('scope-violation')
   })
 
   it('/help 带出别名（飞书与面板共用同一注册表）', () => {
     const text = helpText()
     expect(text).toContain('/undo')
     expect(text).toContain('/回退')
+    expect(text).toContain('/撤回')
+  })
+})
+
+describe('ORC-STOP-SEP /stop 只停止本轮输出，不撤回输出', () => {
+  it('工人轮在飞：中止生成，但不回退文件/会话、不撤回消息、不停服务', async () => {
+    const recall = vi.fn(async () => recallResult({ recalled: 2, serviceCards: 1 }))
+    const killServicePort = vi.fn(async () => [1234])
+    const h = harness(recall, {
+      webPort: 4400,
+      killServicePort,
+      runtimeProgress: (key) =>
+        key.startsWith('worker:') ? { elapsedMs: 1_000, toolCalls: 3 } : undefined,
+    })
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
+    expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(h.git.restoreRoundSnapshot).not.toHaveBeenCalled()
+    expect(recall).not.toHaveBeenCalled()
+    expect(killServicePort).not.toHaveBeenCalled()
+
+    const ack = h.notify.sendText.mock.calls.find(
+      (call) => (call[0] as { sourceId?: string }).sourceId === 'stop-ack:om_9',
+    )?.[0] as { text?: string }
+    expect(ack?.text).toContain('正在停止本轮输出')
+    const result = h.notify.sendText.mock.calls.find(
+      (call) => (call[0] as { sourceId?: string }).sourceId === 'stop:om_9',
+    )?.[0] as { text?: string }
+    expect(result?.text).toContain('已停止本轮输出')
+    expect(result?.text).toContain('/undo')
+  })
+
+  it('审计轮在飞：连审计会话一起中止，仍不撤回', async () => {
+    const recall = vi.fn(async () => recallResult({ recalled: 1 }))
+    const h = harness(recall, {
+      runtimeProgress: (key) =>
+        key.startsWith('review:') ? { elapsedMs: 500, toolCalls: 0 } : undefined,
+    })
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    const aborted = vi.mocked(h.deps.runtime.abort).mock.calls.map((c) => c[0])
+    expect(aborted).toContain(`worker:${PROJECT}/${TASK}`)
+    expect(aborted).toContain(`review:${PROJECT}/${TASK}`)
+    expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(recall).not.toHaveBeenCalled()
+  })
+
+  it('空闲时发 /stop：如实说没有在输出的轮次，也不撤回', async () => {
+    const recall = vi.fn(async () => recallResult({ recalled: 1 }))
+    const h = harness(recall)
+
+    await handleInbound(h.deps, msg('/stop'))
+
+    expect(recall).not.toHaveBeenCalled()
+    expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
+    const result = h.notify.sendText.mock.calls.find(
+      (call) => (call[0] as { sourceId?: string }).sourceId === 'stop:om_9',
+    )?.[0] as { text?: string }
+    expect(result?.text).toContain('当前没有正在输出的轮次')
+    expect(result?.text).toContain('/undo')
   })
 })
 
@@ -147,21 +222,21 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
     const recall = vi.fn(async () => recallResult({ recalled: 2 }))
     const h = harness(recall)
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(recall).toHaveBeenCalledTimes(1)
     expect(recall.mock.calls[0]?.[0]).toEqual({
       projectId: PROJECT,
       taskId: TASK,
       since: ROUND_START,
-      excludeSourceIds: ['stop-ack:om_9', 'stop:om_9'],
+      excludeSourceIds: ['undo-ack:om_9', 'undo:om_9'],
     })
     // 撤回结果不播报（飞书自己会提示撤回了消息），只留结论与重发
     const text = resultText(h)
     expect(text).toBe(
-      '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
+      '已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
     )
-    expect(text).not.toContain('已撤回')
+    expect(text).not.toContain('条本轮消息')
   })
 
   it('/回退 走同一条 Handler，回执保留用户实际输入', async () => {
@@ -172,7 +247,7 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
 
     expect(recall).toHaveBeenCalledTimes(1)
     const ack = h.notify.sendText.mock.calls.find(
-      (item) => (item[0] as { sourceId?: string }).sourceId === 'stop-ack:om_9',
+      (item) => (item[0] as { sourceId?: string }).sourceId === 'undo-ack:om_9',
     )
     expect((ack?.[0] as { text?: string } | undefined)?.text).toContain('/回退')
   })
@@ -181,10 +256,10 @@ describe('ORC-UNDO-01 回退后撤回本轮消息', () => {
     const recall = vi.fn(async () => recallResult())
     const h = harness(recall)
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(resultText(h)).toBe(
-      '已中止并回退本轮回复，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
+      '已撤回本轮输出，文件已还原到这一轮开始前。\n👉 请把要重做的需求重新发送一遍。',
     )
   })
 })
@@ -203,7 +278,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
     )
     const h = harness(recall)
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(resultText(h)).toBe(REWOUND)
   })
@@ -214,7 +289,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
     })
     const h = harness(recall)
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(resultText(h)).toBe(REWOUND)
   })
@@ -230,7 +305,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
       channel: channelWith(),
     })
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(resultText(h)).toBe(REWOUND)
   })
@@ -242,7 +317,7 @@ describe('ORC-UNDO-02 撤回失败不推翻回退结论', () => {
       status: 'no-snapshot' as const,
     })
 
-    await handleInbound(h.deps, msg('/stop'))
+    await handleInbound(h.deps, msg('/undo'))
 
     expect(recall).not.toHaveBeenCalled()
     const text = resultText(h)

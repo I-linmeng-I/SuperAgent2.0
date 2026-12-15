@@ -222,7 +222,7 @@ export function createPanelDataSource(
       if (providerChanged && busy) {
         throw new ProjectEditError(
           'conflict',
-          `项目 "${projectId}" 有正在执行的轮次，等这一轮跑完（或先发 /stop）后再切换供应商`,
+          `项目 "${projectId}" 有正在执行的轮次，等这一轮跑完（或先发 /stop 停止本轮输出）后再切换供应商`,
         )
       }
       const view = await saveProjectEdit(dataDir, projectId, patch)

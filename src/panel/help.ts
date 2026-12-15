@@ -42,8 +42,9 @@ export function renderCommandsHelp(): string {
   return [
     '<section class="help-panel">',
     '  <p class="help-intro">',
-    '    指令只在<strong>飞书</strong>里发：<code>@机器人 /指令</code>。单个任务的长相由它的工作流决定，',
-    '    这套指令就是给用户改判、重开、查看状态的入口；面板本身只读。',
+    '    指令只在<strong>飞书</strong>里发：<code>@机器人 /指令</code>。',
+    '    停止本轮输出用 <code>/stop</code>（蓝色按钮），撤回输出用 <code>/undo</code>（红色按钮）；两者是独立操作。',
+    '    单个任务的长相由它的工作流决定，这套指令就是给用户改判、重开、查看状态的入口；面板本身只读。',
     '  </p>',
     '  <table class="help-table">',
     '    <thead>',

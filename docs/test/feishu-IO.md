@@ -48,7 +48,7 @@
 | `tests/lark/reconnect.test.ts` | 首次连接失败后指数退避自动重连恢复、已连接后 `error` 事件自动重连、`reconnecting` 超时看门狗、手动 `reconnectProject`、`stop()` 后不再重连 | 5 | 已验证 |
 | `tests/lark/merge-forward.test.ts` | 合并转发子消息资源必须用容器消息 ID 下载（错误场景：子消息 ID → 234003）；同名文件去重命名 | 1 | 已验证 |
 
-思考卡专项（flows + lark）：`tests/flows/thinking-stream.test.ts`（13 例：卡片结构、分段、节流、收口，含「取消本轮回复」按钮载荷）、`tests/lark/thinking-stream-reopen.test.ts`（4 例：含取消按钮随卡创建、收口时按元素 id 移除）—— 已验证。
+思考卡专项（flows + lark）：`tests/flows/thinking-stream.test.ts`（13 例：卡片结构、分段、节流、收口，含「停止本轮输出」蓝色按钮与「撤回输出」红色按钮载荷）、`tests/lark/thinking-stream-reopen.test.ts`（4 例：含两个按钮随卡创建、收口时按元素 id 移除）—— 已验证。
 
 连接可用性专项说明：
 
@@ -70,7 +70,7 @@
 | `LIVE-MANUAL-04` | 在任意任务话题内发送 `/card`，再点击卡片按钮（批准 / 打回） | 卡片落在当前话题内；点击后终端打印操作者 `openId`、`action.value`、`topicId`、`taskId` | 未验证 |
 | `LIVE-MANUAL-05` | 在测试群连发文件/图片/合法 `.zip`/加密 `.zip` 再发指令；在话题内发 `/file` 验证回发 | 附件完整落盘至 `attachfile/<hash>/` 且文件名无乱码，合法 `.zip` 解压、加密 `.zip` 保留原样；`/file` 发出的文件出现在该话题内 | 未验证 |
 | `LIVE-MANUAL-06` | 触发熔断卡 / 查看合并卡，确认卡片上没有「重开任务」「驳回任务」「直接驳回」按钮；在任务话题内分别发 `/reset` 与 `/reject`（别名 `/驳回`） | 卡片只剩批准 / 打回等常规按钮；`/reset` 换新会话重开；`/reject` 丢弃工作区并作废任务，任务随后结单 | 未验证 |
-| `LIVE-MANUAL-07` | 在任务话题里触发一轮，点思考卡底部的「取消本轮回复」 | 弹出「正在取消本轮…」；话题收到 `/stop` 回执，本轮中止、文件与消息回退；思考卡收口后取消按钮消失，完成态只剩播报卡上的「撤回本轮回复」 | 未验证 |
+| `LIVE-MANUAL-07` | 在任务话题里触发一轮，点思考卡底部的蓝色「停止本轮输出」 | 弹出「正在停止本轮输出…」；话题收到 `/stop` 回执，模型立刻停住生成/思考，已发消息与文件都保留、不撤回；思考卡收口后两个按钮消失，完成态只剩播报卡上的红色「撤回输出」（等价 `/undo`） | 未验证 |
 
 ---
 

@@ -61,7 +61,7 @@ export function buildUndoRoundButtonColumn(input: {
     elements: [
       {
         tag: 'button',
-        text: { tag: 'plain_text', content: '撤回本轮回复' },
+        text: { tag: 'plain_text', content: '撤回输出' },
         type: 'danger',
         behaviors: [
           {
@@ -82,7 +82,7 @@ export function buildUndoRoundButtonColumn(input: {
  * 构造服务启动区元素（独立服务卡与播报卡内嵌服务区共用）：
  * - 服务名 / 地址
  * - 本机限制：服务只监听 `127.0.0.1`，手机上 / 别的电脑打不开
- * - 按钮：「启动服务」（primary），内嵌模式末尾可并排追加额外按钮列（如「撤回本轮回复」）
+ * - 按钮：「启动服务」（primary），内嵌模式末尾可并排追加额外按钮列（如「撤回输出」）
  *
  * **不展示启动命令**，也不再额外印「打开后这样做」——验收说明直接写在播报正文里即可。
  */

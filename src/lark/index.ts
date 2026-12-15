@@ -1423,8 +1423,10 @@ export class LarkCommLayer implements LarkPort {
             action === 'open-worktree'
               ? '正在打开工作目录…'
               : action === 'cancel-round'
-                ? '正在取消本轮…'
-                : '已收到',
+                ? '正在停止本轮输出…'
+                : action === 'undo-round'
+                  ? '正在撤回输出…'
+                  : '已收到',
         },
       }
     })
@@ -1492,7 +1494,7 @@ export class LarkCommLayer implements LarkPort {
    * 处理一次撤回。
    *
    * 撤回的是**话题根消息** → 整个任务作废（业务侧驳回结单），该任务后续播报全丢弃；
-   * 撤回的是**话题内最后一条用户消息** → 等同 `/stop` 回滚；
+   * 撤回的是**话题内最后一条用户消息** → 等同 `/undo` 回滚；
    * 撤回中间消息 → 什么都不做。
    */
   private async handleMessageRecalled(

@@ -120,10 +120,10 @@ describe('WTN 目录提示句', () => {
     expect(h.notify.sendText).not.toHaveBeenCalled()
   })
 
-  it('WTN-06 `/stop` 回退结果只给结论与重发，不再带路径', async () => {
+  it('WTN-06 `/undo` 回退结果只给结论与重发，不再带路径', async () => {
     const h = makeInboundHarness({ decisions: [] })
 
-    await handleInbound(h.deps, msg({ text: '/stop', taskId: TASK }))
+    await handleInbound(h.deps, msg({ text: '/undo', taskId: TASK }))
 
     const stop = h.notify.sendText.mock.calls
       .map((call) => textOf(call))

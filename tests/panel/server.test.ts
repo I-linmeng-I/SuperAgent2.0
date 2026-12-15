@@ -87,7 +87,7 @@ describe('panel/server', () => {
     expect(help.status).toBe(200)
     expect(help.headers.get('content-type')).toContain('text/html')
     const helpHtml = await help.text()
-    for (const name of ['/stop', '/reset', '/reinit', '/status', '/help', '/perms', '/outbox', '/verbose', '/default']) {
+    for (const name of ['/stop', '/undo', '/reset', '/reinit', '/status', '/help', '/perms', '/outbox', '/verbose', '/default']) {
       expect(helpHtml).toContain(name)
     }
     expect(helpHtml).toContain('id="help"')

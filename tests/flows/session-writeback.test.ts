@@ -3,7 +3,7 @@
  *
  * 建单时 `worker_session_id` 只能写占位值 `pending-<taskId>`：真实 `sessionId` 要等
  * harness 跑完第一棒才存在。原先没人回写，于是整个任务生命周期里这个字段永远是占位值
- * —— `raw_turns.session_id` 带着假 id、`/stop` 的 rewind 事件也记着假 id，
+ * —— `raw_turns.session_id` 带着假 id、`/undo` 的 rewind 事件也记着假 id，
  * 事后无法从任何一张表还原「这一棒跑在哪个会话里」。
  *
  * 三条断言：

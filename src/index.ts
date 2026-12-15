@@ -954,10 +954,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       permissions: (projectId) => lark.checkPermissions(projectId),
       ensurePermissions: (projectId) => lark.ensurePermissions(projectId),
       status: (projectId) => lark.getStatus(projectId),
-      // `/stop`（含 /undo、/回退）撤回本轮已发的飞书消息
+      // `/undo`（含 /回退、/撤回）撤回本轮已发的飞书消息
       recallTaskMessages: (input) => lark.recallTaskMessages(input),
     },
-    // `/stop` 撤回服务启动卡时停掉任务端口上的进程（与结单回收同一实现）
+    // `/undo` 撤回服务启动卡时停掉任务端口上的进程（与结单回收同一实现）
     killServicePort: (port) => killPortOwner(port),
     // 被权限闸门挡下的建单意图（权限卡「重试」要接着原来的请求开工）
     pendingCreate: createPendingCreateStore((projectId) =>
@@ -1264,11 +1264,10 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
           return
         }
         /*
-         * 「撤回 / 取消本轮回复」按钮：等价于在任务话题里发 `/undo` / `/stop`
-         * （复用现有中止、快照还原与消息撤回链路）。
+         * 「撤回输出（红）/ 停止本轮输出（蓝）」按钮：等价于在任务话题里发 `/undo` / `/stop`。
          *
-         * - `undo-round` 在播报卡上，本轮已经结束，走 `/undo`；
-         * - `cancel-round` 在思考卡上，本轮还在跑，走 `/stop`（别名同一条流水线）。
+         * - `undo-round` 红色按钮，走 `/undo`（中止、回退文件、撤回本轮飞书消息）；
+         * - `cancel-round` 蓝色按钮，走 `/stop`（只停止本轮生成/思考，不撤回消息）。
          */
         if (
           (action === 'undo-round' || action === 'cancel-round') &&
@@ -1508,7 +1507,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       },
       /**
        * 用户撤回话题内最后一条用户消息 = 回滚。中间消息与「任务还没建好」由
-       * lark 层过滤，来到这里就一定会走一遍 `/stop` 同款的中止-回退。
+       * lark 层过滤，来到这里就一定会走一遍 `/undo` 同款的中止-回退。
        */
       onMessageRecalled: async (input) => {
         await flows.handleRecalledUserMessage(input)

@@ -204,7 +204,7 @@ export interface Flows {
     value: unknown
     operatorId?: string
   }): Promise<ServiceCardOutcome>
-  /** 用户撤回了话题内最后一条用户消息 = 回滚（与 `/stop` 同一条流水线） */
+  /** 用户撤回了话题内最后一条用户消息 = 撤回（与 `/undo` 同一条流水线） */
   handleRecalledUserMessage(input: RecalledUserMessageInput): Promise<void>
   /** 任务的话题根消息被撤回 = 用户彻底不要了，直接驳回结单 */
   abandonTask(input: { projectId: string; taskId: string }): Promise<void>

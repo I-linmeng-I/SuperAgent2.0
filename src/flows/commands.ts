@@ -16,7 +16,7 @@ export const COMMAND_SCOPE_LABELS: Readonly<Record<CommandScope, string>> = {
 
 export interface CommandSpec {
   name: string
-  /** 等价叫法（如 `/undo`、`/回退` 都落到 `/stop`）；解析时归一为 `name` */
+  /** 等价叫法（如 `/回退`、`/撤回` 都落到 `/undo`）；解析时归一为 `name` */
   aliases?: readonly string[]
   scope: CommandScope
   description: string
@@ -29,9 +29,14 @@ export interface CommandSpec {
 export const COMMANDS: readonly CommandSpec[] = [
   {
     name: 'stop',
-    aliases: ['undo', '回退'],
     scope: 'task',
-    description: '中止并回退本轮：还原文件、撤回本轮飞书消息，然后提示你重新发送',
+    description: '停止本轮输出：立刻停住生成/思考，不撤回已发消息、不回退文件',
+  },
+  {
+    name: 'undo',
+    aliases: ['回退', '撤回'],
+    scope: 'task',
+    description: '撤回输出：中止并回退本轮，还原文件、撤回本轮飞书消息，然后提示你重新发送',
   },
   {
     name: 'force-settle',
@@ -77,7 +82,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 export interface ParsedCommand {
   name: string
   args: string[]
-  /** 指令名之后的原文（保留内部空格；`/stop` 这类无参指令为空串） */
+  /** 指令名之后的原文（保留内部空格；`/stop`、`/undo` 这类无参指令为空串） */
   rest: string
   raw: string
 }

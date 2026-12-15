@@ -208,7 +208,7 @@ describe('GIT 本棒增量统计', () => {
     expect(restored.status).toBe('restored')
     expect(file(join(wt, 'tracked.txt'))).toBe('v1\n')
     expect(existsSync(join(wt, 'new.txt'))).toBe(false)
-    // 成功即消费：再点一次 /stop 不该把用户手改的内容也撤掉
+    // 成功即消费：再点一次 /undo 不该把用户手改的内容也撤掉
     await expect(port.restoreRoundSnapshot('p1', 't1')).resolves.toEqual({ status: 'no-snapshot' })
   })
 
@@ -229,7 +229,7 @@ describe('GIT 本棒增量统计', () => {
     expect(file(join(wt, 'tracked.txt'))).toBe('v1\n')
     expect(existsSync(join(wt, 'extra.txt'))).toBe(false)
     expect(existsSync(join(wt, 'after-second.txt'))).toBe(false)
-    // 落盘记录指向的是「第二棒」：还原第一棒后必须清掉，否则下一次 /stop 会拿它再退一次
+    // 落盘记录指向的是「第二棒」：还原第一棒后必须清掉，否则下一次 /undo 会拿它再退一次
     expect(await readRoundSnapshot(runner as GitRunner, { worktree: wt })).toBeUndefined()
 
     // 快照对象本身来自 flow_effects，不依赖落盘记录：第二棒仍可被精确还原

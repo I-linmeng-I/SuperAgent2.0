@@ -174,7 +174,7 @@ describe('ORC-STEER-02 不按插话处理的情形一律照常排队', () => {
 
 describe('ORC-STEER-03 回退没做成就不自动重发', () => {
   const STEER_FAILED =
-    '这一轮已经中止，但自动插话失败了。\n👉 可以发 /stop 先回退再发一遍完整的消息。'
+    '这一轮已经中止，但自动插话失败了。\n👉 可以发 /undo 先回退再发一遍完整的消息。'
 
   it('拿不到在飞轮次的起点 → 只中止，只报一句失败，也不退上一棒', async () => {
     const h = harness({ rewindPoints: [] })

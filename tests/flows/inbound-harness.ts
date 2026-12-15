@@ -147,7 +147,7 @@ export interface HarnessOptions {
   /**
    * 提供时 `transcript.lastWorkerTurn` 返回这条。
    *
-   * `/stop` 用**工人**轮次定位回退点（`src/flows/inbound.ts:553`），缺省返回
+   * `/undo` 用**工人**轮次定位回退点，缺省返回
    * `undefined` 时 `handleCommand` 在写回阶段前就 `return` 了，看不到任何 `commitOps`。
    */
   lastWorkerTurn?: { turnSeq: number; createdAt: string }
@@ -163,7 +163,7 @@ export interface HarnessOptions {
   progress?: InboundDeps['progress']
   /** 通信层只读端口（`/perms` 与建单前的权限闸门）；缺省 = 未接入，闸门直接放行 */
   channel?: InboundDeps['channel']
-  /** `/stop` 撤回服务卡时停进程的注入点；缺省 = 停止服务未接入 */
+  /** `/undo` 撤回服务卡时停进程的注入点；缺省 = 停止服务未接入 */
   killServicePort?: InboundDeps['killServicePort']
   /** 结算 / `/reject` 的注入点；缺省 = 未接入 */
   settleTask?: InboundDeps['settleTask']

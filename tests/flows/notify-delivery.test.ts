@@ -148,7 +148,7 @@ describe('⑨ 失败播报可见', () => {
     const { notifier, lark } = makeNotifier()
 
     await notifier.sendFailure(report())
-    await notifier.sendFailure(report({ scene: '/stop 中止工人' }))
+    await notifier.sendFailure(report({ scene: '/undo 中止工人' }))
     await notifier.sendFailure(
       report({ failure: new HarnessTimeoutError('进程崩了', { elapsedMs: 1, timeoutMs: 1 }) }),
     )
@@ -222,7 +222,7 @@ describe('⑨ 失败播报可见', () => {
   })
 
   /**
-   * `/stop` 撤回本轮消息时按 `sourceId` 排除自己的回执：来源键必须在
+   * `/undo` 撤回本轮消息时按 `sourceId` 排除自己的回执：来源键必须在
    * Notifier → Lark 这一段就带上，否则台账里看不出来源，回执会被自己撤掉。
    */
   it('NOTIFY-SRC-01 sendText 无 mention 时把 sourceId 透传给 sendToTask', async () => {
@@ -231,15 +231,15 @@ describe('⑨ 失败播报可见', () => {
     await notifier.sendText({
       projectId: 'p1',
       taskId: 't1',
-      sourceId: 'stop-ack:om_9',
-      text: '收到 /stop',
+      sourceId: 'undo-ack:om_9',
+      text: '收到 /undo',
     })
 
     expect(lark.sendToTask).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 'p1',
         taskId: 't1',
-        sourceId: 'stop-ack:om_9',
+        sourceId: 'undo-ack:om_9',
       }),
     )
   })

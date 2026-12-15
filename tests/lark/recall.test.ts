@@ -1,5 +1,5 @@
 /**
- * RECALL-01..05：`LarkCommLayer.recallTaskMessages`（/stop 撤回本轮消息）。
+ * RECALL-01..05：`LarkCommLayer.recallTaskMessages`（/undo 撤回本轮消息）。
  *
  * 覆盖：发送成功落台账 → 按时间窗撤回；自己的回执按 sourceId 排除；
  * 撤回失败如实计数；未知项目直接报错。
@@ -120,8 +120,8 @@ describe('RECALL 撤回本轮消息', () => {
         projectId: project.id,
         taskId: 't1',
         format: 'text',
-        content: '收到 /stop…',
-        sourceId: 'stop-ack:om_9',
+        content: '收到 /undo…',
+        sourceId: 'undo-ack:om_9',
       })
       await comm.sendToTask({
         projectId: project.id,
@@ -134,7 +134,7 @@ describe('RECALL 撤回本轮消息', () => {
         projectId: project.id,
         taskId: 't1',
         since: new Date(Date.now() - 60_000).toISOString(),
-        excludeSourceIds: ['stop-ack:om_9', 'stop:om_9'],
+        excludeSourceIds: ['undo-ack:om_9', 'undo:om_9'],
       })
 
       expect(result.recalled).toBe(1)
