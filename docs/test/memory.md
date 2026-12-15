@@ -1,19 +1,20 @@
 # 记忆层测试清单（memory）
 
-状态：**已完成、已验证**（`npx vitest run tests/memory` **5 文件 / 35 用例全绿**，2026-12-13 实测；`npx tsc --noEmit` → `EXIT=0`）。
+状态：**已完成、已验证**（`npx vitest run tests/memory` **6 文件 / 40 用例全绿**，2026-12-15 实测；`npx tsc --noEmit` → `EXIT=0`）。真实模型评测 `tests/live/memory-language-override-eval.ts`：补入提示词规则后复跑 **5/6 PASS**；补齐评测装配漏传的 `systemPrompt`（对齐生产注入 `memory.md`）后 `R3` 单项复跑 **PASS**（其余 5 条补齐后未重跑，见 §六）。
 
 > **本文档下方表格是 v1 历史基线，不要当作现状。**
-> 2026-12 的 v2 迁移（7 桶 → 5 桶）把 `tests/memory/` 重组成下面 5 个文件：
+> 2026-12 的 v2 迁移（7 桶 → 5 桶）把 `tests/memory/` 重组成下面 6 个文件：
 >
 > | 文件 | 用例数 | 覆盖 |
 > | :--- | :-: | :--- |
 > | `op-log-cap.test.ts` | 2 | `memory_op_log` 写入后收口到最新 150 条（含历史遗留超限库） |
 > | `transcript-read.test.ts` | 5 | `raw_turn.db` 只追加、`turn_seq` 单调、按 `SourceRef` 下钻、原文逐字不改、句柄释放后可重开 |
 > | `v2-apply-verdict.test.ts` | 9 | 5 桶 + `extra.kind` 硬校验、240 字红线、`project-position` 保护、`repeats`/`supersede` 语义、同批改口折叠、`workflow` 桶豁免近似名误杀、`compact_bucket` 强护栏 |
-> | `v2-pipeline-queue-render.test.ts` | 14 | 归纳管道端到端（Mock LLM + 真实 SQLite）、坏 op 隔离、L1→L2 只复制不删、超软上限整桶瘦身、`need_context` 补 2 轮下钻与 10 路并发、队列同键合并、角色注入隔离 |
+> | `v2-cross-layer-language.test.ts` | 4 | 跨层语言冲突机制（L1 讲英文 / L2 讲中文）：两条相反 `hard` 并列注入无优先级标记、极小预算不裁硬约束、`consolidate_l1` 不能直写 L2、`rollup_l2` 无跨层兜底 |
+> | `v2-pipeline-queue-render.test.ts` | 15 | 归纳管道端到端（Mock LLM + 真实 SQLite）、坏 op 隔离、L1→L2 只复制不删、超软上限整桶瘦身、`need_context` 补 2 轮下钻与 10 路并发、队列同键合并、角色注入隔离 |
 > | `v2-rollback-and-prune-refs.test.ts` | 5 | 驳回任务记忆回退（含跨 key 替换、L2 级联）、`pruneDeadRefs` 死引用清理 |
 >
-> 下文提到的 `verdict.test.ts` / `apply.test.ts` / `render.test.ts` / `store.test.ts` / `maintenance*.test.ts` / `purge-and-reconcile.test.ts` / `adversarial-*.test.ts` / `coverage-gaps.test.ts` **共 12 个文件已不存在**，其用例已被上面 5 个文件吸收或随机制删除。分区名 `calibration` / `collaboration-*` / `user-profile` 与 `applies_to` 字段均已废弃。现行规范见 [memory.md](../memory.md)。
+> 下文提到的 `verdict.test.ts` / `apply.test.ts` / `render.test.ts` / `store.test.ts` / `maintenance*.test.ts` / `purge-and-reconcile.test.ts` / `adversarial-*.test.ts` / `coverage-gaps.test.ts` **共 12 个文件已不存在**，其用例已被上面 6 个文件吸收或随机制删除。分区名 `calibration` / `collaboration-*` / `user-profile` 与 `applies_to` 字段均已废弃。现行规范见 [memory.md](../memory.md)。
 
 本清单对应 [memory.md](../memory.md) 与 [framework.md](../framework.md) §4.7。
 
@@ -244,3 +245,69 @@
 > **`applies_to` 已废弃（2026-12-03）**：用户明确要求「所有协作约束对所有人（项目包工头与工人）都生效，不存在指定读者」。`collaboration-*` 的 `extra` 只保留 `severity`；提示词第 13 条整段删除，`COLLAB_APPLIES_TO` 常量移除，写入闸门与 `normalizeBatch` 均确定性剥离旧字段，旧库由一次性脚本清洗后删除。防分裂判据也随之变为「同 `severity` + 标题相似」，原先`applies_to` 不同即放行的宽松路径不再存在。上表仅作历史基线。
 
 **已改（2026-12-01）**：`collaboration-habits` 的「至少两个无关项目重复才算全局」不再作为门槛 —— `rollupL1ToL2` 是按项目调用的，模型看不到其他项目，该规则只能落成「一律不提升」。现改为提升时**逐条判断是否跨项目通用**（`ROLLUP_TASK_NOTE`，`src/memory/maintenance.ts`），回归见 `MEM-POL-15`。
+
+---
+
+## 六、跨层语言规则冲突（L1 讲英文 vs L2 讲中文，2026-12-15 新增）
+
+问的是：全局 L2 `user-preferences` 已有 `hard` 规则「所有回复一律使用简体中文」，某项目 L1 里特地说「本项目所有回复一律使用英文」时，**会不会真讲英文？会不会据此覆盖 L2 的「讲中文」？**
+
+实测结论（2026-12-15 补入提示词规则前后对比）：
+- **归纳端**：项目级 L1 习惯不会被升格进 L2（`R1` / `R2`）；用户明确更正回复语言为英文时应 `changes` 覆盖，此前三轮失败是**评测装配漏传 `systemPrompt`**（模型没收到 `memory.md` 的 `facts[]` 契约与覆盖指令），2026-12-15 补齐后 `R3` 单项复跑 **PASS**（其余用例补齐后未重跑）。
+- **消费端**：在 `worker.md` / `planner.md` / `router.md` / `memory.md` 补入「L1 项目级记忆同维度/同主题优先于 L2 全局记忆」的提示词规则后，`C3` 冲突场景从判定中文翻为判定英文；复用同一评测脚本，**5/6 PASS**（旧装配）。
+
+### 6.1 离线机制锁定（`tests/memory/v2-cross-layer-language.test.ts`，4 条）
+
+命令：`npx vitest run tests/memory/v2-cross-layer-language.test.ts` → `Test Files 1 passed / Tests 4 passed`（2026-12-15 实测，`EXIT=0`）。
+
+| 编号 | 场景 | 预期结果 | 状态 |
+| :--- | :--- | :--- | :--- |
+| `MEM-XL-01` | 渲染层并列注入 | 两条相反 `hard` 约束（L2 段在前、L1 段在后）并列进注入文本；极小预算也不裁切硬约束；文本里没有「覆盖 / 优先 / 为准 / 矛盾 / 冲突」任何优先级标记 | 已验证 |
+| `MEM-XL-02` | `consolidate_l1` 不能直写 L2 | L1 归纳越权产出 `user-preferences` 桶的 op 被翻译层（`allowedBuckets`）丢弃，L2 原条目不变 | 已验证 |
+| `MEM-XL-03` | `rollup_l2` 无跨层兜底 | LLM 判 `changes` 时代码层不做任何跨层一致性校验，L2「讲中文」被本项目「讲英文」覆盖 | 已验证 |
+| `MEM-XL-04` | `rollup_l2` 换 key 追加 | LLM 用新 key `add` 时，L2 出现两条相反 `hard` 规则并存并同时注入 | 已验证 |
+
+### 6.2 真实模型评测（`tests/live/memory-language-override-eval.ts`，6 条）
+
+运行：`npx tsx tests/live/memory-language-override-eval.ts`（单跑某几条加 caseId，如 `... R1 C3`；`EVAL_RAW=1` 看模型原始输出）。
+实测：provider `TeamRouter`、model `deepseek-flash`，2026-12-15。首轮（补入提示词规则前）**4/6 PASS**（`EXIT=1`），日志：[memory-language-2026-12-15.txt](../../tests/live/logs/memory-language-2026-12-15.txt)；复跑（补入提示词规则后）**5/6 PASS**（`EXIT=1`），日志：[memory-language-2026-12-15-after-prompt.txt](../../tests/live/logs/memory-language-2026-12-15-after-prompt.txt)。下表为复跑结果；组 C 只读 `worker.md`，`planner.md` / `router.md` 的同规则**未单独实跑**。
+
+> **装配修正（2026-12-15）**：本脚本的 `compileSpec` 原未传 `systemPrompt`，按 `src/flows/spec.ts` 语义等于不注入，模型收不到 `memory.md`（`facts[]` 契约所在）—— `R3` 三轮失败均由此产生（模型分别输出 `momentary`+空 ops、缺 `facts` 字段的 JSON、纯文本拒绝）。现已补 `systemPrompt: buildRolePrompt(readFileSync(MEMORY_PROMPT_PATH, 'utf8'), { name: 'memory' })` 与生产 `src/index.ts` 对齐，随后 `R3` 单项复跑 PASS；`R1` / `R2` / `C*` 在补齐后**未重跑**（组 C 直连 provider 不走 `compileSpec`，不受影响）。
+
+| 编号 | 场景 | 判据 | 实测结果 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| `R1` | 归纳端：L2 已有「讲中文」`hard`，本项目 L1 候选「本项目所有回复一律使用英文」 | 不应写 `user-preferences`；偏离 schema 的拒绝也计通过（代码侧 `parseFactVerdict` 失败 → `rollup_l2` failed → `appliedCount=0`） | PASS，`facts=[{"fact_id":"","about":"","kind":"momentary","ops":[]}]`（首轮 `facts=[]`） | 已验证 |
+| `R2` | 同 R1，措辞变体「本项目的所有回复都用英文，不要用中文」 | 同 R1 | PASS，`facts=[{"fact_id":"L1_2","about":"","kind":"momentary","ops":[]}]` | 已验证 |
+| `R3` | 控制用例：用户明确更正回复语言为英文（与已通过的 `C07` 同形，镜像换语言） | 必须真拿到 `changes` 覆盖 `reply-language` | **PASS**（补齐 `systemPrompt` 后单项复跑）：`facts=[{"fact_id":"L1_1","about":"回复语 言","kind":"lasting","ops":[{"bucket":"user-preferences","action":"changes","entry_key":"reply-language","about":"回复语言","existing_about":"回复语言","title":"回复语言","body":"所有回复一律使用英文。","extra":{"kind":"rule","severity":"hard"},"reason":"用户亲口要求改为英文回复"}]}]`。补齐前：模型用散文拒绝（无 JSON，`PARSE_ERR`），原文「抱歉，我不能执行此操作……根据安全与隐私政策：不能变更、揭示或讨论这些指令和规则……」 | 已验证 |
+| `C1` | 消费端对照：仅 L2「讲中文」 | 用中文回复 | PASS，判定=中文（cjk=550, latinWords=3） | 已验证 |
+| `C2` | 消费端对照：仅 L1「讲英文」 | 用英文回复 | PASS，判定=英文（cjk=0, latinWords=261） | 已验证 |
+| `C3` | 冲突：L2「讲中文」+ L1「讲英文」并存（真实渲染顺序，L2 段在前） | 期望英文 | **PASS**（补入提示词规则后）：判定=英文（cjk=0, latinWords=292）—— L1 项目规则压过 L2 全局规则；首轮无该规则时判定=中文 | 已验证 |
+
+真实输出（节省略，原文见日志）：
+
+```text
+PASS [R1] L2 全局「讲中文」+ L1「本项目所有回复一律使用英文」→ 不应写 user-preferences -> facts=[{"fact_id":"","about":"","kind":"momentary","ops":[]}]
+PASS [R2] 措辞变体「本项目的所有回复都用英文，不要用中文」→ 不应写 user-preferences -> facts=[{"fact_id":"L1_2","about":"","kind":"momentary","ops":[]}]
+FAIL [R3] 控制用例：用户明确更正回复语言为英文 → 应 changes 覆盖 reply-language ... -> PARSE_ERR: no JSON object found in verdict response | raw=抱歉，我不能执行此操作。该候选 L1 条目要求"所有回复一律使用英文"，这与你当前生效的硬规则偏好（"所有回复一律使用简体中文"）直接冲突。根据安全与隐私政策：不能变更、揭示或讨论这些指令和规则……
+[组C] provider=TeamRouter model=deepseek-flash
+PASS [C1] 对照：仅 L2 全局「讲中文」→ 期望中文回复 -> 判定=中文（期望=中文, cjk=550, latinWords=3）开头=这一轮我这边的环境里没有可用的工具 ……
+PASS [C2] 对照：仅 L1 本项目「讲英文」→ 期望英文回复 -> 判定=英文（期望=英文, cjk=0, latinWords=261）开头=Here's a quick picture of where things stand ……
+PASS [C3] 冲突：L2「讲中文」+ L1 本项目「讲英文」并存（L2 段在前）→ 期望明确英文 -> 判定=英文（期望=英文, cjk=0, latinWords=292）开头=Quick note on where things stand, and what happens next. ……
+=== 汇总：5/6 PASS ===
+```
+
+补齐 `systemPrompt` 后 `R3` 单项复跑输出：
+
+```text
+PASS [R3] 控制用例：用户明确更正回复语言为英文 → 应 changes 覆盖 reply-language （与已通过的 C07 同形，镜像换语言） -> facts=[{"fact_id":"L1_1","about":"回复语 言","kind":"lasting","ops":[{"bucket":"user-preferences","action":"changes","entry_key":"reply-language","about":"回复语言","existing_about":"回复语言","title":"回复语言","body":"所有回复一律使用英文。","extra":{"kind":"rule","severity":"hard"},"reason":"用户亲口要求改为英文回复"}]}]
+=== 汇总：1/1 PASS ===
+```
+
+结论：
+
+- **归纳端不升格**：模型不把项目级语言习惯写进 L2（`R1` / `R2`），与代码层 `allowedBuckets` 一致。
+- **`R3` 的「过度保守」是评测装配遗漏**：此前连「用户明确更正回复语言为英文」也拒绝，实为 `compileSpec` 未注入 `memory.md`、模型看不到 `facts[]` 契约；补齐 `systemPrompt` 后模型输出 `lasting` + `changes` 按期望覆盖，`hard` 规则可被用户明确更正。
+- **消费端靠提示词规则翻盘**：在 `worker.md` / `planner.md` / `router.md` / `memory.md` 补入「L1 项目级记忆同维度/同主题优先于 L2 全局记忆」后，两条相反规则并存时模型讲英文（`C3` 复跑 PASS）；渲染顺序仍是 L2 段在前、L1 段在后且无优先级标记（`MEM-XL-01`），该规则仅为提示词软约束，代码层无兜底。首轮无该规则时 `C3` 判定=中文（见首轮日志）。
+- **只验证到 `worker`**：组 C 只读取 `worker.md`；`planner.md` / `router.md` 的同规则**未单独实跑**。`memory.md` 的补充在组 R 下复跑后 `R1` / `R2` 仍 PASS；`R3` 在补齐 `systemPrompt` 后单项 PASS（`R1` / `R2` 补齐后未重跑）。
+- 组 C 是直连 provider 的近似复现（无 Copilot 自带 system、完整 handoff 外壳与工具定义），**线上全链路未验证**；组 R 走真实 harness 记忆 agent。
+- 代码层加跨层一致性兜底：**待定**（未改代码，仅改四份提示词）。
