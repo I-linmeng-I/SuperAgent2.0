@@ -253,8 +253,11 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
   let planned = 0
 
   const runtimeRestart = vi.fn(async () => undefined)
+  /** 被 `abort()` 主动中止、且尚未开始新一轮的会话（与真实 RuntimeRouter 同语义） */
+  const stoppedSessions = new Set<string>()
   const runtime = {
     run: async (req: AgentRunRequest): Promise<AgentRunResult> => {
+      stoppedSessions.delete(req.sessionKey)
       if (req.role === 'router') {
         routerPrompts.push(req.prompt)
         return {
@@ -312,7 +315,10 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         isAutopilotContinuation: false,
       })),
     })),
-    abort: vi.fn(async () => undefined),
+    abort: vi.fn(async (sessionKey: string) => {
+      stoppedSessions.add(sessionKey)
+    }),
+    wasStopped: (sessionKey: string) => stoppedSessions.has(sessionKey),
     // `/status` 读运行时进度；缺省「空闲」
     progress: (sessionKey: string) => options.runtimeProgress?.(sessionKey),
   } as unknown as AgentRuntimePort

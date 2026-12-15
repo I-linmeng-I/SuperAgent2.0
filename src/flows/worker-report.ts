@@ -803,6 +803,9 @@ export async function auditRound(
       decision = await attempt(prompt)
     } catch (error) {
       if (!(error instanceof HarnessError)) throw error
+      // `/stop` / `/undo` 主动中止不是格式问题：直接上抛交给编排层收尾，
+      // 绝不能重试（重试会让用户以为 `/stop` 没生效，还会多跑一轮审计）。
+      if (error.code === 'aborted') throw error
       // 先把出错那轮从 planner 会话里摘干净（不然泄漏的标记会污染重试），
       // 再带被拒原因重试 1 次；仍失败由调用方转 R2。摘干净了就只补一句纠正，否则补整包。
       const cleaned = await discardPlannerRound(

@@ -207,6 +207,20 @@ describe('VALIDATE-RETRY 校验拒收后的重试', () => {
     await expect(auditRound(makeDeps(runtime), { ...input })).rejects.toThrow('decision rejected')
     expect(runtime.requests).toHaveLength(2)
   })
+
+  it('ABORT-01 planner 被 /stop 中止：不重试、不摘回退点，aborted 原样上抛', async () => {
+    const runtime = makeRuntime({
+      points: [rewindPoint('ev-1'), rewindPoint('ev-2')],
+      respond: () => new HarnessError('aborted', 'The requested run was aborted before completion.'),
+    })
+
+    await expect(
+      auditRound(makeDeps(runtime), { ...input, plannerPrevEventId: 'ev-1' }),
+    ).rejects.toMatchObject({ code: 'aborted' })
+    expect(runtime.requests).toHaveLength(1)
+    expect(runtime.abort).not.toHaveBeenCalled()
+    expect(runtime.rewind).not.toHaveBeenCalled()
+  })
 })
 
 describe('discardPlannerRound 的退点判据', () => {

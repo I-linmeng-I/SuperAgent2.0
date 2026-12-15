@@ -166,6 +166,8 @@ function tail(text: string, max: number): string {
 export class RuntimeRouter {
   private readonly slots = new Map<string, SessionSlot>()
   private readonly running = new Map<string, ProgressTracker>()
+  /** 被主动中止、且尚未开始新一轮的会话（`/stop` 后发消息的检测依据） */
+  private readonly stoppedSessions = new Set<string>()
   /** `restart()` 刚写入、但尚无磁盘会话的 id：下次 run 直接建，不走 resume */
   private readonly pendingNewSessions = new Set<string>()
   private readonly now: () => number
@@ -188,7 +190,11 @@ export class RuntimeRouter {
       projectId: req.projectId,
     }
     // 一次性会话不参与 `progress()`：同名 key 并发时会把彼此的进度串起来
-    if (!req.ephemeral) this.running.set(req.sessionKey, tracker)
+    if (!req.ephemeral) {
+      this.running.set(req.sessionKey, tracker)
+      // 新的一轮开始 = 该会话重新进入「思考中」，上一次 stop 的标记到此为止
+      this.stoppedSessions.delete(req.sessionKey)
+    }
     const off = handle.on((event) => {
       if (event.type === 'tool-call') {
         tracker.toolCalls += 1
@@ -412,6 +418,7 @@ export class RuntimeRouter {
     const createId = this.options.createSessionId ?? (() => `sess_${randomUUID()}`)
     const sessionId = createId(sessionKey)
     this.options.registry.save(projectId, sessionKey, sessionId)
+    this.stoppedSessions.delete(sessionKey)
     this.pendingNewSessions.add(`${projectId}::${sessionKey}`)
     const slot = this.slots.get(sessionKey)
     if (slot) {
@@ -431,13 +438,21 @@ export class RuntimeRouter {
     const slot = this.slots.get(sessionKey)
     if (!slot) return
     this.slots.delete(sessionKey)
+    this.stoppedSessions.delete(sessionKey)
     await slot.handle.disconnect().catch(() => undefined)
   }
 
   async abort(sessionKey: string): Promise<void> {
     const slot = this.slots.get(sessionKey)
     if (!slot) return
+    // 只对正在跑的轮次打标记；先标记再发中止请求，abort 往返期间到达的新消息也能看到「已 stop」
+    if (this.running.has(sessionKey)) this.stoppedSessions.add(sessionKey)
     await slot.handle.abort()
+  }
+
+  /** 该会话是否已被主动中止、且还没开始新一轮（`/stop` 后发消息的状态检测） */
+  wasStopped(sessionKey: string): boolean {
+    return this.stoppedSessions.has(sessionKey)
   }
 
   async listRewindPoints(projectId: string, sessionKey: string): Promise<RewindPoints> {
@@ -499,6 +514,7 @@ export class RuntimeRouter {
     }
     this.slots.clear()
     this.running.clear()
+    this.stoppedSessions.clear()
   }
 
   private requireSlot(sessionKey: string): SessionSlot {

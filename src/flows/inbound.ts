@@ -657,17 +657,6 @@ export interface StopOutputContext extends NotifyTarget {
  */
 async function stopOutputTask(deps: InboundDeps, msg: StopOutputContext): Promise<void> {
   const { taskId } = msg
-  // 先回执再干活：abort 最长要等 15 s，这期间用户不该只看到自己的消息。
-  await deps.notify
-    .sendText({
-      projectId: msg.projectId,
-      taskId,
-      sourceId: `stop-ack:${msg.messageId}`,
-      text: msg.ackText,
-      ...mentionField(msg),
-    })
-    .catch(reportFailure(deps, msg, taskId, '/stop 回执'))
-
   // 中止信号不进队列：它的作用就是打断此刻正在跑的那一轮。
   // 审计轮（`review:`）在飞时一起中止，避免思考/判定继续输出。
   const workerKey = `worker:${msg.projectId}/${taskId}`
@@ -675,7 +664,10 @@ async function stopOutputTask(deps: InboundDeps, msg: StopOutputContext): Promis
   const workerInFlight = deps.runtime.progress(workerKey) !== undefined
   const plannerInFlight = deps.runtime.progress(plannerKey) !== undefined
   const wasRunning = workerInFlight || plannerInFlight
-  const aborted = await settleWithin(
+
+  // 先发起中止（不 await）、再发回执：回执往返期间到达的新消息也能立刻看到「已 stop」，
+  // 不会被当成仍在思考而走插话回退合并。
+  const abortPromise = settleWithin(
     STOP_ABORT_TIMEOUT_MS,
     Promise.all([
       deps.runtime
@@ -690,6 +682,19 @@ async function stopOutputTask(deps: InboundDeps, msg: StopOutputContext): Promis
         : []),
     ]).then(() => undefined),
   )
+
+  // 先回执再等中止结果：abort 最长要等 15 s，这期间用户不该只看到自己的消息。
+  await deps.notify
+    .sendText({
+      projectId: msg.projectId,
+      taskId,
+      sourceId: `stop-ack:${msg.messageId}`,
+      text: msg.ackText,
+      ...mentionField(msg),
+    })
+    .catch(reportFailure(deps, msg, taskId, '/stop 回执'))
+
+  const aborted = await abortPromise
   if (!aborted) {
     console.warn(`[stop] abort 超过 ${STOP_ABORT_TIMEOUT_MS}ms 未返回 task=${taskId}`)
   }
@@ -780,6 +785,10 @@ async function interjectIntoRunningWorker(
 ): Promise<boolean> {
   if (msg.attachments.length > 0) return false
   if (inFlightStage(deps.runtime, msg.projectId, taskId) !== 'worker') return false
+  // 状态检测：这一轮已经被 `/stop`（或 `/undo`）停掉时，下一条消息按普通消息发送，
+  // 不再走「撤回 + 合并重发」；只有仍在思考（未 stop）的同一工人会话才先 stop 再合并重发。
+  const workerKey = `worker:${msg.projectId}/${taskId}`
+  if (deps.runtime.wasStopped?.(workerKey)) return false
   const last = deps.transcript.lastTurn(msg.projectId, taskId)
   if (last?.speakerRole !== 'user') return false
 
