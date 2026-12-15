@@ -22,6 +22,7 @@ import {
   REQUIRED_EVENTS,
   REQUIRED_SCOPES,
 } from '../lark/permissions.js'
+import type { HarnessKind } from '../harness/types.js'
 import { PANEL_ROLES, type PanelRole, type ReasoningLevel } from './projects.js'
 
 /** 小状态文件名（放在 `data/` 下，不进 git） */
@@ -131,10 +132,20 @@ export const REASONING_INFO: readonly { value: ReasoningLevel; label: string; hi
 
 /** 向导「用推荐配置」时给四个角色的默认思考强度（一份建议，后续可迭代） */
 export const RECOMMENDED_REASONING: Record<PanelRole, ReasoningLevel> = {
-  router: 'low',
-  planner: 'medium',
+  router: 'none',
+  planner: 'low',
   worker: 'high',
-  memory: 'low',
+  memory: 'none',
+}
+
+/**
+ * 每个 AI 工具自己的下载页：引导里工具卡右侧那个「下载」按钮跳这里。
+ * 选哪个工具 ≠ 装哪个工具 —— 没装的人得先去装，所以地址与选择分开。
+ */
+export const HARNESS_DOWNLOADS: Record<HarnessKind, string> = {
+  copilot: 'https://code.visualstudio.com/download',
+  zcode: 'https://zcode.z.ai/cn',
+  codex: 'https://openai.com/codex/',
 }
 
 // ---------------------------------------------------------------------------

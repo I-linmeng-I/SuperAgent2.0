@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GUIDE_JS } from '../../src/panel/guide.js'
 import {
   AGENT_EXPLANATIONS,
+  HARNESS_DOWNLOADS,
   ONBOARD_CALLBACKS,
   ONBOARD_EVENTS,
   ONBOARD_ROLES,
@@ -42,6 +43,7 @@ function statePayload(over: Record<string, unknown> = {}): Record<string, unknow
     })),
     reasoning: REASONING_INFO,
     harnessDefault: 'copilot',
+    harnessDownloads: HARNESS_DOWNLOADS,
     screenshots: ONBOARD_SCREENSHOTS,
     permissions: { scopes: ONBOARD_SCOPES, events: ONBOARD_EVENTS, callbacks: ONBOARD_CALLBACKS },
     providers: [],
@@ -114,8 +116,7 @@ describe('引导浮层的真实渲染', () => {
     expect(text).toContain('codex')
   })
 
-  it('选中工具后才展开四个角色卡，名字右边带问号、介绍默认收起', async () => {
-    await bootGuide()
+  it('选中工具后才展开四个角色卡，名字右边带问号、介绍默认收起', async () => {    await bootGuide()
     const card = document.querySelectorAll('.onb-opt')[1] as HTMLElement | undefined
     expect(card).toBeTruthy()
     card!.click()
@@ -190,5 +191,42 @@ describe('引导浮层的真实渲染', () => {
     const rows = document.querySelectorAll('.onb-prov-row')
     ;(rows[1] as HTMLElement).click()
     expect(document.querySelector('.onb-prov-row.sel')?.textContent).toBe('服务商乙')
+  })
+
+  it('工具这一步：标题先问「请先选择一个AI工具」，选定后才换回配模型的标题', async () => {
+    await bootGuide()
+    const title = () => document.getElementById('onb-title')?.textContent
+    expect(title()).toBe('请先选择一个AI工具')
+    ;(document.querySelectorAll('.onb-opt')[0] as HTMLElement).click()
+    await flush()
+    expect(title()).toBe('给本软件的角色配置模型')
+  })
+
+  it('工具选项仍是一行两个：下载按钮在选项左边，不占掉整个卡片宽度', async () => {
+    await bootGuide()
+    await flush()
+    const opts = document.getElementById('onb-harness-opts') as HTMLElement
+    // 两列网格靠 CSS 决定，这里只确认没有被改成单列、行也不是整行铺满
+    expect(opts.className).not.toContain('onb-harness-list')
+    expect(document.querySelectorAll('.onb-opt-row').length).toBe(3)
+    for (const row of Array.from(document.querySelectorAll('.onb-opt-row'))) {
+      expect(row.firstElementChild?.classList.contains('onb-dl')).toBe(true)
+    }
+    const links = Array.from(document.querySelectorAll('.onb-opt-row .onb-dl')) as HTMLAnchorElement[]
+    expect(links.length).toBe(3)
+    // 三个地址各指各的工具，且都在新窗口打开
+    expect(new Set(links.map((link) => link.getAttribute('href'))).size).toBe(3)
+    for (const link of links) expect(link.getAttribute('target')).toBe('_blank')
+    expect(links[1]!.getAttribute('href')).toBe('https://zcode.z.ai/cn')
+  })
+
+  it('工具这一步的说明：蓝字推荐句写在按钮上方那行，不在工具卡里', async () => {
+    await bootGuide()
+    const note = document.querySelector('.onb-body .onb-note') as HTMLElement | null
+    expect(note?.textContent).toContain('目前支持的工具：codex、copilot(vs code)、zcode。')
+    const blue = note?.querySelector('.onb-note-blue') as HTMLElement | null
+    expect(blue?.textContent).toBe('国内用户推荐使用zcode。')
+    // 卡片里不再重复这句（换推荐时只改上面一行）
+    expect(document.querySelector('.onb-opt-row .onb-rec')).toBeNull()
   })
 })
