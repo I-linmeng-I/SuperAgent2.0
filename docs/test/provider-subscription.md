@@ -18,6 +18,8 @@
 | SUB-10 | 供应商/模型改动在**没有轮次在跑**时热生效（触发运行时同步）；轮次在跑时切换供应商 409 拒绝；停在 `waiting_user` 的空闲任务不拦人 | `tests/panel/harness-switch.test.ts`：`面板供应商/模型改动热生效`（4 例）、`tests/harness/factory-and-router.test.ts`：`hasRunning：轮次跑着为 true、跑完为 false…` |
 | SUB-11 | 「供应商 + 模型」组合键判定登记表，同名模型跨供应商不误报未登记 | `tests/config/resolve.test.ts`：`同名模型挂在两个供应商下…` |
 | SUB-12 | `/api/harness-models` 按 harness 返回模型；未注入 501、非法 harness 400、失败 502 | `tests/panel/harness-models-route.test.ts`（5 例） |
+| SUB-13 | ZCode `enc:v2` 凭证加解密往返、非密文透传、指纹不匹配/结构错误报错；cipher 反向请求不支持 operation 时回答 `ok:false` 并回显 `requestId` | `tests/harness/zcode/credentials.test.ts`（4 例） |
+| SUB-14 | 账号 provider 注册参数：带 `revision` 产出 `basedOnZCodeBuiltinRevision` + 单 provider（`access` 仅 `type`/`entitled`）+ `states.current`；无 `revision` 返回 `undefined`（不注册） | `tests/harness/zcode/credentials.test.ts`（2 例） |
 
 ## 命令与结果
 
@@ -45,6 +47,7 @@ Test Files  147 passed (147)
 ## 说明
 
 - Copilot 订阅清单来自 SDK `listModels()`；拉取失败（未登录 / 未订阅）时仍返回 `auto`，保证下拉里始终能选。本机当前未登录 Copilot，真实账号清单未验证（**未验证**）。
-- ZCode 订阅清单读取已安装的 `zcode-builtin.json` 里账号套餐的 `builtinModelIds`，按 `~/.zcode/v2/setting.json` 的 `providerFamilyDomain` 过滤厂商家族；未做真实登录账号的端到端会话验证（**未验证**）。
+- ZCode 订阅清单读取已安装的 `zcode-builtin.json` 里账号套餐的 `builtinModelIds`，按 `~/.zcode/v2/setting.json` 的 `providerFamilyDomain` 过滤厂商家族。
+- ZCode 账号订阅通道（方案 A 已实现）：应答 `interaction/requestCredentialCipher`（代 ZCode 解密 `enc:v2` 凭证）、`interaction/requestProviderRuntimeHeaders`（返回登录 jwt + 标识头），transport 启动后发 `provider/updateAccountConfig` + `provider/refreshRegistry` 把账号 provider 注册进 ZCode Provider Registry（`src/harness/zcode/credentials.ts`、`options.ts`、`client.ts`）。已知边界：① `enc:v2` 主密钥只实现 Windows 凭据管理器（`CredRead`），macOS / Linux 返回空、凭证桥与注册随之跳过；② 注册目标只覆盖 `start-plan`（individual / team coding-plan 需 ZCode 签发的可签名 API key，headless 拿不到）；③ `states.entitled` 乐观填 `true`；④ 真实 ZCode 登录账号的端到端会话（注册 → 模型调用跑通）**未验证**。
 - 本地预览验证（浏览器截图）会在仓库根生成 `.playwright-mcp/` 临时日志，属**未被允许的改动范围**；每轮验证结束必须删除该目录，否则 `git_diff` 门禁会以「改动超出允许范围」失败。
 - 全量 `npx vitest run --exclude "tests/live/**"` 已全绿（147 文件 / 1446 通过 + 1 跳过，2026-12-09）；`tests/live/*` 需真实飞书 / Copilot / ZCode 凭据，离线环境跑不了，默认排除。

@@ -300,6 +300,8 @@ export const ZCODE_METHODS = {
   sessionFork: 'session/fork',
   mcpList: 'mcp/list',
   providerTestModelConnectivity: 'provider/testModelConnectivity',
+  providerUpdateAccountConfig: 'provider/updateAccountConfig',
+  providerRefreshRegistry: 'provider/refreshRegistry',
   // Server -> Client 反向请求
   requestRuntimePreferences: 'session/requestRuntimePreferences',
   readReplyLanguage: 'session/readReplyLanguage',

@@ -84,7 +84,7 @@ SuperAgent2.0/
 | `domain/` | 14 | 纯类型与词汇，零 IO、零依赖 | 见 §4.2 |
 | `lark/` | 16 | 与飞书的通信层：收发、附件、路由、去重、权限、通道状态、各类卡片 | 见 §4.3 |
 | `agents/` | 9 + 5 | 四个智能体 + 能力面 + 角色正文 + 决策类型 + 结构化输出 schema | 见 §4.4 |
-| `harness/` | 6 + 20 | 三种 AI 工具的适配：`copilot/` `codex/` `zcode/` 各一套，外加路由、失败分类、MCP 计算、JSON 兜底 | 见 §4.5 |
+| `harness/` | 6 + 21 | 三种 AI 工具的适配：`copilot/` `codex/` `zcode/` 各一套，外加路由、失败分类、MCP 计算、JSON 兜底 | 见 §4.5 |
 | `git/` | 3 | 任务分支、worktree、合并预演、工作区快照与回退、残留进程回收 | `index.ts`、`snapshot.ts`、`reap.ts` |
 | `memory/` | 10 | 常驻记忆的读写、渲染、判决清洗、维护管道、单写者队列 | 见 §4.7 |
 | `session/` | 2 | 原始会话与交接流水（永久留档）、会话 id 持久化 | `transcript.ts`、`session-registry.ts` |
@@ -277,7 +277,7 @@ data/
 | `mcp.ts` | MCP server 清单与「本会话禁用哪些」的确定性计算 | 不改用户自己的 MCP 配置 |
 | `copilot/`（6 文件） | 对外入口 `index.ts`、客户端生命周期 `client.ts`、会话与事件归一 + 按轮回退 `session.ts`、会话选项装配 `options.ts`、`COPILOT_HOME` 工具 `home.ts`、错误映射 `errors.ts` | v0 唯一接线的执行层 |
 | `codex/`（7 文件） | 跨平台 CLI 定位 `locate.ts`、会话选项与隔离 `CODEX_HOME` `options.ts`、会话包装 + 事件归一 + 看门狗 `session.ts`、本地 rollout 轮次解析（支持按轮回退）`rollout.ts`、错误映射 `errors.ts` | — |
-| `zcode/`（7 文件） | `app-server --stdio` 的 NDJSON JSON-RPC 传输 `transport.ts`、会话包装 + 事件归一 + 看门狗 + fork 回退 `session.ts`、临时 Personal Provider 配置生成 `options.ts`、错误映射 `errors.ts` | — |
+| `zcode/`（8 文件） | `app-server --stdio` 的 NDJSON JSON-RPC 传输 `transport.ts`、客户端（反向请求应答 + 账号 provider 注册）`client.ts`、方法名与协议类型 `protocol.ts`、会话包装 + 事件归一 + 看门狗 + fork 回退 `session.ts`、临时 Personal Provider 配置生成与账号 provider 解析 `options.ts`、`enc:v2` 凭证解密桥与 runtime headers `credentials.ts`、错误映射 `errors.ts` | — |
 | `dsh/`（**未建**） | v3 才接，见 §7.4 | — |
 
 三套执行层共用同一套接口与同一套 JSON 兜底。provider 走 provider 级配置、prompt 走 SDK 会话 API，**不通过环境变量注入**。

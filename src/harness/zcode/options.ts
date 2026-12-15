@@ -5,6 +5,7 @@
  * 不启动子进程、不发网络请求。
  */
 
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -155,7 +156,9 @@ export interface BuiltinProviderRule {
   family: string
 }
 
-let builtinProviderCache: { path: string; rules: BuiltinProviderRule[] } | undefined
+let builtinProviderCache:
+  | { path: string; rules: BuiltinProviderRule[]; revision: number | undefined }
+  | undefined
 
 /** ZCode 桌面端当前选择的厂商家族（如 `bigmodel` / `zai`）；读不到时返回 undefined。 */
 export function readZCodeProviderFamily(): string | undefined {
@@ -176,8 +179,10 @@ function readBuiltinProviderRules(builtinConfigPath?: string): BuiltinProviderRu
   if (builtinProviderCache?.path === builtinConfigPath) return builtinProviderCache.rules
 
   const rules: BuiltinProviderRule[] = []
+  let revision: number | undefined
   try {
     const raw = JSON.parse(readFileSync(builtinConfigPath, 'utf8')) as {
+      revision?: unknown
       config?: {
         providerConfigRules?: {
           providerRules?: Array<{
@@ -190,6 +195,7 @@ function readBuiltinProviderRules(builtinConfigPath?: string): BuiltinProviderRu
         }
       }
     }
+    if (typeof raw.revision === 'number') revision = raw.revision
     for (const entry of raw.config?.providerConfigRules?.providerRules ?? []) {
       if (typeof entry.providerId !== 'string' || !entry.providerId.trim()) continue
       // 只认账号订阅；API Key 型 provider 属于 BYOK，不在软件订阅清单里
@@ -209,8 +215,15 @@ function readBuiltinProviderRules(builtinConfigPath?: string): BuiltinProviderRu
     // 读不到 builtin 配置只是拿不到订阅清单，不阻塞启动；调用方自行退化
     rules.length = 0
   }
-  builtinProviderCache = { path: builtinConfigPath, rules }
+  builtinProviderCache = { path: builtinConfigPath, rules, revision }
   return rules
+}
+
+/** `zcode-builtin.json` 的内置 revision（`basedOnZCodeBuiltinRevision` 用）；读不到返回 undefined。 */
+export function readBuiltinRevision(builtinConfigPath: string | undefined): number | undefined {
+  if (!builtinConfigPath || !existsSync(builtinConfigPath)) return undefined
+  if (builtinProviderCache?.path !== builtinConfigPath) readBuiltinProviderRules(builtinConfigPath)
+  return builtinProviderCache?.path === builtinConfigPath ? builtinProviderCache.revision : undefined
 }
 
 /** 只保留当前厂商家族的 provider；没有家族信息时退化为全部账号 provider。 */
@@ -250,7 +263,7 @@ const CONNECTION_KIND_SUFFIX: Record<string, string> = {
 }
 
 /** ZCode 桌面端当前选中的连接类型对应的账号 providerId；读不到时返回 undefined。 */
-function readSelectedConnectionProviderId(): string | undefined {
+export function readSelectedConnectionProviderId(): string | undefined {
   try {
     const setting = JSON.parse(
       readFileSync(join(homedir(), '.zcode', 'v2', 'setting.json'), 'utf8'),
@@ -267,6 +280,62 @@ function readSelectedConnectionProviderId(): string | undefined {
     return suffix ? `account:${family}-${suffix}` : undefined
   } catch {
     return undefined
+  }
+}
+
+export interface ZCodeAccountProviderRegistration {
+  providerId: string
+  builtinModelIds: string[]
+}
+
+/**
+ * 要注册进 ZCode 账号 Provider Registry 的 provider。
+ *
+ * 只注册同家族的 `start-plan`：ZCode 内部判定 start-plan / offpeak / highspeed 不需要 API key，
+ * 走 `interaction/requestProviderRuntimeHeaders`；individual / team coding plan 要求可签名的
+ * ZCode API key，headless 下拿不到，注册了也会报 missing API key。
+ *
+ * shortcut: 只覆盖 start-plan；若用户实际买的是 individual/team 套餐，需补 API key 来源。
+ */
+export function resolveAccountProviderRegistration(
+  builtinConfigPath: string | undefined,
+): ZCodeAccountProviderRegistration | undefined {
+  const rules = matchedProviderRules(builtinConfigPath)
+  if (rules.length === 0) return undefined
+  const family = readZCodeProviderFamily()
+  const selectedId = readSelectedConnectionProviderId()
+  const chosen =
+    (family ? rules.find((rule) => rule.providerId === `account:${family}-start-plan`) : undefined) ??
+    rules.find((rule) => rule.providerId.endsWith('-start-plan')) ??
+    (selectedId ? rules.find((rule) => rule.providerId === selectedId) : undefined) ??
+    rules[0]!
+  return { providerId: chosen.providerId, builtinModelIds: chosen.modelIds }
+}
+
+/** `provider/updateAccountConfig` 的参数；拿不到 builtin revision 时返回 undefined（不能乱报 basedOn）。 */
+export function buildAccountProviderRegistration(
+  builtinConfigPath: string | undefined,
+): Record<string, unknown> | undefined {
+  const revision = readBuiltinRevision(builtinConfigPath)
+  if (revision === undefined || !builtinConfigPath) return undefined
+  const target = resolveAccountProviderRegistration(builtinConfigPath)
+  if (!target) return undefined
+  // ZCode 用 basedOn 把账号配置叠在内置规则上；写入的是内置配置的绝对路径 + revision 的指纹
+  const basedOn = `zcode-builtin:${revision}:${createHash('sha256')
+    .update(resolve(builtinConfigPath))
+    .digest('hex')}`
+  return {
+    revision: `superagent-${randomUUID()}`,
+    basedOnZCodeBuiltinRevision: basedOn,
+    providers: {
+      [target.providerId]: {
+        builtinModelIds: target.builtinModelIds,
+        access: { type: 'zhipu-account', entitled: true },
+      },
+    },
+    states: {
+      [target.providerId]: { availability: 'available', entitled: true, current: true },
+    },
   }
 }
 

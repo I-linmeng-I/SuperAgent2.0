@@ -26,6 +26,7 @@ import {
   type SessionSpec,
 } from '../types.js'
 import { toZCodeHarnessError } from './errors.js'
+import { transformZCodeCredential, zcodeRuntimeAuth } from './credentials.js'
 import {
   buildPersonalProviderConfig,
   buildWorkspace,
@@ -34,6 +35,7 @@ import {
   listBuiltinSubscriptionModels,
   matchedProviderRules,
   rememberProbedSubscriptionProviders,
+  buildAccountProviderRegistration,
 } from './options.js'
 import {
   ZCODE_METHODS,
@@ -81,24 +83,31 @@ export function createZCodeServerRequestHandler(
       }
       case ZCODE_METHODS.requestUserInput:
         return { action: 'decline' }
-      case ZCODE_METHODS.requestProviderRuntimeHeaders:
-        return { headersApplied: false }
+      case ZCODE_METHODS.requestProviderRuntimeHeaders: {
+        // start-plan / offpeak / highspeed 模式不需要 API key，只需注入 ZCode 登录 jwt 与标识头
+        const auth = zcodeRuntimeAuth()
+        return auth ? { headersApplied: true, requestAuth: auth } : { headersApplied: false }
+      }
       case ZCODE_METHODS.requestOfficialMcpAuthHeaders:
         return { ok: false, reason: 'official_auth_unavailable' }
       case ZCODE_METHODS.requestCredentialCipher: {
-        const requestId =
-          typeof params === 'object' && params !== null
-            ? ((params as { requestId?: string }).requestId ?? '')
-            : ''
-        return {
-          requestId,
-          result: {
-            ok: false,
-            error: {
-              code: 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
-              message: 'headless client does not provide credential cipher',
+        const record = (params ?? {}) as { requestId?: unknown; operation?: unknown; value?: unknown }
+        const requestId = typeof record.requestId === 'string' ? record.requestId : ''
+        const operation = typeof record.operation === 'string' ? record.operation : ''
+        const value = typeof record.value === 'string' ? record.value : ''
+        try {
+          return { requestId, result: { ok: true, value: transformZCodeCredential(operation, value) } }
+        } catch (error) {
+          return {
+            requestId,
+            result: {
+              ok: false,
+              error: {
+                code: 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
+                message: error instanceof Error ? error.message : String(error),
+              },
             },
-          },
+          }
         }
       }
       default:
@@ -191,7 +200,30 @@ export function createZCodeClient(options: ZCodeClientOptions): HarnessClient {
 
     await nextTransport.start()
     transport = nextTransport
+    await registerAccountProvider(nextTransport, getLaunch().builtinConfigPath)
     return nextTransport
+  }
+
+  /**
+   * 把 ZCode 账号订阅 provider 注册进 ZCode 的 Provider Registry。
+   *
+   * 没有账号登录凭证、或 builtin 配置没有 revision（如测试 fixture / 老版本）时直接跳过；
+   * 注册失败一律静默，后续模型探测/调用自行降级。
+   */
+  const registerAccountProvider = async (
+    active: ZCodeTransport,
+    builtinConfigPath: string | undefined,
+  ): Promise<void> => {
+    const params = buildAccountProviderRegistration(builtinConfigPath)
+    if (!params || !zcodeRuntimeAuth()) return
+    try {
+      await active.request(ZCODE_METHODS.providerUpdateAccountConfig, params)
+      await active.request(ZCODE_METHODS.providerRefreshRegistry, {
+        reason: 'provider-connectivity',
+      })
+    } catch {
+      // 老版本没有该接口或 ZCode 未登录：跳过注册
+    }
   }
 
   return {
