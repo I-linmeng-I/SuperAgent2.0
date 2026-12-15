@@ -148,9 +148,10 @@ describe('buildMergeCard', () => {
   })
 
   it('MERGE-CARD-08 冲突块由 flows 层渲染，lark 层不重复拼一遍', () => {
-    const body = ['**⚠️ 存在冲突（工人尚未处理冲突，需在 worktree 内解决）：**', '- `src/a.ts`'].join(
-      '\n',
-    )
+    const body = [
+      '**⚠️ 存在冲突，原仓库的文件和任务工作区的文件冲突，请点击批准合并让工人进入自动修复：**',
+      '- `src/a.ts`',
+    ].join('\n')
     const card = buildMergeCard(baseInput({ body, tone: 'warning' }))
 
     const texts = markdownTexts(card)
