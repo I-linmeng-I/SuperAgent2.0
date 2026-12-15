@@ -243,7 +243,7 @@ export const BROWSER_OPEN_MODES = ['bootstrap', 'always', 'never'] as const
 export type BrowserOpenMode = (typeof BROWSER_OPEN_MODES)[number]
 
 /** 默认：仅首次初始化时自动打开 */
-export const DEFAULT_BROWSER_OPEN_MODE: BrowserOpenMode = 'bootstrap'
+export const DEFAULT_BROWSER_OPEN_MODE: BrowserOpenMode = 'always'
 
 /**
  * 内建的「软件订阅」供应商名。
