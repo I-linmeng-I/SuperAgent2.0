@@ -1,14 +1,11 @@
 /**
- * ORC-STEER-01..07：工人轮在跑时「插话」= 回退重发，不是排队。
+ * ORC-STEER：工人轮仍在思考时用户插话 —— 先 stop（与 `/stop` 同一动作），再直接发送新消息。
  *
- * 真实 harness（Copilot / codex / zcode）里用户在一轮中途补话，得到的都是
- * 「撤回上一句 + 并成一句重新提交」。只有 copilot 有 `mode:'immediate'` 的 steering，
- * 三家体验必须统一，所以统一走 `/stop` 那套完整回退再自动重发。
- *
- * 边界（都是「照常排队」）：审计在跑、空闲、带附件、末尾不是用户轮次。
+ * 不存在「撤回 + 合并重发」：不回退会话 / 文件、不撤回消息、不改写已有的用户轮次。
+ * 已 stop 的同一工人会话则直接正常发送，不再重复 stop；空闲 / 审计在跑仍排队（不触碰运行中的轮次）。
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { handleInbound } from '../../src/flows/inbound.js'
 import type { InboundMessage } from '../../src/domain/message.js'
@@ -43,7 +40,7 @@ function msg(text: string, over: Partial<InboundMessage> = {}): InboundMessage {
   }
 }
 
-/** 工人轮在飞：`runtime.progress` 认 `worker:` 前缀，回退点里有一个在飞轮次 */
+/** 工人轮在飞：`runtime.progress` 认 `worker:` 前缀 */
 function harness(over: Partial<HarnessOptions> = {}) {
   return makeInboundHarness({
     decisions: [decisionFixture()],
@@ -73,51 +70,39 @@ function sentTexts(h: ReturnType<typeof harness>): string[] {
   return h.notify.sendText.mock.calls.map((call) => (call[0] as { text: string }).text)
 }
 
-describe('ORC-STEER-01 工人轮在跑：先回执，再中止 + 回退 + 合并重发', () => {
-  it('落盘的仍是同一条用户轮次，重发的 prompt 里两句都在', async () => {
+describe('ORC-STEER-01 思考中插话：先 stop 再直接发送新消息，不撤回不合并', () => {
+  it('停止在跑的工人轮，然后新增一条独立用户轮次直接发送', async () => {
     const h = harness()
 
     const outcome = await handleInbound(h.deps, msg(INTERJECTION))
 
     expect(outcome).toEqual({ kind: 'attached', taskId: TASK })
-    // 回执在 abort 之前 —— 中止与回退要几秒，用户不该只看到自己的消息
-    expect(sentIds(h)[0]).toBe('steer-ack:om_9')
-    expect(sentIds(h)).toContain('steer:om_9')
+    // 与 `/stop` 同一动作：中止正在跑的工人会话
     expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
-    expect(h.deps.runtime.rewind).toHaveBeenCalledWith(
-      PROJECT,
-      `worker:${PROJECT}/${TASK}`,
-      'ev_in_flight',
-      'conversation',
-    )
-    // 合成的这一句同时带着原话与插话
-    expect(h.workerPrompts[0]).toContain('把 outbox 的重排做完')
+    // 撤回合完全不存在：不回退会话、不还原文件、不撤回消息
+    expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(h.git.restoreRoundSnapshot).not.toHaveBeenCalled()
+    expect(sentIds(h).some((id) => id.startsWith('steer'))).toBe(false)
+    expect(sentTexts(h).some((text) => text.includes('并进原需求'))).toBe(false)
+    // 新消息落成独立的新用户轮次，内容只有这一句
+    const userTurns = h.turns.filter((turn) => turn.speakerRole === 'user')
+    expect(userTurns).toHaveLength(1)
+    expect(userTurns[0]?.content).toBe(INTERJECTION)
     expect(h.workerPrompts[0]).toContain(INTERJECTION)
-    // 合并进原话 = 不新增用户轮次（`raw_turns` 与真实流程对得上）
-    expect(h.turns.filter((turn) => turn.speakerRole === 'user')).toEqual([])
-    // 成功回执只发这一句：回退细节与任务目录提示都不发给用户
-    const result = h.notify.sendText.mock.calls.find(
-      (call) => (call[0] as { sourceId: string }).sourceId === 'steer:om_9',
-    )
-    expect(result?.[0]).toMatchObject({ text: '已把这句话并进原需求，重新发送。' })
-  })
-
-  it('插话不留痕为一轮新交接：只追加一行「插话回退重发」', async () => {
-    const h = harness()
-    const handoffs: Array<Record<string, unknown>> = []
-    h.deps.transcript.appendHandoff = (_p, _t, entry) => {
-      handoffs.push(entry as Record<string, unknown>)
-      return { handoffSeq: handoffs.length, ...entry }
-    }
-
-    await handleInbound(h.deps, msg(INTERJECTION))
-
-    expect(handoffs.some((entry) => entry['action'] === '插话回退重发')).toBe(true)
   })
 })
 
-describe('ORC-STEER-02 不按插话处理的情形一律照常排队', () => {
-  it('审计在跑（工人已输出）→ 排队，不回退', async () => {
+describe('ORC-STEER-02 不触碰运行中轮次的情形与附件', () => {
+  it('空闲 → 不 stop，正常新增一条用户轮次', async () => {
+    const h = harness({ runtimeProgress: () => undefined })
+
+    await handleInbound(h.deps, msg(INTERJECTION))
+
+    expect(h.deps.runtime.abort).not.toHaveBeenCalled()
+    expect(h.turns.some((turn) => turn.speakerRole === 'user')).toBe(true)
+  })
+
+  it('审计在跑（工人已输出）→ 不 stop，照常排队', async () => {
     const h = harness({
       runtimeProgress: (sessionKey) =>
         sessionKey.startsWith('review:') ? { elapsedMs: 500, toolCalls: 0 } : undefined,
@@ -127,21 +112,10 @@ describe('ORC-STEER-02 不按插话处理的情形一律照常排队', () => {
 
     expect(h.deps.runtime.abort).not.toHaveBeenCalled()
     expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
-    expect(sentIds(h)).not.toContain('steer-ack:om_9')
-    // 排队 = 新增一条用户轮次
     expect(h.turns.some((turn) => turn.speakerRole === 'user')).toBe(true)
   })
 
-  it('空闲 → 排队（空闲就是等用户输入，属于普通交互）', async () => {
-    const h = harness({ runtimeProgress: () => undefined })
-
-    await handleInbound(h.deps, msg(INTERJECTION))
-
-    expect(h.deps.runtime.abort).not.toHaveBeenCalled()
-    expect(h.turns.some((turn) => turn.speakerRole === 'user')).toBe(true)
-  })
-
-  it('带附件 → 排队（附件已迁进任务目录，回退后路径可能失效）', async () => {
+  it('带附件 → 仍先 stop，再按普通消息发送（附件随新消息正常落盘）', async () => {
     const h = harness()
 
     await handleInbound(
@@ -151,11 +125,12 @@ describe('ORC-STEER-02 不按插话处理的情形一律照常排队', () => {
       }),
     )
 
-    expect(h.deps.runtime.abort).not.toHaveBeenCalled()
+    expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
     expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
+    expect(h.turns.some((turn) => turn.speakerRole === 'user')).toBe(true)
   })
 
-  it('末尾不是用户轮次（已成链的第 k>1 棒）→ 排队', async () => {
+  it('末尾是工人轮次（第 k>1 棒）→ 仍先 stop，再直接发送新消息', async () => {
     const h = harness({
       lastTurn: {
         turnSeq: 2,
@@ -167,71 +142,42 @@ describe('ORC-STEER-02 不按插话处理的情形一律照常排队', () => {
 
     await handleInbound(h.deps, msg(INTERJECTION))
 
-    expect(h.deps.runtime.abort).not.toHaveBeenCalled()
-    expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
-  })
-})
-
-describe('ORC-STEER-03 回退没做成就不自动重发', () => {
-  const STEER_FAILED =
-    '这一轮已经中止，但自动插话失败了。\n👉 可以发 /undo 先回退再发一遍完整的消息。'
-
-  it('拿不到在飞轮次的起点 → 只中止，只报一句失败，也不退上一棒', async () => {
-    const h = harness({ rewindPoints: [] })
-
-    await handleInbound(h.deps, msg(INTERJECTION))
-
     expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
     expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
-    expect(sentTexts(h).at(-1)).toBe(STEER_FAILED)
-    expect(h.workerPrompts).toEqual([])
-  })
-
-  it('会话回退失败 → 只报一句失败，不重发', async () => {
-    const h = harness()
-    vi.mocked(h.deps.runtime.rewind).mockResolvedValue({
-      outcome: 'unsupported',
-      restoredFiles: [],
-      skippedFiles: [],
-    })
-
-    await handleInbound(h.deps, msg(INTERJECTION))
-
-    expect(sentTexts(h).at(-1)).toBe(STEER_FAILED)
-    expect(h.workerPrompts).toEqual([])
+    expect(h.turns.some((turn) => turn.speakerRole === 'user')).toBe(true)
   })
 })
 
-describe('ORC-STEER-04 /stop 后再发消息：已停止则正常发送，不再回退合并重发', () => {
-  it('已 stop（即便 runtime 仍显示上一轮在收尾）→ 正常新增一条用户轮次并重开，不做回退/撤回/合并', async () => {
+describe('ORC-STEER-03 已 stop 后发消息：不再重复 stop，直接正常发送', () => {
+  it('/stop 后再发消息 → 不再次 abort，也不回退合并，直接新增用户轮次', async () => {
     const h = harness()
-    // 先 /stop：真实 runtime 会标记该工人会话已停止
     await handleInbound(h.deps, msg('/stop', { messageId: 'om_stop' }))
     expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
     h.deps.runtime.abort.mockClear()
 
-    // 接着发新消息：progress 仍报告 worker 在跑（模拟 abort 收尾窗口），但状态已是「已 stop」
+    // progress 仍报告 worker 在跑（模拟 abort 收尾窗口），但状态已是「已 stop」
     await handleInbound(h.deps, msg(INTERJECTION, { messageId: 'om_msg' }))
 
+    expect(h.deps.runtime.abort).not.toHaveBeenCalled()
     expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
-    expect(sentIds(h)).not.toContain('steer-ack:om_msg')
+    expect(sentIds(h).some((id) => id.startsWith('steer'))).toBe(false)
     expect(sentTexts(h).some((text) => text.includes('并进原需求'))).toBe(false)
-    // 正常发送 = 新增一条用户轮次，只含新消息
     const userTurns = h.turns.filter((turn) => turn.speakerRole === 'user')
     expect(userTurns).toHaveLength(1)
     expect(userTurns[0]?.content).toBe(INTERJECTION)
-    expect(h.workerPrompts[0]).toContain(INTERJECTION)
   })
 
-  it('正常发送开启新一轮后，再在思考中插话仍走回退合并重发', async () => {
+  it('正常发送开启新一轮后，再在思考中插话仍先 stop 再发送', async () => {
     const h = harness()
     await handleInbound(h.deps, msg('/stop', { messageId: 'om_stop' }))
     await handleInbound(h.deps, msg(INTERJECTION, { messageId: 'om_msg1' }))
+    h.deps.runtime.abort.mockClear()
 
-    // 新一轮已开始（fake runtime.run 清除了 stopped 标记），此时再插话应回到合并重发
     await handleInbound(h.deps, msg('再补一句', { messageId: 'om_msg2' }))
 
-    expect(h.deps.runtime.rewind).toHaveBeenCalledTimes(1)
-    expect(sentIds(h)).toContain('steer-ack:om_msg2')
+    expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
+    expect(h.deps.runtime.rewind).not.toHaveBeenCalled()
+    const userTurns = h.turns.filter((turn) => turn.speakerRole === 'user')
+    expect(userTurns.map((turn) => turn.content)).toEqual([INTERJECTION, '再补一句'])
   })
 })

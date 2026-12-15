@@ -195,6 +195,44 @@ describe('codex session & client', () => {
     expect(res.abortedOnTimeout).toBe(true)
   })
 
+  it('abort() 后 send 统一以 aborted 结束（子进程 SIGTERM 或事件流正常收尾都算）', async () => {
+    const makeAbortedHandle = (ending: 'throw-sigterm' | 'end-clean'): ReturnType<typeof wrapCodexSession> =>
+      wrapCodexSession({
+        thread: {
+          id: 'th-abort',
+          async runStreamed(_input, turnOptions) {
+            async function* gen(): AsyncGenerator<ThreadEvent> {
+              await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, 5_000)
+                turnOptions?.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    clearTimeout(timer)
+                    resolve()
+                  },
+                  { once: true },
+                )
+              })
+              if (ending === 'throw-sigterm') {
+                throw new Error('Codex Exec exited with signal SIGTERM: ')
+              }
+            }
+            return { events: gen() }
+          },
+        },
+        spec: {},
+      })
+
+    for (const ending of ['throw-sigterm', 'end-clean'] as const) {
+      const handle = makeAbortedHandle(ending)
+      const pending = handle.send('long task')
+      const expectation = expectHarnessErrorAsync(() => pending, 'aborted')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await handle.abort()
+      await expectation
+    }
+  })
+
   it('看门狗触发 maxElapsedMs 时中止并以 nudged: true 返回（不抛错）', async () => {
     const slowHandle = wrapCodexSession({
       thread: fakeThread(

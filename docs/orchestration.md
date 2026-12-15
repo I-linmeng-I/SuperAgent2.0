@@ -449,7 +449,7 @@ interface TranscriptPort {
 
 两条指令语义互相独立：
 
-- **`/stop`（停止本轮输出）**：只中止此刻在跑的工人 / 审计轮次（停住生成与思考），**不**撤回已发消息、**不**回退文件与工人会话。已发出的内容、文件和对话上下文全部保留；任务阶段写回 `waiting_user`，回执与结果都会提示「要撤回输出请发 `/undo`」。空闲时如实回「当前没有正在输出的轮次」。中止异常原样上抛，planner 的格式重试路径**不得**把 `aborted` 当成格式错误再试一次（否则 `/stop` 在审计阶段形同虚设）。`runtime.wasStopped(sessionKey)` 记住「该会话已被主动中止」直到新轮次开始：`/stop` 后再发消息按普通消息正常发送，只有仍在思考（未 stop）的同一工人会话才先 stop 再合并重发（§4.1.1）。
+- **`/stop`（停止本轮输出）**：只中止此刻在跑的工人 / 审计轮次（停住生成与思考），**不**撤回已发消息、**不**回退文件与工人会话。已发出的内容、文件和对话上下文全部保留；任务阶段写回 `waiting_user`，回执与结果都会提示「要撤回输出请发 `/undo`」。空闲时如实回「当前没有正在输出的轮次」。中止异常原样上抛，planner 的格式重试路径**不得**把 `aborted` 当成格式错误再试一次（否则 `/stop` 在审计阶段形同虚设）。`runtime.wasStopped(sessionKey)` 记住「该会话已被主动中止」直到新轮次开始：`/stop` 后再发消息按普通消息正常发送，只有仍在思考（未 stop）的同一工人会话才先 stop 再直接发送新消息（§4.1.1）。
 - **`/undo`（别名 `/回退`、`/撤回`，撤回输出）**：定义：**中止在跑的轮次（空闲时就撤销刚完成的那一棒），把工人会话退回「本棒开始前」，还原工作区，撤回本轮已发的飞书消息并停掉本轮启动的服务，然后停下等用户重发。** 回执里保留用户实际输入。已完成的轮次同样适用：空闲时取 `lastWorkerTurn` 落库的起点事件 id 回退，效果等同「这次提问没发生过」。真实模型证据：`tests/live/undo-completed-round-probe.ts`（UNDO-LIVE-01..04）。
 
 `/undo` 执行序列（全部代码，≤ 5 s + 撤回条数次 API 调用）：
@@ -489,39 +489,22 @@ interface TranscriptPort {
   `entryKey === taskId` 取回当前正文再带回；取不到时是**空串**，绝不退化成标记。
   测试：`tests/flows/command-body-preservation.test.ts`（`CMD-01`–`CMD-04`）。
 
-#### 4.1.1 插话 = 回退 + 合并重发（2026-12-12）
+#### 4.1.1 思考中插话 = 先停止 + 直接发送新消息（2026-12-16 修正）
 
-**问题。** 工人在跑时用户在话题里补一句话，原先被当成新一轮消息排队：工人把手上这一棒跑完（实测 `t-mxjwycc5-001` 跑了 18 分钟）才看到它，真实 harness 里用户习惯的「回退改口」完全不存在，`raw_turns` 里也凭空多出一轮。
+**规则。** 不存在「撤回 + 合并重发」。给同一任务 / 同一工人会话（`worker:<pid>/<tid>`）发新消息前先做状态检测：
 
-**为什么不做轮中插话。** 只有 copilot SDK 带 `mode: "immediate"` 的 steering，codex 与 zcode 两家 SDK 都没有 —— 三家体验会截然不同，不可接受。统一走三家都支持的路径：模拟真实用户操作，即「回退这一轮 → 把原话与插话并成一句 → 重发」。token 代价与真实 harness 的回退重试一致，用户明确划为非顾虑。
-
-**判据**（`interjectIntoRunningWorker`，任一为真就交回原排队路径，一滴都不动工人）：
-
-| 情形 | 为什么排队 |
+| 情形 | 行为 |
 | --- | --- |
-| 带附件 | 附件已迁进任务目录并记账，重发轮拿不到，回退后旧路径可能失效 |
-| `runtime.progress('worker:…')` 为空 | 工人不在跑。空闲就是等用户输入，普通交互照常新增一条 |
-| `runtime.wasStopped('worker:…')` 为真 | 这一轮已被 `/stop` / `/undo` 主动中止，或 abort 还在收尾：下一条消息按普通消息正常发送，不再走回退合并重发（状态检测，针对同一工人会话；新一轮开始时清除） |
-| `runtime.progress('review:…')` 非空 | 工人已输出、planner 在判：`progress.json` / 门禁 / 产物都已落盘，退不动（**用户明确划的边界**） |
-| `transcript.lastTurn().speakerRole !== 'user'` | 已成链的第 k>1 棒，末轮不是用户轮，合并会错位（自加护栏） |
+| 工人会话仍在思考（`runtime.progress('worker:…')` 有值且 `runtime.wasStopped('worker:…')` 为假） | 先执行与 `/stop` 相同的中止（`runtime.abort('worker:…')`，不进 `director` 队列，最多等 15 s），随后走普通发送路径 |
+| 已 stop（`runtime.wasStopped('worker:…')` 为真，含 abort 收尾窗口） | 不再重复 abort，直接走普通发送路径（针对同一 agent 角色块的检测；新一轮 `run()` 开始时清除标记） |
+| 空闲（worker 不在跑） | 普通发送；不触碰运行中的轮次 |
+| 审计阶段（`runtime.progress('review:…')` 非空） | 沿用原排队边界，不触碰运行中的轮次（用户 2026-12-12 明确要求） |
 
-判定单一来源是 harness 的 `running` 表（`router.ts` 在 `run()` 里登记、`finally` 删）—— `InboundMessage.deliveryMode` 是个死标记，`lark/inbound.ts` 算了它而编排层从不读它，正因为没人读，插话才会被当成新一轮排进 `director`。
+**不变的部分。** 不回退会话、不还原文件快照、不撤回本轮已发飞书消息、不停服务、不改写已有 `raw_turns` 用户轮次（`mergeIntoLastTurn` 已删除，`raw_turns` 恢复严格 append-only）。新消息落成独立的新用户轮次，由 `continueTask` 正常发送。不再发 `steer-ack` / `steer` 回执，也不再发「已把这句话并进原需求」播报。带附件、末尾是工人轮次等情形同样先 stop 再正常发送。
 
-**执行序列。**
+**与 `/stop` 全 harness 一致。** 发送前停止与 `/stop` 调用同一个 `runtime.abort(workerKey)`，三个 harness 的 `abort()` 契约一致：中止返回后，在跑的 `send()` 立即以 `HarnessError('aborted')` 结束、`run()` 的 `finally` 清掉 `running`。Copilot 由 SDK abort 抛出 aborted；Codex 用 `activeAborted` 显式标记，把子进程 SIGTERM 退出或事件流提前收尾都归一为 aborted；ZCode 的 `abort()` 直接 reject 在跑的 `activeTurn` 并发送 `session/stop`，不依赖服务端是否回发 cancelled 事件。真实 harness 探针 `tests/live/stop-probe.ts`（STOP-LIVE-01..03）实测 Copilot 上 abort 4ms 返回、runWorker 7ms 内以 aborted 结束、之后不再写文件。
 
-1. 回执 `steer-ack:<msgId>` 先发（abort 最长等 15 s，这期间用户不该只看到自己那条消息）。
-2. `abort('worker:<pid>/<tid>')`；中止信号**不进队列**（进队列 = 等这一轮跑完再中止，插话又回到排队老路上），15 s 超时不再等。
-3. 取**在飞那一轮**的起点 `interruptedWorkerRoundRewindPoint`：与已完成轮记录的点相同或无法确认新旧时返回 `undefined`（宁可不退，也不退错一轮把上一棒产出一起删掉）。
-4. `rewindWorkerToEvent`：`restoreRoundSnapshot` 还原文件 + `rewind('conversation')` 退工人会话。
-5. `recallRoundMessages` 撤回本轮机器人发的飞书消息（自己的 `steer-ack` / `steer` 按 `sourceId` 排除，用户自己发的消息不撤）。
-6. `transcript.mergeIntoLastTurn` 把插话并回**同一条**用户轮次正文。`raw_turns` 是 append-only，这是**唯一例外**，理由写在 `src/session/transcript.ts` 文件头：不另起一轮，落盘才与真实流程对得上。
-7. `handoff_logs` 追加 `verdict='REJECT'` / `action='插话回退重发'`：留痕而不是改写历史（不占 `reject_streak`，不计交接）。
-8. `continueTask` 用合并后的正文重发，不再 `appendTurn`；合成消息不加任何修饰标记。
-9. 成功时话题里只回一句 `已把这句话并进原需求，重新发送。`：回退细节、撤回条数、停服务结果与任务目录提示都不拼进这条播报，用户只关心「话有没有并进去」。
-
-**回退没做成就不重发。** 拿不到起点、或 `outcome !== 'success'` 时统一回两行 `这一轮已经中止，但自动插话失败了。` / `👉 可以发 /undo 先回退再发一遍完整的消息。`（具体原因只进日志）—— 绝不「回退失败但照样再开一棒」，那等于在脏上下文上继续跑。
-
-实现：`src/flows/inbound.ts` 的 `inFlightStage` / `interjectIntoRunningWorker`，接线在 `handleInbound`（初始化任务与普通任务两条路同一处）。「已 stop」状态由 `RuntimeRouter.wasStopped(sessionKey)` 提供（`abort()` 立即标记，新轮次 `run()` 开始时清除；`src/harness/router.ts`），`multiRuntime` 按项目分发。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..04）、`tests/flows/planner-format-retry.test.ts`（ABORT-01）、`tests/harness/factory-and-router.test.ts`（wasStopped 生命周期）。
+实现：`src/flows/inbound.ts` 的 `stopThinkingWorkerBeforeSend`，接线在 `handleInbound`（初始化任务与普通任务两条路同一处）。「已 stop」状态由 `RuntimeRouter.wasStopped(sessionKey)` 提供（`abort()` 先标记再发中止请求，新轮次 `run()` 开始时清除；`src/harness/router.ts`），`multiRuntime` 按项目分发。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..03）、`tests/flows/planner-format-retry.test.ts`（ABORT-01）、`tests/harness/factory-and-router.test.ts`（wasStopped 生命周期）、`tests/harness/codex/session-and-client.test.ts`（Codex abort 归一为 aborted）、`tests/harness/zcode/transport-and-session.test.ts`（ZCode abort 立即 aborted）。
 
 ### 4.2 `/reset`：重开整个任务（用户要求新增）
 
@@ -1633,7 +1616,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CMD-06`       | 非 `/` 开头一律不进控制面                                                                                      |
 | `ORC-CMD-10`       | `/undo`、`/回退`、`/撤回` 归一为 `/undo`；`/stop` 与 `/undo` 是两条独立指令；话题外仍报作用域违规；`/help` 带出别名 |
 | `ORC-STOP-SEP`     | `/stop` 只中止在跑的工人/审计轮次（停止本轮输出），不调用 rewind、不还原文件、不撤回消息、不停服务；`/undo` 才走完整回退+撤回（`tests/flows/stop-undo-recall.test.ts`） |
-| `ORC-STEER-04`     | `/stop` 后再发消息：已停止的同一工人会话按普通消息正常发送（新增用户轮次、不回退/不撤回/不合并）；新轮次开始后再次插话才回到回退合并重发（`tests/flows/interjection.test.ts`） |
+| `ORC-STEER-01..03` | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并；已 stop 的同一工人会话不再重复 stop，直接正常发送；空闲 / 审计在跑不触碰（`tests/flows/interjection.test.ts`） |
 | `ORC-CMD-12`       | `/reject`（别名 `/驳回`）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 reject，任务已结单 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
 | `ORC-UNDO-01`      | `/undo` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
 | `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |

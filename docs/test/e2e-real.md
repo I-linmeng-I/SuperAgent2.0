@@ -127,7 +127,7 @@ SELECT kind, COUNT(*) FROM flow_effects GROUP BY kind;
 | `E2E-R-12` | 工人轮进行中发 `/stop` | 模型立刻停住生成/思考；已发出的消息、文件与对话上下文都保留，**不撤回消息、不回退文件**；任务转 `waiting_user`；结果提示要撤回请发 `/undo` |
 | `E2E-R-12a` | 工人轮进行中发 `/undo`（别名 `/回退`、`/撤回`） | `phase = waiting_user`；worker 与 planner 两侧都看到 rewind；**不自动派活**；不新建 sessionId；本轮已发的飞书播报/卡片被撤回，本轮发过服务卡时任务端口上的进程被停掉，结果提示重新发送需求 |
 | `E2E-R-12b` | **空闲时**对已完成的轮次发 `/undo`（回答已输出后） | 工人会话按该棒起点 rewind（后续追问不再带这一轮上下文）；worktree 按本棒快照还原；本轮飞书消息被撤回；用户自己那条提问仍在，结果提示重新发送。真实模型证据：`tests/live/undo-completed-round-probe.ts` |
-| `E2E-R-12c` | 工人轮进行中发 `/stop` 后再发一条新消息（同一工人会话） | 已停止的会话按普通消息正常发送：新增独立用户轮次，**不触发撤回 + 合并重发**；只有在思考中插话才走回退合并。真实 harness 中止证据见 [feishu-recall.md](feishu-recall.md) 的 STOP-LIVE-01..03 |
+| `E2E-R-12c` | 工人轮进行中发 `/stop` 后再发一条新消息（同一工人会话） | 已停止的会话按普通消息正常发送：新增独立用户轮次，**不触发撤回 + 合并重发**；只有在同一工人会话仍在思考时插话，才先 stop 再直接发送新消息（同样不撤回、不回退、不合并）。真实 harness 中止证据见 [feishu-recall.md](feishu-recall.md) 的 STOP-LIVE-01..03 |
 | `E2E-R-13` | `/reset hard` | 两个 `sessionId` 都换新；worktree 未提交改动被丢弃；`counters` 归零；`confirmed_facts` 保留；`sessions.db` 里旧 id 仍在 |
 | `E2E-R-14` | 先制造 1 条 `deviation_patterns` 再 `/reset all` | 章程 `confirmed_facts` 清空；`deviation_patterns` **保留**并在话题内逐条播报；`/reset all purge` 才清 |
 | `E2E-R-14b` | `/verbose off` → 再派一棒 → `/verbose on` → 再派一棒 | off 后那条交接**仍是完整一条消息**（工人行 + 判定词），只是不含依据/门禁摘要；`data/projects/<pid>/<tid>/verbose.json` 出现且为 `{"full":false}`；on 后恢复完整 |

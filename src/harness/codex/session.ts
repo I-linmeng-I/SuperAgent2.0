@@ -194,6 +194,14 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
   let firstTurn = opts.initialSessionId === undefined
   let latestUsage: ContextUsage | undefined
   let activeAbortController: AbortController | undefined
+  /**
+   * 显式记录「这一轮被 abort() 主动中止」。
+   *
+   * Codex SDK 被 abort 时子进程以 SIGTERM 退出，抛的是「Codex Exec exited with signal SIGTERM」
+   * 或直接结束事件流；都识别不成 `AbortError`。必须自己记下来，与 Copilot / ZCode 一样
+   * 统一以 `HarnessError('aborted')` 结束，不能让它落成运行时报错或空产出。
+   */
+  let activeAborted = false
 
   const handlers = new Set<HarnessEventHandler>()
   const recordedTurns: Array<{ eventId: string; userMessage: string; timestamp: string }> = []
@@ -244,6 +252,7 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
         )
       }
       busy = true
+      activeAborted = false
 
       const startedAt = Date.now()
       const elapsed = (): number => Date.now() - startedAt
@@ -358,6 +367,11 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
 
         const text = agentMessages.length > 0 ? agentMessages[agentMessages.length - 1] : undefined
 
+        if (activeAborted) {
+          emit({ type: 'idle', aborted: true })
+          throw new HarnessError('aborted', 'Codex turn aborted')
+        }
+
         if (nudged) {
           return {
             ...(text === undefined ? {} : { text }),
@@ -411,6 +425,11 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
         const partialText =
           agentMessages.length > 0 ? agentMessages[agentMessages.length - 1] : undefined
 
+        if (activeAborted) {
+          emit({ type: 'idle', aborted: true })
+          throw new HarnessError('aborted', 'Codex turn aborted', error)
+        }
+
         if (nudged) {
           emit({ type: 'idle', aborted: true })
           return {
@@ -440,6 +459,7 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
         throw toCodexHarnessError(error)
       } finally {
         activeAbortController = undefined
+        activeAborted = false
         if (watchdogTimer !== undefined) clearInterval(watchdogTimer)
         if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
         busy = false
@@ -447,6 +467,7 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
     },
 
     async abort(): Promise<void> {
+      activeAborted = true
       activeAbortController?.abort()
     },
 
@@ -587,6 +608,7 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
     },
 
     async disconnect(): Promise<void> {
+      activeAborted = true
       activeAbortController?.abort()
       handlers.clear()
       opts.onClosed?.(currentSessionId)

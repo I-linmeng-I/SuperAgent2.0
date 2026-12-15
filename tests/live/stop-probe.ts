@@ -178,6 +178,26 @@ async function main(): Promise<void> {
       (added.length > 0 ? `（新增：${added.join(', ')}）` : '（无新增）'),
   )
 
+  // 停止后再给同一会话发一条新消息：必须正常发送并得到回复（对应「已 stop 后正常发送」）
+  let followText = ''
+  let followError = ''
+  try {
+    const follow = await runWorker(runtime, {
+      projectId: 'probe',
+      taskId: 'stop',
+      prompt: '只回复两个字：收到。不要调用任何工具。',
+      watchdog: { maxElapsedMs: 120_000, maxToolCalls: 10, maxIdenticalToolCalls: 10 },
+      nudgeLimit: 0,
+    })
+    followText = follow.text.trim()
+  } catch (error) {
+    followError = error instanceof Error ? error.message : String(error)
+  }
+  const followStopped = runtime.wasStopped(key)
+  console.log(
+    `停止后新消息：${followText ? `reply=${JSON.stringify(followText.slice(0, 60))}` : `失败=${followError.slice(0, 160)}`} wasStopped=${followStopped}`,
+  )
+
   const results = [
     {
       id: 'STOP-LIVE-01',
@@ -205,6 +225,14 @@ async function main(): Promise<void> {
         added.length === 0
           ? '中止后再等 8 秒工作区文件数没有增长（模型已停住）'
           : `中止后仍新增 ${added.length} 个文件：${added.join(', ')}`,
+    },
+    {
+      id: 'STOP-LIVE-04',
+      pass: followText.length > 0 && !followStopped,
+      evidence:
+        followText.length > 0
+          ? `停止后同一会话正常回复 ${JSON.stringify(followText.slice(0, 60))}，wasStopped=${followStopped}`
+          : `停止后发新消息失败：${followError || '(空回复)'}`,
     },
   ]
 
