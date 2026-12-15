@@ -15,6 +15,27 @@ node_supported() {
   node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)' >/dev/null 2>&1
 }
 
+add_common_paths() {
+  for d in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin "$HOME/.local/bin" /usr/bin; do
+    case ":$PATH:" in
+      *":$d:"*) ;;
+      *) [ -d "$d" ] && PATH="$d:$PATH" ;;
+    esac
+  done
+  export PATH
+  hash -r 2>/dev/null || true
+}
+
+restart_self() {
+  if [ "${SA_RESTARTED:-}" = "1" ]; then
+    printf '安装后当前终端仍未识别新环境，请重新打开终端后再次启动。\n'
+    return 1
+  fi
+  add_common_paths
+  printf '\n安装完成，正在自动重新启动…\n'
+  SA_RESTARTED=1 exec sh "$0" $ORIG_ARGS
+}
+
 ensure_git() {
   command -v git >/dev/null 2>&1 && return 0
   printf '未找到 Git。\n'
@@ -31,10 +52,8 @@ ensure_git() {
     printf '未检测到支持的包管理器（Homebrew、apt、dnf 或 pacman）。请手动安装 Git。\n'
     return 1
   fi
-  command -v git >/dev/null 2>&1 || {
-    printf 'Git 安装后仍不可用，请检查 PATH 并重新启动脚本。\n'
-    return 1
-  }
+  add_common_paths
+  command -v git >/dev/null 2>&1 || return 2
 }
 
 ensure_node() {
@@ -61,14 +80,9 @@ ensure_node() {
     printf '未检测到支持的包管理器（Homebrew、apt、dnf 或 pacman）。请手动安装兼容的 Node.js 和 npm。\n'
     return 1
   fi
-  node_supported || {
-    printf '包管理器安装的 Node.js 版本仍不兼容。请安装 Node.js 22.12+、24.x 或 26+，并检查 PATH。\n'
-    return 1
-  }
-  command -v npm >/dev/null 2>&1 || {
-    printf '未找到 npm。请重新打开终端后再次启动。\n'
-    return 1
-  }
+  add_common_paths
+  node_supported && command -v npm >/dev/null 2>&1 && return 0
+  return 2
 }
 
 mock_download() {
@@ -100,6 +114,7 @@ show_source() {
 # 安装阶段：检测到缺 Git / Node / 依赖就装。
 # 用法：./start.sh [-auto|-mock|-real]
 #   -auto（默认）缺什么装什么 | -mock 预览，三项都走一遍模拟下载，不真的装 | -real 同 -auto（兼容旧用法）
+ORIG_ARGS="$*"
 install_mode="auto"
 case "${1:-}" in
   ""|-auto|auto) install_mode="auto" ;;
@@ -157,8 +172,18 @@ fi
 
 if [ "$install_mode" != "mock" ]; then
   printf '开始安装（缺什么装什么）：\n'
-  if [ "$need_git" = "1" ]; then show_source 'Git'; ensure_git || exit 1; fi
-  if [ "$need_node" = "1" ]; then show_source 'Node'; ensure_node || exit 1; fi
+  if [ "$need_git" = "1" ]; then
+    show_source 'Git'
+    ensure_git; rc=$?
+    [ "$rc" -eq 2 ] && { restart_self || exit 1; }
+    [ "$rc" -ne 0 ] && exit 1
+  fi
+  if [ "$need_node" = "1" ]; then
+    show_source 'Node'
+    ensure_node; rc=$?
+    [ "$rc" -eq 2 ] && { restart_self || exit 1; }
+    [ "$rc" -ne 0 ] && exit 1
+  fi
   if [ "$need_deps" = "1" ]; then
     show_source '依赖'
     printf '依赖缺失或不完整，正在安装（npm install）...\n'

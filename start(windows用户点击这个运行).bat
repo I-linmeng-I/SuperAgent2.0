@@ -81,11 +81,13 @@ echo 开始安装（缺什么装什么）：
 if "%NEED_GIT%"=="1" (
   call :showSource "GIT"
   call :ensureGit
+  if errorlevel 2 goto restartSelf
   if errorlevel 1 goto setupFailed
 )
 if "%NEED_NODE%"=="1" (
   call :showSource "NODE"
   call :ensureNode
+  if errorlevel 2 goto restartSelf
   if errorlevel 1 goto setupFailed
 )
 if "%NEED_DEPS%"=="1" (
@@ -214,18 +216,20 @@ exit /b 0
 :ensureGit
 where winget >nul 2>nul
 if errorlevel 1 (
-  echo 未找到 Git。请安装 Git，或先安装 Windows 应用程序安装程序 winget。
+  echo 未检测到 Git，且无法自动安装。
+  echo 请先安装 Git，或安装 Windows 应用程序安装程序 winget 后重试。
   exit /b 1
 )
-choice /C YN /N /M "未找到 Git。是否通过 winget 安装？[Y/N] "
+choice /C YN /N /M "未检测到 Git，是否自动安装？[Y/N] "
 if errorlevel 2 exit /b 1
 winget install --id Git.Git --exact --accept-package-agreements --accept-source-agreements
-if errorlevel 1 exit /b 1
+set "WINGET_RC=%ERRORLEVEL%"
+call :refreshPath
 if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
 if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "PATH=%LocalAppData%\Programs\Git\cmd;%PATH%"
 where git >nul 2>nul
 if errorlevel 1 (
-  echo Git 已安装。请重新打开终端后再次启动。
+  if "%WINGET_RC%"=="0" exit /b 2
   exit /b 1
 )
 exit /b 0
@@ -233,25 +237,50 @@ exit /b 0
 :ensureNode
 where winget >nul 2>nul
 if errorlevel 1 (
-  echo 需要 Node.js 22.12+、24.x 或 26+。请安装 Windows 应用程序安装程序 winget，或手动安装 Node.js LTS。
+  echo 未检测到可用的 Node.js，且无法自动安装。
+  echo 请打开 %NODE_MANUAL% 下载安装 Node.js LTS，装好后重新双击本文件。
   exit /b 1
 )
-choice /C YN /N /M "Node.js 版本不兼容或未安装。是否通过 winget 安装/更新 LTS？[Y/N] "
+choice /C YN /N /M "未检测到可用的 Node.js，是否自动安装 Node.js LTS？[Y/N] "
 if errorlevel 2 exit /b 1
+set "WINGET_RC=1"
+where node >nul 2>nul
+if not errorlevel 1 goto nodeUpgrade
+if exist "%ProgramFiles%\nodejs\node.exe" goto nodeUpgrade
+if exist "%LocalAppData%\Programs\nodejs\node.exe" goto nodeUpgrade
+winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
+set "WINGET_RC=%ERRORLEVEL%"
+goto nodeAfterInstall
+:nodeUpgrade
 winget upgrade --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
-if errorlevel 1 winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
-if errorlevel 1 exit /b 1
+set "WINGET_RC=%ERRORLEVEL%"
+if "%WINGET_RC%"=="0" goto nodeAfterInstall
+winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
+set "WINGET_RC=%ERRORLEVEL%"
+:nodeAfterInstall
+call :refreshPath
 if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
+if exist "%LocalAppData%\Programs\nodejs\node.exe" set "PATH=%LocalAppData%\Programs\nodejs;%PATH%"
 node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)" >nul 2>nul
-if errorlevel 1 (
-  echo Node.js 已安装或更新，但当前终端未识别兼容版本。请重新打开终端后再次启动。
-  exit /b 1
-)
+if not errorlevel 1 goto nodeReady
+if "%WINGET_RC%"=="0" exit /b 2
+exit /b 1
+:nodeReady
 where npm >nul 2>nul
 if errorlevel 1 (
-  echo 未找到 npm。请重新打开终端后再次启动。
+  if "%WINGET_RC%"=="0" exit /b 2
   exit /b 1
 )
+exit /b 0
+
+:refreshPath
+for /f "usebackq delims=" %%A in (`powershell -NoProfile -NonInteractive -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')" 2^>nul`) do set "PATH=%%A"
+exit /b 0
+
+:restartSelf
+echo.
+echo 安装完成，正在自动打开新窗口继续启动…
+start "" cmd /c ""%~f0""
 exit /b 0
 
 :setupFailed
