@@ -244,7 +244,7 @@ data/
 | SDK keepalive 探活 | `RealLarkBotClient` 构造时 `keepalive:{enabled,intervalMs:15000,onUnrecoverable}`，不可恢复时上报连接失败 |
 | 指数退避重连 | 1s → 2s → 4s → … → 30s 上限（`reconnect.baseDelayMs` / `maxDelayMs`）；成功后计数归零并自动排空 outbox |
 | 停滞看门狗 | 处于 `reconnecting` 超过 `staleTimeoutMs`（默认 60s）未恢复 → 主动断开重连 |
-| 手动重连 | `reconnectProject(projectId)`，供面板按钮与运维脚本；重连成功后丢弃权限缓存重查一次（用户点重连多半是刚补完权限，不必重启进程） |
+| 手动重连 | `reconnectProject(projectId)`，供面板按钮与运维脚本；重连成功后丢弃权限缓存重查一次（用户点重连多半是刚补完权限，不必重启进程）。面板上点「重连」会**先隐藏旧的缺失权限结果**并显示「重连中，正在重新检测权限…」，等这次复查回来再按新结果展示（20 秒没回来则恢复旧结果，避免一直卡住） |
 | 状态拉取 | `getChannelStates(): ChannelStateSnapshot[]`，含 `status` / `wsState` / `health` / `reconnectAttempts` / `nextReconnectAt` / `lastInboundAt` / `pendingOutboxCount` / `lastError` / `permissions` |
 | 状态推送 | `onChannelStateChange(listener)`，事件类型 `status_changed` / `outbox_changed` / `permission_alert`，可直接做 SSE / WebSocket 数据源 |
 

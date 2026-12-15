@@ -107,7 +107,7 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 
 ### 4.2 第 1..8 步：面板向导 `/onboard`
 
-引导是**挂在面板（观察面 `/`）上的一层浮层**，不是另开一个页面 —— 面板要在背后看得见，才好把「设置在这儿 / 加仓库在这儿 / 指令在这儿」指出来。入口：观察面顶栏「🧭 引导」按钮，或 URL 带 `?guide=1`。**自动弹的条件（2026-12-13 定，用户 `t24`，F70/F71）：只有「这台机器上还没有任何项目」时才自动弹** —— 已经建好项目还弹开场卡，等于在人家干活时突然盖一层；想再建一个项目，点顶栏「🧭 引导」重新走一遍即可（F72）。首启（bootstrap 模式）时自动打开面板，此时没有项目，于是引导直接在面板上起来。旧的独立页 `/onboard` 保留但**只把人带回面板**（旧链接不失效），**不再带 `?guide=1`** —— 带上就会绕过「有没有项目」的判断，又变成无条件强弹。
+引导是**挂在面板（观察面 `/`）上的一层浮层**，不是另开一个页面 —— 面板要在背后看得见，才好把「设置在这儿 / 加仓库在这儿 / 指令在这儿」指出来。入口：观察面顶栏「🧭 引导」按钮，或 URL 带 `?guide=1`（调试时可用 `?guide=<步骤 id>`，如 `?guide=permissions`，直接落到某一步）。**自动弹的条件（2026-12-13 定，用户 `t24`，F70/F71）：只有「这台机器上还没有任何项目」时才自动弹** —— 已经建好项目还弹开场卡，等于在人家干活时突然盖一层；想再建一个项目，点顶栏「🧭 引导」重新走一遍即可（F72）。首启（bootstrap 模式）时自动打开面板，此时没有项目，于是引导直接在面板上起来。旧的独立页 `/onboard` 保留但**只把人带回面板**（旧链接不失效），**不再带 `?guide=1`** —— 带上就会绕过「有没有项目」的判断，又变成无条件强弹。
 
 | 步 | 目的（对用户的一句话） | 用户做什么 | 检测 / 预填 | 可跳过 |
 | --- | --- | --- | --- | --- |
@@ -115,7 +115,7 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 | **S2 选择仓库** | 「仓库＝一个被 git 管起来、存你的文件和历史的文件夹；AI 在里面干活，改坏能回退」 | 用「选择文件夹」按钮挑一个文件夹（**弹系统自带的现代文件浏览器**：面包屑 / 侧栏 / 搜索框）；也可以直接点面板上的「＋ 添加仓库」 | **四重校验**：① 文件夹存在；② **是不是「本工具自己」那个文件夹**——是就拦下并解释；③ 是不是 git 仓库——不是就问「要不要我帮你初始化成仓库」；④ **是不是已经被别的项目占用**——`repoPath` 相同（大小写、尾斜杠不算区别）就拦下，提示「已经作为项目『xxx』添加过了」，`/api/repo-info` 返回 `occupiedBy` 由前端渲染。项目 id / 名称按文件夹名**预填**，可改 | 否 |
 | **S3 各个角色** | 「这套工具用四个角色分工干活，给它们各配一个模型和『想多久』。用推荐配置即可」 | **先只选工具**（四个角色统一同一个）；选完展开「服务商 / 模型 / 思考强度」——**不动就是推荐值，点「下一步」即保存** | `GET /api/harness-models` 探一次：**读不到就算没有**（工具启动并登录后才读得到），给一条蓝色高亮提示 + 一个蓝色 ↻ 刷新标（点了重拉清单）；**换工具只重拉清单、不推倒重画面板（免得屏闪）**。角色名后不带中文别称，介绍收在**蓝色圆圈问号**里 hover 才展开 | 否 |
 | **S4 创建机器人** | 「要在飞书里用，得先有个‘机器人’。这一步去飞书自己的后台把它建出来，回来把 App ID 和 App Secret 填上」 | 按图解在开放平台建应用 + 加机器人能力，回来填凭据 → 点 **「检测机器人信息」** → 成功右边**绿字显示机器人名称**，随即 `POST /api/projects` 写盘 | 新端点 `POST /api/onboard/bot-info`（凭据探 `bot/v3/info` 的 `app_name`，退回 `application.get`）：**兼作凭据校验与同机器人查重**（`appId` 已被别的项目用掉就当场拦下） | 否 |
-| **S5 补权限与事件** | 「机器人要能收发消息、点按钮、被拉进群，得给它开好权限、订事件」 | 对着清单在开放平台勾权限 / 订事件 / 订回调，回来点「重新检测」 | **进这一步自动查**（`POST /api/onboard/check-permissions`，不依赖已连接的通道）：**只列还缺的权限**，且**只显示中文名与用处**（不出现 `im:` 那些代码名）；事件 / 回调接口查不可靠，只把中文名列出来对照。**没有「看完整清单」按钮**。清单来源同权限闸门（**11 项必检 scope + 3 项事件 + 1 项回调**） | 否 |
+| **S5 补权限与事件** | 「机器人要能收发消息、点按钮、被拉进群，得给它开好权限、订事件」 | 顶部带「飞书开发者后台」链接；对着清单在开放平台勾权限 / 订事件 / 订回调，回来点「重新检测」 | **进这一步自动查**（`POST /api/onboard/check-permissions`，不依赖已连接的通道）：查的是**这一遍刚填的机器人 `appId`**（不是默认项目，避免查成旧机器人）；**权限 + 能查到的事件 / 回调都只列缺的**，事件与回调查不到才退回对照清单；名称与飞书后台显示对齐。清单来源同权限闸门（**11 项必检 scope + 3 项事件 + 1 项回调**） | 否 |
 | **S6 建群 + 把机器人拉进群** | 「所有项目的机器人都拉进**同一个群**：群是你和 AI 团队待的地方」 | 建一个飞书群，把机器人拉进去，点 **「我拉好了，开始初始化任务吧」** | `im.chat.member.bot.added_v1` 一到、`project.json.larkChatId` 写入即打勾；拉群要重启后才确认得到，故按钮同时记一笔 `onboard.json` 的 `groupAck` | 否 |
 | **S7 完成（重启）** | 「点下面的按钮重启服务，之后回到飞书 @ 机器人就能开工」 | 点「重启并开始使用」 | 复用 `/api/restart`；卡片同时高亮面板右上「↻ 重启」（`TARGETS.finish = '#restart'`） | 否 |
 | **S8 认识这套工具（放最末尾）** | 「最后看一眼：这套工具怎么用，以后改设置 / 加仓库 / 看指令去哪」 | 看一遍即可 | 高亮指向面板顶栏「? 指令」（`TARGETS.welcome = '#help'`） | 否 |
@@ -219,11 +219,11 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 - 只读聚合端点 `GET /api/onboard/state`（`server.ts`）：一次性返回「步骤完成度 + 四个角色的解释 + 截图清单 + 权限清单 + 项目现状」，内部只读配置，**不写任何文件**；**不把 `appSecret` 带出服务端**（只给 `hasSecret` 布尔）。
 - `POST /api/onboard/ack`：合并写 `data/onboard.json`（`lastStep` 只接受合法步骤 id）。
 - `POST /api/onboard/test-provider`：尽力而为拿服务商自己的 `/models` 探一次（失败不抛，只回 `ok:false` + 原因）。
-- `POST /api/onboard/check-permissions`：引导第二步的权限预检 —— 用默认项目的 `appId` / `appSecret`（**不出服务端**）直接打飞书三个只读接口，回 `{ok, result}`；数据源不支持回 501，无凭据回 400，查询失败只回原因、不抛。真实 HTTP 实现在 `src/lark/client.ts` 的 `inspectCredentialsPermissions()`，与 `RealLarkBotClient` 共用同一份「取 token / 拉 scope / 拉订阅」实现。
+- `POST /api/onboard/check-permissions`：引导第二步的权限预检 —— 用「当前这个机器人」的 `appId` / `appSecret`（**不出服务端**）直接打飞书只读接口，回 `{ok, result}`；当前项目取 `ack.projectId`（`POST /api/projects` 成功后自动写入），也接受请求体 `{appId}` 指定；都取不到才退回默认项目。数据源不支持回 501，无凭据回 400，查询失败只回原因、不抛。真实 HTTP 实现在 `src/lark/client.ts` 的 `inspectCredentialsPermissions()`：权限取「应用信息 + 最新版本」两边并集（防应用信息滞后导致反复误报缺权限），事件取 `event_infos`、回调取版本/安装列表里有就用的订阅字段。
 - `POST /api/onboard/bot-info`：引导第 4 步「检测机器人信息」—— 用请求体里的 `appId` / `appSecret` 探一次飞书（`bot/v3/info` 的 `app_name`，退回 `application.get` 的 `app_name`），回 `{ok, name, duplicate}`；`duplicate` 是同一 `appId` 已被哪个项目占用（`findProjectUsingAppId` 现已导出复用）。数据源不支持回 501，缺参数回 400，凭据错只回原因不抛。
 - 文件夹选择器（`pick-dir.ts`）：Windows 从 `FolderBrowserDialog`（老式树形）换成 **`OpenFileDialog` 选文件夹**的通行做法 —— 现代文件浏览器形态（面包屑 / 侧栏 / 搜索框）；回传仍是 base64(UTF-8)，中文路径不过控制台代码页。
 - 飞书段**拆成两步**（`onboard.ts` 的 `ONBOARD_STEPS` 与 `guide.ts` 的 `STEPS`）：`feishu`（建机器人、填 App ID / Secret、创建项目）与 `permissions`（补权限与事件）。`permissions` 的完成判定落 `data/onboard.json` 的 `permissionsOk`（或通道侧实时 `permissionStatus.ok`）；建群那一步的「我拉好了」落 `groupAck`。
-- `src/lark/permissions.ts` 必检清单新增 **`im:message:recall`**（撤回消息，`/stop` 回退要用）与事件 **`im.message.recalled_v1`**（消息被撤回 = 回滚本任务）。
+- `src/lark/permissions.ts` 必检清单里有事件 **`im.message.recalled_v1`**（消息被撤回 = 回滚本任务）。**`im:message:recall` 已于 2026-12-15 移出必检**：飞书「撤回消息」接口允许 `im:message` / `im:message:recall` / `im:message:send_as_bot` 任一权限调用，而 `send_as_bot` 已在必检里；单列它会让应用信息接口一旦滞后就永远误报缺权限。
 - `GET /onboard/asset/<file>`：引导截图；**只认白名单文件名、只本机回环**，缺文件回 404（页面显示占位框）。
 - `data/onboard.json`：只存不可推导的 ack 布尔与 `lastStep`。
 - `start(windows用户点击这个运行).bat` / `start.sh` / `start(MacOS用户点击这个运行).command`（后者把参数转发给 `start.sh`）：安装阶段 —— **检测缺 Node / 依赖 → 装（当前模拟）→ 再 `npm start`**；模式用**启动参数** `-auto`（默认，只处理缺的）/ `-mock`（预览，一律当作缺）/ `-real`（真实安装），**不用环境变量**。
@@ -251,11 +251,11 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 3. **是否阻塞**：服务商 / 模型 / 飞书 / 建群**可跳过**——但「跳过飞书」只是把向导停在那一步，因为项目必须绑定机器人才能创建（**已定**）。
 4. **角色命名**：**保留英文原名** `router/planner/worker/memory`，每个都附一段中文解释（**已定**，见 §5）。
 5. **飞书那段**：**配截图**（用户提供），放在 `docs/assets/onboarding/`，文件名见 §11（**已定**）。
-6. **飞书段拆两步 + 撤回权限/事件（2026-12-12 定）**：把「建机器人（填凭据）」与「补权限、订事件」拆成两步；权限清单加 `im:message:recall`、事件清单加 `im.message.recalled_v1`；第二步用凭据直接预检，**只让用户补缺的那几项**（**已定**）。
+6. **飞书段拆两步 + 撤回事件（2026-12-12 定）**：把「建机器人（填凭据）」与「补权限、订事件」拆成两步；事件清单加 `im.message.recalled_v1`；第二步用凭据直接预检，**只让用户补缺的那几项**（**已定**）。`im:message:recall` 曾一并加入，2026-12-15 移出必检（见下）。
 7. **引导文案集中成一份文档（2026-12-12 定）**：把引导里所有面向用户的文字抽到 `docs/onboarding-copy.md`，用户直接改这一份，改完据此回填代码（**已定**）。
 8. **互动与观感（2026-12-12 定，用户 `t7`）**：文件夹选择器换「高级」那个（现代文件浏览器）；harness 读不到订阅模型就给高亮提示 + 蓝色刷新标（并**换工具只重拉清单、不重画面板**，免得屏闪）；角色页去掉「推荐 / 保存」按钮（打开即推荐、点下一步即保存）、角色名不带中文别称、介绍收进问号 hover；思考强度只留四档；「创建项目」改名「检测机器人信息」并**绿字显示机器人名**、同 `appId` **查重**；权限页进来自动检测、**只列缺的**、**只给中文名**、去掉完整清单；**整条引导一步都不给跳过**；建群按钮改「我拉好了，开始初始化任务吧」；第 7 步指向「↻ 重启」、第 8 步指向「? 指令」（**已定**）。
 9. **扩围与补漏（2026-12-13 定，用户 `t9`）**：
-   - **`im:message:recall` 保留必检**（撤回消息）—— 反正都得去开；一步不跳，没开就卡在第 5 步（**已定**）。
+   - **`im:message:recall` 移出必检（2026-12-15 改）**：撤回接口允许 `send_as_bot` 调用它；单列该权限会在应用信息接口滞后时永远误报，用户怎么开都过不去。
    - **手动新建项目也检测机器人 + 查重**：新建弹层加「检测机器人信息」按钮（与引导同一个 `POST /api/onboard/bot-info`），成功后绿字显示机器人名；**项目名称**与 **appId** 撞车都在 `createProjectConfig` / `saveProjectEdit` 当场报 `conflict`（**已定**）。
    - **`start.sh` / `start(MacOS用户点击这个运行).command` 与 bat 对齐**：安装阶段的输出格式与 bat 一致（`准备中…` / `下载中 [====  ] 80%` / `下载完成（模拟）`），装 node / git / 依赖的能力本就与 bat 相同（**已定**）。
    - **修好「第 3 步连工具选项都没有」**：`guide.ts` 里 `var hintEl = null` 少了个分号，后一行以 `[` 开头，被 ASI 解析成 `null[...]` 的取值 → `TypeError` 吞在 `.catch` 里，整块 render 中断。已补分号，并新增**真实 DOM 渲染测试**（`tests/panel/guide-render.test.ts`，happy-dom）盯住这类问题（**已定**）。
@@ -269,6 +269,7 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 - **离线（引导拆两步，2026-12-12）**：`tests/panel/onboard-state.test.ts` 增「填了凭据但没检测权限 → 下一步 permissions」「检测通过（`permissionsOk`）才完成」两例；`tests/lark/credential-permissions.test.ts` 覆盖凭据级预检（缺项如实列出 / 全齐通过 / 凭据错不抛）；`tests/panel/onboard-route.test.ts` 增 `check-permissions` 的 501 / 400 / 200 与「不透出密钥」。`npx tsc --noEmit` 退出码 0。
 - **离线（互动与观感，2026-12-12，`t7`）**：`tests/panel/pick-dir.test.ts` 断言 Windows 用 `OpenFileDialog`（不再是 `FolderBrowserDialog`）；`tests/panel/onboard-route.test.ts` 断言引导脚本里**没有**「跳过这一步」、有 `/api/onboard/bot-info` 与 `onb-q` / `onb-refresh`，并新增 `bot-info` 的 501 / 400 / 200 与查重；`tests/lark/credential-permissions.test.ts` 增 `checkBotCredentials`（bot 接口优先 / 退回 `application.get` / 凭据错抛）；`tests/panel/onboard-state.test.ts` 增 `groupAck` 一例。`npx tsc --noEmit` 退出码 0；`npx vitest run tests/panel tests/lark/credential-permissions.test.ts tests/lark/permissions.test.ts` **226 例全绿**。**界面未做人工渲染走查**（环境里装不上浏览器 / 端口被真机占着）。
 - **真实 DOM 渲染测试（2026-12-13 新增，`t9`）**：`tests/panel/guide-render.test.ts`（happy-dom，`@vitest-environment happy-dom`）把 `GUIDE_JS` 真跑一遍：第 3 步必须画得出 3 个工具选项、选中后展开 4 张角色卡且名字右边有问号、第 4 步的按钮叫「检测机器人信息」、整条引导没有「跳过这一步」。**它当场抓出了 `var hintEl = null` 少分号导致 `null['codex']` 的 `TypeError`**（就是用户报的「第 3 步连选项都没有」）。同轮 `tests/panel/projects.test.ts` 增同名 / 改名冲突两例，`start.sh` 的模拟下载输出按 bat 的格式对齐（`准备中…` / `下载中 [====  ] 80%` / `下载完成（模拟）`）。`npx tsc --noEmit` 退出码 0；`npx vitest run tests/panel tests/lark/...` **232 例全绿**。
+- **权限检测与引导提示（2026-12-15）**：`tests/lark/credential-permissions.test.ts` 增三例 —— 应用信息滞后时用**所有版本**的 `scopes` 补上、版本带回调订阅时按实际订阅判定、卡片回调混在事件清单里也能识别；`tests/panel/onboard-route.test.ts` 增三例 —— 优先查 `ack.projectId`（不是默认项目）、请求体 `appId` 指定检测对象、数据源给假凭据时（预览）无落盘配置也能检测；`tests/panel/guide-render.test.ts` 增五例 —— 查询失败不得显示「都齐了」、事件/回调能检测时只列缺项、「企业级飞书账号」标红、缺项下方有「点右侧重新检测 / 发布版本」提示、第 5 步顶部有开发者后台链接。同时把 **`im:message:recall` 移出必检**（撤回接口允许 `send_as_bot` 调用它，单列会因应用信息滞后永远误报）。`npx tsc --noEmit` 退出码 0；`npx vitest run --exclude "tests/live/**"` **172 文件 / 1705 例（1 例跳过）、1704 例通过**。界面用 `src/panel/dev-preview.ts` 在本机 4400 端口实跑核对：第 5 步显示「还缺 2 项」（更新消息 + 消息撤回）与两句重新检测/发布提示；`?guide=feishu` 的「企业级飞书账号」为红色加粗；面板点「重连」后缺失权限**立即换成**「重连中，正在重新检测权限…」，模拟复查完成后变成「权限预检通过」。**真实飞书后台未走查**：事件订阅只能从已发布版本里读到，若确认已订阅仍报缺，按界面提示创建新版本并发布后再检测。
 - **脚本（已验证）**：`bash -n`（去掉 CRLF 后）退出码 0；`start(windows用户点击这个运行).bat` 在本机实跑 `无参数 / -mock / -real / -auto / -h` 五种入参，模式判定与 `-h` 用法输出都正确，并跑通「检测 → 模拟安装 → 起面板」；`start(MacOS用户点击这个运行).command` 已转发参数给 `start.sh`。
 - **下载地址与镜像（已验证）**：脚本装任何一项前都先探测官方地址，不通自动换国内镜像，并始终打印「下载地址 + 手动下载地址」。本机实测：`nodejs.org` / `registry.npmjs.org` 多次不可达、`git-scm.com` 可达；国内 `registry.npmmirror.com` / 清华 / 华为云源均 200，清华源最快（约 0.3 s），默认镜像选 `registry.npmmirror.com`。`-mock` 实跑输出已核对该逻辑（Node/依赖切了镜像、Git 走官方，两者都打印了手动地址）。
 - **不提专有名词**：安装输出与向导页不再出现 `harness`，只说「工具目前支持：codex、copilot(vs code)、zcode」——**2026-12-13 起脚本里那两行已删**，只在程序启动横幅里出现一次。
@@ -287,8 +288,8 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 | --- | --- | --- |
 | `feishu-1-entry.png` | S4 | 打开飞书开放平台 → 开发者后台 → 创建「企业自建应用」 |
 | `feishu-2-bot.png` | S4 | 「添加应用能力」勾上「机器人」 |
-| `feishu-3-scopes.png` | S5 | 「权限管理」里开通下面列出的权限 |
-| `feishu-4-events.png` | S5 | 「事件与回调」订阅下面列出的事件与回调 |
+| `feishu-3-scopes.png` | S5 | 开发者后台 → 左侧「权限管理」→「开通权限」（把上面列出的权限一次全部开通） |
+| `feishu-4-events.png` | S5 | 开发者后台 → 左侧「事件与回调」→「事件配置」→「添加事件」 |
 | `feishu-5-publish.png` | S5 | 创建版本并发布上线 |
 | `feishu-6-credentials.png` | S4 | 「凭证与基础信息」复制 App ID / App Secret |
 | `feishu-7-group.png` | S6 | 在飞书里新建一个群 |

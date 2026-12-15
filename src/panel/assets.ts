@@ -473,6 +473,8 @@ const harnessMessages = new Map();
 // 服务商 / 模型登记情况；null = 还没问到（按「可添加」处理，读不到不误挡）
 let modelRegistry = null;
 const flash = new Map();
+// 点「重连」后先藏掉旧的权限结果，等新一次检查（checkedAt 变新）再显示，用户才看得出刷新了
+const reconnectPending = new Map();
 const tasksByProject = new Map();
 const taskErrors = new Map();
 const tasksLoading = new Set();
@@ -514,6 +516,17 @@ function reconnectControls(row) {
     btn.disabled = true;
     note.className = 'btn-note';
     note.textContent = '重连中…';
+    // 立刻把旧的「缺失权限」藏掉：不然用户不知道到底刷新没有
+    const startedAt = Date.now();
+    reconnectPending.set(row.id, startedAt);
+    if (lastSnapshot) render(lastSnapshot);
+    setTimeout(() => {
+      // 连不上 / 一直没回来复查：20 秒后恢复显示最后一次结果，别永远卡在「重连中」
+      if (reconnectPending.get(row.id) === startedAt) {
+        reconnectPending.delete(row.id);
+        if (lastSnapshot) render(lastSnapshot);
+      }
+    }, 20000);
     fetch('/api/channels/' + encodeURIComponent(row.id) + '/reconnect', { method: 'POST' })
       .then(async (res) => {
         const body = await res.json().catch(() => ({}));
@@ -526,9 +539,11 @@ function reconnectControls(row) {
         note.textContent = '已触发重连，等待状态更新';
       })
       .catch((err) => {
+        reconnectPending.delete(row.id);
         flash.set(row.id, { text: '失败：' + err.message, ok: false });
         note.className = 'btn-note bad';
         note.textContent = '失败：' + err.message;
+        if (lastSnapshot) render(lastSnapshot);
       })
       .finally(() => {
         btn.disabled = false;
@@ -2097,8 +2112,16 @@ function renderCard(row) {
     card.append(alert);
   }
 
-  const perms = channel.permissions;
-  if (perms) {
+  const perms = channel && channel.permissions;
+  // 点过「重连」但还没拿到新一次检查结果时，旧结果先不显示，避免用户以为没刷新
+  const pendingAt = reconnectPending.get(row.id);
+  const waitingRecheck = pendingAt !== undefined && !(perms && perms.checkedAt > pendingAt);
+  if (waitingRecheck) {
+    card.append(el('div', 'scopes', '重连中，正在重新检测权限…'));
+  } else if (pendingAt !== undefined) {
+    reconnectPending.delete(row.id);
+  }
+  if (!waitingRecheck && perms) {
     if (perms.error) {
       card.append(el('div', 'scopes', '权限预检失败：' + perms.error + '（修好凭据/网络后点「重连」或刷新）'));
     } else {

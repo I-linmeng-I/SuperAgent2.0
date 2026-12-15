@@ -191,7 +191,7 @@ export const ONBOARD_SCREENSHOT_DIR = path.join('docs', 'assets', 'onboarding')
 export const ONBOARD_SCREENSHOTS: readonly OnboardScreenshot[] = [
   { id: 'feishu-entry', file: 'feishu-1-entry.png', caption: '第一步：登录企业级账号，进「开发者后台」' },
   { id: 'feishu-bot', file: 'feishu-2-bot.png', caption: '第二步：创建飞书「智能体」应用' },
-  { id: 'feishu-scopes', file: 'feishu-3-scopes.png', caption: '进入「权限管理」，把下面列出的权限一次全部开通' },
+  { id: 'feishu-scopes', file: 'feishu-3-scopes.png', caption: '进入「权限管理」，把上面列出的权限一次全部开通' },
   { id: 'feishu-events', file: 'feishu-4-events.png', caption: '进入「事件与回调」，订阅下面列出的事件与回调' },
   { id: 'feishu-publish', file: 'feishu-5-publish.png', caption: '创建版本并发布上线' },
   { id: 'feishu-credentials', file: 'feishu-6-credentials.png', caption: '第三步：复制 App ID 与 App Secret' },
@@ -218,6 +218,14 @@ export interface OnboardAck {
   groupAck?: boolean
   /** 上次停留的步骤（用于「接着上次继续」） */
   lastStep?: OnboardStepId
+  /**
+   * 这一遍引导正在配置的项目 id。
+   *
+   * 多项目时**必须**靠它定位「当前机器人」：用户后来加的仓库不是默认项目，
+   * 权限检测若查默认项目就会一边误报缺权限、一边把旧机器人当成齐全。
+   * 由 `POST /api/projects` 成功后自动写入；项目被删掉时读取端会自动退回默认项目。
+   */
+  projectId?: string
 }
 
 /** 判定的输入：全部由服务端读好配置后喂进来，本函数不碰 IO */
@@ -339,6 +347,9 @@ function sanitizeAck(raw: unknown): OnboardAck {
   if (source.finish === true) ack.finish = true
   if (source.permissionsOk === true) ack.permissionsOk = true
   if (source.groupAck === true) ack.groupAck = true
+  if (typeof source.projectId === 'string' && source.projectId.trim()) {
+    ack.projectId = source.projectId.trim()
+  }
   if (source.provider === 'subscription' || source.provider === 'byok') ack.provider = source.provider
   const lastStep = normalizeStepId(source.lastStep)
   if (lastStep) ack.lastStep = lastStep

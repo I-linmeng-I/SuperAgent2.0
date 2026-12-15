@@ -424,6 +424,27 @@ function normalizeHarness(value: unknown, fallback: HarnessKind = 'copilot'): Ha
   return value
 }
 
+/**
+ * 读项目绑定的飞书凭据（原文）。只给服务端内部（引导权限预检）用，不经过面板视图，
+ * 因此不会被 `maskSecret` 打码、也不会出现在任何响应里。
+ */
+export async function readProjectCredentials(
+  dataDir: string,
+  projectId: string,
+): Promise<{ appId: string; appSecret: string } | undefined> {
+  let raw: Record<string, unknown>
+  try {
+    const id = assertSafeProjectId(projectId)
+    raw = await readJsonFile(projectFileOf(dataDir, id), `项目 "${id}" 不存在`)
+  } catch {
+    return undefined
+  }
+  const appId = typeof raw.appId === 'string' ? raw.appId.trim() : ''
+  const appSecret = typeof raw.appSecret === 'string' ? raw.appSecret.trim() : ''
+  if (!appId || !appSecret) return undefined
+  return { appId, appSecret }
+}
+
 export async function readProjectEditView(dataDir: string, projectId: string): Promise<ProjectEditView> {
   const id = assertSafeProjectId(projectId)
   const raw = await readJsonFile(projectFileOf(dataDir, id), `项目 "${id}" 不存在`)

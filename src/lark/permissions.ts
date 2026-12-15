@@ -7,14 +7,16 @@ import type {
 
 export const REQUIRED_SCOPES: PermissionScopeSpec[] = [
   { scope: 'im:message:readonly', description: '获取单聊、群组消息', required: true },
-  { scope: 'im:message.group_msg', description: '获取群组中非@机器人消息', required: true },
+  { scope: 'im:message.group_msg', description: '获取群组中所有消息（敏感权限）', required: true },
   { scope: 'im:message.group_at_msg:readonly', description: '获取群组中用户@机器人消息', required: true },
   { scope: 'im:message.p2p_msg:readonly', description: '读取用户发给机器人的单聊消息', required: true },
   { scope: 'im:chat:read', description: '查看群信息', required: true },
   { scope: 'im:resource', description: '获取与上传图片或文件资源', required: true },
   { scope: 'im:message:send_as_bot', description: '以应用的身份发消息', required: true },
   { scope: 'im:message:update', description: '更新消息', required: true },
-  { scope: 'im:message:recall', description: '撤回消息（撤回机器人自己发出的消息，/stop 回退要用）', required: true },
+  // 撤回消息（im:message:recall）不再单列为必检：飞书「撤回消息」接口允许
+  // im:message / im:message:recall / im:message:send_as_bot 任一权限调用，
+  // 而 send_as_bot 已在必检里。之前把它单列，应用信息接口一旦滞后就会永远误报缺权限。
   { scope: 'cardkit:card:read', description: '获取卡片信息', required: true },
   { scope: 'cardkit:card:write', description: '创建与更新卡片', required: true },
 ]
@@ -33,17 +35,17 @@ export const OPTIONAL_SCOPES: PermissionScopeSpec[] = [
 export const REQUIRED_EVENTS: PermissionEventSpec[] = [
   {
     event: 'im.message.receive_v1',
-    description: '接收用户发给机器人的消息（机器人对话的基础）',
+    description: '接收消息（机器人对话的基础）',
     required: true,
   },
   {
     event: 'im.chat.member.bot.added_v1',
-    description: '机器人被拉进群（首次绑定项目群依赖它）',
+    description: '机器人进群（首次绑定项目群依赖它）',
     required: true,
   },
   {
     event: 'im.message.recalled_v1',
-    description: '消息被撤回（用户撤回首条消息 = 回滚本任务）',
+    description: '消息撤回（用户撤回首条消息 = 回滚本任务）',
     required: true,
   },
 ]
@@ -52,7 +54,7 @@ export const REQUIRED_EVENTS: PermissionEventSpec[] = [
 export const REQUIRED_CALLBACKS: PermissionEventSpec[] = [
   {
     event: 'card.action.trigger',
-    description: '卡片按钮回调（批准/打回、重试等操作）',
+    description: '卡片回传交互回调（批准/打回、重试等按钮点击）',
     required: true,
   },
 ]

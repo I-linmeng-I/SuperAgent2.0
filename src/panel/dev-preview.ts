@@ -129,6 +129,32 @@ const source: PanelDataSource = {
   },
   reconnect: async (projectId) => {
     console.log(`[dev-preview] 触发重连：${projectId}`)
+    // 模拟「连上后重新查一遍权限」：1.2 秒后把 checkedAt 变新并清空缺失，
+    // 面板据此把「重连中…」换成本次检查结果
+    const state = states.find((row) => row.projectId === projectId)
+    if (!state) return
+    setTimeout(() => {
+      if (state.permissions) {
+        state.permissions = {
+          ...state.permissions,
+          ok: true,
+          checkedAt: Date.now(),
+          missingRequired: [],
+          missingOptional: [],
+          missingEvents: [],
+          missingCallbacks: [],
+        }
+      }
+      for (const listener of previewListeners) {
+        listener({
+          type: 'status_changed',
+          projectId,
+          previousStatus: state.status,
+          snapshot: state,
+          timestamp: Date.now(),
+        })
+      }
+    }, 1200)
   },
   clearChannelError: (projectId) => {
     const state = states.find((row) => row.projectId === projectId)
@@ -200,9 +226,11 @@ const source: PanelDataSource = {
       : [{ id: 'GLM-5.4', name: 'GLM-5.4' }, { id: 'GLM-5.3', name: 'GLM-5.3' }],
   // 假机器人信息：只为证明「检测 → 绿字显示名字」这条通路
   checkBotCredentials: async (appId: string) => ({ appId, name: '演示机器人' }),
-  // 假权限预检：故意缺「撤回消息」权限与「消息被撤回」事件，演示「只让用户补缺的」
+  // 假凭据：预览没有 data/config.json，也必须能走一遍「按 appId 检测权限」的流程（F9）
+  readProjectCredentials: async () => ({ appId: 'cli_demo_preview', appSecret: 'preview-secret' }),
+  // 假权限预检：故意缺「更新消息」权限与「消息撤回」事件，演示「只让用户补缺的」
   checkPermissionsByCredentials: async () => {
-    const granted = REQUIRED_SCOPES.map((spec) => spec.scope).filter((s) => s !== 'im:message:recall')
+    const granted = REQUIRED_SCOPES.map((spec) => spec.scope).filter((s) => s !== 'im:message:update')
     const events = REQUIRED_EVENTS.map((spec) => spec.event).filter((e) => e !== 'im.message.recalled_v1')
     const callbacks = REQUIRED_CALLBACKS.map((spec) => spec.event)
     const scopes = previewScopes(granted)
