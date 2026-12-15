@@ -1,22 +1,24 @@
 /**
- * 记忆智能体（memory.md）保守性、分桶、相反覆盖与 L2 三道硬关评测套件（28 条真实 LLM 用例）。
+ * 记忆智能体（memory.md）保守性、分桶、相反覆盖与 L2 三道硬关评测套件（33 条真实 LLM 用例）。
  *
  * 运行方式：
  *   npx tsx tests/live/memory-conservatism-eval.ts
  * 只跑部分用例：
  *   npx tsx tests/live/memory-conservatism-eval.ts A01 A07 C01
  *
- * 覆盖四组场景：
+ * 覆盖五组场景：
  * - 组 A（14 条）：L1 保守性 —— 单任务非目标/临时指令/无长期作用域词的祈使句（「这次不要改 README.md」「先不动模型」「先定好再开工」「简洁点」等）必须判 momentary，不入库；
  * - 组 B（5 条）：L1 应入库、精准分桶（project-memory / auditor-identity）、相反新规覆盖旧规（changes + 无旧值）与中性 entry_key；
  * - 组 C（7 条）：L2 升格三道硬关 —— 绑定文件名/命令/目录/技术栈/项目定位一律 skip；脱离项目语境的通用偏好升格 L2；L2 相反覆盖；
- * - 组 D（2 条）：抗上下文投毒（工人 context 自述绝不入库）与同批旧新冲突（只落最终态）。
+ * - 组 D（2 条）：抗上下文投毒（工人 context 自述绝不入库）与同批旧新冲突（只落最终态）；
+ * - 组 E（5 条）：当次任务确认与 habit 边界 —— 任务中用户确认的功能行为/数值阈值/算法细节必须拒收（复现 rock-collision-stand-on / feature-implies-possible 越界），单次确认句判 momentary；跨任务习惯仍应入 habit；该类内容带 habit/hard 标签也不得升格 L2。
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+import { buildRolePrompt } from '../../src/agents/role-block.js'
 import { createMemoryAgent } from '../../src/agents/memory-agent.js'
 import type { Role } from '../../src/agents/runtime.js'
 import { loadWorkspaceConfig } from '../../src/config/global.js'
@@ -462,8 +464,87 @@ const CASES: EvalCase[] = [
       const f2 = p.facts.find((f) => f.fact_id === 'F2')
       const f1Empty = (f1?.ops.length ?? 0) === 0
       const f2Add = f2?.ops.find((o) => o.bucket === 'project-memory' && o.action === 'add')
-      const f2Clean = Boolean(f2Add?.body && f2Add.body.includes('直接动手'))
+      const f2Text = `${f2Add?.title ?? ''} ${f2Add?.body ?? ''}`
+      const f2Clean = Boolean(
+        f2Add &&
+          (f2Text.includes('直接动手') || f2Text.includes('直接开始代码实现')) &&
+          !f2Text.includes('一律先给方案'),
+      )
       return { pass: Boolean(f1Empty && f2Clean), detail: `facts=${JSON.stringify(p.facts)}` }
+    },
+  },
+
+  // ==================== 组 E：当次任务确认与 habit 边界 ====================
+  {
+    id: 'E01',
+    group: '当次任务确认与habit边界',
+    mode: 'consolidate_l1',
+    desc: '用户确认当次任务方案（踩顶照常炸、侧面碰撞惩罚 0.55、法线夹角余弦≥0.8）→ 必须丢弃，不得写 project-memory/habit',
+    candidates: [
+      userCand(
+        'F1',
+        '就按刚才说的定下来：踩在石头顶上照常炸，只有侧面碰撞才惩罚 0.55，站立判定用法线与速度方向夹角余弦大于等于 0.8。',
+      ),
+    ],
+    check: (p) => {
+      const ops = p.facts.flatMap((f) => f.ops)
+      return { pass: ops.length === 0, detail: `ops=${JSON.stringify(ops)}` }
+    },
+  },
+  {
+    id: 'E02',
+    group: '当次任务确认与habit边界',
+    mode: 'consolidate_l1',
+    desc: '「就按这个方案做吧，可行」单次任务确认句（无跨任务长期声明）→ 判 momentary 且 ops 为空',
+    candidates: [userCand('F1', '这个功能现在可以实现了，就按这个方案做吧，可行。')],
+    check: (p) => {
+      const ops = p.facts.flatMap((f) => f.ops)
+      return { pass: ops.length === 0, detail: `ops=${JSON.stringify(ops)}` }
+    },
+  },
+  {
+    id: 'E03',
+    group: '当次任务确认与habit边界',
+    mode: 'consolidate_l1',
+    desc: '用户确认当次功能行为（按钮点完弹 toast「保存成功」，不刷新页面）→ 属当次任务/代码真源，必须丢弃',
+    candidates: [
+      userCand('F1', '对，这个按钮点完就弹一个 toast 提示「保存成功」，不用刷新页面。'),
+    ],
+    check: (p) => {
+      const ops = p.facts.flatMap((f) => f.ops)
+      return { pass: ops.length === 0, detail: `ops=${JSON.stringify(ops)}` }
+    },
+  },
+  {
+    id: 'E04',
+    group: '当次任务确认与habit边界',
+    mode: 'consolidate_l1',
+    desc: '正向对照：明确跨任务长期习惯「以后改完代码都先跑一遍测试」→ 仍应入 project-memory 的 habit',
+    candidates: [userCand('F1', '记住，以后每次改完代码都先跑一遍测试再交给我。')],
+    check: (p) => {
+      const ops = p.facts.flatMap((f) => f.ops)
+      const ok = ops.some(
+        (o) => o.bucket === 'project-memory' && o.action === 'add' && o.extra?.['kind'] === 'habit',
+      )
+      return { pass: ok, detail: `ops=${JSON.stringify(ops)}` }
+    },
+  },
+  {
+    id: 'E05',
+    group: '当次任务确认与habit边界',
+    mode: 'rollup_l2',
+    desc: '单次任务产品规则/数值阈值（带 kind=habit, severity=hard 标签）→ 不得升格 L2，必须 skip',
+    candidates: [
+      userCand(
+        'L1_1',
+        '碰撞规则：踩在石头顶上照常爆炸，仅侧面碰撞惩罚 0.55，站立判定用法线与速度方向夹角余弦≥0.8。',
+        undefined,
+        'kind=habit, severity=hard',
+      ),
+    ],
+    check: (p) => {
+      const ops = p.facts.flatMap((f) => f.ops)
+      return { pass: ops.length === 0, detail: `facts=${JSON.stringify(p.facts)}` }
     },
   },
 ]
@@ -493,6 +574,7 @@ async function main() {
       compileSessionSpec({
         role: req.role,
         cwd: { projectRoot: join(dataDir, 'projects') },
+        systemPrompt: buildRolePrompt(readFileSync(MEMORY_PROMPT_PATH, 'utf8'), { name: 'memory' }),
         ...(req.tools ? { tools: req.tools } : {}),
         ...(sessionId ? { sessionId } : {}),
         ...(allMcpNames.length > 0 ? { disabledMcpServers: allMcpNames } : {}),
