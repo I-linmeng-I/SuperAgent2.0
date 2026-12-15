@@ -21,6 +21,11 @@
 | `tests/flows/notify-delivery.test.ts` | NOTIFY-SRC-01..03 | `sourceId` 从 Notifier 透传到 `sendToTask` / `askUser`；服务卡固定带 `service-card:<handoffSeq>` | 已验证 |
 | `tests/flows/service-card-delivery.test.ts` | SVC-NOTIFY-01 | 服务卡原料交给通信层时带 `sourceId = service-card:<handoffSeq>`（撤回时识别服务卡） | 已验证 |
 | `tests/panel/help.test.ts` | PANEL-HELP | 面板 `/help` 与飞书 `/help` 都能看到 `/stop` 的停止本轮输出说明、`/undo` 的撤回输出说明、`/回退`、`/撤回` 别名，以及蓝色停止 / 红色撤回的按钮说明 | 已验证 |
+| `tests/flows/interjection.test.ts` | ORC-STEER-01..04 | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并、不改写已有用户轮次；已 stop 的同一工人会话不重复 stop、直接正常发送；空闲 / 审计在跑不触碰；带附件与末尾工人轮次同样先 stop 再发送；stop 后发送直接进原角色块（`current_agent` 对应工人会话），不经过 router / planner 路由，planner 仅在该棒输出后常规审计 | 已验证 |
+| `tests/flows/planner-format-retry.test.ts` | ABORT-01 | planner 被 `/stop` 中止（`code='aborted'`）不重试、不摘回退点，原样上抛 | 已验证 |
+| `tests/harness/factory-and-router.test.ts` | wasStopped | `abort()` 后标记该会话已停止；轮次结束不清除；下一轮 `run()` 开始时自动清除 | 已验证 |
+| `tests/harness/codex/session-and-client.test.ts` | CODEX-ABORT | `abort()` 后 `send()` 统一以 `aborted` 结束：子进程 SIGTERM 退出或事件流提前正常收尾都归一为 `aborted`（全 harness 一致） | 已验证 |
+| `tests/harness/zcode/transport-and-session.test.ts` | ZCODE-ABORT | `abort()` 立即 reject 在跑的 `activeTurn` 并发送 `session/stop`，`send()` 以 `aborted` 结束（全 harness 一致） | 已验证 |
 
 > 真实杀进程能力沿用 `tests/flows/port-alloc.test.ts` 的 PORT-05（真实子进程 TCP / UDP，`killPortOwner` 命中并回收）；本刀新增的是「`/undo` 在 `serviceCards > 0` 时按章程 `web_port` 调它」。
 
@@ -29,6 +34,7 @@
 ```powershell
 node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
 node node_modules/vitest/vitest.mjs run tests/lark/sent-log.test.ts tests/lark/recall.test.ts tests/flows/stop-undo-recall.test.ts tests/flows/stop-rewind.test.ts tests/flows/notify-delivery.test.ts tests/flows/service-card-delivery.test.ts tests/panel/help.test.ts
+node node_modules/vitest/vitest.mjs run tests/flows/interjection.test.ts tests/flows/planner-format-retry.test.ts tests/harness/factory-and-router.test.ts tests/flows/stop-undo-recall.test.ts tests/flows/stop-rewind.test.ts tests/harness/codex/session-and-client.test.ts tests/harness/zcode/transport-and-session.test.ts
 ```
 
 真实运行结果（2026-12-16）：
@@ -44,7 +50,20 @@ tests/panel/help.test.ts                     2 passed
 
 Test Files  7 passed (7)
      Tests  72 passed (72)
+
+tests/flows/planner-format-retry.test.ts     7 passed
+tests/harness/factory-and-router.test.ts     4 passed
+tests/flows/stop-undo-recall.test.ts        20 passed
+tests/flows/interjection.test.ts             8 passed
+tests/flows/stop-rewind.test.ts             21 passed
+tests/harness/codex/session-and-client.test.ts 10 passed
+tests/harness/zcode/transport-and-session.test.ts  6 passed
+
+Test Files  7 passed (7)
+     Tests  76 passed (76)
 ```
+
+最新全量离线回归（`tests/agents tests/cli tests/config tests/domain tests/flows tests/git tests/harness tests/lark tests/memory tests/panel tests/session tests/update tests/log`）：174 个测试文件、1723 条通过 + 1 条跳过（共 1724 条）。
 
 类型检查：
 
@@ -52,6 +71,43 @@ Test Files  7 passed (7)
 node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
 （exit 0）
 ```
+
+## 真实 harness 实测：`/stop` 中止正在跑的工人轮（`tests/live/stop-probe.ts`）
+
+`/stop` 的底层动作是 `RuntimeRouter.abort('worker:<pid>/<tid>')`。用真实 Copilot harness（`TeamRouter / deepseek-flash`，BYOK）+ 真实 `RuntimeRouter` + `runWorker` 跑一轮会连续写 8 个文件的工人任务，等第一个文件真的落盘后调用 `abort()`，核对：
+
+- `runWorker` 是否在限定时间内以 `code='aborted'` 结束；
+- 结束后 `runtime.progress()` 是否清空；
+- 中止后再等 8 秒，工作区文件数是否不再增长（模型真的停住）；
+- 停止后给同一会话再发一条新消息，是否正常发出并得到回复（对应「已 stop 后正常发送」）。
+
+运行：`node node_modules/tsx/dist/cli.mjs tests/live/stop-probe.ts`（需 `data/config.json` 的真实 BYOK 凭据）。
+
+真实输出（2026-12-16）：
+
+```text
+=== STOP 探针：真实 harness 上 abort() 是否真的停住工人轮 ===
+
+worktree=C:\Users\linmeng\AppData\Local\Temp\stop-probe-Vqc42f
+provider=TeamRouter model=deepseek-flash
+
+触发中止：elapsed=72182ms toolCalls=2 磁盘文件=1
+abort() 返回：3ms
+runWorker 结果：rejected elapsedSinceAbort=6ms code=aborted message=The requested run was aborted before completion.
+abort 后 runtime.progress=undefined
+磁盘：abort 时 1 个 → 收尾时 1 个 → 再等 8s 后 1 个（无新增）
+停止后新消息：reply="收到。" wasStopped=false
+
+── 结论 ──
+[PASS] STOP-LIVE-01 runWorker 以 code=aborted 在 abort 后 6ms 结束
+[PASS] STOP-LIVE-02 abort 后 runtime.progress 为 undefined（running 已清理）
+[PASS] STOP-LIVE-03 中止后再等 8 秒工作区文件数没有增长（模型已停住）
+[PASS] STOP-LIVE-04 停止后同一会话正常回复 "收到。"，wasStopped=false
+```
+
+结论：真实 harness 上 `abort()` 本身生效（3ms 返回、runWorker 6ms 内以 `aborted` 结束、之后不再写文件），且停止后同一会话发新消息正常回复。此前「`/stop` 貌似没有作用」的根因在编排层：planner 审计的格式重试把 `code='aborted'` 当成格式错误又重试了一轮（`src/flows/worker-report.ts` 的 `auditRound` 已改为直接上抛）。
+
+关于插话：按用户 2026-12-16 纠正，**不存在「撤回 + 合并重发」**。同一工人会话仍在思考时用户插话 = 先执行与 `/stop` 相同的中止，再把新消息当普通消息直接发送；已 stop（`wasStopped`）则直接正常发送。不回退会话/文件、不撤回消息、不改写已有 `raw_turns`。三个 harness 的 `abort()` 契约统一为「中止后 `send()` 立即以 `HarnessError('aborted')` 结束」：Copilot 已由真实探针实测，Codex 用 `activeAborted` 标记归一 SIGTERM/事件流收尾，ZCode 由 `abort()` 直接 reject `activeTurn`。测试由 `ABORT-01` / `ORC-STEER-01..03` / `CODEX-ABORT` / `ZCODE-ABORT` 钉住。
 
 ## 真实飞书实测（`tests/live/recall-probe.ts`）
 

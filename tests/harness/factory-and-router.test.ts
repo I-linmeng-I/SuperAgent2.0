@@ -185,4 +185,57 @@ describe('harness factory & RuntimeRouter 多 harness 路由', () => {
     await pending
     expect(router.hasRunning('p1')).toBe(false)
   })
+
+  it('wasStopped：abort 后标记该会话已停止，下一轮开始自动清除', async () => {
+    const store = new Map<string, string>()
+    const registry: SessionIdRegistry = {
+      find: (p, k) => store.get(`${p}:${k}`),
+      save: (p, k, id) => store.set(`${p}:${k}`, id),
+    }
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const blocking = fakeHandle('sess-stop', 'h')
+    blocking.send = async () => {
+      await gate
+      return { text: 'done', timedOut: false, elapsedMs: 1, toolCallCount: 0 }
+    }
+    const client: HarnessClient = {
+      ...fakeClient('stop'),
+      createSession: vi.fn(async () => blocking),
+      resumeSession: vi.fn(async () => blocking),
+    }
+
+    const router = new RuntimeRouter({
+      managers: client,
+      workers: client,
+      registry,
+      inferenceFor: (): InferenceSpec => inference,
+      compileSpec: (_req, sessionId) => ({
+        ...(sessionId ? { sessionId } : {}),
+        workingDirectory: process.cwd(),
+        availableTools: [],
+      }),
+    })
+
+    const key = 'worker:p1/t1'
+    const pending = router.run({ role: 'worker', projectId: 'p1', sessionKey: key, prompt: 'go' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(router.wasStopped(key)).toBe(false)
+
+    await router.abort(key)
+    expect(router.wasStopped(key)).toBe(true)
+    expect(router.wasStopped('worker:p1/t2')).toBe(false)
+
+    release()
+    await pending
+    // 轮次结束不自动清除：下一条消息到达前仍是「已 stop」状态
+    expect(router.wasStopped(key)).toBe(true)
+
+    await router.run({ role: 'worker', projectId: 'p1', sessionKey: key, prompt: 'again' })
+    // 新一轮开始 = 重新进入思考中
+    expect(router.wasStopped(key)).toBe(false)
+  })
 })

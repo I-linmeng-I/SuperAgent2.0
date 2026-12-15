@@ -378,6 +378,10 @@ export function wrapZCodeSession(opts: WrapZCodeSessionOptions): SessionHandle {
           }
         })
 
+        // 主动 abort 会先 reject turnPromise：提前挂一个兜底 catch，避免 sessionSend 尚未返回时
+        // 产生未处理拒绝告警（原来的 await turnPromise 仍会收到同一个拒绝）。
+        void turnPromise.catch(() => undefined)
+
         await transport.request(ZCODE_METHODS.sessionSend, {
           sessionId: currentSessionId,
           content: effectivePrompt,
@@ -462,6 +466,11 @@ export function wrapZCodeSession(opts: WrapZCodeSessionOptions): SessionHandle {
     },
 
     async abort(): Promise<void> {
+      // 与 Copilot / Codex 保持同一契约：调用方 abort 后，正在等待的 send() 立即以
+      // `HarnessError('aborted')` 结束，不依赖服务端是否回发 cancelled 事件。
+      const turn = activeTurn
+      activeTurn = undefined
+      turn?.reject(new HarnessError('aborted', 'ZCode turn cancelled'))
       try {
         await transport.request(ZCODE_METHODS.sessionStop, { sessionId: currentSessionId })
       } catch (error) {

@@ -131,9 +131,9 @@ export interface HarnessOptions {
   lastTurn?: {
     turnSeq: number
     createdAt: string
-    /** 正文（插话合并后断言用），缺省空串 */
+    /** 正文（断言用），缺省空串 */
     content?: string
-    /** 角色，缺省 `user`（末尾是工人轮时插话不回退重发） */
+    /** 角色，缺省 `user` */
     speakerRole?: 'user' | 'worker'
   }
   /** 运行时进度（`runtime.progress`）；缺省一律「空闲」 */
@@ -141,7 +141,7 @@ export interface HarnessOptions {
   /**
    * 工人会话侧的回退点（`runtime.listRewindPoints` 返回它们的新→旧列表）。
    *
-   * 插话回退重发取最后一点当「在飞那一轮」的起点；缺省 = 没有可回退的轮次。
+   * `/undo` 等回退用例用；缺省 = 没有可回退的轮次。
    */
   rewindPoints?: string[]
   /**
@@ -253,8 +253,11 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
   let planned = 0
 
   const runtimeRestart = vi.fn(async () => undefined)
+  /** 被 `abort()` 主动中止、且尚未开始新一轮的会话（与真实 RuntimeRouter 同语义） */
+  const stoppedSessions = new Set<string>()
   const runtime = {
     run: async (req: AgentRunRequest): Promise<AgentRunResult> => {
+      stoppedSessions.delete(req.sessionKey)
       if (req.role === 'router') {
         routerPrompts.push(req.prompt)
         return {
@@ -312,7 +315,10 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
         isAutopilotContinuation: false,
       })),
     })),
-    abort: vi.fn(async () => undefined),
+    abort: vi.fn(async (sessionKey: string) => {
+      stoppedSessions.add(sessionKey)
+    }),
+    wasStopped: (sessionKey: string) => stoppedSessions.has(sessionKey),
     // `/status` 读运行时进度；缺省「空闲」
     progress: (sessionKey: string) => options.runtimeProgress?.(sessionKey),
   } as unknown as AgentRuntimePort
@@ -321,8 +327,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
   let turnSeq = 0
   let handoffSeq = 0
   const turns: InboundHarness['turns'] = []
-  // 真实 `mergeIntoLastTurn` 就地改**已落盘那条**用户轮次正文，fake 也必须是可变状态
-  let lastTurn = options.lastTurn
+  const lastTurn = options.lastTurn
     ? {
         turnSeq: options.lastTurn.turnSeq,
         sessionId: 's-worker',
@@ -360,11 +365,6 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     },
     lastHandoff: () => undefined,
     lastTurn: () => lastTurn,
-    mergeIntoLastTurn: (_p: string, _t: string, text: string) => {
-      if (!lastTurn || lastTurn.speakerRole !== 'user') return undefined
-      lastTurn = { ...lastTurn, content: `${lastTurn.content}\n\n${text}` }
-      return lastTurn
-    },
     lastWorkerTurn: () =>
       options.lastWorkerTurn
         ? {

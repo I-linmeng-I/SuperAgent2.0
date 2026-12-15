@@ -121,4 +121,11 @@ export interface AgentRuntimePort {
    * 运行中快照（`/status` 与进度播报同源）。未在跑时 `undefined`。
    */
   progress(sessionKey: string): AgentProgress | undefined
+  /**
+   * 该会话当前这一轮是否已被主动中止（`/stop` / `/undo` / 发送前停止），直到下一轮开始才清除。
+   *
+   * 给「停止后发消息」做状态检测：已 stop 的会话直接正常发送新消息，不再重复 stop；
+   * 只有仍在思考（未 stop）的同一会话才先 stop 再直接发送。缺省视为未停止。
+   */
+  wasStopped?(sessionKey: string): boolean
 }

@@ -709,6 +709,12 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       }
       return undefined
     },
+    wasStopped: (sessionKey) => {
+      for (const rt of runtimes.values()) {
+        if (rt.runtime.wasStopped(sessionKey)) return true
+      }
+      return false
+    },
   }
 
   const multiMemory: MemoryPort = {

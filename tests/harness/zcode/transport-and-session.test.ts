@@ -120,6 +120,12 @@ rl.on('line', async (line) => {
       return;
     }
 
+    if (text === 'TRIGGER_ABORT') {
+      // 模拟长跑中的一轮：只发一个工具事件，不主动回 turn.completed；等客户端 abort()
+      send({ method: 'session/event', params: { sessionId: sid, type: 'tool.updated', payload: { kind: 'started', toolCallId: 'tc-abort', toolName: 'Read', input: { file_path: 'a.ts' } } } });
+      return;
+    }
+
     if (text === 'TRIGGER_BAD_JSON') {
       send({ method: 'session/event', params: { sessionId: sid, type: 'turn.completed', payload: { response: 'not json at all', resultType: 'success', tokenCount: 100 } } });
       return;
@@ -252,6 +258,34 @@ describe('zcode transport + client + session（fake app-server 离线验证）',
     const errors = await client.stop()
     expect(errors).toEqual([])
     expect(existsSync(dir)).toBe(true)
+  })
+
+  it('abort() 立即中止在跑的 send，统一以 aborted 结束', async () => {
+    const { scriptPath, dir } = await createFakeZCodeServer()
+    const client = createZCodeClient({
+      baseDirectory: dir,
+      mode: 'empty',
+      launch: { command: process.execPath, args: [scriptPath] },
+    })
+    const handle = await client.createSession(
+      { workingDirectory: dir, availableTools: [], permissionMode: 'allow-all' },
+      inference,
+    )
+    const events: HarnessEvent[] = []
+    handle.on((e) => events.push(e))
+
+    // 先把 rejection 的等待挂上，再 abort（避免 abort 与下一个 tick 之间被当成未处理拒绝）
+    const pending = handle.send('TRIGGER_ABORT')
+    const expectation = expectHarnessErrorAsync(() => pending, 'aborted')
+    const deadline = Date.now() + 3_000
+    while (!events.some((e) => e.type === 'tool-call') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(events.some((e) => e.type === 'tool-call')).toBe(true)
+
+    await handle.abort()
+    await expectation
+    await client.stop()
   })
 
   it('窗口未知（无 projection.contextWindow）时仍上报用量，limit 缺失', async () => {
