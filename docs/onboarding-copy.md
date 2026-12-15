@@ -132,9 +132,8 @@
 **标题**：还没选工具时是 `请先选择一个AI工具`；选定工具、展开角色卡之后才是 `给本软件的角色配置模型`（2026-12-15 定，用户 `t1`）
 **目的句**：`这套工具用四个角色分工干活，给它们各配一个模型和「想多久」。`
 
-- 说明：`目前支持的工具：codex、copilot(vs code)、zcode。`（原来那句「四个角色统一用同一个AI工具，选一个就行」已删，2026-12-15 用户 `t1`）
-- 三张工具卡（只有名字）：`copilot(vs code)`、`zcode`、`codex`；**每张卡左边一个独立的「⤓ 下载」按钮**（虚线胶囊、在选项左侧、不放在卡片里，点它不会顺手把工具选上），跳该工具的下载页：copilot → `https://code.visualstudio.com/download`、zcode → `https://zcode.z.ai/cn`、codex → `https://openai.com/codex/`
-- `国内用户推荐使用zcode。`（蓝色）**贴在 zcode 那一行的按钮右边**，不写在上面那句说明里（2026-12-15 用户 `t3`）
+- 说明：`目前支持的工具：codex、copilot(vs code)、zcode。` + 紧跟一句蓝色 `国内用户推荐使用zcode。`（推荐句**单独写在按钮上方这一行**，将来接 DSH / 豆包只改这一句，不用动每个工具卡；原来那句「四个角色统一用同一个AI工具，选一个就行」已删）
+- 三张工具卡：**一行两个的两列网格**（`copilot(vs code)`、`zcode` / `codex`），只有名字；**每张卡左边一个独立的「⤓ 下载」按钮**（虚线胶囊、在选项左侧、不放在卡片里，点它不会顺手把工具选上），跳该工具的下载页：copilot → `https://code.visualstudio.com/download`、zcode → `https://zcode.z.ai/cn`、codex → `https://openai.com/codex/`
   ↳ `onboard.ts` `HARNESS_DOWNLOADS`（地址只此一份，`/api/onboard/state` 的 `harnessDownloads` 带出来）
 - 还没选时的说明：`选好你要用的AI工具。`
 - 正在确认时的说明：`正在看这个AI工具能不能读到你订阅的模型…`

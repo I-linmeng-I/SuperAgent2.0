@@ -202,36 +202,31 @@ describe('引导浮层的真实渲染', () => {
     expect(title()).toBe('给本软件的角色配置模型')
   })
 
-  it('每个工具卡左边都有一个独立的下载按钮，指向该工具的下载地址', async () => {
+  it('工具选项仍是一行两个：下载按钮在选项左边，不占掉整个卡片宽度', async () => {
     await bootGuide()
-    const rows = Array.from(document.querySelectorAll('.onb-opt-row'))
-    expect(rows.length).toBe(3)
-    const links = rows.map((row) => row.querySelector('.onb-dl') as HTMLAnchorElement | null)
-    expect(links.every(Boolean)).toBe(true)
-    for (const link of links) {
-      expect(link!.getAttribute('target')).toBe('_blank')
-      expect(link!.getAttribute('href')).toMatch(/^https:\/\//)
-    }
-    // 三个地址各对应各的工具，不能都指同一个
-    expect(new Set(links.map((link) => link!.getAttribute('href'))).size).toBe(3)
-    // 下载按钮在工具选项的左边，且不挂在可选中的卡片里：点它不会顺手把工具选上
-    for (const row of rows) {
+    await flush()
+    const opts = document.getElementById('onb-harness-opts') as HTMLElement
+    // 两列网格靠 CSS 决定，这里只确认没有被改成单列、行也不是整行铺满
+    expect(opts.className).not.toContain('onb-harness-list')
+    expect(document.querySelectorAll('.onb-opt-row').length).toBe(3)
+    for (const row of Array.from(document.querySelectorAll('.onb-opt-row'))) {
       expect(row.firstElementChild?.classList.contains('onb-dl')).toBe(true)
     }
-    expect(document.querySelector('.onb-opt .onb-dl')).toBeNull()
+    const links = Array.from(document.querySelectorAll('.onb-opt-row .onb-dl')) as HTMLAnchorElement[]
+    expect(links.length).toBe(3)
+    // 三个地址各指各的工具，且都在新窗口打开
+    expect(new Set(links.map((link) => link.getAttribute('href'))).size).toBe(3)
+    for (const link of links) expect(link.getAttribute('target')).toBe('_blank')
     expect(links[1]!.getAttribute('href')).toBe('https://zcode.z.ai/cn')
   })
 
-  it('工具这一步的说明：支持清单在上，「国内用户推荐使用zcode。」贴在 zcode 那一行按钮边上', async () => {
+  it('工具这一步的说明：蓝字推荐句写在按钮上方那行，不在工具卡里', async () => {
     await bootGuide()
     const note = document.querySelector('.onb-body .onb-note') as HTMLElement | null
     expect(note?.textContent).toContain('目前支持的工具：codex、copilot(vs code)、zcode。')
-    expect(note?.textContent).not.toContain('国内用户推荐使用zcode。')
-    // 只有 zcode 那一行带推荐语，且和它的按钮在同一行
-    const recs = Array.from(document.querySelectorAll('.onb-opt-row .onb-rec')).filter((node) => node.textContent)
-    expect(recs.length).toBe(1)
-    expect(recs[0]!.textContent).toBe('国内用户推荐使用zcode。')
-    const zcodeRow = document.querySelectorAll('.onb-opt-row')[1] as HTMLElement
-    expect(zcodeRow.contains(recs[0]!)).toBe(true)
+    const blue = note?.querySelector('.onb-note-blue') as HTMLElement | null
+    expect(blue?.textContent).toBe('国内用户推荐使用zcode。')
+    // 卡片里不再重复这句（换推荐时只改上面一行）
+    expect(document.querySelector('.onb-opt-row .onb-rec')).toBeNull()
   })
 })

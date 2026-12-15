@@ -47,6 +47,7 @@ export const GUIDE_CSS = `
 .onb-body ul { margin: 6px 0 10px; padding-left: 20px; }
 .onb-body li { margin: 3px 0; }
 .onb-note { color: var(--text-dim); font-size: 12.5px; margin: 8px 0; }
+.onb-note-blue { color: var(--accent); }
 .onb-note.ok { color: var(--ok); }
 .onb-note.bad { color: var(--down); }
 .onb-warn {
@@ -59,10 +60,8 @@ export const GUIDE_CSS = `
 .onb-opt.on { border-color: var(--accent); background: rgba(88,166,255,.12); }
 .onb-opt .t { font-weight: 600; font-size: 13.5px; }
 .onb-opt .h { color: var(--text-dim); font-size: 12px; margin-top: 3px; }
-.onb-harness-list { grid-template-columns: 1fr; }
 .onb-opt-row { display: flex; align-items: stretch; gap: 8px; }
 .onb-opt-row .onb-opt { flex: 1; min-width: 0; display: flex; align-items: center; }
-.onb-rec { flex: none; align-self: center; color: var(--accent); font-size: 12.5px; white-space: nowrap; }
 .onb-dl {
   flex: none; align-self: center; display: inline-flex; align-items: center; gap: 4px;
   border: 1px dashed var(--border); border-radius: 999px; padding: 6px 11px;
@@ -911,12 +910,16 @@ export const GUIDE_JS = `
   }
 
   function renderAgents(ctx) {
-    ctx.body.append(el('div', 'onb-note', '目前支持的工具：codex、copilot(vs code)、zcode。'));
+    // 推荐句单独放上面一行：以后接 DSH / 豆包，换的是这一句，不用动每个工具卡
+    var note = el('div', 'onb-note');
+    note.append(el('span', null, '目前支持的工具：codex、copilot(vs code)、zcode。'));
+    note.append(el('span', 'onb-note-blue', '国内用户推荐使用zcode。'));
+    ctx.body.append(note);
 
     var picked = DRAFT.harnessPicked ? DRAFT.harness : '';
     // 还没选工具时标题是「请先选择一个AI工具」，选定工具、进到配模型了才换回本步原标题
     applyTitle();
-    var opts = el('div', 'onb-opts onb-harness-list');
+    var opts = el('div', 'onb-opts');
     opts.id = 'onb-harness-opts';
     var zone = el('div');
     ctx.body.append(opts, zone);
@@ -939,7 +942,7 @@ export const GUIDE_JS = `
         card.classList.add('on');
         check(h);
       });
-      row.append(downloadLink(h), card, recommendationFor(h));
+      row.append(downloadLink(h), card);
       opts.append(row);
     });
 
@@ -962,13 +965,6 @@ export const GUIDE_JS = `
       a.title = '还没装 ' + harnessLabel(h) + ' 的话，点这里去下载（装好、登录后再回来选它）';
       a.addEventListener('click', function (ev) { ev.stopPropagation(); });
       return a;
-    }
-    /** 「国内用户推荐使用zcode」这句话就贴在 zcode 这一行按钮边上 */
-    function recommendationFor(h) {
-      if (h !== 'zcode') return el('span', 'onb-rec');
-      var tip = el('span', 'onb-rec', '国内用户推荐使用zcode。');
-      tip.title = '国内网络用 zcode 更顺';
-      return tip;
     }
 
     function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h; }
