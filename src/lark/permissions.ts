@@ -54,7 +54,7 @@ export const REQUIRED_EVENTS: PermissionEventSpec[] = [
 export const REQUIRED_CALLBACKS: PermissionEventSpec[] = [
   {
     event: 'card.action.trigger',
-    description: '卡片回传交互回调（批准/打回、重试等按钮点击）',
+    description: '卡片回传交互（批准/打回、重试等按钮点击）',
     required: true,
   },
 ]

@@ -200,11 +200,11 @@ describe('引导浮层的真实渲染', () => {
       eventsChecked: true,
       callbacksChecked: true,
       missingEvents: [{ event: 'im.message.recalled_v1', description: '消息撤回（用户撤回首条消息 = 回滚本任务）', required: true }],
-      missingCallbacks: [{ event: 'card.action.trigger', description: '卡片回传交互回调（批准/打回、重试等按钮点击）', required: true }],
+      missingCallbacks: [{ event: 'card.action.trigger', description: '卡片回传交互（批准/打回、重试等按钮点击）', required: true }],
     })
     const text = document.body.textContent ?? ''
     expect(text).toContain('消息撤回')
-    expect(text).toContain('卡片回传交互回调')
+    expect(text).toContain('卡片回传交互')
     // 不在缺失列表里的条目不该再出现在「人工确认」清单里
     expect(text).not.toContain('接收消息（机器人对话的基础）')
     expect(text).not.toContain('机器人进群（首次绑定项目群依赖它）')

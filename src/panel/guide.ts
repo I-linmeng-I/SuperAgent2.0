@@ -30,7 +30,7 @@ export const GUIDE_CSS = `
   background: var(--bg-elev); color: var(--text); border: 1.5px solid var(--border);
   border-radius: 16px 11px 18px 10px / 11px 17px 10px 18px;
   box-shadow: 0 18px 48px rgba(0,0,0,.55);
-  padding: 16px 20px 14px;
+  padding: 16px 20px 0;
 }
 .onb-tip-top { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .onb-brand { font-size: 12px; color: var(--text-dim); }
@@ -135,7 +135,7 @@ input.onb-in:disabled { background: var(--bg-elev-2); color: var(--text-dim); }
 .onb-add:hover { background: rgba(88,166,255,.10); color: var(--accent); border-color: var(--accent); }
 .onb-add-plus { font-size: 14px; line-height: 1; font-weight: 700; }
 .onb-model-form { border: 1px solid var(--border); border-radius: 12px 9px 13px 8px / 9px 12px 8px 13px; padding: 10px 12px; }
-.onb-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; position: sticky; bottom: -1px; background: var(--bg-elev); padding-top: 10px; border-top: 1px solid var(--border); }
+.onb-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; position: sticky; bottom: 0; z-index: 1; background: var(--bg-elev); padding: 10px 0 14px; border-top: 1px solid var(--border); }
 .onb-fleft, .onb-fright { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .onb-fright { justify-content: flex-end; }
 .onb-dots { display: flex; gap: 6px; }

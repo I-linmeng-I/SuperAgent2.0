@@ -235,7 +235,7 @@
 - `im.chat.member.bot.added_v1` —— 机器人进群（首次绑定项目群依赖它）
 - `im.message.recalled_v1` —— 消息撤回（用户撤回首条消息 = 回滚本任务）
 
-必检卡片回调：`card.action.trigger` —— 卡片回传交互回调（批准/打回、重试等按钮点击）
+必检卡片回调：`card.action.trigger` —— 卡片回传交互（批准/打回、重试等按钮点击）
 
 > ✅ **已改（2026-12-15）：`im:message:recall` 移出必检。** 飞书「撤回消息」接口允许 `im:message` / `im:message:recall` / `im:message:send_as_bot` 任一权限调用，而 `send_as_bot` 已在必检里；单列该权限会让应用信息接口一旦滞后就永远误报「缺撤回消息权限」，用户怎么开都过不去。
 
