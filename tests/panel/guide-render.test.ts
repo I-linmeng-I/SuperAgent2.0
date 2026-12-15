@@ -145,6 +145,15 @@ describe('引导浮层的真实渲染', () => {
     expect(document.querySelectorAll('.onb-refresh').length).toBeGreaterThan(0)
   })
 
+  it('补权限那一步：顶部给出发飞书开发者后台的入口，新窗口打开', async () => {
+    await bootGuide('permissions')
+    const point = document.querySelector('.onb-point') as HTMLElement | null
+    expect(point?.textContent).toContain('先打开飞书开发者后台')
+    const link = point?.querySelector('a') as HTMLAnchorElement | null
+    expect(link?.getAttribute('href')).toBe('https://open.feishu.cn/app')
+    expect(link?.getAttribute('target')).toBe('_blank')
+  })
+
   it('已经有项目时：不再自动弹开场引导；没有项目时才弹（F70/F71）', async () => {
     // 有项目 → 不弹（defaultProjectId 可能是空的，仍算「已经有项目」）
     await bootRaw({ projects: ['p1'], defaultProjectId: '', next: 'group' })
@@ -165,6 +174,17 @@ describe('引导浮层的真实渲染', () => {
     expect(layer.hidden).toBe(false)
     expect(document.getElementById('onb-title')?.textContent).toBe('配置服务商与模型')
     expect(document.getElementById('onb-count')?.textContent).toBe('第 1 / 6 步')
+    happy?.setURL?.('http://localhost:3000/')
+  })
+
+  it('URL 带 ?guide=permissions：直接落到补权限那一步（预览/排障用）', async () => {
+    const happy = (window as unknown as { happyDOM?: { setURL?: (u: string) => void } }).happyDOM
+    happy?.setURL?.('http://localhost:3000/?guide=permissions')
+    await bootRaw({ projects: ['p1'], defaultProjectId: 'p1', next: null })
+    await flush()
+    await flush()
+    expect(document.getElementById('onb-title')?.textContent).toBe('给机器人开权限、订事件')
+    expect(document.getElementById('onb-count')?.textContent).toBe('第 5 / 6 步')
     happy?.setURL?.('http://localhost:3000/')
   })
 

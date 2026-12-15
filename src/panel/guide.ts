@@ -1169,6 +1169,14 @@ export const GUIDE_JS = `
 
   // 「补权限」单独成步：进这一步就自动查一遍，只列还缺的（权限只给中文名，事件与回调只能列出来）
   function renderPermissions(ctx) {
+    // 权限与事件都在飞书开发者后台：这一步再给一次入口，用户不用回上一步找链接
+    var consoleRow = el('div', 'onb-point');
+    var consoleLink = el('a', null, S.feishuUrl || 'https://open.feishu.cn/app');
+    consoleLink.href = S.feishuUrl || 'https://open.feishu.cn/app';
+    consoleLink.target = '_blank';
+    consoleLink.rel = 'noreferrer';
+    consoleRow.append(el('span', null, '👉 先打开飞书开发者后台（权限管理 / 事件与回调）：'), consoleLink);
+    ctx.body.append(consoleRow);
     ctx.body.append(el('div', 'onb-note', '下面列的是它现在缺的能力 —— 去飞书后台补上，改完记得点击「创建版本并发布」才会生效。'));
     var out = el('div');
     ctx.body.append(out);
@@ -1447,8 +1455,11 @@ export const GUIDE_JS = `
   //   就是在人家干活时突然盖一层；想再建一个项目，点顶栏「🧭 引导」即可。
   api('/api/onboard/state', { cache: 'no-store' }).then(function (data) {
     S = data;
-    if (/[?&]guide=1/.test(location.search)) {
-      void start();
+    // 带具体步骤 id（如 ?guide=permissions）时直接落到那一步：只给预览/排障用
+    var want = /[?&]guide=([^&]*)/.exec(location.search);
+    if (want) {
+      var target = decodeURIComponent(want[1]);
+      void start(target && target !== '1' ? target : undefined);
       return;
     }
     var dismissed = data.ack.guideOpen === false;
