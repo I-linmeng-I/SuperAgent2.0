@@ -122,6 +122,14 @@ export interface PanelDataSource {
   clearChannelError?(projectId: string): void
   /** 读项目编辑视图（`appSecret` 已打码） */
   readProject?(projectId: string): Promise<ProjectEditView>
+  /**
+   * 读某个项目绑定的飞书凭据（**原文，只给服务端内部查询用，不回给前端**）。
+   *
+   * 引导第 5 步的权限预检必须查「当前这个机器人」，不能永远查默认项目：
+   * 用户后来加的仓库通常不是默认项目，查错机器人会一边误报缺权限、一边误报齐全。
+   * 预览数据源用假凭据实现它，让「即使没有落盘配置也能走一遍检测」。
+   */
+  readProjectCredentials?(projectId: string): Promise<{ appId: string; appSecret: string } | undefined>
   /** 保存项目编辑（只写 `project.json`，需重启生效） */
   saveProject?(projectId: string, patch: ProjectEditPatch): Promise<ProjectEditView>
   /** 删除项目配置目录（不动仓库） */

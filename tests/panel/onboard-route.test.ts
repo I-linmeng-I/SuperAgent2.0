@@ -5,7 +5,7 @@
  * 安装**不在**向导里（由启动脚本承担），因此没有 install 端点。
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -231,6 +231,150 @@ describe('/onboard 引导与状态', () => {
     const text = await ok.text()
     expect(text).not.toContain('SECRET_PROBE')
     expect(JSON.parse(text)).toMatchObject({ ok: true, result: { appId: 'cli_x' } })
+  })
+
+  it('check-permissions：优先查这一遍正在配置的项目，不是默认项目', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    const seen: string[] = []
+    const result = {
+      projectId: 'p2',
+      appId: '',
+      ok: true,
+      checkedAt: 0,
+      grantedScopes: [],
+      missingRequired: [],
+      missingOptional: [],
+      scopes: [],
+      missingEvents: [],
+      missingCallbacks: [],
+      eventsChecked: true,
+      callbacksChecked: true,
+    }
+    server = await startPanelServer({
+      source: {
+        ...baseSource(),
+        checkPermissionsByCredentials: async (appId: string) => {
+          seen.push(appId)
+          return { ...result, appId }
+        },
+      },
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+      dataDir: dir,
+    })
+    await mkdir(path.join(dir, 'projects', 'p1'), { recursive: true })
+    await mkdir(path.join(dir, 'projects', 'p2'), { recursive: true })
+    await writeFile(path.join(dir, 'config.json'), JSON.stringify({ defaultProjectId: 'p1' }), 'utf8')
+    await writeFile(
+      path.join(dir, 'projects', 'p1', 'project.json'),
+      JSON.stringify({ id: 'p1', appId: 'cli_old', appSecret: 'old' }),
+      'utf8',
+    )
+    await writeFile(
+      path.join(dir, 'projects', 'p2', 'project.json'),
+      JSON.stringify({ id: 'p2', appId: 'cli_new', appSecret: 'new' }),
+      'utf8',
+    )
+    // 引导刚建完 p2：ack 记下了它，检测就不该再查默认的 p1
+    await writeFile(path.join(dir, 'onboard.json'), JSON.stringify({ projectId: 'p2' }), 'utf8')
+
+    const res = await fetch(`${server.url}/api/onboard/check-permissions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(res.status).toBe(200)
+    expect(seen).toEqual(['cli_new'])
+
+    // 请求体点名哪个 appId 就查哪个（前端刚填完机器人时用）
+    await fetch(`${server.url}/api/onboard/check-permissions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ appId: 'cli_old' }),
+    })
+    expect(seen).toEqual(['cli_new', 'cli_old'])
+  })
+
+  it('check-permissions：数据源能给假凭据时（预览）无落盘配置也能检测', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    const seen: string[] = []
+    server = await startPanelServer({
+      source: {
+        ...baseSource(),
+        readProjectCredentials: async () => ({ appId: 'cli_preview', appSecret: 'preview' }),
+        checkPermissionsByCredentials: async (appId: string) => {
+          seen.push(appId)
+          return {
+            projectId: 'p1',
+            appId,
+            ok: true,
+            checkedAt: 0,
+            grantedScopes: [],
+            missingRequired: [],
+            missingOptional: [],
+            scopes: [],
+            missingEvents: [],
+            missingCallbacks: [],
+            eventsChecked: true,
+            callbacksChecked: true,
+          }
+        },
+      },
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+      dataDir: dir,
+    })
+    const res = await fetch(`${server.url}/api/onboard/check-permissions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    expect(res.status).toBe(200)
+    expect(seen).toEqual(['cli_preview'])
+  })
+
+  it('新建项目成功后记下 ack.projectId，下一次检测才知道查哪个机器人', async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'sa-onboard-route-'))
+    server = await startPanelServer({
+      source: {
+        ...baseSource(),
+        createProject: async (input) => ({
+          id: input.id,
+          name: input.name,
+          repoPath: input.repoPath,
+          baseBranch: input.baseBranch,
+          appId: input.appId,
+          appSecret: '',
+          hasSecret: true,
+          harness: 'copilot',
+          models: {
+            router: { provider: '', model: '', harness: 'copilot', reasoning: '' },
+            planner: { provider: '', model: '', harness: 'copilot', reasoning: '' },
+            worker: { provider: '', model: '', harness: 'copilot', reasoning: '' },
+            memory: { provider: '', model: '', harness: 'copilot', reasoning: '' },
+          },
+          isDefault: false,
+          availableProviders: [],
+          availableModels: [],
+          modelEntries: [],
+          availableModelsByHarness: { copilot: [], zcode: [], codex: [] },
+        }),
+      },
+      port: 0,
+      heartbeatMs: 0,
+      minPushIntervalMs: 10,
+      dataDir: dir,
+    })
+    const res = await fetch(`${server.url}/api/projects`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'newp', name: 'newp', repoPath: 'D:/x', baseBranch: 'main', appId: 'cli_new', appSecret: 's' }),
+    })
+    expect(res.status).toBe(200)
+    const ack = JSON.parse(await readFile(path.join(dir, 'onboard.json'), 'utf8')) as { projectId?: string }
+    expect(ack.projectId).toBe('newp')
   })
 
   it('bot-info：数据源不支持 501；缺参数 400；带凭据回名字并查重', async () => {

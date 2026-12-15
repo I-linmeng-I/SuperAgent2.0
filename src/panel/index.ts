@@ -19,6 +19,7 @@ import {
   createProjectConfig,
   deleteProjectConfig,
   readProjectCreateDefaults,
+  readProjectCredentials,
   readProjectEditView,
   saveProjectEdit,
   switchProjectHarnessConfig,
@@ -276,6 +277,7 @@ export function createPanelDataSource(
     },
     // 新建项目（绑定已有仓库路径）：写 project.json，需重启生效；内存清单同步补行。
     readProjectDefaults: () => readProjectCreateDefaults(dataDir),
+    readProjectCredentials: (projectId: string) => readProjectCredentials(dataDir, projectId),
     createProject: async (input: ProjectCreateInput): Promise<ProjectEditView> => {
       const view = await createProjectConfig(dataDir, input)
       infos.push({

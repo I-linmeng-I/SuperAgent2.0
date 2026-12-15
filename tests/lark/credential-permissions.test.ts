@@ -73,6 +73,109 @@ describe('inspectCredentialsPermissions', () => {
     expect(result.missingRequired).toEqual([])
   })
 
+  it('应用信息滞后时用最新版本的 scopes 补上：已开通不再误报缺失', async () => {
+    const events = REQUIRED_EVENTS.map((e) => e.event)
+    const appScopes = REQUIRED_SCOPES.map((s) => s.scope).filter((s) => s !== 'im:message:recall')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('tenant_access_token')) return jsonResponse({ code: 0, tenant_access_token: 't' })
+        if (url.includes('/app_versions')) {
+          return jsonResponse({
+            code: 0,
+            data: {
+              items: [
+                {
+                  status: 1,
+                  event_infos: events.map((e) => ({ event_type: e })),
+                },
+                {
+                  // 刚开通的权限还停在草稿版本里：并集要能拿到
+                  status: 2,
+                  scopes: [{ scope: 'im:message:recall' }],
+                },
+              ],
+            },
+          })
+        }
+        if (url.includes('/applications?')) return jsonResponse({ code: 0, data: { app_list: [] } })
+        if (/\/applications\/[^?]+\?/.test(url)) {
+          return jsonResponse({ code: 0, data: { app: { scopes: appScopes.map((scope) => ({ scope })) } } })
+        }
+        throw new Error(`unexpected url ${url}`)
+      }),
+    )
+
+    const result = await inspectCredentialsPermissions({ appId: 'cli_x', appSecret: 's' })
+    expect(result.missingRequired.map((s) => s.scope)).not.toContain('im:message:recall')
+    expect(result.ok).toBe(true)
+  })
+
+  it('最新版本带回调订阅时按实际订阅判定（不再一律标未知）', async () => {
+    const events = REQUIRED_EVENTS.map((e) => e.event)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('tenant_access_token')) return jsonResponse({ code: 0, tenant_access_token: 't' })
+        if (url.includes('/app_versions')) {
+          return jsonResponse({
+            code: 0,
+            data: {
+              items: [
+                {
+                  status: 1,
+                  event_infos: events.map((e) => ({ event_type: e })),
+                  callback_info: { subscribed_callbacks: ['card.action.trigger'] },
+                },
+              ],
+            },
+          })
+        }
+        if (url.includes('/applications?')) return jsonResponse({ code: 0, data: { app_list: [] } })
+        if (/\/applications\/[^?]+\?/.test(url)) {
+          return jsonResponse({
+            code: 0,
+            data: { app: { scopes: REQUIRED_SCOPES.map((s) => ({ scope: s.scope })) } },
+          })
+        }
+        throw new Error(`unexpected url ${url}`)
+      }),
+    )
+
+    const result = await inspectCredentialsPermissions({ appId: 'cli_x', appSecret: 's' })
+    expect(result.callbacksChecked).toBe(true)
+    expect(result.missingCallbacks).toEqual([])
+    expect(result.ok).toBe(true)
+  })
+
+  it('卡片回调混在事件订阅里时也能识别为已订阅', async () => {
+    const events = [...REQUIRED_EVENTS.map((e) => e.event), 'card.action.trigger']
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('tenant_access_token')) return jsonResponse({ code: 0, tenant_access_token: 't' })
+        if (url.includes('/app_versions')) {
+          return jsonResponse({
+            code: 0,
+            data: { items: [{ status: 1, event_infos: events.map((e) => ({ event_type: e })) }] },
+          })
+        }
+        if (url.includes('/applications?')) return jsonResponse({ code: 0, data: { app_list: [] } })
+        if (/\/applications\/[^?]+\?/.test(url)) {
+          return jsonResponse({
+            code: 0,
+            data: { app: { scopes: REQUIRED_SCOPES.map((s) => ({ scope: s.scope })) } },
+          })
+        }
+        throw new Error(`unexpected url ${url}`)
+      }),
+    )
+
+    const result = await inspectCredentialsPermissions({ appId: 'cli_x', appSecret: 's' })
+    expect(result.callbacksChecked).toBe(true)
+    expect(result.missingCallbacks).toEqual([])
+  })
+
   it('凭据错时只回 ok:false + 原因，不抛', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ code: 99991, msg: 'bad app_secret' })))
 

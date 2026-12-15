@@ -68,8 +68,12 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-async function bootGuide(step = 'agents', over: Record<string, unknown> = {}): Promise<GuideHandle> {
-  const guide = install(over)
+async function bootGuide(
+  step = 'agents',
+  over: Record<string, unknown> = {},
+  permissionResult?: Record<string, unknown>,
+): Promise<GuideHandle> {
+  const guide = install(over, permissionResult)
   await guide.start(step)
   await flush()
   return guide
@@ -81,7 +85,10 @@ async function bootRaw(over: Record<string, unknown> = {}): Promise<void> {
   await flush()
 }
 
-function install(over: Record<string, unknown> = {}): GuideHandle {
+function install(
+  over: Record<string, unknown> = {},
+  permissionResult?: Record<string, unknown>,
+): GuideHandle {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) => {
@@ -90,7 +97,7 @@ function install(over: Record<string, unknown> = {}): GuideHandle {
         ? { models: [{ id: 'auto' }, { id: 'deepseek-flash' }] }
         : u.includes('/api/onboard/check-permissions')
           ? // 权限一律答「都齐了」：引导现在必须当场查一次才放行，不吃上一次的记账
-            { ok: true, result: { scopes: [] } }
+            { ok: true, result: permissionResult ?? { scopes: [] } }
           : statePayload(over)
       return { ok: true, status: 200, json: async () => payload } as unknown as Response
     }),
@@ -152,6 +159,34 @@ describe('引导浮层的真实渲染', () => {
     const link = point?.querySelector('a') as HTMLAnchorElement | null
     expect(link?.getAttribute('href')).toBe('https://open.feishu.cn/app')
     expect(link?.getAttribute('target')).toBe('_blank')
+  })
+
+  it('权限查询失败时不能谎报「都齐了」，只显示原因并可重试', async () => {
+    await bootGuide('permissions', {}, {
+      scopes: [],
+      error: 'Feishu application.get failed: code=99991672',
+    })
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('没查成')
+    expect(text).not.toContain('✓ 权限都齐了。')
+    expect(text).toContain('重新检测')
+  })
+
+  it('事件 / 回调能检测时只列缺的，不再把整份清单甩给用户', async () => {
+    await bootGuide('permissions', {}, {
+      ok: false,
+      scopes: [],
+      eventsChecked: true,
+      callbacksChecked: true,
+      missingEvents: [{ event: 'im.message.recalled_v1', description: '消息撤回（用户撤回首条消息 = 回滚本任务）', required: true }],
+      missingCallbacks: [{ event: 'card.action.trigger', description: '卡片回传交互回调（批准/打回、重试等按钮点击）', required: true }],
+    })
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('消息撤回')
+    expect(text).toContain('卡片回传交互回调')
+    // 不在缺失列表里的条目不该再出现在「人工确认」清单里
+    expect(text).not.toContain('接收消息（机器人对话的基础）')
+    expect(text).not.toContain('机器人进群（首次绑定项目群依赖它）')
   })
 
   it('已经有项目时：不再自动弹开场引导；没有项目时才弹（F70/F71）', async () => {

@@ -1197,20 +1197,50 @@ export const GUIDE_JS = `
       return bar;
     }
 
-    /** 事件与卡片回调没法从接口可靠地查（订阅信息常查不到），只能列出来让用户对照 */
-    function eventList() {
-      var wrap = el('div', 'onb-list onb-list-info');
-      (S.permissions.events || []).forEach(function (p) { wrap.append(el('div', 'k', '· ' + p.description)); });
-      (S.permissions.callbacks || []).forEach(function (p) { wrap.append(el('div', 'k', '· ' + p.description)); });
+    /** 检测对象：这一遍刚填的机器人优先，其次当前项目的机器人（服务端会核对其凭据） */
+    function checkBody() {
+      var appId = DRAFT.botAppId || (S.project && S.project.appId) || '';
+      return JSON.stringify(appId ? { appId: appId } : {});
+    }
+
+    function specList(specs, cls) {
+      var wrap = el('div', 'onb-list ' + (cls || 'onb-list-info'));
+      (specs || []).forEach(function (p) { wrap.append(el('div', 'k', '· ' + p.description)); });
       return wrap;
     }
 
+    /** 事件 / 回调：能检测就只列缺的；接口查不到才退回「按清单人工确认」 */
+    function appendSubscriptions(nodes, result) {
+      var missingEvents = (result && result.eventsChecked) ? (result.missingEvents || []) : [];
+      var missingCallbacks = (result && result.callbacksChecked) ? (result.missingCallbacks || []) : [];
+      if (result && result.eventsChecked) {
+        if (missingEvents.length) {
+          nodes.push(headRow('还缺这些事件订阅，请先去订阅：', false));
+          nodes.push(specList(missingEvents, 'onb-list-warn'));
+        } else {
+          nodes.push(headRow('✓ 事件订阅都齐了。', true));
+        }
+      } else {
+        nodes.push(el('div', 'onb-note', '另外确认一下已经订阅这些（在「事件与回调」）：'));
+        nodes.push(specList(S.permissions.events));
+      }
+      if (result && result.callbacksChecked) {
+        if (missingCallbacks.length) {
+          nodes.push(headRow('还缺这个卡片回调，请先去订阅：', false));
+          nodes.push(specList(missingCallbacks, 'onb-list-warn'));
+        } else {
+          nodes.push(headRow('✓ 卡片回调订阅齐了。', true));
+        }
+      } else {
+        nodes.push(el('div', 'onb-note', '另外确认一下已经订阅这个回调（「事件与回调 → 回调配置」）：'));
+        nodes.push(specList(S.permissions.callbacks));
+      }
+    }
+
     function renderDone() {
-      out.replaceChildren(
-        headRow('✓ 权限都齐了。', true),
-        el('div', 'onb-note', '并确认一下已经订阅这些「事件与回调」：'),
-        eventList()
-      );
+      var nodes = [headRow('✓ 权限都齐了。', true)];
+      appendSubscriptions(nodes, DRAFT.permResult);
+      out.replaceChildren.apply(out, nodes);
       ctx.msg.className = 'onb-msg ok'; ctx.msg.textContent = '✓ 已通过检测';
     }
 
@@ -1223,7 +1253,7 @@ export const GUIDE_JS = `
 
     function rerun() {
       out.replaceChildren(el('div', 'onb-note', '正在向飞书确认还缺什么…'));
-      api('/api/onboard/check-permissions', { method: 'POST', body: '{}' })
+      api('/api/onboard/check-permissions', { method: 'POST', body: checkBody() })
         .then(function (r) {
           if (!r.ok || !r.result) {
             out.replaceChildren(el('div', 'onb-warn', '没查成：' + (r.message || '未知原因')), retryBar());
@@ -1237,28 +1267,34 @@ export const GUIDE_JS = `
     }
 
     function showResult(result) {
+      // 查询失败 = 状态未知：绝不能当成「都齐了」，否则用户以为通过了、实际一用就卡住
+      if (result.error) {
+        out.replaceChildren(
+          el('div', 'onb-warn', '没查成：' + result.error),
+          retryBar()
+        );
+        ctx.msg.className = 'onb-msg bad';
+        ctx.msg.textContent = '没查成，请点「重新检测」';
+        return;
+      }
       var miss = (result.scopes || []).filter(function (s) { return s.required && !s.granted; });
+      var missEvents = result.eventsChecked ? (result.missingEvents || []) : [];
+      var missCallbacks = result.callbacksChecked ? (result.missingCallbacks || []) : [];
+      var missingTotal = miss.length + missEvents.length + missCallbacks.length;
       var nodes = [];
       if (miss.length) {
-        var head = el('div', 'onb-misshead');
-        head.append(
-          el('span', 'onb-misshead-txt', '还缺这些权限，请先去开通：'),
-          refreshBtn()
-        );
-        nodes.push(head);
-        var list = el('div', 'onb-list onb-list-warn');
-        miss.forEach(function (s) { list.append(el('div', 'k', '· ' + s.description)); });
-        nodes.push(list);
+        nodes.push(headRow('还缺这些权限，请先去开通：', false));
+        nodes.push(specList(miss, 'onb-list-warn'));
       } else {
         nodes.push(headRow('✓ 权限都齐了。', true));
       }
-      nodes.push(el('div', 'onb-note', '另外确认一下已经订阅这些（在「事件与回调」）：'));
-      nodes.push(eventList());
+      appendSubscriptions(nodes, result);
       out.replaceChildren.apply(out, nodes);
+      DRAFT.permResult = result;
 
-      if (miss.length) {
+      if (missingTotal) {
         ctx.msg.className = 'onb-msg bad';
-        ctx.msg.textContent = '还缺 ' + miss.length + ' 项权限';
+        ctx.msg.textContent = '还缺 ' + missingTotal + ' 项';
         return;
       }
       ctx.msg.className = 'onb-msg ok'; ctx.msg.textContent = '✓ 已通过检测';
@@ -1275,7 +1311,7 @@ export const GUIDE_JS = `
       re.addEventListener('click', function () {
         re.disabled = true;
         out.replaceChildren(el('div', 'onb-note', '正在向飞书确认还缺什么…'));
-        api('/api/onboard/check-permissions', { method: 'POST', body: '{}' })
+        api('/api/onboard/check-permissions', { method: 'POST', body: checkBody() })
           .then(function (r) {
             if (!r.ok || !r.result) { out.replaceChildren(el('div', 'onb-warn', '没查成：' + (r.message || '未知原因')), refreshBarOnly()); return; }
             showResult(r.result);

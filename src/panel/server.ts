@@ -42,7 +42,7 @@ import {
   type DirPickResult,
   type DirPickerStatus,
 } from './pick-dir.js'
-import { ProjectEditError, findProjectUsingAppId, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
+import { ProjectEditError, findProjectUsingAppId, readProjectCredentials, type ProjectCreateInput, type ProjectEditPatch } from './projects.js'
 import { readSettings, saveSettings, type SaveSettingsResult, type SettingsPatch } from './settings.js'
 import { buildSnapshot } from './snapshot.js'
 import {
@@ -250,6 +250,8 @@ async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
   modelIds: string[]
   modelIdsByProvider: Record<string, string[]>
   projectIds: string[]
+  /** 这一遍引导正在配置的项目（`ack.projectId` 有效时优先，否则退回默认项目） */
+  guideProjectId: string
 }> {
   const config = await readJsonIfExists(path.join(dataDir, 'config.json'))
   const root = isPlainRecord(config) ? config : {}
@@ -277,8 +279,12 @@ async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
   }
 
   let project: OnboardSignals['project']
-  if (defaultProjectId) {
-    const pj = await readJsonIfExists(path.join(dataDir, 'projects', defaultProjectId, 'project.json'))
+  // 多项目时「当前项目」优先看 ack：引导刚建的那个通常不是默认项目。
+  // ack 指向已删除的项目时静默退回默认项目，别把引导卡死。
+  const guideProjectId =
+    ack.projectId && projectIds.includes(ack.projectId) ? ack.projectId : defaultProjectId
+  if (guideProjectId) {
+    const pj = await readJsonIfExists(path.join(dataDir, 'projects', guideProjectId, 'project.json'))
     if (isPlainRecord(pj)) {
       const larkChatId = typeof pj.larkChatId === 'string' && pj.larkChatId.trim() ? pj.larkChatId.trim() : undefined
       project = {
@@ -295,13 +301,14 @@ async function collectOnboardFacts(dataDir: string, ack: OnboardAck): Promise<{
     modelIds,
     modelIdsByProvider,
     projectIds,
+    guideProjectId,
   }
 }
 
 /**
  * 读默认项目的飞书凭据（`appId` / `appSecret`）。
  *
- * 只给引导第二步的「权限预检」用：凭据不出服务端，只把预检结果交给前端。
+ * 只给引导权限预检兜底：凭据不出服务端，只把预检结果交给前端。
  */
 async function readDefaultProjectCredentials(
   dataDir: string,
@@ -310,12 +317,7 @@ async function readDefaultProjectCredentials(
   const root = isPlainRecord(config) ? config : {}
   const projectId = typeof root.defaultProjectId === 'string' ? root.defaultProjectId.trim() : ''
   if (!projectId) return undefined
-  const pj = await readJsonIfExists(path.join(dataDir, 'projects', projectId, 'project.json'))
-  if (!isPlainRecord(pj)) return undefined
-  const appId = typeof pj.appId === 'string' ? pj.appId.trim() : ''
-  const appSecret = typeof pj.appSecret === 'string' ? pj.appSecret.trim() : ''
-  if (!appId || !appSecret) return undefined
-  return { appId, appSecret }
+  return readProjectCredentials(dataDir, projectId)
 }
 
 /** 取某个 BYOK 服务商的接口地址与密钥 */
@@ -659,7 +661,7 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         const facts = await collectOnboardFacts(dataDir, ack)
         const channel = source
           .getChannelStates()
-          .find((state) => state.projectId === facts.signals.defaultProjectId)
+          .find((state) => state.projectId === facts.guideProjectId)
         // 权限那一步「做完没有」：用户点过检测通过（ack）或通道侧实时检查已通过，两者取或
         const permissionsOk = ack.permissionsOk === true || channel?.permissions?.ok === true
         const derived = deriveOnboardState({ ...facts.signals, permissionsOk })
@@ -688,6 +690,7 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
           modelsByProvider: facts.modelIdsByProvider,
           projects: facts.projectIds,
           defaultProjectId: facts.signals.defaultProjectId,
+          guideProjectId: facts.guideProjectId,
           selfPath: path.resolve('.'),
           project: facts.signals.project ?? null,
           permissionStatus: channel?.permissions ?? null,
@@ -785,7 +788,37 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         sendJson(res, 501, { ok: false, error: 'not_supported', message: '当前数据源不支持权限预检' })
         return
       }
-      const creds = await readDefaultProjectCredentials(dataDir)
+      let body: unknown = {}
+      try {
+        body = await readJsonBody(req)
+      } catch {
+        // 没带请求体也算正常：按「当前项目 / 默认项目」查
+        body = {}
+      }
+      const record = isPlainRecord(body) ? body : {}
+      const bodyAppId = typeof record.appId === 'string' ? record.appId.trim() : ''
+      const bodyProjectId = typeof record.projectId === 'string' ? record.projectId.trim() : ''
+
+      // 查「当前这个机器人」而不是永远查默认项目：后来加的仓库通常不是默认项目。
+      let projectId = bodyProjectId
+      let creds: { appId: string; appSecret: string } | undefined
+      if (bodyAppId) {
+        const byApp = await findProjectUsingAppId(dataDir, bodyAppId, '')
+        if (byApp) {
+          projectId = byApp
+          creds = await readProjectCredentials(dataDir, byApp)
+        }
+      }
+      if (!projectId) {
+        const ack = await readOnboardAck(dataDir)
+        const facts = await collectOnboardFacts(dataDir, ack)
+        projectId = facts.guideProjectId
+      }
+      if (!creds && projectId) creds = await readProjectCredentials(dataDir, projectId)
+      if (!creds && source.readProjectCredentials) {
+        creds = await source.readProjectCredentials(projectId).catch(() => undefined)
+      }
+      if (!creds) creds = await readDefaultProjectCredentials(dataDir)
       if (!creds) {
         sendJson(res, 400, {
           ok: false,
@@ -1212,6 +1245,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       }
       try {
         const view = await createProject.call(source, body as ProjectCreateInput)
+        // 记下「引导当前在给哪个项目配机器人」：多项目时权限检测必须查这个
+        await writeOnboardAck(dataDir, { projectId: view.id }).catch(() => {})
         scheduleBroadcast()
         sendJson(res, 200, { ok: true, project: view, restartRequired: true })
       } catch (error: unknown) {

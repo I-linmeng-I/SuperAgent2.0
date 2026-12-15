@@ -200,6 +200,8 @@ const source: PanelDataSource = {
       : [{ id: 'GLM-5.4', name: 'GLM-5.4' }, { id: 'GLM-5.3', name: 'GLM-5.3' }],
   // 假机器人信息：只为证明「检测 → 绿字显示名字」这条通路
   checkBotCredentials: async (appId: string) => ({ appId, name: '演示机器人' }),
+  // 假凭据：预览没有 data/config.json，也必须能走一遍「按 appId 检测权限」的流程（F9）
+  readProjectCredentials: async () => ({ appId: 'cli_demo_preview', appSecret: 'preview-secret' }),
   // 假权限预检：故意缺「撤回消息」权限与「消息被撤回」事件，演示「只让用户补缺的」
   checkPermissionsByCredentials: async () => {
     const granted = REQUIRED_SCOPES.map((spec) => spec.scope).filter((s) => s !== 'im:message:recall')

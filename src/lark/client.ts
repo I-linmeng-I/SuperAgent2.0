@@ -249,7 +249,7 @@ async function fetchTenantAccessTokenHttp(
   return data.tenant_access_token
 }
 
-async function fetchGrantedScopesHttp(
+async function fetchAppInfoScopesHttp(
   baseUrl: string,
   appId: string,
   token: string,
@@ -273,6 +273,99 @@ async function fetchGrantedScopesHttp(
   return scopes.map((s) => s.scope).filter((s): s is string => typeof s === 'string' && s.length > 0)
 }
 
+interface AppVersionItemHttp {
+  status?: number
+  events?: string[]
+  event_infos?: Array<{ event_type?: string }>
+  callbacks?: string[]
+  callback?: { subscribed_callbacks?: string[] }
+  callback_info?: { subscribed_callbacks?: string[] }
+  scopes?: Array<{ scope?: string }>
+}
+
+interface AppVersionInfoHttp {
+  events: string[]
+  eventsChecked: boolean
+  callbacks: string[]
+  callbacksChecked: boolean
+  scopes: string[]
+}
+
+/**
+ * 版本列表里的订阅与权限。
+ *
+ * 「应用信息」接口返回的 `scopes` 有时滞后（刚开通 / 刚发布的权限不一定立刻出现），
+ * 而版本接口带着每个版本的 `scopes`、事件（`event_infos`）和部分场景下的回调配置。
+ * 权限取**所有版本**的并集（刚开的权限可能还在草稿版本里），事件与回调取最新版本。
+ */
+async function fetchAppVersionInfoHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<AppVersionInfoHttp> {
+  const resp = await fetch(
+    `${baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(
+      appId,
+    )}/app_versions?lang=zh_cn&page_size=20&order=0`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  )
+  if (!resp.ok) throw new Error(`Feishu app_versions failed: HTTP ${resp.status}`)
+  const data = (await resp.json()) as {
+    code?: number
+    msg?: string
+    data?: { items?: AppVersionItemHttp[] }
+  }
+  if (data.code !== 0) {
+    throw new Error(`Feishu app_versions failed: code=${data.code} msg=${data.msg ?? ''}`)
+  }
+  const items = data.data?.items ?? []
+  // 只认审核通过（status=1）的版本；没有则退回列表首个（与开发者后台看到的顺序一致）
+  const latest = items.find((item) => item.status === 1) ?? items[0]
+  const scopes = pickStrings(
+    items.flatMap((item) => (item.scopes ?? []).map((scope) => scope.scope)),
+  )
+  if (!latest) {
+    return { events: [], eventsChecked: false, callbacks: [], callbacksChecked: false, scopes }
+  }
+  const callbacks = pickStrings(
+    latest.callbacks ?? latest.callback?.subscribed_callbacks ?? latest.callback_info?.subscribed_callbacks,
+  )
+  return {
+    events: pickEvents(latest.events, latest.event_infos),
+    eventsChecked: latest.events !== undefined || latest.event_infos !== undefined,
+    callbacks,
+    callbacksChecked:
+      latest.callbacks !== undefined ||
+      latest.callback !== undefined ||
+      latest.callback_info !== undefined,
+    scopes,
+  }
+}
+
+async function fetchGrantedScopesHttp(
+  baseUrl: string,
+  appId: string,
+  token: string,
+): Promise<string[]> {
+  let appScopes: string[] | undefined
+  let versionScopes: string[] = []
+  let firstError: unknown
+  try {
+    appScopes = await fetchAppInfoScopesHttp(baseUrl, appId, token)
+  } catch (error) {
+    firstError = error
+  }
+  try {
+    versionScopes = (await fetchAppVersionInfoHttp(baseUrl, appId, token)).scopes
+  } catch (error) {
+    firstError ??= error
+  }
+  if (appScopes === undefined && versionScopes.length === 0) {
+    throw firstError ?? new Error('Feishu 应用权限查询失败')
+  }
+  return pickStrings([...(appScopes ?? []), ...versionScopes])
+}
+
 async function fetchInstalledAppSubscriptionHttp(
   baseUrl: string,
   appId: string,
@@ -287,6 +380,13 @@ async function fetchInstalledAppSubscriptionHttp(
     code?: number
     msg?: string
     data?: {
+      app_list?: Array<{
+        app_id?: string
+        event?: { subscribed_events?: string[] }
+        callback?: { subscribed_callbacks?: string[] }
+        callback_info?: { subscribed_callbacks?: string[] }
+        event_infos?: Array<{ event_type?: string }>
+      }>
       items?: Array<{
         app_id?: string
         event?: { subscribed_events?: string[] }
@@ -297,48 +397,22 @@ async function fetchInstalledAppSubscriptionHttp(
     }
   }
   if (data.code !== 0) return undefined
-  const app = (data.data?.items ?? []).find((item) => item.app_id === appId)
+  const apps = data.data?.app_list ?? data.data?.items ?? []
+  const app = apps.find((item) => item.app_id === appId)
+  // 企业安装列表里通常只有应用基础信息，没有订阅字段 —— 没有就老老实实标「未知」，
+  // 否则会把「没这个字段」当成「一条都没订」，全判成缺失。
   if (!app) return undefined
+  const hasEventInfo = app.event !== undefined || app.event_infos !== undefined
+  const hasCallbackInfo = app.callback !== undefined || app.callback_info !== undefined
+  if (!hasEventInfo && !hasCallbackInfo) return undefined
   return {
     events: pickEvents(app.event?.subscribed_events, app.event_infos),
     callbacks: pickStrings(
       app.callback?.subscribed_callbacks ?? app.callback_info?.subscribed_callbacks,
     ),
-    eventsChecked: true,
-    callbacksChecked: true,
+    eventsChecked: hasEventInfo,
+    callbacksChecked: hasCallbackInfo,
   }
-}
-
-async function fetchVersionEventsHttp(
-  baseUrl: string,
-  appId: string,
-  token: string,
-): Promise<string[]> {
-  const resp = await fetch(
-    `${baseUrl}/open-apis/application/v6/applications/${encodeURIComponent(
-      appId,
-    )}/app_versions?lang=zh_cn&page_size=20&order=0`,
-    { headers: { Authorization: `Bearer ${token}` } },
-  )
-  if (!resp.ok) throw new Error(`Feishu app_versions failed: HTTP ${resp.status}`)
-  const data = (await resp.json()) as {
-    code?: number
-    msg?: string
-    data?: {
-      items?: Array<{
-        events?: string[]
-        status?: number
-        event_infos?: Array<{ event_type?: string }>
-      }>
-    }
-  }
-  if (data.code !== 0) {
-    throw new Error(`Feishu app_versions failed: code=${data.code} msg=${data.msg ?? ''}`)
-  }
-  const items = data.data?.items ?? []
-  // 只认审核通过（status=1）的版本；没有则退回列表首个（与开发者后台看到的顺序一致）
-  const latest = items.find((item) => item.status === 1) ?? items[0]
-  return pickEvents(latest?.events, latest?.event_infos)
 }
 
 async function fetchAppSubscriptionsHttp(
@@ -346,18 +420,28 @@ async function fetchAppSubscriptionsHttp(
   appId: string,
   token: string,
 ): Promise<AppSubscriptions> {
-  try {
-    const installed = await fetchInstalledAppSubscriptionHttp(baseUrl, appId, token)
-    if (installed) return installed
-  } catch {
-    // 权限不足 / 非自建应用：继续走应用版本兜底
-  }
-
-  try {
-    const events = await fetchVersionEventsHttp(baseUrl, appId, token)
-    return { events, callbacks: [], eventsChecked: true, callbacksChecked: false }
-  } catch {
+  const installed = await fetchInstalledAppSubscriptionHttp(baseUrl, appId, token).catch(
+    () => undefined,
+  )
+  const version = await fetchAppVersionInfoHttp(baseUrl, appId, token).catch(() => undefined)
+  if (!installed && !version) {
     return { events: [], callbacks: [], eventsChecked: false, callbacksChecked: false }
+  }
+  const events = pickStrings([...(installed?.events ?? []), ...(version?.events ?? [])])
+  const callbacks = pickStrings([
+    ...(installed?.callbacks ?? []),
+    ...(version?.callbacks ?? []),
+    // 有些返回把卡片回调也混在事件清单里；看到它就说明回调订阅过
+    ...events.filter((event) => event === 'card.action.trigger'),
+  ])
+  return {
+    events,
+    callbacks,
+    eventsChecked: installed?.eventsChecked === true || version?.eventsChecked === true,
+    callbacksChecked:
+      installed?.callbacksChecked === true ||
+      version?.callbacksChecked === true ||
+      callbacks.length > 0,
   }
 }
 

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `feishu-1-entry.png` | 创建机器人 | 打开飞书开放平台 → 开发者后台 → 创建「企业自建应用」 |
 | `feishu-2-bot.png` | 创建机器人 | 「添加应用能力」勾上「机器人」 |
-| `feishu-3-scopes.png` | 创建机器人 | 开发者后台 → 左侧「权限管理」→「开通权限」 |
+| `feishu-3-scopes.png` | 创建机器人 | 开发者后台 → 左侧「权限管理」→「开通权限」（把上面列出的权限一次全部开通） |
 | `feishu-4-events.png` | 创建机器人 | 开发者后台 → 左侧「事件与回调」→「事件配置」→「添加事件」 |
 | `feishu-5-publish.png` | 创建机器人 | 创建版本并发布上线 |
 | `feishu-6-credentials.png` | 创建机器人 | 「凭证与基础信息」复制 App ID / App Secret |
