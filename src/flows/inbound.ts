@@ -1348,7 +1348,7 @@ export async function describeStatus(
 
   const workerProgress = deps.runtime.progress(`worker:${projectId}/${taskId}`)
   const reviewProgress = deps.runtime.progress(`review:${projectId}/${taskId}`)
-  const blue = (text: string): string => `<font color='blue'>${text}</font>`
+  const blue = (text: string): string => `**<font color='blue'>${text}</font>**`
   if (workerProgress) {
     lines.push(
       `* **运行状态**：${blue('工人进行中')} \`（${formatElapsed(workerProgress.elapsedMs)}，工具调用 ${workerProgress.toolCalls} 次）\``,
