@@ -216,6 +216,16 @@ export interface TranscriptPort {
   lastWorkerTurn(projectId: string, taskId: string): RawTurnRecord | undefined
   /** 最新一条交接（`/status` 判断「有 handoff 无播报」用）；没有返回 undefined */
   lastHandoff(projectId: string, taskId: string): HandoffLogRecord | undefined
+  /** 交接流水全量（升序）；`/undo` 的 `action = '用户撤回'` 用它划合并分界 */
+  listHandoffLogs(projectId: string, taskId: string): HandoffLogRecord[]
+  /**
+   * 尾部「连续的用户轮次」（最后一条 worker 轮次之后的全部 user 轮次）。
+   *
+   * `/stop` 后重发：这些轮次从未被处理过，投递时要和本轮新消息合在一起给
+   * worker / planner 看（`raw_turns` 仍各落一条，不改写历史）。
+   * `/undo` 分界之后的不计：被撤回的那条不能再被合并进来。
+   */
+  listPendingUserTurns(projectId: string, taskId: string): RawTurnRecord[]
   /** 幂等副作用登记：同一 `effectKey` 第二次返回 `duplicate` */
   recordEffect(projectId: string, taskId: string, e: EffectEntry): 'applied' | 'duplicate'
   /** 读一条副作用（`/stop` 靠它取本棒起点事件 id；不存在返回 undefined） */

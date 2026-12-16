@@ -327,6 +327,9 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
   let turnSeq = 0
   let handoffSeq = 0
   const turns: InboundHarness['turns'] = []
+  /** 与 `turns` 平行：每条的 `turn_seq`（不放进 `turns` 对象，避免 `toEqual` 断言被多出的字段打断） */
+  const turnSeqs: number[] = []
+  const handoffs: Array<Record<string, unknown>> = []
   const lastTurn = options.lastTurn
     ? {
         turnSeq: options.lastTurn.turnSeq,
@@ -346,6 +349,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     ) => {
       turnSeq += 1
       turns.push({ speakerRole: e.speakerRole, content: e.content })
+      turnSeqs.push(turnSeq)
       return {
         turnSeq,
         sessionId: e.sessionId,
@@ -358,12 +362,50 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     },
     appendHandoff: (_p: string, _t: string, e: Record<string, unknown>) => {
       handoffSeq += 1
+      handoffs.push({ handoffSeq, ...e })
       return {
         handoffSeq,
         ...e,
       }
     },
     lastHandoff: () => undefined,
+    // `/undo` 的分界靠 `action = '用户撤回'` 的流水（`sourceTurnSeq` = 被撤回那轮）
+    listHandoffLogs: () => handoffs,
+    // 尾部连续的用户轮次（最后一条 worker 轮次之后、且不早于 `/undo` 分界）
+    listPendingUserTurns: () => {
+      const lastWorkerIdx = [...turns].reverse().findIndex((t) => t.speakerRole === 'worker')
+      const lastWorkerSeq =
+        lastWorkerIdx < 0 ? 0 : turnSeqs[turns.length - 1 - lastWorkerIdx] ?? 0
+      const undoLog = [...handoffs].reverse().find((h) => h['action'] === '用户撤回')
+      const floor = Math.max(
+        lastWorkerSeq,
+        typeof undoLog?.['sourceTurnSeq'] === 'number' ? (undoLog['sourceTurnSeq'] as number) : 0,
+      )
+      const pending: Array<{
+        turnSeq: number
+        sessionId: string
+        speakerRole: 'user'
+        workerName: null
+        content: string
+        attachments: unknown[]
+        createdAt: string
+      }> = []
+      turns.forEach((t, idx) => {
+        if (t.speakerRole !== 'user') return
+        if (t.content.trimStart().startsWith('/')) return
+        if ((turnSeqs[idx] ?? 0) <= floor) return
+        pending.push({
+          turnSeq: turnSeqs[idx] ?? idx + 1,
+          sessionId: 's-worker',
+          speakerRole: 'user',
+          workerName: null,
+          content: t.content,
+          attachments: [],
+          createdAt: '2026-01-01T00:00:00.000Z',
+        })
+      })
+      return pending
+    },
     lastTurn: () => lastTurn,
     lastWorkerTurn: () =>
       options.lastWorkerTurn

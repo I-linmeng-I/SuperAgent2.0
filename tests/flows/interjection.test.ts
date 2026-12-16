@@ -224,3 +224,48 @@ describe('ORC-STEER-04 stop 后的发送直接交给原角色块，不经过 pla
     expect(h.plannerPrompts).toHaveLength(1)
   })
 })
+
+describe('ORC-STEER-05 /stop 后重发的消息合并进同一条投递（raw_turns 仍各落一条）', () => {
+  it('前一条被 stop 打断的用户轮 + 本轮新消息一起给 worker 与 planner，raw_turns 各记一条', async () => {
+    const h = harness()
+    // 第一条用户消息已落盘、但那一棒被 `/stop` 打断（无 worker 轮次）
+    h.deps.transcript.appendTurn(PROJECT, TASK, {
+      sessionId: 's-worker',
+      speakerRole: 'user',
+      content: '你好',
+    })
+    await handleInbound(h.deps, msg('/stop', { messageId: 'om_stop' }))
+
+    // /stop 后用户再发一句：raw_turn 落新的一条，投递文本合并「你好\n\n我很好。」
+    await handleInbound(h.deps, msg('我很好。', { messageId: 'om_2' }))
+
+    // raw_turns：两条 user 轮次各自追加，不改写历史
+    const userTurns = h.turns.filter((turn) => turn.speakerRole === 'user')
+    expect(userTurns.map((turn) => turn.content)).toEqual(['你好', '我很好。'])
+    // worker 与 planner 都看到完整的两句
+    expect(h.workerPrompts[0]).toContain('你好')
+    expect(h.workerPrompts[0]).toContain('我很好。')
+    expect(h.plannerPrompts[0]).toContain('你好')
+    expect(h.plannerPrompts[0]).toContain('我很好。')
+  })
+
+  it('/undo 之后重发：被撤回那条不并入下一次投递（分界靠 handoff_logs 的用户撤回）', async () => {
+    const h = harness({
+      lastWorkerTurn: { turnSeq: 3, createdAt: '2026-01-01T00:00:03.000Z' },
+    })
+    h.deps.transcript.appendTurn(PROJECT, TASK, {
+      sessionId: 's-worker',
+      speakerRole: 'user',
+      content: '你好',
+    })
+    await handleInbound(h.deps, msg('/undo', { messageId: 'om_undo' }))
+    h.workerPrompts.length = 0
+    h.plannerPrompts.length = 0
+
+    await handleInbound(h.deps, msg('我很好。', { messageId: 'om_2' }))
+
+    // 被撤回的「你好」不并入本次投递
+    expect(h.workerPrompts[0]).not.toContain('你好')
+    expect(h.workerPrompts[0]).toContain('我很好。')
+  })
+})

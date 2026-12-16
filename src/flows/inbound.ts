@@ -13,7 +13,7 @@ import type {
   AttachmentFileRecord,
   InboundMessage,
 } from '../domain/message.js'
-import type { RawTurnAttachment } from '../session/transcript.js'
+import { mergeUserTurnTexts, type RawTurnAttachment } from '../session/transcript.js'
 import type {
   MergeCardInput,
   RecallTaskMessagesInput,
@@ -2548,6 +2548,15 @@ async function runTaskRounds(
   const charterBefore = await deps.memory
     .readCharter(msg.projectId, taskId)
     .catch(reportFailure(deps, msg, taskId, '读取任务章程'))
+  // `/stop` 后重发的合并投递：落盘**之前**先取尾部连续的用户轮次（它们从未被处理过），
+  // 本轮投递文本 = 这些轮次 + 本轮新消息。`raw_turns` 仍各落一条、不改写历史。
+  // 只在 `recordUserTurn !== false` 的路径生效：建单 / `/default` / 重试重放不重复合并。
+  const pendingTurns =
+    options.recordUserTurn !== false
+      ? deps.transcript.listPendingUserTurns(msg.projectId, taskId)
+      : []
+  const outboundText =
+    pendingTurns.length > 0 ? `${mergeUserTurnTexts(pendingTurns)}\n\n${text}` : text
   // 用户原话必须落 `raw_turns`：`memory-agent` 归纳 `project-position` / 协作约定时
   // 读的就是 `speaker_role = 'user'` 的轮次。原先只在建单时写过一条，后续回话全丢。
   let userTurn: { turnSeq: number; createdAt: string } | undefined
@@ -2597,7 +2606,7 @@ async function runTaskRounds(
   // 一次读到位：本棒的播报详细度不随棒变化（/verbose 只在棒与棒之间改）
   const detail = (await deps.detailFor?.(msg.projectId, taskId)) ?? 'full'
   let input: 'user' | 'worker' | 'reject' = options.resume?.input ?? 'user'
-  let payload = options.resume?.payload ?? text
+  let payload = options.resume?.payload ?? outboundText
   /**
    * planner 对「这一棒为什么继续」的说法，随上一棒产出一起交给下一棒工人。
    *

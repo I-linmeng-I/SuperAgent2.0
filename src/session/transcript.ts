@@ -4,6 +4,8 @@
  * 存储路径：data/projects/<projectId>/<taskId>/raw_turn.db
  * 边界：只追加（append-only），永不压缩；不耦合飞书消息 ID。
  * 用户插话是先 stop 再直接发送新消息，因此同样落成一条新的用户轮次，没有任何正文改写例外。
+ * `/stop` 后重发的**投递文本**会由 `listPendingUserTurns` + `mergeUserTurnTexts` 把尾部的
+ * 连续用户轮次与本轮新消息合并（落盘仍是各一条）。
  */
 
 import { existsSync, mkdirSync, readdirSync } from 'node:fs'
@@ -119,6 +121,20 @@ const EFFECT_KIND_SET: ReadonlySet<string> = new Set<EffectKind>([
   'memory-update',
 ])
 
+/**
+ * 把尾部「连续的用户轮次」合并成一段文本（`/stop` 后重发的合并投递口径）。
+ *
+ * 为什么：`/stop` 之后用户再发一句，`raw_turns` 里会留下「一条没被处理过的用户轮 +
+ * 新用户轮」；`continueTask` 的 `<user_message>` 与 planner 审计原本只给最后一条，
+ * 前面那句（被 stop 打断、从未被 planner 看过）就被永久丢弃。
+ */
+export function mergeUserTurnTexts(turns: readonly RawTurnRecord[]): string {
+  return turns
+    .filter((turn) => turn.speakerRole === 'user')
+    .map((turn) => turn.content)
+    .join('\n\n')
+}
+
 /** 供 memory/ 读通道使用的只读视图接口 */
 export interface TranscriptReadPort {
   getTurn(projectId: string, taskId: string, turnSeq: number): RawTurnRecord | undefined
@@ -127,6 +143,8 @@ export interface TranscriptReadPort {
     taskId: string,
     options?: { afterSeq?: number; limit?: number },
   ): RawTurnRecord[]
+  /** 交接流水全量（升序）；`/undo` 的 `action = '用户撤回'` 用它划合并分界。 */
+  listHandoffLogs(projectId: string, taskId: string): HandoffLogRecord[]
   getTurnWindow(
     projectId: string,
     taskId: string,
@@ -396,6 +414,43 @@ export class TaskTranscriptStore implements TranscriptReadPort {
       )
       .get() as RawTurnRow | undefined
     return row ? toRawTurnRecord(row) : undefined
+  }
+
+  /**
+   * 尾部「连续的用户轮次」（最后一条 worker 轮次之后、且未落在 `/undo` 分界之后的
+   * user 轮次），按 `turn_seq` 升序。
+   *
+   * 场景：`/stop` 后用户再发一句 —— 前一条用户轮从未被处理过（那一棒被中止）。
+   * 投递时要把它们和本轮新消息合并，planner 审计才看得到完整意图。
+   * `/undo` 会留一条 `action = '用户撤回'` 的流水（`source_turn_seq` = 被撤回那轮），
+   * 分界之前的 user 轮次是用户撤回的、**不该**再被合并进来（否则重复发送）。
+   */
+  listPendingUserTurns(projectId: string, taskId: string): RawTurnRecord[] {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return []
+    // 分界：最近一条 `action = '用户撤回'` 的 `source_turn_seq`（没有则从 0 起）
+    const undoRow = db
+      .prepare(
+        `SELECT source_turn_seq FROM handoff_logs
+         WHERE action = '用户撤回' ORDER BY handoff_seq DESC LIMIT 1`,
+      )
+      .get() as { source_turn_seq: number | null } | undefined
+    const floor = undoRow?.source_turn_seq ?? 0
+    // 最后一条 worker 轮次之后的 user 轮次
+    const lastWorker = db
+      .prepare(`SELECT MAX(turn_seq) AS seq FROM raw_turns WHERE speaker_role = 'worker'`)
+      .get() as { seq: number | null } | undefined
+    const afterWorker = lastWorker?.seq ?? 0
+    const lower = Math.max(floor, afterWorker)
+    const rows = db
+      .prepare(
+        `SELECT turn_seq, session_id, speaker_role, worker_name, content, attachments_json, created_at
+         FROM raw_turns WHERE speaker_role = 'user' AND turn_seq > ?
+         ORDER BY turn_seq ASC`,
+      )
+      .all(lower) as unknown as RawTurnRow[]
+    // 指令轮次（`/default …`、`/reinit` 等控制流记录）不是用户对工人说的话，不并入投递
+    return rows.map(toRawTurnRecord).filter((turn) => !turn.content.trimStart().startsWith('/'))
   }
 
   /** 交给 `flows/` 的端口名；与 `appendHandoffLog` 同一实现 */

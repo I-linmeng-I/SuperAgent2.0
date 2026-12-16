@@ -502,6 +502,8 @@ interface TranscriptPort {
 
 **不变的部分。** 不回退会话、不还原文件快照、不撤回本轮已发飞书消息、不停服务、不改写已有 `raw_turns` 用户轮次（`mergeIntoLastTurn` 已删除，`raw_turns` 恢复严格 append-only）。新消息落成独立的新用户轮次，由 `continueTask` 正常发送。不再发 `steer-ack` / `steer` 回执，也不再发「已把这句话并进原需求」播报。带附件、末尾是工人轮次等情形同样先 stop 再正常发送。
 
+**`/stop` 后重发的合并投递（2026-12-16）。** `raw_turns` 仍各落一条（append-only 不改写），但**投递文本**要把「尾部连续的用户轮次」和本轮新消息合并：`continueTask` 在落盘本轮用户轮次之前调 `transcript.listPendingUserTurns`（`src/session/transcript.ts`，最后一条 worker 轮次之后、且不早于 `/undo` 分界的 user 轮次，剔除以 `/` 开头的指令轮），用 `mergeUserTurnTexts` 以 `\n\n` 拼成 `<user_message>` 投给 worker、planner 审计与 `extractCharter`。`/undo` 会留一条 `action = '用户撤回'` 的流水（`source_turn_seq` = 被撤回那轮），分界之前的 user 轮次不再被合并（否则重复发送）。只在 `recordUserTurn !== false` 的路径生效（建单 / `/default` / 重试重放不合并）。测试：`tests/flows/interjection.test.ts`（ORC-STEER-05）。
+
 **发送目标（不走 planner 中转）。** 新消息由 `continueTask` 直接交给 `current_agent`（章程里记录的当前逻辑角色，即被 stop 的原角色块）对应的工人会话 `worker:<pid>/<tid>`，不经过 router / planner 判定改派；`extractCharter` 只在发送前做章程提炼（`charter:` 会话，不转交消息），planner（`review:` 会话）只在这一棒输出之后按常规审计被调用。测试：`tests/flows/interjection.test.ts`（ORC-STEER-04）。
 
 **与 `/stop` 全 harness 一致。** 发送前停止与 `/stop` 调用同一个 `runtime.abort(workerKey)`，三个 harness 的 `abort()` 契约一致：中止返回后，在跑的 `send()` 立即以 `HarnessError('aborted')` 结束、`run()` 的 `finally` 清掉 `running`。Copilot 由 SDK abort 抛出 aborted；Codex 用 `activeAborted` 显式标记，把子进程 SIGTERM 退出或事件流提前收尾都归一为 aborted；ZCode 的 `abort()` 直接 reject 在跑的 `activeTurn` 并发送 `session/stop`，不依赖服务端是否回发 cancelled 事件。真实 harness 探针 `tests/live/stop-probe.ts`（STOP-LIVE-01..03）实测 Copilot 上 abort 4ms 返回、runWorker 7ms 内以 aborted 结束、之后不再写文件。
