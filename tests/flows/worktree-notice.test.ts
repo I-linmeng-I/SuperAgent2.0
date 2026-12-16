@@ -97,12 +97,18 @@ describe('WTN 目录提示句', () => {
     expect(plain).not.toContain('###')
   })
 
-  it('WTN-04 `/status` 走状态卡，正文末尾只带工作目录，不再追加三句提示', async () => {
-    const h = makeInboundHarness({ decisions: [] })
+  it('WTN-04 `/status` 走状态卡，逐项列表排版，正文末尾只带工作目录', async () => {
+    const h = makeInboundHarness({
+      decisions: [],
+      lastTurn: { turnSeq: 3, createdAt: '2026-12-16T11:10:03+08:00' },
+    })
 
     await handleInbound(h.deps, msg({ text: '/status', taskId: TASK }))
 
     const card = h.notify.sendStatusCard.mock.calls.at(-1)?.[0] as { text?: string } | undefined
+    expect(card?.text).toContain('## [planner] 当前角色')
+    expect(card?.text).toContain('* **运行状态**：空闲 `（没有在跑的会话）`')
+    expect(card?.text).toContain('* **最近一轮**：第 3 轮 **user**・`2026-12-16T11:10:03+08:00`')
     expect(card?.text).toContain(`\n\n临时工作目录：\`${h.worktree}\``)
     expect(card?.text).not.toContain(TAIL)
     expect(h.notify.sendText).not.toHaveBeenCalled()

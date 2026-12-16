@@ -1340,32 +1340,30 @@ export async function describeStatus(
   projectId: string,
   taskId: string,
 ): Promise<string> {
-  const lines: string[] = []
   const charter = await deps.memory.readCharter(projectId, taskId)
-  lines.push(
-    charter
-      ? `[planner] 当前角色 ${charter.current_agent || '-'}・ 重开 ${charter.counters.auto_restart} /驳回 ${charter.counters.reject_streak}`
-      : '[planner] 该任务还没有任务要求。',
-  )
+  const header = charter
+    ? `## [planner] 当前角色 ${charter.current_agent || '-'}・ 重开 ${charter.counters.auto_restart} /驳回 ${charter.counters.reject_streak}`
+    : '## [planner] 该任务还没有任务要求。'
+  const lines: string[] = []
 
   const workerProgress = deps.runtime.progress(`worker:${projectId}/${taskId}`)
   const reviewProgress = deps.runtime.progress(`review:${projectId}/${taskId}`)
   if (workerProgress) {
     lines.push(
-      `运行状态：工人进行中（${formatElapsed(workerProgress.elapsedMs)}，工具调用 ${workerProgress.toolCalls} 次）`,
+      `* **运行状态**：工人进行中 \`（${formatElapsed(workerProgress.elapsedMs)}，工具调用 ${workerProgress.toolCalls} 次）\``,
     )
   } else if (reviewProgress) {
     lines.push(
-      `运行状态：判定进行中（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）`,
+      `* **运行状态**：判定进行中 \`（${formatElapsed(reviewProgress.elapsedMs)}，工具调用 ${reviewProgress.toolCalls} 次）\``,
     )
   } else {
-    lines.push('运行状态：空闲（没有在跑的会话）')
+    lines.push('* **运行状态**：空闲 `（没有在跑的会话）`')
   }
 
   const lastTurn = deps.transcript.lastTurn(projectId, taskId)
   if (lastTurn) {
     const who = lastTurn.workerName ? `${lastTurn.speakerRole} (${lastTurn.workerName})` : lastTurn.speakerRole
-    lines.push(`最近一轮：第${lastTurn.turnSeq}轮 ${who}・${lastTurn.createdAt}`)
+    lines.push(`* **最近一轮**：第 ${lastTurn.turnSeq} 轮 **${who}**・\`${lastTurn.createdAt}\``)
   }
 
   const lastHandoff = deps.transcript.lastHandoff(projectId, taskId)
@@ -1383,13 +1381,13 @@ export async function describeStatus(
       }),
     )
     lines.push(
-      `最近交接：第${lastHandoff.handoffSeq}次 ${lastHandoff.verdict} / ${lastHandoff.action} — ` +
-        (sent ? '已播报' : '**未播报**（交接已落库但没发出去，链路断了）'),
+      `* **最近交接**：第 ${lastHandoff.handoffSeq} 次 **${lastHandoff.verdict} / ${lastHandoff.action}**  ` +
+        (sent ? '`已播报`' : '**未播报**（交接已落库但没发出去，链路断了）'),
     )
   }
 
-  if (charter?.next_step) lines.push(`下一步：${charter.next_step}`)
-  return `${lines.join('\n')}\n\n临时工作目录：\`${deps.worktreePathFor(projectId, taskId)}\``
+  if (charter?.next_step) lines.push(`* **下一步**：${charter.next_step}`)
+  return `${header}\n\n${lines.join('\n')}\n\n临时工作目录：\`${deps.worktreePathFor(projectId, taskId)}\``
 }
 
 /**
