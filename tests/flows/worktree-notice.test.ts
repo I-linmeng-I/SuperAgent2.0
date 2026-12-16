@@ -107,8 +107,12 @@ describe('WTN 目录提示句', () => {
 
     const card = h.notify.sendStatusCard.mock.calls.at(-1)?.[0] as { text?: string } | undefined
     expect(card?.text).toContain('## [planner] 当前角色')
-    expect(card?.text).toContain('* **运行状态**：空闲 `（没有在跑的会话）`')
-    expect(card?.text).toContain('* **最近一轮**：第 3 轮 **user**・`2026-12-16T11:10:03+08:00`')
+    expect(card?.text).toContain(
+      "* **运行状态**：<font color='blue'>空闲</font> `（没有在跑的会话）`",
+    )
+    expect(card?.text).toContain(
+      "* **最近一轮**：<font color='blue'>第 3 轮</font> **user**・`2026-12-16T11:10:03+08:00`",
+    )
     expect(card?.text).toContain(`\n\n临时工作目录：\`${h.worktree}\``)
     expect(card?.text).not.toContain(TAIL)
     expect(h.notify.sendText).not.toHaveBeenCalled()
