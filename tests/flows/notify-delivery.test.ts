@@ -327,4 +327,31 @@ describe('⑨ 失败播报可见', () => {
     expect(card.body).toContain('目录说明')
     expect(card.buttons).toEqual([{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }])
   })
+
+  it('NOTIFY-STATUS-01 状态卡：markdown 正文 + @ 发送者 + 单个「打开工作目录」按钮，同一 sourceId 去重', async () => {
+    const { notifier, lark } = makeNotifier()
+    const input = {
+      projectId: 'p1',
+      taskId: 't1',
+      sourceId: 'status:om_1',
+      text: '**当前角色**：worker\n\n- 运行状态：空闲',
+      mention: { userId: 'u1' },
+    }
+
+    await expect(notifier.sendStatusCard(input)).resolves.toBe('sent')
+    await expect(notifier.sendStatusCard(input)).resolves.toBe('duplicate')
+
+    expect(lark.sendMergeCard).toHaveBeenCalledTimes(1)
+    const card = lark.sendMergeCard.mock.calls[0]![0] as {
+      title?: string
+      body?: string
+      buttons?: unknown[]
+      sourceId?: string
+    }
+    expect(card.title).toBe('任务状态')
+    expect(card.body).toContain('<at id=u1></at>')
+    expect(card.body).toContain('**当前角色**：worker')
+    expect(card.buttons).toEqual([{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }])
+    expect(card.sourceId).toBe('status:om_1')
+  })
 })

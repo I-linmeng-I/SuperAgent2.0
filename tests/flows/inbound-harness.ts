@@ -406,6 +406,7 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     sendMergeCard: vi.fn(async () => undefined),
     sendHaltCard: vi.fn(async () => undefined),
     sendWorktreeCard: vi.fn(async () => undefined),
+    sendStatusCard: vi.fn(async () => 'sent'),
     /** 基线脏的自助卡：提交 / 丢弃基线改动后合并 */
     sendBaselineCard: vi.fn(async () => undefined),
     sendPermissionCard: vi.fn(async () => undefined),

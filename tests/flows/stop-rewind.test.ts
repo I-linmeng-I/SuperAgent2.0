@@ -427,12 +427,12 @@ describe('ORC-STOP-08 指令回执 @ 发指令的人', () => {
     }
   })
 
-  it('/status 结果 @ 发送者', async () => {
+  it('/status 状态卡 @ 发送者', async () => {
     const h = harness()
 
     await handleInbound(h.deps, msg('/status'))
 
-    expect(h.notify.sendText.mock.calls[0]?.[0]).toMatchObject({
+    expect(h.notify.sendStatusCard.mock.calls[0]?.[0]).toMatchObject({
       sourceId: 'status:om_9',
       mention: { userId: 'u1' },
     })
