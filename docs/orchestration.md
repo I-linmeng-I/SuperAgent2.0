@@ -434,7 +434,7 @@ interface TranscriptPort {
 | `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
 | `/reject`（别名 `/驳回`）           | `task`    | 否         | 驳回当前任务：丢弃工作区、作废任务，见 §4.2.1                                                                                                                                                                                                              |
 | `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
-| `/status`                            | `task`    | 否         | 当前角色与重开 / 驳回计数、运行状态、最近一轮、最近交接是否已播报、下一步、临时工作目录（话题外发回作用域提示，不再静默）                                                                                                                                   |
+| `/status`                            | `task`    | 否         | 卡片形式（CardKit 2.0，标题「任务状态」，正文 markdown）：当前角色与重开 / 驳回计数、运行状态、最近一轮、最近交接是否已播报、下一步、临时工作目录；卡底带「📂 打开工作目录」按钮（`open-worktree`） |
 | `/help`                              | 任意        | 否         | 指令清单（面板 `/help` 页同一份注册表）                                                                                                                                                          |
 | `/perms`                             | `project` | 否         | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。**只列缺失项**（scope / 事件订阅 / 卡片回调），齐全时只回一行通过                                |
 | `/outbox`                            | `project` | 否         | 出站队列积压（**已实现**，读通道状态 `pendingOutboxCount`）                                                                                                                                |
@@ -664,7 +664,7 @@ interface TranscriptPort {
 | 人工追加条目       | `[planner] 清单追加 C4：{item}`                                                              |
 | 偏离模式累积       | `[planner] 偏离模式备忘：{pattern}`                                                          |
 
-**任务目录提示**（2026-12-13 收敛）：只在几处出现 —— 建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（`src/flows/worktree-notice.ts`）把目录和常用操作一次讲清；合并卡冲突块直接写路径；冲突自动修复未完成那条文本（`src/flows/merge-decision.ts`）也带路径；`/status` 末尾只留一行 `临时工作目录：<path>`。其余播报（`/stop`、`/undo`、插话失败、`/force-settle` 失败 / 发卡回执、偏离重开、合并冲突自动启动那条）**不再追加目录句**，基线脏只发卡，不再补文本；旧 `worktreeNotice` / `withWorktreeNotice` 已删。
+**任务目录提示**（2026-12-13 收敛）：只在几处出现 —— 建单开场（含初始化任务）与 `/reset` 卡片用 `withOpeningNotice`（`src/flows/worktree-notice.ts`）把目录和常用操作一次讲清；合并卡冲突块直接写路径；冲突自动修复未完成那条文本（`src/flows/merge-decision.ts`）也带路径；`/status` 卡片正文末尾只留一行 `临时工作目录：<path>`，卡底另带「打开工作目录」按钮。其余播报（`/stop`、`/undo`、插话失败、`/force-settle` 失败 / 发卡回执、偏离重开、合并冲突自动启动那条）**不再追加目录句**，基线脏只发卡，不再补文本；旧 `worktreeNotice` / `withWorktreeNotice` 已删。
 
 建单开场（含初始化任务）与 `/reset` 卡片的开场句（`[planner] 收到，开始拆解这条任务。`、`[planner] 收到，这条任务用默认单角色流程处理。`、初始化任务 `[初始化] 刚接手这个项目…`（`BOOTSTRAP_OPENING`）、`已重开（{档位}）。新会话已建立。` 等）写进卡片 `header` 标题，正文只放 `withOpeningNotice`（不再重复开场句）；纯文本降级没有标题栏，仍在正文开头带开场句。`withOpeningNotice`（同一文件）的 markdown 形态：
 

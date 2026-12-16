@@ -1081,7 +1081,7 @@ async function handleCommand(
 
   if (command.cmd.name === 'status') {
     const text = await describeStatus(deps, msg.projectId, taskId)
-    await deps.notify.sendText({
+    await deps.notify.sendStatusCard({
       projectId: msg.projectId,
       taskId,
       sourceId: `status:${msg.messageId}`,

@@ -969,6 +969,48 @@ export class Notifier {
   }
 
   /**
+   * `/status` 状态卡：正文按 markdown 渲染，按钮一键打开任务工作目录。
+   *
+   * 与 `sendText` 同一条幂等口径（同一 `sourceId` 重放返回 duplicate）；
+   * `mention` 提供时在正文顶部 `<at id=...></at>`，不另发一条文本。
+   */
+  async sendStatusCard(input: {
+    projectId: string
+    taskId: string
+    sourceId: string
+    text: string
+    mention?: { userId: string; userName?: string }
+  }): Promise<SendOutcome> {
+    const effectKey = computeEffectKey({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      step: 'charter-write',
+      sourceId: input.sourceId,
+      ordinal: 0,
+    })
+    if (this.deps.transcript.getEffect(input.projectId, input.taskId, effectKey)) {
+      return 'duplicate'
+    }
+
+    const body = input.mention
+      ? `<at id=${input.mention.userId}></at>\n\n${input.text}`
+      : input.text
+    await this.deps.lark.sendMergeCard({
+      projectId: input.projectId,
+      taskId: input.taskId,
+      title: '任务状态',
+      body,
+      buttons: [{ action: 'open-worktree', label: '📂 打开工作目录', type: 'default' }],
+      sourceId: input.sourceId,
+    })
+    this.markEffect(input.projectId, input.taskId, effectKey, 'charter-write', {
+      sourceId: input.sourceId,
+      ordinal: 0,
+    })
+    return 'sent'
+  }
+
+  /**
    * 发「基线工作区待处理」卡：git 因基线脏拒绝合并时，让用户选提交还是丢弃。
    *
    * 不是审批卡 —— 按钮换成两个自助选项，回复同一个任务，点了就继续合并。

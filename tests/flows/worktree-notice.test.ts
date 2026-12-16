@@ -97,14 +97,15 @@ describe('WTN 目录提示句', () => {
     expect(plain).not.toContain('###')
   })
 
-  it('WTN-04 `/status` 末尾只带工作目录，不再追加三句提示', async () => {
+  it('WTN-04 `/status` 走状态卡，正文末尾只带工作目录，不再追加三句提示', async () => {
     const h = makeInboundHarness({ decisions: [] })
 
     await handleInbound(h.deps, msg({ text: '/status', taskId: TASK }))
 
-    const text = textOf(h.notify.sendText.mock.calls.at(-1))
-    expect(text).toContain(`\n\n临时工作目录：\`${h.worktree}\``)
-    expect(text).not.toContain(TAIL)
+    const card = h.notify.sendStatusCard.mock.calls.at(-1)?.[0] as { text?: string } | undefined
+    expect(card?.text).toContain(`\n\n临时工作目录：\`${h.worktree}\``)
+    expect(card?.text).not.toContain(TAIL)
+    expect(h.notify.sendText).not.toHaveBeenCalled()
   })
 
   it('WTN-05 `/reset` 回执走与建单开场同规格的卡片', async () => {
