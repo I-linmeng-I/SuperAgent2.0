@@ -1,6 +1,7 @@
 # 依赖与构建产物
 node_modules/
 dist/
+.runtime/
 
 # 运行时数据（docs/framework.md §2：data/ 全部 gitignore）
 data/

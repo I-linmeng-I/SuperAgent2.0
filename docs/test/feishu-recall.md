@@ -63,7 +63,7 @@ Test Files  7 passed (7)
      Tests  76 passed (76)
 ```
 
-最新全量离线回归（`tests/agents tests/cli tests/config tests/domain tests/flows tests/git tests/harness tests/lark tests/memory tests/panel tests/session tests/update tests/log`）：174 个测试文件、1723 条通过 + 1 条跳过（共 1724 条）。
+最新全量离线回归（`tests/agents tests/cli tests/config tests/domain tests/flows tests/git tests/harness tests/lark tests/memory tests/panel tests/session tests/update tests/log`）：175 个测试文件、1734 条通过 + 1 条跳过（共 1735 条）。
 
 类型检查：
 
