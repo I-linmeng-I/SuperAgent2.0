@@ -3,6 +3,14 @@ setlocal
 chcp 936 >nul
 cd /d "%~dp0"
 
+set "SA_RUNTIME=%~dp0.runtime"
+set "SA_NODE_FOLDER=node-v22.12.0-win-x64"
+set "SA_GIT_ZIP=MinGit-2.56.1.2-64-bit.zip"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SA_NODE_FOLDER=node-v22.12.0-win-arm64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SA_GIT_ZIP=MinGit-2.56.1.2-arm64.zip"
+if exist "%SA_RUNTIME%\node\%SA_NODE_FOLDER%\node.exe" set "PATH=%SA_RUNTIME%\node\%SA_NODE_FOLDER%;%PATH%"
+if exist "%SA_RUNTIME%\git\cmd\git.exe" set "PATH=%SA_RUNTIME%\git\cmd;%SA_RUNTIME%\git\mingw64\bin;%SA_RUNTIME%\git\usr\bin;%PATH%"
+
 rem === 安装阶段：检测到缺 Git / Node / 依赖就装。
 rem 用法（PowerShell 里直接粘）：.\start.bat           默认 -auto，缺什么装什么
 rem                            .\start.bat -mock     预览：三项都走一遍模拟下载，不真的装
@@ -45,34 +53,30 @@ if not "%NEED_NODE%"=="1" echo     Node.js  已就绪
 if "%NEED_DEPS%"=="1" echo     依赖     不完整，需要下载
 if not "%NEED_DEPS%"=="1" echo     依赖     已就绪
 
-rem --- 第二步：再去哪下（依赖按官方与国内镜像的实测速度择优，其余探测不通就换国内镜像）---
+rem --- 第二步：再去哪下（Git / Node / 依赖都按官方与国内镜像的实测速度择优）---
 set "NODE_URL=https://nodejs.org/dist/"
 set "NODE_MANUAL=https://nodejs.org/zh-cn/download"
 set "NODE_NOTE="
+set "NODE_FILE_URL=https://nodejs.org/dist/v22.12.0/%SA_NODE_FOLDER%.zip"
 set "GIT_URL=https://git-scm.com/download/win"
 set "GIT_MANUAL=https://git-scm.com/download/win"
 set "GIT_NOTE="
+set "GIT_FILE_URL=https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/%SA_GIT_ZIP%"
 set "NPM_REGISTRY=https://registry.npmjs.org/"
 set "NPM_NOTE="
 if "%NEED_GIT%%NEED_NODE%%NEED_DEPS%"=="000" goto sourcesDone
 echo 正在检测下载地址…
-if "%NEED_NODE%"=="1" call :probeUrl "https://nodejs.org/dist/" "nodejs.org"
-if "%NEED_NODE%"=="1" if "%PROBE_OK%"=="0" set "NODE_URL=https://registry.npmmirror.com/-/binary/node/"
-if "%NEED_NODE%"=="1" if "%PROBE_OK%"=="0" set "NODE_NOTE=（官方地址不通，已自动换国内镜像）"
-if "%NEED_GIT%"=="1" call :probeUrl "https://git-scm.com/download/win" "git-scm.com"
-if "%NEED_GIT%"=="1" if "%PROBE_OK%"=="0" set "GIT_URL=https://registry.npmmirror.com/-/binary/git-for-windows/"
-if "%NEED_GIT%"=="1" if "%PROBE_OK%"=="0" set "GIT_NOTE=（官方地址不通，已自动换国内镜像）"
-if "%NEED_DEPS%"=="1" call :probeSpeed "https://registry.npmjs.org/vitest/-/vitest-5.1.1.tgz"
-if "%NEED_DEPS%"=="1" set "OFFICIAL_SPEED=%PROBE_SPEED%"
-if "%NEED_DEPS%"=="1" call :probeSpeed "https://registry.npmmirror.com/vitest/-/vitest-5.1.1.tgz"
-if "%NEED_DEPS%"=="1" set "MIRROR_SPEED=%PROBE_SPEED%"
-if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "NPM_REGISTRY=https://registry.npmmirror.com/"
-if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "NPM_NOTE=（官方地址不通，已自动换国内镜像）"
-if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "NPM_REGISTRY=https://registry.npmmirror.com/"
-if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "NPM_NOTE=（国内镜像更快，已自动切换）"
-if "%NEED_DEPS%"=="1" if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" call :probeUrl "https://registry.npmjs.org/" "registry.npmjs.org"
-if "%NEED_DEPS%"=="1" if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "NPM_REGISTRY=https://registry.npmmirror.com/"
-if "%NEED_DEPS%"=="1" if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "NPM_NOTE=（官方地址不通，已自动换国内镜像）"
+if "%NEED_NODE%"=="1" call :chooseSource "https://nodejs.org/dist/v22.12.0/%SA_NODE_FOLDER%.zip" "https://registry.npmmirror.com/-/binary/node/v22.12.0/%SA_NODE_FOLDER%.zip" "https://nodejs.org/dist/" "https://registry.npmmirror.com/-/binary/node/" "https://nodejs.org/dist/" "nodejs.org"
+if "%NEED_NODE%"=="1" set "NODE_URL=%CHOSEN_URL%"
+if "%NEED_NODE%"=="1" set "NODE_NOTE=%CHOSEN_NOTE%"
+if "%NEED_NODE%"=="1" set "NODE_FILE_URL=%CHOSEN_FILE%"
+if "%NEED_GIT%"=="1" call :chooseSource "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/%SA_GIT_ZIP%" "https://registry.npmmirror.com/-/binary/git-for-windows/v2.56.1.windows.2/%SA_GIT_ZIP%" "https://git-scm.com/download/win" "https://registry.npmmirror.com/-/binary/git-for-windows/" "https://git-scm.com/download/win" "git-scm.com"
+if "%NEED_GIT%"=="1" set "GIT_URL=%CHOSEN_URL%"
+if "%NEED_GIT%"=="1" set "GIT_NOTE=%CHOSEN_NOTE%"
+if "%NEED_GIT%"=="1" set "GIT_FILE_URL=%CHOSEN_FILE%"
+if "%NEED_DEPS%"=="1" call :chooseSource "https://registry.npmjs.org/vitest/-/vitest-5.1.1.tgz" "https://registry.npmmirror.com/vitest/-/vitest-5.1.1.tgz" "https://registry.npmjs.org/" "https://registry.npmmirror.com/" "https://registry.npmjs.org/" "registry.npmjs.org"
+if "%NEED_DEPS%"=="1" set "NPM_REGISTRY=%CHOSEN_URL%"
+if "%NEED_DEPS%"=="1" set "NPM_NOTE=%CHOSEN_NOTE%"
 :sourcesDone
 
 if /i not "%INSTALL_MODE%"=="mock" goto realInstall
@@ -191,15 +195,38 @@ ping -n 1 -w 3000 %~2 >nul 2>nul
 if not errorlevel 1 set "PROBE_OK=1"
 exit /b 0
 
-rem 测下载速度：%~1=网址，结果写入 PROBE_SPEED（字节/秒，失败为 0）
+rem 测下载速度：%~1=网址，结果写入 PROBE_SPEED（字节/秒，失败为 0）；只取前 1MB
 :probeSpeed
 set "PROBE_SPEED=0"
 set "SPEED_LINE="
 where curl >nul 2>nul
 if errorlevel 1 exit /b 0
-for /f "usebackq delims=" %%S in (`curl -s -L -o NUL --max-time 4 -w "%%{http_code},%%{speed_download}" "%~1" 2^>nul`) do set "SPEED_LINE=%%S"
+for /f "usebackq delims=" %%S in (`curl -s -L -r 0-1048575 -o NUL --max-time 4 -w "%%{http_code},%%{speed_download}" "%~1" 2^>nul`) do set "SPEED_LINE=%%S"
 if not defined SPEED_LINE exit /b 0
 for /f "tokens=1,2 delims=,." %%A in ("%SPEED_LINE%") do if "%%A"=="200" set "PROBE_SPEED=%%B"
+for /f "tokens=1,2 delims=,." %%A in ("%SPEED_LINE%") do if "%%A"=="206" set "PROBE_SPEED=%%B"
+exit /b 0
+
+rem 官方与国内镜像各测一次速度，结果写入 CHOSEN_URL / CHOSEN_NOTE
+rem %~1=官方测速网址 %~2=镜像测速网址 %~3=官方显示地址 %~4=镜像显示地址 %~5=官方连通探测网址 %~6=官方主机
+:chooseSource
+set "CHOSEN_URL=%~3"
+set "CHOSEN_FILE=%~1"
+set "CHOSEN_NOTE="
+call :probeSpeed "%~1"
+set "OFFICIAL_SPEED=%PROBE_SPEED%"
+call :probeSpeed "%~2"
+set "MIRROR_SPEED=%PROBE_SPEED%"
+if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "CHOSEN_URL=%~4"
+if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "CHOSEN_FILE=%~2"
+if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "CHOSEN_NOTE=（官方地址不通，已自动换国内镜像）"
+if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "CHOSEN_URL=%~4"
+if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "CHOSEN_FILE=%~2"
+if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "CHOSEN_NOTE=（国内镜像更快，已自动切换）"
+if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" call :probeUrl "%~5" "%~6"
+if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "CHOSEN_URL=%~4"
+if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "CHOSEN_FILE=%~2"
+if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "CHOSEN_NOTE=（官方地址不通，已自动换国内镜像）"
 exit /b 0
 
 rem 依赖安装完成标记：内容为 package.json + package-lock.json 的 sha256。
@@ -247,64 +274,73 @@ echo   %~1 下载完成（模拟）
 exit /b 0
 
 :ensureGit
-where winget >nul 2>nul
-if errorlevel 1 (
-  echo 未检测到 Git，且无法自动安装。
-  echo 请先安装 Git，或安装 Windows 应用程序安装程序 winget 后重试。
-  exit /b 1
-)
-call :askYes "未检测到 Git，是否自动安装？"
+call :askYes "未检测到 Git，是否从选定下载源自动安装？"
 if errorlevel 1 exit /b 1
-winget install --id Git.Git --source winget --exact --accept-package-agreements --accept-source-agreements
-set "WINGET_RC=%ERRORLEVEL%"
-call :refreshPath
-if exist "%ProgramFiles%\Git\cmd\git.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
-if exist "%LocalAppData%\Programs\Git\cmd\git.exe" set "PATH=%LocalAppData%\Programs\Git\cmd;%PATH%"
-where git >nul 2>nul
+call :installRuntime "Git" "%GIT_FILE_URL%" "%SA_GIT_ZIP%" "%SA_RUNTIME%\git" "cmd\git.exe"
+if errorlevel 1 exit /b 1
+set "PATH=%SA_RUNTIME%\git\cmd;%SA_RUNTIME%\git\mingw64\bin;%SA_RUNTIME%\git\usr\bin;%PATH%"
+git --version >nul 2>nul
 if errorlevel 1 (
-  if "%WINGET_RC%"=="0" exit /b 2
+  echo Git 安装后仍无法运行，请手动检查。
   exit /b 1
 )
 exit /b 0
 
 :ensureNode
-where winget >nul 2>nul
+call :askYes "未检测到可用的 Node.js，是否从选定下载源自动安装？"
+if errorlevel 1 exit /b 1
+call :installRuntime "Node.js" "%NODE_FILE_URL%" "%SA_NODE_FOLDER%.zip" "%SA_RUNTIME%\node" "%SA_NODE_FOLDER%\node.exe"
+if errorlevel 1 exit /b 1
+set "PATH=%SA_RUNTIME%\node\%SA_NODE_FOLDER%;%PATH%"
+node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)" >nul 2>nul
 if errorlevel 1 (
-  echo 未检测到可用的 Node.js，且无法自动安装。
-  echo 请打开 %NODE_MANUAL% 下载安装 Node.js LTS，装好后重新双击本文件。
+  echo Node.js 安装后仍无法运行，请手动检查。
   exit /b 1
 )
-call :askYes "未检测到可用的 Node.js，是否自动安装 Node.js LTS？"
-if errorlevel 1 exit /b 1
-set "WINGET_RC=1"
-where node >nul 2>nul
-if not errorlevel 1 goto nodeUpgrade
-if exist "%ProgramFiles%\nodejs\node.exe" goto nodeUpgrade
-if exist "%LocalAppData%\Programs\nodejs\node.exe" goto nodeUpgrade
-winget install --id OpenJS.NodeJS.LTS --source winget --exact --accept-package-agreements --accept-source-agreements
-set "WINGET_RC=%ERRORLEVEL%"
-goto nodeAfterInstall
-:nodeUpgrade
-winget upgrade --id OpenJS.NodeJS.LTS --source winget --exact --accept-package-agreements --accept-source-agreements
-set "WINGET_RC=%ERRORLEVEL%"
-if "%WINGET_RC%"=="0" goto nodeAfterInstall
-winget install --id OpenJS.NodeJS.LTS --source winget --exact --accept-package-agreements --accept-source-agreements
-set "WINGET_RC=%ERRORLEVEL%"
-:nodeAfterInstall
-call :refreshPath
-if exist "%ProgramFiles%\nodejs\node.exe" set "PATH=%ProgramFiles%\nodejs;%PATH%"
-if exist "%LocalAppData%\Programs\nodejs\node.exe" set "PATH=%LocalAppData%\Programs\nodejs;%PATH%"
-node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)" >nul 2>nul
-if not errorlevel 1 goto nodeReady
-if "%WINGET_RC%"=="0" exit /b 2
-exit /b 1
-:nodeReady
 where npm >nul 2>nul
 if errorlevel 1 (
-  if "%WINGET_RC%"=="0" exit /b 2
+  echo Node.js 安装后未找到 npm，请手动检查。
   exit /b 1
 )
 exit /b 0
+
+rem 下载并解压便携运行时：%~1=名称 %~2=下载地址 %~3=存档文件名 %~4=解压目录 %~5=解压后校验的相对路径
+:installRuntime
+set "RT_NAME=%~1"
+set "RT_URL=%~2"
+set "RT_FILE=%~3"
+set "RT_DEST=%~4"
+set "RT_CHECK=%~5"
+if not exist "%SA_RUNTIME%\downloads" mkdir "%SA_RUNTIME%\downloads"
+set "RT_PATH=%SA_RUNTIME%\downloads\%RT_FILE%"
+if exist "%RT_PATH%" del /f /q "%RT_PATH%"
+echo 正在从选定下载源下载 %RT_NAME%：%RT_URL%
+call :fetchFile "%RT_URL%" "%RT_PATH%"
+if errorlevel 1 (
+  echo %RT_NAME% 下载失败，请检查网络后重试。
+  exit /b 1
+)
+if exist "%RT_DEST%" rmdir /s /q "%RT_DEST%"
+call powershell -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath '%RT_PATH%' -DestinationPath '%RT_DEST%' -Force"
+if errorlevel 1 (
+  echo %RT_NAME% 解压失败。
+  exit /b 1
+)
+if not exist "%RT_DEST%\%RT_CHECK%" (
+  echo %RT_NAME% 解压后未找到可执行文件：%RT_CHECK%
+  exit /b 1
+)
+if exist "%RT_PATH%" del /f /q "%RT_PATH%" >nul 2>nul
+exit /b 0
+
+:fetchFile
+where curl >nul 2>nul
+if errorlevel 1 goto fetchFilePowerShell
+call curl -fsSL --retry 2 --max-time 600 -o "%~2" "%~1"
+exit /b %errorlevel%
+:fetchFilePowerShell
+call powershell -NoProfile -NonInteractive -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%~1' -OutFile '%~2' -UseBasicParsing } catch { exit 1 }"
+exit /b %errorlevel%
 
 :askYes
 set "ANSWER="

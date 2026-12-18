@@ -1,6 +1,28 @@
 #!/bin/sh
 cd "$(dirname "$0")" || exit 1
 
+SA_ROOT="$(pwd)"
+SA_RUNTIME="$SA_ROOT/.runtime"
+GIT_VERSION="v2.56.1"
+NODE_VERSION="v22.12.0"
+case "$(uname -s 2>/dev/null)-$(uname -m 2>/dev/null)" in
+  Darwin-arm64) NODE_PLATFORM="darwin-arm64" ;;
+  Darwin-x86_64) NODE_PLATFORM="darwin-x64" ;;
+  Linux-aarch64|Linux-arm64) NODE_PLATFORM="linux-arm64" ;;
+  *) NODE_PLATFORM="linux-x64" ;;
+esac
+NODE_FOLDER="node-$NODE_VERSION-$NODE_PLATFORM"
+NODE_ARCHIVE="$NODE_FOLDER.tar.gz"
+
+if [ -x "$SA_RUNTIME/node/$NODE_FOLDER/bin/node" ]; then
+  PATH="$SA_RUNTIME/node/$NODE_FOLDER/bin:$PATH"
+  export PATH
+fi
+if [ -x "$SA_RUNTIME/git/bin/git" ]; then
+  PATH="$SA_RUNTIME/git/bin:$PATH"
+  export PATH
+fi
+
 confirm() {
   printf '%s（输入 Y 确认，输入 N 退出；什么都不输入直接回车默认为 Y）：' "$1"
   IFS= read -r answer || answer=""
@@ -36,53 +58,93 @@ restart_self() {
   SA_RESTARTED=1 exec sh "$0" $ORIG_ARGS
 }
 
-ensure_git() {
-  command -v git >/dev/null 2>&1 && return 0
-  printf '未找到 Git。\n'
-  confirm '是否通过系统包管理器安装 Git？' || return 1
-  if command -v brew >/dev/null 2>&1; then
-    brew install git || return 1
-  elif command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update && sudo apt-get install -y git || return 1
-  elif command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y git || return 1
-  elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -S --needed git || return 1
+download_file() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --max-time 600 -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
   else
-    printf '未检测到支持的包管理器（Homebrew、apt、dnf 或 pacman）。请手动安装 Git。\n'
+    printf '未找到 curl 或 wget，无法下载。\n' >&2
     return 1
   fi
-  add_common_paths
-  command -v git >/dev/null 2>&1 || return 2
+}
+
+ensure_git() {
+  command -v git >/dev/null 2>&1 && git --version >/dev/null 2>&1 && return 0
+  printf '未找到 Git。\n'
+  confirm "是否从选定下载源（$git_file_url）下载并安装 Git？" || return 1
+  for tool in cc make tar; do
+    command -v "$tool" >/dev/null 2>&1 || {
+      printf '缺少 %s，无法从源码编译 Git，请先安装编译工具或手动安装 Git。\n' "$tool"
+      return 1
+    }
+  done
+  mkdir -p "$SA_RUNTIME/downloads" || return 1
+  archive="$SA_RUNTIME/downloads/git-$GIT_VERSION.tar.gz"
+  printf '正在从选定下载源下载 Git 源码：%s\n' "$git_file_url"
+  if ! download_file "$git_file_url" "$archive"; then
+    printf 'Git 下载失败，请检查网络后重试。\n'
+    rm -f "$archive"
+    return 1
+  fi
+  rm -rf "$SA_RUNTIME/git-src"
+  mkdir -p "$SA_RUNTIME/git-src" || return 1
+  if ! tar -xzf "$archive" -C "$SA_RUNTIME/git-src"; then
+    printf 'Git 源码解压失败。\n'
+    rm -f "$archive"
+    return 1
+  fi
+  rm -f "$archive"
+  srcdir="$(find "$SA_RUNTIME/git-src" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1)"
+  [ -n "$srcdir" ] || {
+    printf 'Git 源码目录为空。\n'
+    return 1
+  }
+  printf '正在编译安装 Git...\n'
+  if ! (cd "$srcdir" && make -j2 NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease prefix="$SA_RUNTIME/git" install >/dev/null 2>&1); then
+    if ! (cd "$srcdir" && make -j2 NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease NO_CURL=YesPlease NO_OPENSSL=YesPlease NO_EXPAT=YesPlease prefix="$SA_RUNTIME/git" install >/dev/null 2>&1); then
+      printf 'Git 编译失败，请手动安装 Git。\n'
+      return 1
+    fi
+  fi
+  rm -rf "$SA_RUNTIME/git-src"
+  PATH="$SA_RUNTIME/git/bin:$PATH"
+  export PATH
+  hash -r 2>/dev/null || true
+  command -v git >/dev/null 2>&1 && git --version >/dev/null 2>&1 && return 0
+  printf 'Git 安装后仍无法运行，请手动检查。\n'
+  return 1
 }
 
 ensure_node() {
   node_supported && command -v npm >/dev/null 2>&1 && return 0
   printf '需要 Node.js 22.12+、24.x 或 26+，并需要 npm。\n'
-  confirm '是否通过系统包管理器安装/更新 Node.js？' || return 1
-  if command -v brew >/dev/null 2>&1; then
-    if brew list --versions node >/dev/null 2>&1; then
-      brew upgrade node || return 1
-    else
-      brew install node || return 1
-    fi
-  elif command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update && sudo apt-get install -y nodejs npm || return 1
-  elif command -v dnf >/dev/null 2>&1; then
-    if command -v node >/dev/null 2>&1; then
-      sudo dnf upgrade -y nodejs npm || return 1
-    else
-      sudo dnf install -y nodejs npm || return 1
-    fi
-  elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -S --needed nodejs npm || return 1
-  else
-    printf '未检测到支持的包管理器（Homebrew、apt、dnf 或 pacman）。请手动安装兼容的 Node.js 和 npm。\n'
+  confirm "是否从选定下载源（$node_file_url）下载并安装 Node.js？" || return 1
+  mkdir -p "$SA_RUNTIME/downloads" "$SA_RUNTIME/node" || return 1
+  archive="$SA_RUNTIME/downloads/$NODE_ARCHIVE"
+  printf '正在从选定下载源下载 Node.js：%s\n' "$node_file_url"
+  if ! download_file "$node_file_url" "$archive"; then
+    printf 'Node.js 下载失败，请检查网络后重试。\n'
+    rm -f "$archive"
     return 1
   fi
-  add_common_paths
+  rm -rf "$SA_RUNTIME/node/$NODE_FOLDER"
+  if ! tar -xzf "$archive" -C "$SA_RUNTIME/node"; then
+    printf 'Node.js 解压失败。\n'
+    rm -f "$archive"
+    return 1
+  fi
+  rm -f "$archive"
+  if [ ! -x "$SA_RUNTIME/node/$NODE_FOLDER/bin/node" ]; then
+    printf 'Node.js 解压后未找到可执行文件。\n'
+    return 1
+  fi
+  PATH="$SA_RUNTIME/node/$NODE_FOLDER/bin:$PATH"
+  export PATH
+  hash -r 2>/dev/null || true
   node_supported && command -v npm >/dev/null 2>&1 && return 0
-  return 2
+  printf 'Node.js 安装后仍无法运行，请手动检查。\n'
+  return 1
 }
 
 mock_download() {
@@ -102,12 +164,12 @@ probe() {
   fi
 }
 
-# 测下载速度：$1=网址，输出字节/秒（失败输出 0）
+# 测下载速度：$1=网址，输出字节/秒（失败输出 0）；只取前 1MB，避免测速流量过大
 speed_probe() {
   command -v curl >/dev/null 2>&1 || { printf '0'; return; }
-  result="$(curl -s -L -o /dev/null --max-time 4 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null)"
+  result="$(curl -s -L -r 0-1048575 -o /dev/null --max-time 4 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null)"
   case "$result" in
-    200\ *) printf '%s' "${result#200 }" ;;
+    2[0-9][0-9]\ *) printf '%s' "${result#* }" ;;
     *) printf '0' ;;
   esac
 }
@@ -118,6 +180,36 @@ speed_int() {
     ''|*[!0-9]*) printf '0' ;;
     *) printf '%s' "$value" ;;
   esac
+}
+
+# 官方与国内镜像各测一次速度，结果写到全局 chosen_url / chosen_note / chosen_file。
+# $1=官方测速网址（也是官方下载地址） $2=镜像测速网址（也是镜像下载地址）
+# $3=官方显示地址 $4=镜像显示地址 $5=官方连通探测网址 $6=官方主机
+choose_source() {
+  official_probe_url="$1"
+  mirror_probe_url="$2"
+  official_url="$3"
+  mirror_url="$4"
+  official_check_url="$5"
+  official_host="$6"
+  official_speed="$(speed_int "$(speed_probe "$official_probe_url")")"
+  mirror_speed="$(speed_int "$(speed_probe "$mirror_probe_url")")"
+  chosen_url="$official_url"
+  chosen_file="$official_probe_url"
+  chosen_note=""
+  if [ "$mirror_speed" -gt 0 ] && { [ "$official_speed" -eq 0 ] || [ "$mirror_speed" -gt "$official_speed" ]; }; then
+    chosen_url="$mirror_url"
+    chosen_file="$mirror_probe_url"
+    if [ "$official_speed" -gt 0 ]; then
+      chosen_note="（国内镜像更快，已自动切换）"
+    else
+      chosen_note="（官方地址不通，已自动换国内镜像）"
+    fi
+  elif [ "$official_speed" -eq 0 ] && [ "$mirror_speed" -eq 0 ] && ! probe "$official_check_url" "$official_host"; then
+    chosen_url="$mirror_url"
+    chosen_file="$mirror_probe_url"
+    chosen_note="（官方地址不通，已自动换国内镜像）"
+  fi
 }
 
 # 依赖安装完成标记：内容为 package.json + package-lock.json 的 sha256。
@@ -161,7 +253,7 @@ case "${1:-}" in
 esac
 
 need_git=0
-command -v git >/dev/null 2>&1 || need_git=1
+if ! command -v git >/dev/null 2>&1 || ! git --version >/dev/null 2>&1; then need_git=1; fi
 need_node=0
 if ! node_supported || ! command -v npm >/dev/null 2>&1; then need_node=1; fi
 need_deps=0
@@ -179,42 +271,52 @@ if [ "$need_git" = "1" ]; then printf '    Git      未安装，需要下载\n';
 if [ "$need_node" = "1" ]; then printf '    Node.js  未安装，需要下载\n'; else printf '    Node.js  已就绪\n'; fi
 if [ "$need_deps" = "1" ]; then printf '    依赖     不完整，需要下载\n'; else printf '    依赖     已就绪\n'; fi
 
-# --- 第二步：去哪下（依赖按官方与国内镜像的实测速度择优，其余探测不通就换国内镜像）---
+# --- 第二步：去哪下（Git / Node / 依赖都按官方与国内镜像的实测速度择优）---
 node_url="https://nodejs.org/dist/"
 node_manual="https://nodejs.org/zh-cn/download"
 node_note=""
+node_file_url="https://nodejs.org/dist/$NODE_VERSION/$NODE_ARCHIVE"
 git_url="https://git-scm.com/downloads"
 git_manual="https://git-scm.com/downloads"
 git_note=""
+git_file_url="https://github.com/git/git/archive/refs/tags/$GIT_VERSION.tar.gz"
 npm_registry="https://registry.npmjs.org/"
 npm_note=""
 
 if [ "$need_git" = "1" ] || [ "$need_node" = "1" ] || [ "$need_deps" = "1" ]; then
   printf '正在检测下载地址…\n'
 fi
-if [ "$need_node" = "1" ] && ! probe "https://nodejs.org/dist/" "nodejs.org"; then
-  node_url="https://registry.npmmirror.com/-/binary/node/"
-  node_note="（官方地址不通，已自动换国内镜像）"
+if [ "$need_node" = "1" ]; then
+  choose_source \
+    "https://nodejs.org/dist/$NODE_VERSION/$NODE_ARCHIVE" \
+    "https://registry.npmmirror.com/-/binary/node/$NODE_VERSION/$NODE_ARCHIVE" \
+    "https://nodejs.org/dist/" \
+    "https://registry.npmmirror.com/-/binary/node/" \
+    "https://nodejs.org/dist/" "nodejs.org"
+  node_url="$chosen_url"
+  node_note="$chosen_note"
+  node_file_url="$chosen_file"
 fi
-if [ "$need_git" = "1" ] && ! probe "https://git-scm.com/downloads" "git-scm.com"; then
-  git_url="https://registry.npmmirror.com/-/binary/git-for-windows/"
-  git_note="（官方地址不通，已自动换国内镜像）"
+if [ "$need_git" = "1" ]; then
+  choose_source \
+    "https://github.com/git/git/archive/refs/tags/$GIT_VERSION.tar.gz" \
+    "https://gitee.com/mirrors/git/repository/archive/$GIT_VERSION.tar.gz" \
+    "https://git-scm.com/downloads" \
+    "https://gitee.com/mirrors/git/" \
+    "https://git-scm.com/downloads" "git-scm.com"
+  git_url="$chosen_url"
+  git_note="$chosen_note"
+  git_file_url="$chosen_file"
 fi
 if [ "$need_deps" = "1" ]; then
-  npm_mirror="https://registry.npmmirror.com/"
-  official_speed="$(speed_int "$(speed_probe "${npm_registry}vitest/-/vitest-5.1.1.tgz")")"
-  mirror_speed="$(speed_int "$(speed_probe "${npm_mirror}vitest/-/vitest-5.1.1.tgz")")"
-  if [ "$mirror_speed" -gt 0 ] && { [ "$official_speed" -eq 0 ] || [ "$mirror_speed" -gt "$official_speed" ]; }; then
-    npm_registry="$npm_mirror"
-    if [ "$official_speed" -gt 0 ]; then
-      npm_note="（国内镜像更快，已自动切换）"
-    else
-      npm_note="（官方地址不通，已自动换国内镜像）"
-    fi
-  elif [ "$official_speed" -eq 0 ] && [ "$mirror_speed" -eq 0 ] && ! probe "https://registry.npmjs.org/" "registry.npmjs.org"; then
-    npm_registry="$npm_mirror"
-    npm_note="（官方地址不通，已自动换国内镜像）"
-  fi
+  choose_source \
+    "https://registry.npmjs.org/vitest/-/vitest-5.1.1.tgz" \
+    "https://registry.npmmirror.com/vitest/-/vitest-5.1.1.tgz" \
+    "https://registry.npmjs.org/" \
+    "https://registry.npmmirror.com/" \
+    "https://registry.npmjs.org/" "registry.npmjs.org"
+  npm_registry="$chosen_url"
+  npm_note="$chosen_note"
 fi
 
 if [ "$install_mode" != "mock" ]; then

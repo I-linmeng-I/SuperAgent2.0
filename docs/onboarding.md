@@ -91,15 +91,16 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 
 **终端启动横幅（2026-12-12）**：首启与已就绪都打同一套框线横幅 —— 状态行（`配置尚未就绪，已进入首次启动模式…` / `配置已就绪，启动完成`）、`本程序目录`、`面板：<url>`（**只有网址本身绿色，`[superagent]` 前缀不绿**）、`目前支持的工具：codex、copilot(vs code)、zcode`（**这一句绿色**）、下一步提示（首启＝`浏览器会自动打开面板；还没有项目时会自动弹出新手引导，跟着走一遍即可。`；已就绪＝`浏览器会自动打开面板，确认程序运行情况。`）。**失败原因不再打印**（如 `原因：Missing or invalid defaultProjectId…`），只落 `data/logs` —— 用户看不懂也不需要看懂。
 
-需要装某项时，脚本会先选下载地址：Git / Node 探测官方地址通不通（有 `curl` 用 HTTP 探测，没有则退回 `ping`），不通就换国内镜像；**依赖（npm 包）不看 ping，而是用 `curl` 分别实测官方与国内镜像的下载速度，谁快走谁**，官方不通或比国内镜像慢就自动切国内镜像。无论走哪个，都同时打印**手动下载地址**，下载失败时用户可自己去装。依赖不是只看 `npm ls`：`npm install` 成功后会在 `node_modules/.superagent-deps-ok` 写入 `package.json` + `package-lock.json` 的 sha256；中途被关闭/失败时不写或对不上，下次启动会重新 `npm install`，复用已装好的包与 npm 缓存把缺的补全。
+需要装某项时，脚本会先选下载地址：**Git、Node、依赖（npm 包）都用 `curl` 分别实测官方与国内镜像的下载速度，谁快走谁**，官方不通或比国内镜像慢就自动切国内镜像，不再只看连通性；没有 `curl` 时退回原来的连通性探测（`ping`）。**选中的源会真正用于下载安装**：Windows 下载 Node zip 和 MinGit zip 解压到项目 `.runtime/`；macOS / Linux 下载 Node tar.gz 解压到 `.runtime/node`，Git 从源码包下载并编译安装到 `.runtime/git`；依赖按选定 registry 跑 `npm install`。后续启动会自动把 `.runtime/` 放进 `PATH`，不再走 winget / brew / apt 直连。无论走哪个，都同时打印**手动下载地址**，下载失败时用户可自己去装。依赖不是只看 `npm ls`：`npm install` 成功后会在 `node_modules/.superagent-deps-ok` 写入 `package.json` + `package-lock.json` 的 sha256；中途被关闭/失败时不写或对不上，下次启动会重新 `npm install`，复用已装好的包与 npm 缓存把缺的补全。
 
-| 项目 | 官方地址 | 国内镜像（官方不通或更慢时用） | 手动下载页 |
+| 项目 | 官方源 | 国内镜像（官方不通或更慢时用） | 手动下载页 |
 | --- | --- | --- | --- |
-| Git | `https://git-scm.com/download/win` | `https://registry.npmmirror.com/-/binary/git-for-windows/` | `https://git-scm.com/download/win` |
-| Node.js | `https://nodejs.org/dist/` | `https://registry.npmmirror.com/-/binary/node/` | `https://nodejs.org/zh-cn/download` |
+| Git（Windows） | GitHub `git-for-windows` Release 的 MinGit zip | `https://registry.npmmirror.com/-/binary/git-for-windows/` 同名文件 | `https://git-scm.com/download/win` |
+| Git（macOS / Linux） | `https://github.com/git/git/archive/refs/tags/v2.56.1.tar.gz` | `https://gitee.com/mirrors/git/repository/archive/v2.56.1.tar.gz` | `https://git-scm.com/downloads` |
+| Node.js | `https://nodejs.org/dist/v22.12.0/` 平台归档 | `https://registry.npmmirror.com/-/binary/node/v22.12.0/` 同名文件 | `https://nodejs.org/zh-cn/download` |
 | 依赖（npm 包） | `https://registry.npmjs.org/` | `https://registry.npmmirror.com/` | `npm install --registry=…` |
 
-**本机实测（2026-12-12，逐次探测）**：`nodejs.org` 与 `registry.npmjs.org` 在本机**多次超时**（不可达），`git-scm.com` 可达；国内镜像 `registry.npmmirror.com`（node / git-for-windows 二进制）、`mirrors.tuna.tsinghua.edu.cn/nodejs-release/`、`mirrors.huaweicloud.com/nodejs/` 均可返回 200，其中**清华源最快最稳（约 0.3 s）**。默认镜像选 **`registry.npmmirror.com`**：一次覆盖 node 二进制、git-for-windows 二进制与 npm 包三类。**注意**：本机网络本身抖动较大（同一地址两次探测结果不同），所以 Git / Node 缺项**各探测一次、探测失败即用镜像**；依赖则按上面的测速结果择优，并把两个地址都打印出来兜底。测试证据见 [test/startup-launchers.md](test/startup-launchers.md)。
+**本机实测（2026-12-12，逐次探测）**：`nodejs.org` 与 `registry.npmjs.org` 在本机**多次超时**（不可达），`git-scm.com` 可达；国内镜像 `registry.npmmirror.com`（node / git-for-windows 二进制）、`mirrors.tuna.tsinghua.edu.cn/nodejs-release/`、`mirrors.huaweicloud.com/nodejs/` 均可返回 200，其中**清华源最快最稳（约 0.3 s）**。默认镜像选 **`registry.npmmirror.com`**：一次覆盖 node 二进制、git-for-windows 二进制与 npm 包三类。**注意**：本机网络本身抖动较大（同一地址两次探测结果不同），所以 Git / Node / 依赖都改为**官方与镜像各测一次速度（只取前 1MB，最多 4 秒）、谁快用谁**，并按选中的源真正下载安装到 `.runtime/`；两边都测不到时再按官方地址连通性判断，并把两个地址都打印出来兜底。测试证据见 [test/startup-launchers.md](test/startup-launchers.md)。
 
 **不提专有名词（2026-12-12）**：安装输出与向导页里不再出现 `harness`；只说「工具目前支持：codex、copilot(vs code)、zcode」。
 
@@ -271,7 +272,7 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 - **真实 DOM 渲染测试（2026-12-13 新增，`t9`）**：`tests/panel/guide-render.test.ts`（happy-dom，`@vitest-environment happy-dom`）把 `GUIDE_JS` 真跑一遍：第 3 步必须画得出 3 个工具选项、选中后展开 4 张角色卡且名字右边有问号、第 4 步的按钮叫「检测机器人信息」、整条引导没有「跳过这一步」。**它当场抓出了 `var hintEl = null` 少分号导致 `null['codex']` 的 `TypeError`**（就是用户报的「第 3 步连选项都没有」）。同轮 `tests/panel/projects.test.ts` 增同名 / 改名冲突两例，`start.sh` 的模拟下载输出按 bat 的格式对齐（`准备中…` / `下载中 [====  ] 80%` / `下载完成（模拟）`）。`npx tsc --noEmit` 退出码 0；`npx vitest run tests/panel tests/lark/...` **232 例全绿**。
 - **权限检测与引导提示（2026-12-15）**：`tests/lark/credential-permissions.test.ts` 增三例 —— 应用信息滞后时用**所有版本**的 `scopes` 补上、版本带回调订阅时按实际订阅判定、卡片回调混在事件清单里也能识别；`tests/panel/onboard-route.test.ts` 增三例 —— 优先查 `ack.projectId`（不是默认项目）、请求体 `appId` 指定检测对象、数据源给假凭据时（预览）无落盘配置也能检测；`tests/panel/guide-render.test.ts` 增五例 —— 查询失败不得显示「都齐了」、事件/回调能检测时只列缺项、「企业级飞书账号」标红、缺项下方有「点右侧重新检测 / 发布版本」提示、第 5 步顶部有开发者后台链接。同时把 **`im:message:recall` 移出必检**（撤回接口允许 `send_as_bot` 调用它，单列会因应用信息滞后永远误报）。`npx tsc --noEmit` 退出码 0；`npx vitest run --exclude "tests/live/**"` **172 文件 / 1705 例（1 例跳过）、1704 例通过**。界面用 `src/panel/dev-preview.ts` 在本机 4400 端口实跑核对：第 5 步显示「还缺 2 项」（更新消息 + 消息撤回）与两句重新检测/发布提示；`?guide=feishu` 的「企业级飞书账号」为红色加粗；面板点「重连」后缺失权限**立即换成**「重连中，正在重新检测权限…」，模拟复查完成后变成「权限预检通过」。**真实飞书后台未走查**：事件订阅只能从已发布版本里读到，若确认已订阅仍报缺，按界面提示创建新版本并发布后再检测。
 - **脚本（已验证）**：`bash -n`（去掉 CRLF 后）退出码 0；`start(windows用户点击这个运行).bat` 在本机实跑 `无参数 / -mock / -real / -auto / -h` 五种入参，模式判定与 `-h` 用法输出都正确，并跑通「检测 → 模拟安装 → 起面板」；`start(MacOS用户点击这个运行).command` 已转发参数给 `start.sh`。
-- **下载地址与镜像（已验证）**：依赖按官方与国内镜像的实测下载速度择优，官方不通或更慢时切国内镜像；Git / Node 仍按连通性切换，并始终打印「下载地址 + 手动下载地址」。依赖安装成功写完成标记，中断/失败后下次启动重新补装。实现与测试证据见 [test/startup-launchers.md](test/startup-launchers.md) 与 `tests/config/startup-launchers.test.ts`。
+- **下载地址与镜像（已验证）**：Git、Node、依赖都按官方与国内镜像的实测下载速度择优，官方不通或更慢时切国内镜像，并始终打印「下载地址 + 手动下载地址」；Git / Node 按选中的源真正下载安装到 `.runtime/`，不再走包管理器直连。依赖安装成功写完成标记，中断/失败后下次启动重新补装。实现与测试证据见 [test/startup-launchers.md](test/startup-launchers.md) 与 `tests/config/startup-launchers.test.ts`。
 - **不提专有名词**：安装输出与向导页不再出现 `harness`，只说「工具目前支持：codex、copilot(vs code)、zcode」——**2026-12-13 起脚本里那两行已删**，只在程序启动横幅里出现一次。
 - **终端与界面（已验证）**：`start(windows用户点击这个运行).bat -mock` 的输出顺序（检查运行环境 → 检测下载地址 → 下载）已实跑核对；首启横幅由本机 `npm start` 实测（框线、本程序目录、面板 URL、支持工具行，且**无**「原因」行）。`t23` 的加模型与统一工具两处也用无头 Edge + `src/panel/dev-preview.ts`（临时 4405）+ 一个假服务商 `/v1/models` 实测：引导第 1 步点开虚线加号后，服务商清单真的填进了「模型 ID」并可筛（页面显示「✓ 服务商连得上，已拉到 4 个模型」）；引导第 3 步先只出三选一，选 copilot 并确认存在后才展开四张角色卡（卡内只有服务商/模型/思考强度，**没有**工具）。
 - **真机（未验证）**：在一台没装过 node 的 Windows 和一台 mac 上，只靠脚本 + 向导，从「下载的文件夹」走到「在飞书里 @机器人 跑起来」，全程不碰命令行（人工逐条走查、留记录）。

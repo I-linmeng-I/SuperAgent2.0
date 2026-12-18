@@ -19,14 +19,24 @@ interface Speeds {
   mirror: number
 }
 
-interface RunOptions extends Partial<Speeds> {
+interface RunOptions {
+  npm?: Speeds
+  node?: Speeds
+  git?: Speeds
   npmFail?: boolean
+  mock?: boolean
+  minimalPath?: boolean
+}
+
+interface SetupOptions {
+  missingTools?: boolean
 }
 
 interface Launcher {
-  setup: (root: string) => Promise<void>
+  setup: (root: string, options?: SetupOptions) => Promise<void>
   run: (root: string, options?: RunOptions) => { status: number | null; output: string }
   log: (root: string) => Promise<string[]>
+  downloads: (root: string) => Promise<string[]>
 }
 
 const PACKAGE_JSON = '{"name":"sa-launcher-test"}\n'
@@ -40,12 +50,17 @@ const hashOf = (...parts: string[]): string => {
 
 const markerPath = (root: string): string => path.join(root, 'node_modules', '.superagent-deps-ok')
 
-const envWithPath = (binDir: string, extra: Record<string, string>): NodeJS.ProcessEnv => {
+const nodeFolder =
+  process.platform === 'win32'
+    ? `node-v22.12.0-win-${process.arch === 'arm64' ? 'arm64' : 'x64'}`
+    : `node-v22.12.0-${process.platform === 'darwin' ? 'darwin' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`
+
+const envWithPath = (binDir: string, extra: Record<string, string>, basePath?: string): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (key.toLowerCase() !== 'path') env[key] = value
   }
-  env.PATH = `${binDir}${path.delimiter}${process.env.PATH ?? ''}`
+  env.PATH = `${binDir}${path.delimiter}${basePath ?? process.env.PATH ?? ''}`
   return { ...env, ...extra }
 }
 
@@ -58,48 +73,119 @@ const makeRoot = async (): Promise<string> => {
 }
 
 const windowsLauncher: Launcher = {
-  setup: async (root) => {
+  setup: async (root, options = {}) => {
     await fs.copyFile(path.join(repoRoot, 'start(windows用户点击这个运行).bat'), path.join(root, 'start.bat'))
     const bin = path.join(root, 'bin')
     await fs.mkdir(bin)
     const writeCmd = (name: string, body: string) =>
       fs.writeFile(path.join(bin, name), body.replace(/\n/g, '\r\n'), 'utf8')
+    const npmStub = [
+      '@echo off',
+      'echo %*>>"%SA_NPM_LOG%"',
+      'if /i "%1"=="ls" exit /b 0',
+      'if /i "%1"=="install" (',
+      '  if not exist node_modules mkdir node_modules',
+      '  if defined SA_NPM_FAIL exit /b 1',
+      '  exit /b 0',
+      ')',
+      'exit /b 0',
+    ]
+    await writeCmd('npm.cmd', npmStub.join('\n'))
+    await writeCmd('npm-runtime.cmd', npmStub.join('\n'))
+    if (!options.missingTools) await writeCmd('git.cmd', '@echo off\nexit /b 0\n')
     await writeCmd(
-      'npm.cmd',
+      'powershell.cmd',
       [
         '@echo off',
-        'echo %*>>"%SA_NPM_LOG%"',
-        'if /i "%1"=="ls" exit /b 0',
-        'if /i "%1"=="install" (',
-        '  if not exist node_modules mkdir node_modules',
-        '  if defined SA_NPM_FAIL exit /b 1',
+        'echo %* | findstr /i "Expand-Archive" >nul',
+        'if errorlevel 1 exit /b 0',
+        'set "DEST="',
+        'for /f "tokens=4 delims=\'" %%D in ("%*") do set "DEST=%%D"',
+        'if not defined DEST exit /b 0',
+        'echo "%DEST%" | findstr /i /c:"\\node" >nul',
+        'if not errorlevel 1 (',
+        '  mkdir "%DEST%\\%SA_NODE_FOLDER%" >nul 2>nul',
+        '  copy /Y "%SA_REAL_NODE%" "%DEST%\\%SA_NODE_FOLDER%\\node.exe" >nul',
+        '  copy /Y "%SA_RUNTIME_NPM_STUB%" "%DEST%\\%SA_NODE_FOLDER%\\npm.cmd" >nul',
+        '  exit /b 0',
+        ')',
+        'echo "%DEST%" | findstr /i /c:"\\git" >nul',
+        'if not errorlevel 1 (',
+        '  mkdir "%DEST%\\cmd" >nul 2>nul',
+        '  copy /Y "%SA_REAL_NODE%" "%DEST%\\cmd\\git.exe" >nul',
         '  exit /b 0',
         ')',
         'exit /b 0',
       ].join('\n'),
     )
-    await writeCmd('git.cmd', '@echo off\nexit /b 0\n')
-    await writeCmd('powershell.cmd', '@echo off\nexit /b 0\n')
     await writeCmd(
       'curl.cmd',
       [
         '@echo off',
-        'set "SPD=%SA_CURL_OFFICIAL%"',
+        'echo %* | findstr /i "http_code" >nul',
+        'if not errorlevel 1 goto speedMode',
+        'echo %*>>"%SA_DOWNLOAD_LOG%"',
+        'set "OUT="',
+        ':outLoop',
+        'if "%~1"=="" goto outDone',
+        'if /i "%~1"=="-o" (',
+        '  set "OUT=%~2"',
+        '  shift',
+        ')',
+        'shift',
+        'goto outLoop',
+        ':outDone',
+        'if not defined OUT exit /b 0',
+        'if /i "%OUT%"=="NUL" exit /b 0',
+        'echo fake>"%OUT%"',
+        'exit /b 0',
+        ':speedMode',
         'echo %* | findstr /i "npmmirror" >nul',
-        'if not errorlevel 1 set "SPD=%SA_CURL_MIRROR%"',
+        'if not errorlevel 1 goto mirrorSpeed',
+        'echo %* | findstr /i "nodejs.org" >nul',
+        'if not errorlevel 1 (set "SPD=%SA_NODE_OFFICIAL%" & goto speedChosen)',
+        'echo %* | findstr /i "git-for-windows" >nul',
+        'if not errorlevel 1 (set "SPD=%SA_GIT_OFFICIAL%" & goto speedChosen)',
+        'set "SPD=%SA_NPM_OFFICIAL%"',
+        'goto speedChosen',
+        ':mirrorSpeed',
+        'echo %* | findstr /i "binary/node" >nul',
+        'if not errorlevel 1 (set "SPD=%SA_NODE_MIRROR%" & goto speedChosen)',
+        'echo %* | findstr /i "git-for-windows" >nul',
+        'if not errorlevel 1 (set "SPD=%SA_GIT_MIRROR%" & goto speedChosen)',
+        'set "SPD=%SA_NPM_MIRROR%"',
+        ':speedChosen',
         'if "%SPD%"=="0" (echo 000,0) else (echo 200,%SPD%)',
         'exit /b 0',
       ].join('\n'),
     )
   },
   run: (root, options = {}) => {
-    const env = envWithPath(path.join(root, 'bin'), {
-      SA_NPM_LOG: path.join(root, 'npm.log'),
-      SA_CURL_OFFICIAL: String(options.official ?? 1000),
-      SA_CURL_MIRROR: String(options.mirror ?? 1000),
-    })
+    const npm = options.npm ?? { official: 1000, mirror: 1000 }
+    const node = options.node ?? { official: 1000, mirror: 1000 }
+    const git = options.git ?? { official: 1000, mirror: 1000 }
+    const systemRoot = process.env.SystemRoot ?? 'C:\\Windows'
+    const basePath = options.minimalPath ? `${systemRoot}\\System32;${systemRoot}` : undefined
+    const env = envWithPath(
+      path.join(root, 'bin'),
+      {
+        SA_NPM_LOG: path.join(root, 'npm.log'),
+        SA_DOWNLOAD_LOG: path.join(root, 'download.log'),
+        SA_NPM_OFFICIAL: String(npm.official),
+        SA_NPM_MIRROR: String(npm.mirror),
+        SA_NODE_OFFICIAL: String(node.official),
+        SA_NODE_MIRROR: String(node.mirror),
+        SA_GIT_OFFICIAL: String(git.official),
+        SA_GIT_MIRROR: String(git.mirror),
+        SA_REAL_NODE: process.execPath,
+        SA_RUNTIME_NPM_STUB: path.join(root, 'bin', 'npm-runtime.cmd'),
+        SA_NODE_FOLDER: nodeFolder,
+      },
+      basePath,
+    )
     if (options.npmFail) env.SA_NPM_FAIL = '1'
-    const result = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${path.join(root, 'start.bat')}"`], {
+    const args = ['/d', '/s', '/c', `"${path.join(root, 'start.bat')}"${options.mock ? ' -mock' : ''}`]
+    const result = spawnSync('cmd.exe', args, {
       cwd: root,
       env,
       input: '',
@@ -114,10 +200,11 @@ const windowsLauncher: Launcher = {
     }
   },
   log: async (root) => readLog(root),
+  downloads: async (root) => readDownloadLog(root),
 }
 
 const posixLauncher: Launcher = {
-  setup: async (root) => {
+  setup: async (root, options = {}) => {
     await fs.copyFile(path.join(repoRoot, 'start.sh'), path.join(root, 'start.sh'))
     const bin = path.join(root, 'bin')
     await fs.mkdir(bin)
@@ -136,25 +223,100 @@ const posixLauncher: Launcher = {
       'fi',
       'exit 0',
     ])
-    await writeScript('git', ['#!/bin/sh', 'exit 0'])
+    await writeScript('git', ['#!/bin/sh', options.missingTools ? 'exit 1' : 'exit 0'])
+    if (options.missingTools) {
+      await writeScript('node', ['#!/bin/sh', 'exit 1'])
+      await writeScript('cc', ['#!/bin/sh', 'exit 0'])
+      await writeScript('tar', [
+        '#!/bin/sh',
+        'dest=""',
+        'prev=""',
+        'for arg in "$@"; do',
+        '  if [ "$prev" = "-C" ]; then dest="$arg"; fi',
+        '  prev="$arg"',
+        'done',
+        '[ -n "$dest" ] || exit 0',
+        'bin="$(dirname "$0")"',
+        'case "$dest" in',
+        '  */git-src) mkdir -p "$dest/git-2.56.1" ;;',
+        '  */node)',
+        '    mkdir -p "$dest/$SA_TEST_NODE_FOLDER/bin"',
+        '    cp "$bin/runtime-node" "$dest/$SA_TEST_NODE_FOLDER/bin/node"',
+        '    cp "$bin/npm" "$dest/$SA_TEST_NODE_FOLDER/bin/npm"',
+        '    chmod +x "$dest/$SA_TEST_NODE_FOLDER/bin/node" "$dest/$SA_TEST_NODE_FOLDER/bin/npm"',
+        '    ;;',
+        'esac',
+        'exit 0',
+      ])
+      await writeScript('runtime-node', [
+        '#!/bin/sh',
+        'if [ "$1" = "-e" ]; then',
+        '  case "$2" in',
+        '    *process.versions.node*) exit 0 ;;',
+        '  esac',
+        'fi',
+        'exit 0',
+      ])
+      await writeScript('make', [
+        '#!/bin/sh',
+        'prefix=""',
+        'for arg in "$@"; do case "$arg" in prefix=*) prefix="${arg#prefix=}" ;; esac; done',
+        'if [ -n "$prefix" ]; then',
+        '  mkdir -p "$prefix/bin"',
+        '  printf "#!/bin/sh\\nexit 0\\n" > "$prefix/bin/git"',
+        '  chmod +x "$prefix/bin/git"',
+        'fi',
+        'exit 0',
+      ])
+    }
     await writeScript('curl', [
       '#!/bin/sh',
+      'out=""',
       'url=""',
-      'for arg in "$@"; do case "$arg" in http*) url="$arg" ;; esac; done',
-      'speed="$SA_CURL_OFFICIAL"',
-      'case "$url" in *npmmirror*) speed="$SA_CURL_MIRROR" ;; esac',
+      'speed_mode=0',
+      'while [ $# -gt 0 ]; do',
+      '  case "$1" in',
+      '    -w) speed_mode=1; shift ;;',
+      '    -o) out="$2"; shift 2 ;;',
+      '    http*) url="$1"; shift ;;',
+      '    *) shift ;;',
+      '  esac',
+      'done',
+      'if [ "$speed_mode" = "0" ]; then',
+      '  printf "%s\\n" "$url" >> "$SA_DOWNLOAD_LOG"',
+      '  if [ -n "$out" ] && [ "$out" != "/dev/null" ]; then printf "fake" > "$out"; fi',
+      '  exit 0',
+      'fi',
+      'speed="$SA_NPM_OFFICIAL"',
+      'case "$url" in',
+      '  *npmmirror.com/-/binary/node*) speed="$SA_NODE_MIRROR" ;;',
+      '  *gitee.com/mirrors/git*) speed="$SA_GIT_MIRROR" ;;',
+      '  *npmmirror.com*) speed="$SA_NPM_MIRROR" ;;',
+      '  *nodejs.org*) speed="$SA_NODE_OFFICIAL" ;;',
+      '  *github.com/git/*|*git-scm.com*) speed="$SA_GIT_OFFICIAL" ;;',
+      'esac',
       'if [ "$speed" = "0" ]; then printf "000 0"; else printf "200 %s" "$speed"; fi',
       'exit 0',
     ])
   },
   run: (root, options = {}) => {
+    const npm = options.npm ?? { official: 1000, mirror: 1000 }
+    const node = options.node ?? { official: 1000, mirror: 1000 }
+    const git = options.git ?? { official: 1000, mirror: 1000 }
     const env = envWithPath(path.join(root, 'bin'), {
       SA_NPM_LOG: path.join(root, 'npm.log'),
-      SA_CURL_OFFICIAL: String(options.official ?? 1000),
-      SA_CURL_MIRROR: String(options.mirror ?? 1000),
+      SA_DOWNLOAD_LOG: path.join(root, 'download.log'),
+      SA_NPM_OFFICIAL: String(npm.official),
+      SA_NPM_MIRROR: String(npm.mirror),
+      SA_NODE_OFFICIAL: String(node.official),
+      SA_NODE_MIRROR: String(node.mirror),
+      SA_GIT_OFFICIAL: String(git.official),
+      SA_GIT_MIRROR: String(git.mirror),
+      SA_TEST_NODE_FOLDER: nodeFolder,
     })
     if (options.npmFail) env.SA_NPM_FAIL = '1'
-    const result = spawnSync('sh', [path.join(root, 'start.sh')], {
+    const args = [path.join(root, 'start.sh'), ...(options.mock ? ['-mock'] : [])]
+    const result = spawnSync('sh', args, {
       cwd: root,
       env,
       input: '',
@@ -166,11 +328,24 @@ const posixLauncher: Launcher = {
     }
   },
   log: async (root) => readLog(root),
+  downloads: async (root) => readDownloadLog(root),
 }
 
 async function readLog(root: string): Promise<string[]> {
   try {
     const content = await fs.readFile(path.join(root, 'npm.log'), 'utf8')
+    return content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+async function readDownloadLog(root: string): Promise<string[]> {
+  try {
+    const content = await fs.readFile(path.join(root, 'download.log'), 'utf8')
     return content
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -245,7 +420,7 @@ describe(`启动脚本（${isWindows ? 'Windows bat' : 'POSIX sh'}）依赖补�
     const root = await makeRoot()
     await launcher.setup(root)
 
-    const result = launcher.run(root, { official: 1000, mirror: 5000 })
+    const result = launcher.run(root, { npm: { official: 1000, mirror: 5000 } })
     expect(result.status).toBe(0)
     expect(result.output).toContain('国内镜像更快')
     const install = (await launcher.log(root)).find((line) => line.startsWith('install '))
@@ -255,7 +430,7 @@ describe(`启动脚本（${isWindows ? 'Windows bat' : 'POSIX sh'}）依赖补�
   it('官方更快时保留官方；官方不通时切国内镜像', async () => {
     const officialRoot = await makeRoot()
     await launcher.setup(officialRoot)
-    const officialRun = launcher.run(officialRoot, { official: 9000, mirror: 1000 })
+    const officialRun = launcher.run(officialRoot, { npm: { official: 9000, mirror: 1000 } })
     expect(officialRun.status).toBe(0)
     expect(officialRun.output).not.toContain('国内镜像更快')
     const officialInstall = (await launcher.log(officialRoot)).find((line) => line.startsWith('install '))
@@ -263,10 +438,57 @@ describe(`启动脚本（${isWindows ? 'Windows bat' : 'POSIX sh'}）依赖补�
 
     const mirrorRoot = await makeRoot()
     await launcher.setup(mirrorRoot)
-    const mirrorRun = launcher.run(mirrorRoot, { official: 0, mirror: 5000 })
+    const mirrorRun = launcher.run(mirrorRoot, { npm: { official: 0, mirror: 5000 } })
     expect(mirrorRun.status).toBe(0)
     expect(mirrorRun.output).toContain('官方地址不通')
     const mirrorInstall = (await launcher.log(mirrorRoot)).find((line) => line.startsWith('install '))
     expect(mirrorInstall).toContain('--registry=https://registry.npmmirror.com/')
+  })
+
+  it('Git 与 Node 同样按实测速度选源，不默认直连官方', async () => {
+    const root = await makeRoot()
+    await launcher.setup(root)
+    const result = launcher.run(root, {
+      mock: true,
+      git: { official: 9000, mirror: 1000 },
+      node: { official: 1000, mirror: 5000 },
+      npm: { official: 0, mirror: 5000 },
+    })
+    expect(result.status).toBe(0)
+    const officialGit = isWindows ? 'https://git-scm.com/download/win' : 'https://git-scm.com/downloads'
+    expect(result.output).toContain(`下载地址：${officialGit}`)
+    expect(result.output).not.toContain('git-for-windows/')
+    expect(result.output).toContain('下载地址：https://registry.npmmirror.com/-/binary/node/（国内镜像更快，已自动切换）')
+    expect(result.output).toContain('从这里取包：https://registry.npmmirror.com/（官方地址不通，已自动换国内镜像）')
+  })
+
+  it('Git 与 Node 真正从测速选中的下载源下载并安装到本地运行时', async () => {
+    const root = await makeRoot()
+    await launcher.setup(root, { missingTools: true })
+    const result = launcher.run(root, {
+      minimalPath: true,
+      git: { official: 9000, mirror: 1000 },
+      node: { official: 1000, mirror: 5000 },
+      npm: { official: 9000, mirror: 1000 },
+    })
+    expect(result.status).toBe(0)
+
+    const downloads = await launcher.downloads(root)
+    const gitDownload = downloads.find((line) => /MinGit|github\.com\/git\/git/.test(line))
+    expect(gitDownload).toBeDefined()
+    expect(gitDownload).toContain('github.com')
+    expect(gitDownload).not.toContain('npmmirror.com')
+    expect(gitDownload).not.toContain('gitee.com')
+
+    const nodeDownload = downloads.find((line) => line.includes('node-v22.12.0-'))
+    expect(nodeDownload).toBeDefined()
+    expect(nodeDownload).toContain('registry.npmmirror.com/-/binary/node/')
+
+    const runtimeGit = isWindows ? '.runtime/git/cmd/git.exe' : '.runtime/git/bin/git'
+    const runtimeNode = isWindows
+      ? `.runtime/node/${nodeFolder}/node.exe`
+      : `.runtime/node/${nodeFolder}/bin/node`
+    await expect(fs.access(path.join(root, runtimeGit))).resolves.toBeUndefined()
+    await expect(fs.access(path.join(root, runtimeNode))).resolves.toBeUndefined()
   })
 })
