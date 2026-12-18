@@ -97,16 +97,16 @@ export interface FlowsOptions {
   extractCharter?: InboundDeps['extractCharter']
   /** 合并被打回时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
-  /** 驳回时删整个任务目录（`raw_turn.db` / `progress.json` / `attachments/` 全清） */
+  /** 删除任务时删整个任务目录（`raw_turn.db` / `progress.json` / `attachments/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
-  /** 批准合并时只删 `<taskId>/attachments/`，保留 `raw_turn.db`（记忆 `source_ref` 依据） */
+  /** @deprecated 结单不再删附件（任务保留、可继续对话）；保留字段仅为装配兼容。 */
   removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
   /** 将建单前暂存的附件原子迁入任务目录并入账（ORC-IN-04） */
   promoteAttachments?: InboundDeps['promoteAttachments']
   /**
-   * 结单时把任务从 L1 `active-tasks.md` 摘掉。
+   * 删除任务时把任务从 L1 `active-tasks.md` 摘掉。
    *
-   * 不清就等于把已结的任务永久当成活跃任务（planner 据此判定「新任务 vs 并入旧任务」）。
+   * 结单保留绑定（任务可继续对话）；只有删除才摘掉。
    */
   removeTaskBinding?: (projectId: string, taskId: string) => Promise<void>
   /** 任务话题的建/并入（生产实现接 `lark.openTaskTopic` / `relayUserMessageToTask`） */
@@ -206,7 +206,7 @@ export interface Flows {
   }): Promise<ServiceCardOutcome>
   /** 用户撤回了话题内最后一条用户消息 = 撤回（与 `/undo` 同一条流水线） */
   handleRecalledUserMessage(input: RecalledUserMessageInput): Promise<void>
-  /** 任务的话题根消息被撤回 = 用户彻底不要了，直接驳回结单 */
+  /** 任务的话题根消息被撤回 = 用户彻底不要了，直接删除任务并清理工作区 */
   abandonTask(input: { projectId: string; taskId: string }): Promise<void>
   /** 面板上的「重开任务」：与 `/reset` 同一条流水线，只是没有飞书消息可回 */
   restartTask(input: { projectId: string; taskId: string }): Promise<{ message: string }>
@@ -328,8 +328,9 @@ export function createFlows(options: FlowsOptions): Flows {
     notify,
     maintenance,
     worktreePathFor: options.worktreePathFor,
-    // 结单删目录前先释放该任务的常驻会话：工人会话的 MCP 子进程 cwd 就是 worktree，
-    // Windows 上不先断开，`git worktree remove --force` 照样被拒。
+    // 删除任务删 worktree / 任务目录前先释放该任务的常驻会话：工人会话的 MCP 子进程
+    // cwd 就是 worktree，Windows 上不先断开，`git worktree remove --force` 照样被拒。
+    // 结单（批准合并）保留 worktree 与任务，不释放会话，方便继续对话。
     releaseSessions: async (projectId, taskId) => {
       await options.runtime.release(`worker:${projectId}/${taskId}`)
       await options.runtime.release(`review:${projectId}/${taskId}`)
@@ -414,10 +415,10 @@ export function createFlows(options: FlowsOptions): Flows {
   deps.settleTask = settleTask
 
   /**
-   * 话题根消息没了 = 用户彻底抛弃这个任务：直接驳回结单（同「驳回合并」）。
+   * 话题根消息没了 = 用户彻底抛弃这个任务：直接删除任务并清理工作区。
    *
    * 只处理还活着的任务 —— 撤回事件与发送失败兜底（230011）可能同时到，
-   * 先到的那个结完单，后到的这里就查不到了。
+   * 先到的那个删完，后到的这里就查不到了。
    */
   const abandonTask = async (input: { projectId: string; taskId: string }): Promise<void> => {
     const active = await options.memory.listActive('L1', input.projectId, 'active-tasks')
@@ -425,7 +426,7 @@ export function createFlows(options: FlowsOptions): Flows {
     await directDecision({
       projectId: input.projectId,
       taskId: input.taskId,
-      action: 'reject',
+      action: 'delete',
       sourceId: `anchor-gone:${input.taskId}`,
     })
   }

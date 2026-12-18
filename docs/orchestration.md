@@ -35,7 +35,7 @@
 3. **不碰具体实现**。只经 `AgentRuntimePort / MemoryPort / TranscriptPort / LarkPort / GitPort / CommandPort`。
 4. **不自研 agent 循环、不实现工具**（`framework.md` §1）。
 5. **不加守护 / 限流 / 任务级重试队列 / 单实例锁**（`framework.md` §11）。唯一例外是通信层长连接重连，已实现。
-6. **控制面不进 LLM**。`/stop`、`/reset`、`/reject`、`/status` 必须在 `flows/commands.ts` 短路，且能打断
+6. **控制面不进 LLM**。`/stop`、`/reset`、`/delete`、`/status` 必须在 `flows/commands.ts` 短路，且能打断
 在跑的轮次。
 7. **不采信工人上报的门禁结果**。命令由 `flows` 自己在 worktree 里执行取退出码（CaMeL 控制流隔离）。
 8. **不让 `lark/` 感知业务**。展示文案由 `flows/notify.ts` 拼，`lark/` 只投递。
@@ -326,7 +326,7 @@ interface TranscriptPort {
 | :----------------- | :----------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workflow`       | 已存在                               | **默认条目**（见下）                                                                                                                                                                                                                                                       |
 | `gate_types`     | 按需 `git_diff` / `command_pass` | `[]`，`gate_result.status = "none"`                                                                                                                                                                                                                                          |
-| 结单               | 提议合并，发 merge card              | **与正式任务完全同构**：同样发 merge card（同一个 `title` 模板、同一组参数）、同样等用户点「批准合并」；点后 `commitMerge` → 删 worktree → `maintenance.onClose` → `closeTask`（2026-12-01 撤销初始化旁路）。差异只在**数据**：无门禁 ⇒ 验证节自然不出现 |
+| 结单               | 提议合并，发 merge card              | **与正式任务完全同构**：同样发 merge card（同一个 `title` 模板、同一组参数）、同样等用户点「批准合并」；点后 `commitMerge` → `maintenance.onClose`，**保留 worktree 与任务可继续对话**（2026-12-01 撤销初始化旁路；2026-12-18 起结单不再清理工作区，只有 `/delete` 才清理）。差异只在**数据**：无门禁 ⇒ 验证节自然不出现 |
 | `trigger_source` | `task_lifecycle`                   | **`bootstrap`**                                                                                                                                                                                                                                                          |
 | 产出               | 业务结果                             | 仓库文档（定位 / 分工，协作约定可选）+ `project-position` → `workflow` →（可选）`collaboration-preferences`                                                                                                                                                              |
 
@@ -370,14 +370,14 @@ interface TranscriptPort {
 
 **结单条件**：**两项**（项目定位 + 工作流）都有 active 条目，且 `planner` 判 `PASS`。协作约定不在结单条件里 —— 用户不提就没有这一条，不算缺项。缺任一项判 `UNCERTAIN` @ 用户，不自行编造。结单后下一个普通任务：若 `workflow` 里仍是初始化占位（`expected_output` 等于 `BOOTSTRAP_SCRIPT`），建单时由代码 `supersede` 成通用默认单角色流程（`isBootstrapPlaceholderWorkflow` / `buildUniversalDefaultWorkflowOp`），避免剧本污染后续任务的审计口径；用户已定义真实角色时不受影响。
 
-**驳回初始化任务 = 本次初始化作废（2026-12-02 修正）**：驳回走的是 `src/flows/merge-decision.ts` 的 reject 分支，它现在在 `closeTask` 之后、播报之前把本项目 L1 库里的 `calibration.project-position`（`data/projects/<projectId>/memory.db`，天然分项目、不跨项目共享）置为 `invalidated`（`src/flows/project-position.ts` 的 `pickProjectPosition` + `buildResetProjectPositionOp`，与 `/reinit` 同一实现），于是 `isProjectInitialized()` 立刻变假，下一条普通消息重新命中初始化闸门。
+**删除初始化任务 = 本次初始化作废（2026-12-02 修正）**：删除走的是 `src/flows/merge-decision.ts` 的 delete 分支（旧名 reject 仍兼容），它现在在 `closeTask` 之后、播报之前把本项目 L1 库里的 `calibration.project-position`（`data/projects/<projectId>/memory.db`，天然分项目、不跨项目共享）置为 `invalidated`（`src/flows/project-position.ts` 的 `pickProjectPosition` + `buildResetProjectPositionOp`，与 `/reinit` 同一实现），于是 `isProjectInitialized()` 立刻变假，下一条普通消息重新命中初始化闸门。
 
-根因：`project-position` 是**对话中途**由 `afterHandoff` 落盘的（`trigger_source: task_lifecycle`），早于结单；且它在 prune 里被硬豁免、没有过期态。所以「关单」带不走它 —— 只做 `closeTask` 会让项目永久判定已初始化（真实 bug：驳回后下一条消息被当成普通任务）。
+根因：`project-position` 是**对话中途**由 `afterHandoff` 落盘的（`trigger_source: task_lifecycle`），早于结单；且它在 prune 里被硬豁免、没有过期态。所以「关单」带不走它 —— 只做 `closeTask` 会让项目永久判定已初始化（真实 bug：删除后下一条消息被当成普通任务）。结单（批准合并）不再调用 `closeTask`，任务仍保留可继续对话；只有删除才真正结束任务并清理。
 
 三条边界：
 
-- **只在章程标了 `bootstrap: true` 时生效**。驳回普通任务不动项目定位。
-- **撤销失败不改写结论**：`commitBatch` 失败（`commitBatch` 契约上不逃逸异常，一律 `accepted:false`）或抛错，都只走 `Notifier.sendFailure` 报到人，仍返回「已驳回」；报到人本身也失败（绑定已摘）时静默 —— 结单结论不允许被这条支路改写。
+- **只在章程标了 `bootstrap: true` 时生效**。删除普通任务不动项目定位。
+- **撤销失败不改写结论**：`commitBatch` 失败（`commitBatch` 契约上不逃逸异常，一律 `accepted:false`）或抛错，都只走 `Notifier.sendFailure` 报到人，仍返回「已删除」；报到人本身也失败（绑定已摘）时静默 —— 删除结论不允许被这条支路改写。
 - **顺序不能挪**：`loadCharter` 必须在 `closeTask` 之前（章程条目关掉后读不到 `bootstrap` 标记）；播报仍在 `removeTaskBinding` 之前（§「结单播报不能排在摘话题绑定之后」）。
 
 **开场消息**由业务侧拼装，不在通信层写死：
@@ -432,8 +432,8 @@ interface TranscriptPort {
 | `/stop` | `task`    | 否         | 停止本轮输出：立刻停住生成/思考，不撤回已发消息、不回退文件，见 §4.1                                                                                                                                   |
 | `/undo`（别名 `/回退`、`/撤回`） | `task`    | 否         | 撤回输出：中止并回退本轮，还原文件、撤回本轮飞书消息，见 §4.1                                                                                                                                   |
 | `/reset [hard\|all]`                  | `task`    | 否         | 见 §4.2                                                                                                                                                                                           |
-| `/reject`（别名 `/驳回`）           | `task`    | 否         | 驳回当前任务：丢弃工作区、作废任务，见 §4.2.1                                                                                                                                                                                                              |
-| `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「驳回初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
+| `/delete`（别名 `/删除`；旧 `/reject` `/驳回` 兼容） | `task`    | 否         | 删除当前任务：清理 worktree 与临时工作区、任务彻底结束无法继续对话，见 §4.2.1                                                                                                                                                                      |
+| `/reinit`                            | `task`    | 否         | 把 `calibration.project-position` 置为 `invalidated`：下一条普通消息重新命中初始化闸门（§3.3）。与「删除初始化任务」同一实现（`src/flows/project-position.ts`），只差 `reason` 与溯源指针 |
 | `/status`                            | `task`    | 否         | 卡片形式（CardKit 2.0，标题「任务状态」，正文 markdown）：`## [planner] 当前角色 …` 标题下逐项列出运行状态、最近一轮、最近交接是否已播报、下一步（状态值用 `**<font color='blue'>…</font>**` 标蓝加粗），末尾临时工作目录；卡底带「📂 打开工作目录」按钮（`open-worktree`） |
 | `/help`                              | 任意        | 否         | 指令清单（面板 `/help` 页同一份注册表）                                                                                                                                                          |
 | `/perms`                             | `project` | 否         | 飞书权限预检（**已实现**，接 `lark.checkPermissions`；未接线时如实回复「未接入」）。**只列缺失项**（scope / 事件订阅 / 卡片回调），齐全时只回一行通过                                |
@@ -551,15 +551,16 @@ interface TranscriptPort {
 
 `/reset` 不受熔断计数器限制——它是用户对审计器本身的否决权（`architecture.md` §6.3.2 Override 的加强形态）。
 
-### 4.2.1 `/reject`：驳回整个任务（2026-12-14）
+### 4.2.1 `/delete`：删除整个任务（2026-12-18，原 `/reject` 驳回改名）
 
-**卡片不再提供一键驳回**：驳回会丢弃工作区、作废任务，不可反悔；飞书卡片又不方便做二次确认。
-入口改为用户手打指令 —— **打字本身即确认**，不再弹窗。
+**卡片不再提供一键删除**：删除会清理 worktree 与临时工作区、让任务彻底结束、无法继续对话，不可反悔；飞书卡片又不方便做二次确认。
+入口改为用户手打指令（面板另有「删除」按钮）—— **打字本身即确认**，不再弹窗。
 
-- `/reject`（别名 `/驳回`）：与合并卡「驳回」走同一条流水线（`settleTask` 的 `reject` →
-  `merge-decision`），保留发起人校验、幂等键与结单清理；执行时一并中止在跑的工人棒。
-- 任务是任务级指令：话题外发只回作用域提示，不猜目标任务；已结单 / 不存在的任务只回一句，不重复结单。
-- 重开沿用 `/reset`（§4.2），**不新增第二条重开指令**；驳回与重开是两条独立指令。
+- 结单（批准合并）**不再删除工作区**：worktree、任务目录与话题绑定都保留，任务可以继续对话、继续修改并再次合并。
+- `/delete`（别名 `/删除`；旧 `/reject` `/驳回` 仍兼容）：走共享结算流水线（`settleTask` 的 `delete` →
+  `merge-decision`），保留发起人校验、幂等键与清理；删除 worktree、清理任务目录、摘掉话题绑定，执行时一并中止在跑的工人棒。
+- 任务是任务级指令：话题外发只回作用域提示，不猜目标任务；已删除 / 不存在的任务只回一句，不重复删除。
+- 重开沿用 `/reset`（§4.2），**不新增第二条重开指令**；删除与重开是两条独立指令。
 - 与 `/reset` 一样不受熔断计数器限制。
 - 实现：`src/flows/commands.ts` 注册 + `src/flows/inbound.ts` 的 `handleCommand`；
   测试 `tests/flows/reject-command.test.ts`。
@@ -679,10 +680,10 @@ interface TranscriptPort {
 
 ### 其他常用操作（在话题内发送对应括号内指令触发）：
 
-- **结单(`/force-settle`)**：发送一张合并卡片，可以用来结算本次任务。点击卡片内的「批准合并」后，修改才会**合并回原仓库**。
-- **驳回(`/reject`)**：本次任务所有修改会**自动抛弃并清理（不可撤销）**。并且话题会关闭，无法再回复消息。
+- **结单(`/force-settle`)**：发送一张合并卡片，可以用来结算本次任务。点击卡片内的「批准合并」后，修改才会**合并回原仓库**；结单后临时工作区与 worktree 会保留，可继续对话修改。
+- **删除(`/delete`)**：删除本次任务的 worktree 并清理临时工作区（不可撤销），任务彻底结束、无法再回复消息。
 - **重开(`/reset`)**：重开这次任务，**清空会话上下文**。AI会重新简述本次任务的内容与需求
-> 以上操作也都可以在 web 面板上操作（按钮：提交 / 重开 / 驳回）。
+> 以上操作也都可以在 web 面板上操作（按钮：提交 / 重开 / 删除）。
 ```
 
 纯文本降级形态去掉全部 markdown 装饰：无 `###` / `**` / 反引号，`其他常用操作` 的反引号说明改全角括号，列表去掉 `- `；开场句保留在正文开头（纯文本没有标题栏）。
@@ -865,7 +866,8 @@ interface TranscriptPort {
 | `reviewing`             | `proposeMerge` + 试合并         | `merged` / `rejected` / `active`         |
 | `waiting_user`          | `UNCERTAIN` / 熔断 / `/stop`、`/undo`  | `active`（用户答）                           |
 | `blocked`               | 环境失败（门禁不可用 / git 报错） | `waiting_user`                               |
-| `merged` / `rejected` | 用户裁决                          | 终态（保留 `raw_turn.db`）                   |
+| `merged`（结单）       | 用户裁决                          | 合并完成但任务保留（worktree / 任务目录 / 话题绑定都留，可继续对话） |
+| `deleted` / 旧 `rejected` | 用户删除任务                  | 终态（删 worktree、整个任务目录与话题绑定，无法继续对话） |
 
 #### 7.1.1 批准后撞冲突的重试回路（2026-12-01 定）
 
@@ -873,7 +875,7 @@ interface TranscriptPort {
 
 ```
 用户点「批准」
-  ├─ 无冲突 → commitMerge（必然干净）→ 删 worktree → 结单
+  ├─ 无冲突 → commitMerge（必然干净）→ 结单（保留 worktree 与任务，可继续对话；清理走 /delete）
   └─ 有冲突 → 通知一句（不弹卡片）→ 退回 active
                 → 工人自己解冲突 → 重跑门禁 → 再提交
                 → 重新试合并
@@ -1194,7 +1196,7 @@ flowchart LR
 | R1   | harness 失败（`FailureKind` 7 类） | 现有 `failure-card.ts`                                                 | 重试 / 放弃                |
 | R2   | 模型输出非法 JSON（重试后）          | 灰色「判定无法解析」                                                     | 重试判定 / 转人工          |
 | R3   | 门禁命令失败 / 超时 / spawn 失败     | **不发独立卡**：降级为合并卡提醒区首条（`gateWarningLines`） | —                          |
-| R5   | 合并预演 / 原子合并撞冲突            | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 打回（驳回改走 `/reject`） |
+| R5   | 合并预演 / 原子合并撞冲突            | 现有 `sendMergeCard`（`conflictFiles` + 工人自述 `conflictNotes`） | 批准 / 打回（删除改走 `/delete`，旧 `/reject` 兼容） |
 | R6   | worktree 创建失败 / 磁盘满           | 橙色「环境不可用」                                                       | 重试 / 转人工              |
 | R7   | 记忆写入失败                         | **不发卡片**，任务继续，审计行尾附 `（记忆降级）`                | —                         |
 | R8   | 熔断触顶                             | 橙色「自动化已暂停」，附工人原文 + 审计理由                              | 重试 / 转人工 / `/reset` |
@@ -1215,7 +1217,7 @@ flowchart LR
 处理器供调用点就地 `.catch(reportFailure(...))`，内部转 `Notifier.sendFailure`（§11.2）。
 测试：`tests/flows/notify-delivery.test.ts`（`FAILVIS-01`–`FAILVIS-06`）。
 
-**R5 的批准按钮只认建单时那个人**（2026-12-01 补，⑧③）。合并卡片带「批准 / 打回」（驳回改由用户在话题内手打 `/reject`），
+**R5 的批准按钮只认建单时那个人**（2026-12-01 补，⑧③）。合并卡片带「批准 / 打回」（删除改由用户在话题内手打 `/delete`，旧 `/reject` 兼容），
 批准等于把工人分支合进基线，是整套体系里唯一无法靠记忆撤销的动作。原先没有任何身份校验：
 群里任何能点卡片的人都能批准，而「谁有权批准」这件事**代码里没有记录**，只能靠记忆
 反查，一旦记忆被改就无从追溯。修法：`initiator_user_id` 由 flows 在**建单时**写入
@@ -1337,7 +1339,7 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 
 两个理由：
 
-1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `progress.json` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本。**批准合并结单只删 `attachments/`，保留 `raw_turn.db`** —— 记忆条目的 `source_ref` 指向任务轮次，删掉 `raw_turn.db` 会让 `pruneDeadRefs` 把项目定位等项目记忆一并清掉（2026-12-05 真实事故）；驳回 = 任务作废，才删整个任务目录。
+1. **任务目录只放运行产物。** `data/projects/<pid>/<tid>/` 存 `raw_turn.db` / `progress.json` / `attachments/`（含 `attachments-index.jsonl`），不放第三份源码副本。**批准合并结单保留整个任务目录**（任务可继续对话）—— 也绝不在结单时删 `raw_turn.db`：记忆条目的 `source_ref` 指向任务轮次，删掉它会让 `pruneDeadRefs` 把项目定位等项目记忆一并清掉（2026-12-05 真实事故）；只有删除任务（`/delete` 或面板「删除」）才删整个任务目录。
 2. **收窄任务包工头的搜索面。** `planner` 的 cwd 是 `data/projects/<pid>/<tid>`，`glob` / `grep` 的默认搜索根就在该目录；worktree 移走后它**默认搜不到源码**，符合 [architecture.md](architecture.md) §2.2「它不读项目文档与代码」的要求。这是靠目录结构实现，不靠额外配置。
 
 不采用「`sandbox` + `deniedPaths`」的旧方案：sandbox 已否决（§10.1），一条 deny 路径本来也只需要一条。
@@ -1428,7 +1430,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 **结单播报必须早于摘话题绑定**（2026-12-02 补，`ORC-CLOSE-06`）。`removeTaskBinding` 摘掉的
 正是 `sendToTask` 用来定位投递目标的绑定（`chatId` + `rootMessageId`），先摘再发必然抛
 `Cannot send to task (...): topic binding with chatId and rootMessageId not found` —— 而这条
-播报原本排在摘绑定之后，等于「批准 / 驳回」两个出口从来没有成功播报过。现在顺序固定为
+播报原本排在摘绑定之后，等于「批准 / 删除」两个出口从来没有成功播报过。现在顺序固定为
 **`closeTask` → 播报 → 摘绑定 → 删任务目录**；播报经 `announceClosed` 包住，**投递失败不得把
 已经结完的单报成失败**，改走 `sendFailure` 报到人（卡片重投 / 连点导致绑定已不在时静默通过，
 见 `src/flows/merge-decision.ts`、`tests/flows/merge-decision.test.ts` MD-01c）。
@@ -1622,7 +1624,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-STOP-SEP`     | `/stop` 只中止在跑的工人/审计轮次（停止本轮输出），不调用 rewind、不还原文件、不撤回消息、不停服务；`/undo` 才走完整回退+撤回（`tests/flows/stop-undo-recall.test.ts`） |
 | `ORC-STEER-01..03` | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并；已 stop 的同一工人会话不再重复 stop，直接正常发送；空闲 / 审计在跑不触碰（`tests/flows/interjection.test.ts`） |
 | `ORC-STEER-04`     | `/stop` 后的发送直接进原角色块（`current_agent` 对应的 `worker:` 会话），不经过 router / planner 路由；planner 只在该棒输出后常规审计（`tests/flows/interjection.test.ts`） |
-| `ORC-CMD-12`       | `/reject`（别名 `/驳回`）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 reject，任务已结单 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
+| `ORC-CMD-12`       | `/delete`（别名 `/删除`；旧 `/reject` `/驳回` 兼容）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 delete，任务已删除 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
 | `ORC-UNDO-01`      | `/undo` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
 | `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |
 | `ORC-CIRCUIT-01`   | `auto_restart` 达 1 → `halt`                                                                                |
@@ -1683,13 +1685,15 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CLOSE-01`   | 审计包在本棒输入来自用户时**同时**含 `<user_message>` 与 `<worker_output>`；续棒不含 `<user_message>`（`tests/flows/task-closure.test.ts` CLOSE-01/02）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `ORC-CLOSE-02`   | `UNCERTAIN` / 熔断 / 停滞 / 等待用户四个出口都调 `maintenance.afterHandoff`（各出口原先是裸 `return`，`project-position` 因此永远归纳不出来，项目卡在初始化闸门）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `ORC-CLOSE-03`   | 用户回话把 `waiting_user` / `blocked` / `reviewing` 拉回 `active`，不靠 `/reset`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `ORC-CLOSE-04`   | 初始化任务 `PASS + to_agent = null` → **与正式任务同一出口**：发 merge card（`title` 与参数集合完全相同）、不自动合并；点「批准合并」后 `commitMerge` → `removeWorktree` → `onClose` → `closeTask`。冲突退回带 `conflictFiles` 的卡片（`tests/flows/task-closure.test.ts` CLOSE-06/06b/07）                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `ORC-CLOSE-05`   | 删 worktree 前必须先 `releaseSessions`（`worker:` / `review:` 两条会话 `disconnect`）：会话拉起的 MCP 子进程 cwd 就是 worktree，Windows 上不先断开，`git worktree remove --force` 必然 `Permission denied`。释放失败不阻断结单，退化成由 `removeWorktree` 报错（`src/flows/merge-decision.ts`，`removeWorktree` 自带占用重试 + `rm` 兜底，见 `tests/git/remove-worktree.test.ts`）。该依赖**已由可选改必选** —— 「可选 + 生产没实现」正是这条链路静默跳过一轮的根因。首次删除**之前**还会按 worktree 绝对路径回收残留进程（`reapProcessesUnder`，`src/git/reap.ts`，覆盖 detach 出来、`disconnect` 杀不到的孙进程），回收失败只吞掉不抛；真正删不掉时由 `cleanupWorktree` 降级为告警，不改写结论 |
-| `ORC-CLOSE-06`   | 结单**播报必须早于摘话题绑定**：`removeTaskBinding` 摘掉的正是 `sendToTask` 定位投递目标所依据的绑定，先摘再发必然报 `topic binding not found`。且任务是已经结完之后才播的 —— 投递失败不得把已完成的结单报成失败，改用 `sendFailure` 报到人（`announceClosed`，`src/flows/merge-decision.ts`，`tests/flows/merge-decision.test.ts` MD-01c）                                                                                                                                                                                                                                                                                                                                                                            |
-| `ORC-CLOSE-07`   | 终态收尾的**清理失败不得改写结论**：驳回后删任务目录只是清理（结单与播报已在此之前完成），删不掉只 `console.warn` 留垃圾，不能把「已驳回」报成「处理失败」。记账已先落盘，重放路径会再试一次删除（`dropRejectedTaskDir`，`src/flows/merge-decision.ts`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `ORC-CLOSE-08`   | **驳回初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。reject 分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写结单结论（`tests/flows/merge-decision.test.ts` MD-10）                                                                                                                                                                                                                                          |
+| `ORC-CLOSE-04`   | 初始化任务 `PASS + to_agent = null` → **与正式任务同一出口**：发 merge card（`title` 与参数集合完全相同）、不自动合并；点「批准合并」后 `commitMerge` → `onClose`，**保留 worktree / 任务目录 / 话题绑定**，任务可继续对话。冲突退回带 `conflictFiles` 的卡片（`tests/flows/task-closure.test.ts` CLOSE-06/06b/07）                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `ORC-CLOSE-05`   | **删除** worktree 前必须先 `releaseSessions`（`worker:` / `review:` / `charter:` 会话 `disconnect`；结单保留任务不释放）：会话拉起的 MCP 子进程 cwd 就是 worktree，Windows 上不先断开，`git worktree remove --force` 必然 `Permission denied`。释放失败不阻断删除，退化成由 `removeWorktree` 报错（`src/flows/merge-decision.ts`，`removeWorktree` 自带占用重试 + `rm` 兜底，见 `tests/git/remove-worktree.test.ts`）。该依赖**已由可选改必选** —— 「可选 + 生产没实现」正是这条链路静默跳过一轮的根因。首次删除**之前**还会按 worktree 绝对路径回收残留进程（`reapProcessesUnder`，`src/git/reap.ts`，覆盖 detach 出来、`disconnect` 杀不到的孙进程），回收失败只吞掉不抛；真正删不掉时由 `cleanupWorktree` 降级为告警，不改写结论 |
+| `ORC-CLOSE-06`   | 删除**播报必须早于摘话题绑定**：`removeTaskBinding` 摘掉的正是 `sendToTask` 定位投递目标所依据的绑定，先摘再发必然报 `topic binding not found`。且任务是已经删完之后才播的 —— 投递失败不得把已完成的删除报成失败，改用 `sendFailure` 报到人（`announceClosed`，`src/flows/merge-decision.ts`，`tests/flows/merge-decision.test.ts` MD-01c）                                                                                                                                                                                                                                                                                                                                                                            |
+| `ORC-CLOSE-07`   | 终态收尾的**清理失败不得改写结论**：删除后删任务目录只是清理（删除与播报已在此之前完成），删不掉只 `console.warn` 留垃圾，不能把「已删除」报成「处理失败」。记账已先落盘，重放路径会再试一次删除（`dropClosedTaskDir`，`src/flows/merge-decision.ts`）                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `ORC-CLOSE-08`   | **删除初始化任务 = 本次初始化作废**：`calibration.project-position` 在初始化对话**中途**就由 `afterHandoff` 落盘、早于结单，且被 prune 硬豁免 —— 只 `closeTask` 带不走它，`isProjectInitialized()` 永远为真，项目从此绕过初始化闸门（真实 bug）。delete（旧 reject）分支在 `closeTask` 之后、播报之前撤销它；`loadCharter` 必须早于 `closeTask`（否则读不到 `bootstrap` 标记），撤销失败只 `sendFailure` 报到人、不改写删除结论（`tests/flows/merge-decision.test.ts` MD-10）                                                                                                                                                                                                                                          |
+| `ORC-CLOSE-10`   | **结单保留任务**：批准合并后不调 `removeWorktree` / `closeTask` / `removeTaskBinding` / `removeTaskDir`，也不删 `progress.json` 或 sessions；播报说明工作区与 worktree 已保留、可继续对话，并提示用面板「删除」或 `/delete` 彻底清理（`tests/flows/merge-decision.test.ts` MD-01/01b/01c/01d/07/08/12）                                                                                                                                                                                                                                          |
+| `ORC-CLOSE-11`   | **删除才是终态**：`/delete`（别名 `/删除`，旧 `/reject` `/驳回` 兼容）与面板「删除」走 `delete` 分支 → abortMerge → releaseSessions → removeWorktree → closeTask → 播报 → removeTaskBinding → 删任务目录；`closeTask` 使其脱离 active-tasks、绑定摘除后旧话题无法继续对话（`tests/flows/merge-decision.test.ts` MD-04/MD-10、`tests/flows/reject-command.test.ts`、`tests/panel/tasks.test.ts`）                                                                                                                                                                                                                                          |
 | `ORC-CLOSE-09`   | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01）                                                                                                                              |
-| `ORC-COMMIT-01`  | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在结单终态删（结算「只发卡」不删），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）                                                                                                      |
+| `ORC-COMMIT-01`  | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」，2026-12-18 起结单保留任务不再删）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在删除任务时删（结算「只发卡」与结单都不删，任务可继续对话），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）                                                                                                      |
 | `ORC-MERGE-01`   | **对齐用的 ref 必须覆盖最终合并用的 ref**（2026-12-11 实机：`/force-settle` 回「最终合并检查仍有冲突」，工人从未被叫去修）。`mergeBaseIntoWorktree` 原先无条件合 `origin/<base>`，而 `probeMerge` / `commitMerge` 合的是**本地** base —— 本地 base 领先远端（未推送提交改到同一文件）时，正向对齐 `up-to-date` 零冲突、冲突只在最终检查阶段暴露，而那里**没有**工人修复轮，直接 `failed`。现在 fetch 后若 `origin/<base>` 是本地 base 的祖先（`merge-base --is-ancestor`），对齐改用本地 base，冲突回到正向对齐、进入 `runRepairRound`（`src/git/index.ts`、`tests/git/merge-base-into-worktree.test.ts`）；**并在 2026-12-12 补上最终检查阶段的修复轮**（`settle.ts` 的 `alignWithBase`：探针冲突时再对齐一次并复用同一修复轮），面板「提交」与 `/force-settle` 不再只报「最终合并检查仍有冲突」   |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
@@ -1699,7 +1703,8 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 > **2026-11-30 补：`ORC-CLOSE-01..04` 已落地**（`tests/flows/task-closure.test.ts`），修的是「任务永远结不了单」：审计包不带用户原话 + 章程 `confirmed_facts` 永不落盘 + 非 PASS 出口不跑记忆维护 + 用户回话不重置 `phase`。
 >
 > **2026-12-01 再修：初始化结单完全同构**（`CLOSE-06/06b/07`）—— 原先初始化任务有旁路 `closeBootstrapTask`（自动并基线、只传 `conflictFiles`、卡片只有首行 + 冲突块），已删除；现与正式任务走同一段 `sendMergeCard`。
-> **2026-12-02 再修：`ORC-CLOSE-08` 已落地**（驳回初始化任务 = 本次初始化作废；单一实现 `src/flows/project-position.ts`，`/reinit` 复用同一函数；`tests/flows/merge-decision.test.ts` MD-10 6 例）。
+> **2026-12-02 再修：`ORC-CLOSE-08` 已落地**（删除初始化任务 = 本次初始化作废；单一实现 `src/flows/project-position.ts`，`/reinit` 复用同一函数；`tests/flows/merge-decision.test.ts` MD-10 6 例）。
+> **2026-12-18 改：`ORC-CLOSE-10/11` 已落地**（批准合并结单只合并不清理：保留 worktree、任务目录、话题绑定，任务可继续对话与再次合并；「驳回」改为「删除」，只有 `/delete` 或面板「删除」才删 worktree、清理任务目录并让任务无法继续）。
 > **2026-12-07 补：`ORC-COMMIT-01` 已落地**（提交信息改由 `src/flows/commit-message.ts` 拼「标题 + done + 任务 ID」，工人分支提交、结算落盘提交、合并提交三条路径共用；`tests/flows/commit-message.test.ts` 8 例 + `settle.test.ts` SETTLE-08 + `merge-decision.test.ts` MD-12）。
 
 ### S3 git 与门禁（真实 git 临时仓库）
@@ -1769,7 +1774,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `E2E-02` | 每次交接只出现一条消息，内含工人行与审计行两段（`---` 分隔）                                                                                                                         |
 | `E2E-03` | 用户纠偏 → 情况 1 rewind（同 sessionId）生效                                                                                                                                          |
 | `E2E-04` | 门禁失败 → R3 卡片 → 用户点重试 → 续跑                                                                                                                                              |
-| `E2E-05` | 干净合并 → 卡片 → 批准 → commit + 删 worktree                                                                                                                                       |
+| `E2E-05` | 干净合并 → 卡片 → 批准 → commit（保留 worktree 与任务可继续对话）；`/delete` 才清理 worktree 与任务目录                                                                                                                                       |
 | `E2E-06` | 冲突合并 → 卡片带冲突文件 → 打回                                                                                                                                                     |
 | `E2E-07` | `/stop` → 停止本轮输出、保留消息与文件；`/undo` → 回退 + 撤回消息 + 等用户；`/reset` → 新会话重开                                                                                                                                   |
 | `E2E-08` | 纯讨论任务（`gate_types=['none']`）完整结单                                                                                                                                          |

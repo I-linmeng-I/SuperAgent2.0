@@ -190,7 +190,7 @@ export interface MemoryPort {
     opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
   ): Promise<void>
   maintainOnClose(projectId: string, taskId: string): Promise<void>
-  /** 任务被用户驳回时立刻撤销该任务产生的记忆（并恢复被其覆盖的旧条、级联更新 L2） */
+  /** 任务被用户删除时立刻撤销该任务产生的记忆（并恢复被其覆盖的旧条、级联更新 L2） */
   maintainOnReject?(projectId: string, taskId: string): Promise<void>
   maintainOnStartup(projectId: string): Promise<void>
   /** 手动触发整桶整理（面板/运维用） */

@@ -432,6 +432,7 @@ describe('SETTLE-04 最终探针与三种出口', () => {
 
   it.each([
     { mode: 'approve' as const, outcome: 'merged' as const, status: 'merged' as const },
+    { mode: 'delete' as const, outcome: 'deleted' as const, status: 'deleted' as const },
     { mode: 'reject' as const, outcome: 'rejected' as const, status: 'rejected' as const },
   ])('$mode：先完成同一结算流水线，再做最终决定', async ({ mode, outcome, status }) => {
     const { harness, decide, settle } = fixture()
@@ -484,26 +485,32 @@ describe('SETTLE-04 最终探针与三种出口', () => {
   })
 })
 
-describe('SETTLE-05 驳回是作废，与基线无关', () => {
-  it('不跑门禁、不提交、不合并、不探针 —— 门禁执行器未接入也能驳回', async () => {
-    // 默认 fixture 没接门禁执行器：card/approve 会因「门禁执行器未接入」失败，
-    // 驳回却能直接结单，正好证明它完全不碰这条流水线。
-    const { harness, decide, settle } = fixture()
-    decide.mockResolvedValue({ outcome: 'rejected', taskClosed: true })
+describe('SETTLE-05 删除（旧名驳回）是彻底结束，与基线无关', () => {
+  it.each([
+    { mode: 'delete' as const, outcome: 'deleted' as const, status: 'deleted' as const },
+    { mode: 'reject' as const, outcome: 'rejected' as const, status: 'rejected' as const },
+  ])(
+    '$mode：不跑门禁、不提交、不合并、不探针 —— 门禁执行器未接入也能$mode',
+    async ({ mode, outcome, status }) => {
+      // 默认 fixture 没接门禁执行器：card/approve 会因「门禁执行器未接入」失败，
+      // 删除却能直接结束任务，正好证明它完全不碰这条流水线。
+      const { harness, decide, settle } = fixture()
+      decide.mockResolvedValue({ outcome, taskClosed: true })
 
-    const result = await settle({
-      projectId: PROJECT,
-      taskId: TASK,
-      mode: 'reject',
-      sourceId: 'panel:reject',
-    })
+      const result = await settle({
+        projectId: PROJECT,
+        taskId: TASK,
+        mode,
+        sourceId: `panel:${mode}`,
+      })
 
-    expect(result.status).toBe('rejected')
-    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
-    expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
-    expect(harness.git.probeMerge).not.toHaveBeenCalled()
-    expect(decide).toHaveBeenCalledTimes(1)
-  })
+      expect(result.status).toBe(status)
+      expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+      expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
+      expect(harness.git.probeMerge).not.toHaveBeenCalled()
+      expect(decide).toHaveBeenCalledTimes(1)
+    },
+  )
 })
 
 describe('SETTLE-06 任务目录自己脏挡住合并：落盘后重试一次', () => {

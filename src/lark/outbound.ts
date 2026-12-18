@@ -15,8 +15,8 @@ import { buildServiceCard, type ServiceCardInput } from './service-card.js'
 /**
  * 缺省按钮组：批准 / 打回。
  *
- * **不放「驳回」**：驳回会丢弃工作区、作废任务，且飞书卡片不方便做二次确认。
- * 这类不可反悔操作只认用户在话题里手打的 `/reject`（打字本身即确认）。
+ * **不放「删除」**：删除会清理 worktree 与临时工作区、让任务彻底结束，且飞书卡片
+ * 不方便做二次确认。这类不可反悔操作只认用户在话题里手打的 `/delete`（打字本身即确认）。
  */
 const DEFAULT_BUTTONS: readonly MergeCardButton[] = [
   { action: 'approve', label: '批准合并', type: 'primary' },

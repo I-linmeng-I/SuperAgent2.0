@@ -5,7 +5,7 @@
 
 ## 机制（一句话版）
 
-- 触发：任务结单（批准/驳回都经 `closeTask`）、进程启动（`maintainOnStartup`）、面板手动刷新（`GET /api/state`）。
+- 触发：删除任务（`/delete` 或面板「删除」经 `closeTask`）、进程启动（`maintainOnStartup`）、面板手动刷新（`GET /api/state`）。结单（批准合并）保留 `active-tasks` 条目与 worktree，不会被清扫。
 - 残留目录，判据三条同时成立才删：项目已知 / `taskId` 不在 `active-tasks` / 目录 mtime 超过 12h。
 - 孤儿分支（目录已被删掉、只剩 `task/<taskId>` 挂在仓库里）同口径：枚举 `refs/heads/task/` → 排除有目录的 / 在 `active-tasks` 的 / 最后一次提交不足 12h 的 → `git branch -D`。
 - 删除目录复用 `GitPort.removeWorktree`（杀占用进程 + 退避重试 + `worktree prune` + 删分支 + `rm -rf`）。
@@ -42,4 +42,4 @@
 - 面板 `GET /api/state` → `sweepDeadWorktrees` 的接线没有单测（`server.ts` 无 HTTP 测试骨架，本次未新增）。
 - 真实 Windows 占用进程释放（`reapProcessesUnder` 按命令行匹配）的现场验证：**未验证**，沿用既有的 `removeWorktree` 实现。
 - 12h 年龄门槛在真实任务节奏下的表现：**未验证**（只有单测里的假时钟）。
-- 孤儿分支清扫的真机效果（仓库里现存的一长串 `task/*` 是否被真实清掉）：**未验证**，需要重启进程触发一轮 `maintainOnStartup` 或等一次结单后再看 `git branch`。
+- 孤儿分支清扫的真机效果（仓库里现存的一长串 `task/*` 是否被真实清掉）：**未验证**，需要重启进程触发一轮 `maintainOnStartup` 或等一次删除任务后再看 `git branch`。

@@ -205,6 +205,7 @@ const source: PanelDataSource = {
   restartService: async () => {
     console.log('[dev-preview] 触发重启（假）')
   },
+  restartTask: async () => ({ message: '已重开会话（演示）。' }),
   // 假 MCP 清单：只证明「设置页打开即向 harness 要一次」这条通路与多选 UI
   readMcpServers: async () => [
     { name: 'blender', source: 'user', type: 'stdio', enabled: true },
@@ -226,6 +227,26 @@ const source: PanelDataSource = {
       : [{ id: 'GLM-5.4', name: 'GLM-5.4' }, { id: 'GLM-5.3', name: 'GLM-5.3' }],
   // 假机器人信息：只为证明「检测 → 绿字显示名字」这条通路
   checkBotCredentials: async (appId: string) => ({ appId, name: '演示机器人' }),
+  // 假 active 任务：预览「提交 / 重开 / 删除」按钮与结单保留工作区的提示
+  listActiveTasks: async (projectId) =>
+    projectId === 'default-assistant'
+      ? [
+          {
+            taskId: 't-demo',
+            title: '演示任务（结单后保留工作区）',
+            phase: 'active',
+            currentAgent: 'worker',
+            updatedAt: new Date().toISOString(),
+            worktreePath: 'D:/SourceCode/SuperAgent2.0/.worktrees/demo/t-demo',
+          },
+        ]
+      : [],
+  settleTask: async (input) =>
+    input.mode === 'approve'
+      ? { status: 'merged' as const, message: '已提交并结单；临时工作区与 worktree 已保留，可继续对话。' }
+      : input.mode === 'delete' || input.mode === 'reject'
+        ? { status: 'deleted' as const, message: '已删除任务并清理 worktree 与临时工作区。' }
+        : { status: 'card' as const, message: '已发卡（演示）。' },
   // 假凭据：预览没有 data/config.json，也必须能走一遍「按 appId 检测权限」的流程（F9）
   readProjectCredentials: async () => ({ appId: 'cli_demo_preview', appSecret: 'preview-secret' }),
   // 假权限预检：故意缺「更新消息」权限与「消息撤回」事件，演示「只让用户补缺的」

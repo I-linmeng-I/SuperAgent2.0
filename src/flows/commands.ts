@@ -50,10 +50,10 @@ export const COMMANDS: readonly CommandSpec[] = [
     description: '重开任务（换新会话；all 清已确认事实，purge 再清偏离模式）',
   },
   {
-    name: 'reject',
-    aliases: ['驳回'],
+    name: 'delete',
+    aliases: ['删除'],
     scope: 'task',
-    description: '驳回当前任务：丢弃工作区并作废任务（不可撤销；打字即确认）',
+    description: '删除当前任务：清理 worktree 与临时工作区，任务彻底结束、无法继续对话（不可撤销；打字即确认）',
   },
   { name: 'reinit', scope: 'task', description: '重置初始化状态，下一条消息重新进入初始化' },
   {
@@ -126,6 +126,17 @@ export interface CommandContext {
 }
 
 /**
+ * 旧指令名的兼容映射（只做解析，不列进 `/help`）。
+ *
+ * 「驳回」已改名为「删除」；老用户仍输入 `/reject` 或 `/驳回` 时照常落到
+ * `/delete`，不因为改名就让老习惯失效。
+ */
+const LEGACY_COMMAND_ALIASES: Readonly<Record<string, string>> = {
+  reject: 'delete',
+  驳回: 'delete',
+}
+
+/**
  * 查表并校验作用域。
  *
  * `task` 指令在话题外发 → `scope-violation`（回一行提示，不猜目标任务）；
@@ -137,8 +148,9 @@ export function resolveCommand(
 ): CommandResolution | undefined {
   const cmd = parseCommand(text)
   if (!cmd) return undefined
+  const canonical = LEGACY_COMMAND_ALIASES[cmd.name] ?? cmd.name
   const spec = COMMANDS.find(
-    (item) => item.name === cmd.name || item.aliases?.includes(cmd.name),
+    (item) => item.name === canonical || item.aliases?.includes(canonical),
   )
   if (!spec) return { kind: 'unknown', cmd }
   if (spec.scope === 'task' && !ctx.hasTask) {

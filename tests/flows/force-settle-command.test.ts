@@ -64,7 +64,7 @@ describe('/force-settle', () => {
     expect(h.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: 'force-settle-card:om_force_1',
-        text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（驳回请手打 /reject）。',
+        text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（删除任务请手打 /delete）。',
       }),
     )
   })
@@ -135,7 +135,7 @@ describe('/force-settle', () => {
       .map((c) => c[0] as { sourceId: string; text: string })
       .find((p) => p.sourceId === 'force-settle-card:om_force_1')
     expect(ack?.text).toBe(
-      '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（驳回请手打 /reject）。',
+      '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（删除任务请手打 /delete）。',
     )
   })
 

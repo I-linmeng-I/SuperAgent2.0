@@ -32,12 +32,12 @@ import {
   type TaskSnapshot,
 } from './worker-report.js'
 
-export type SettleMode = 'card' | 'approve' | 'reject'
+export type SettleMode = 'card' | 'approve' | 'delete' | 'reject'
 
 export interface SettleTaskInput {
   projectId: string
   taskId: string
-  /** card = 只发合并卡片；approve / reject = 面板直接做最终决定。 */
+  /** card = 只发合并卡片；approve = 合并结单；delete / 旧名 reject = 删除任务并清理工作区。 */
   mode: SettleMode
   /** 原始命令、卡片点击或面板请求的稳定来源，供最终决定幂等。 */
   sourceId: string
@@ -54,7 +54,7 @@ export interface SettleTaskResult {
    * blocked = 基线工作区有未提交改动，git 拒绝合并；已发「提交 / 丢弃基线」卡。
    * 与 failed 分开：这不是错误，用户点一下卡就能继续。
    */
-  status: 'card' | 'merged' | 'rejected' | 'blocked' | 'failed'
+  status: 'card' | 'merged' | 'deleted' | 'rejected' | 'blocked' | 'failed'
   message: string
   decision?: MergeDecisionResult
 }
@@ -248,13 +248,21 @@ async function finishDecision(
   const decision = await deps.decide({
     projectId: input.projectId,
     taskId: input.taskId,
-    action: input.mode === 'approve' ? 'approve' : 'reject',
+    action:
+      input.mode === 'approve'
+        ? 'approve'
+        : input.mode === 'delete'
+          ? 'delete'
+          : 'reject',
     sourceId: input.sourceId,
     ...(input.operatorId ? { operatorId: input.operatorId } : {}),
     ...(commitMessage ? { commitMessage } : {}),
   })
   if (decision.outcome === 'merged') {
     return { status: 'merged', message: '已提交并结单。', decision }
+  }
+  if (decision.outcome === 'deleted') {
+    return { status: 'deleted', message: '已删除任务并清理工作区。', decision }
   }
   if (decision.outcome === 'rejected') {
     return { status: 'rejected', message: '已驳回并结单。', decision }
@@ -317,10 +325,12 @@ export function createSettleTask(
         }
       }
       const result = await deps.director.run<SettleTaskResult>(input.taskId, async () => {
-        // 驳回 = 作废任务，与基线无关：不读编排文件、不跑门禁、不提交、不合并。
+        // 删除（旧称驳回）= 彻底结束任务，与基线无关：不读编排文件、不跑门禁、不提交、不合并。
         // 以前与提交共用下面这条流水线，worktree 一脏就报「git merge ... failed」，
-        // 用户根本驳不掉任务。
-        if (input.mode === 'reject') return await finishDecision(deps, input)
+        // 用户根本删不掉任务。
+        if (input.mode === 'delete' || input.mode === 'reject') {
+          return await finishDecision(deps, input)
+        }
 
         if (input.rewindLatestWorker) {
           // 目标必须是**被中止的那一轮**。拿 `lastWorkerTurn` 去回退会退到上一棒

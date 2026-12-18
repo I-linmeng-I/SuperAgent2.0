@@ -71,19 +71,19 @@ describe('ORC-CMD 指令解析', () => {
     expect(resolveCommand('/default 你好', { hasTask: false })?.kind).toBe('ok')
   })
 
-  it('CMD-11 /reject /驳回 是任务级独立指令，与重开分开', () => {
-    for (const text of ['/reject', '/驳回']) {
+  it('CMD-11 /delete /删除（旧 /reject /驳回 兼容）是任务级独立指令，与重开分开', () => {
+    for (const text of ['/delete', '/删除', '/reject', '/驳回']) {
       const resolved = resolveCommand(text, { hasTask: true })
       expect(resolved?.kind).toBe('ok')
       if (resolved?.kind === 'ok') {
-        expect(resolved.spec.name).toBe('reject')
+        expect(resolved.spec.name).toBe('delete')
         expect(resolved.spec.scope).toBe('task')
       }
     }
-    expect(resolveCommand('/reject', { hasTask: false })?.kind).toBe('scope-violation')
+    expect(resolveCommand('/delete', { hasTask: false })?.kind).toBe('scope-violation')
     // 与重开是两条指令，不能共用一个名字
     const reset = resolveCommand('/reset', { hasTask: true })
-    expect(reset?.kind === 'ok' ? reset.spec.name : '').not.toBe('reject')
+    expect(reset?.kind === 'ok' ? reset.spec.name : '').not.toBe('delete')
   })
 })
 

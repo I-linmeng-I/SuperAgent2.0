@@ -8,7 +8,7 @@
  *
  * 于是凡是让本次初始化作废的出口，都必须显式把这条置为 invalidated：
  * - 用户 `/reinit` 主动推倒重来；
- * - 用户驳回初始化任务的合并卡片（`flows/merge-decision.ts` reject 分支）。
+ * - 用户删除初始化任务（`flows/merge-decision.ts` delete 分支，旧 reject 兼容）。
  *
  * 边界：纯函数 / 常量，零 IO、零 LLM。
  */

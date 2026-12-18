@@ -729,7 +729,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     openTask: (p) => resolveProject(p.projectId).memory.openTask(p),
     closeTask: async (p) => {
       await resolveProject(p.projectId).memory.closeTask(p)
-      // 结单（批准或驳回）后立刻试一次，收掉本次删不掉的残留 worktree
+      // 删除任务后立刻试一次，收掉本次删不掉的残留 worktree（结单保留任务，不触发清扫）
       worktreeSweeper.schedule()
     },
     maintainAfterHandoff: (projectId, taskId, opts) =>
@@ -1519,7 +1519,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         await flows.handleRecalledUserMessage(input)
       },
       /**
-       * 话题根消息被撤回 = 用户彻底不要这个任务：驳回结单、后续播报全丢弃。
+       * 话题根消息被撤回 = 用户彻底不要这个任务：删除任务并清理工作区，后续播报全丢弃。
        *
        * 撤回事件没到时，lark 层发送吃到 230011 也会走到这里。
        */

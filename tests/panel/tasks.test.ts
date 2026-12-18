@@ -38,8 +38,8 @@ async function start(dataSource: PanelDataSource): Promise<string> {
 function settleResult(input: SettleTaskInput): SettleTaskResult {
   return input.mode === 'approve'
     ? { status: 'merged', message: '已合并' }
-    : input.mode === 'reject'
-      ? { status: 'rejected', message: '已驳回' }
+    : input.mode === 'delete' || input.mode === 'reject'
+      ? { status: input.mode === 'delete' ? 'deleted' : 'rejected', message: '已删除' }
       : { status: 'card', message: '已发卡' }
 }
 
@@ -89,7 +89,7 @@ describe('面板 active 任务 API', () => {
     })
   })
 
-  it.each(['approve', 'reject'] as const)('POST settle 把 %s 原样交给共享结算服务', async (action) => {
+  it.each(['approve', 'delete', 'reject'] as const)('POST settle 把 %s 原样交给共享结算服务', async (action) => {
     const settleTask = vi.fn(async (input: SettleTaskInput) => settleResult(input))
     const url = await start(source({ settleTask }))
     const res = await fetch(`${url}/api/tasks/t1/settle`, {
@@ -164,7 +164,7 @@ describe('面板 active 任务 API', () => {
     expect(await thrown.json()).toMatchObject({ ok: false, error: 'task_settle_failed', message: 'runtime 不可用' })
   })
 
-  it('无 channel 的项目也声明任务管理能力，前端只提供提交与驳回', async () => {
+  it('无 channel 的项目也声明任务管理能力，前端只提供提交、重开与删除', async () => {
     const url = await start(source({
       listActiveTasks: async () => [],
       settleTask: async (input) => settleResult(input),
@@ -180,8 +180,10 @@ describe('面板 active 任务 API', () => {
     const js = await (await fetch(`${url}/app.js`)).text()
     expect(js.match(/card\.append\(taskControls\(row\.id\)\)/g)).toHaveLength(2)
     expect(js).toContain("el('button', 'btn', approvePending ? '提交中…' : '提交')")
-    expect(js).toContain("el('button', 'btn danger', rejectPending ? '驳回中…' : '驳回')")
+    expect(js).toContain("el('button', 'btn danger', deletePending ? '删除中…' : '删除')")
+    expect(js).toContain("settleTask(projectId, task.taskId, 'delete')")
     expect(js).not.toContain('打回')
+    expect(js).not.toContain('驳回')
 
     await server?.close()
     server = await startPanelServer({ source: source(), port: 0, heartbeatMs: 0 })

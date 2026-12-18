@@ -1,7 +1,7 @@
 /**
  * Web 面板契约与数据模型。
  *
- * 面板展示通道状态、维护项目与设置；任务提交/驳回只能通过注入的 flows 结算服务执行。
+ * 面板展示通道状态、维护项目与设置；任务提交/删除只能通过注入的 flows 结算服务执行。
  * 本文件不引用 `domain/ports.ts`，避免与编排层正在增长的端口段争抢同一批文件。
  */
 
@@ -51,7 +51,7 @@ export interface PanelCapabilities {
   editProjects: boolean
   /** 数据源是否提供新建项目（绑定一个已有仓库路径） */
   createProject: boolean
-  /** 是否提供 active 任务列表与提交/驳回结算 */
+  /** 是否提供 active 任务列表与提交/删除结算 */
   manageTasks: boolean
   /** 是否提供一键重启后端服务（进程内先关停再 `start()`） */
   restart: boolean
@@ -92,7 +92,7 @@ export interface PanelDataSource {
   onChannelStateChange(listener: (event: ChannelStatusEvent) => void): () => void
   /** 列出项目当前 active 任务 */
   listActiveTasks?(projectId: string): Promise<PanelTask[]>
-  /** 经共享结算流水线直接提交或驳回任务 */
+  /** 经共享结算流水线直接提交或删除任务 */
   settleTask?(input: SettleTaskInput): Promise<SettleTaskResult>
   /**
    * 重开任务（销毁工人会话 + 回退工作区 + 复述）。
@@ -108,7 +108,7 @@ export interface PanelDataSource {
    */
   openPath?(target: string): Promise<OpenDirResult>
   /**
-   * 顺手清扫结单后没删掉的死 worktree（尽力而为、单飞、点火即忘）。
+   * 顺手清扫删除任务后没删掉的死 worktree（尽力而为、单飞、点火即忘）。
    *
    * 面板手动刷新（`GET /api/state`）时调用；未提供时什么都不做。
    */

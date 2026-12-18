@@ -1894,7 +1894,7 @@ async function settleTask(projectId, taskId, action) {
           ? '任务已提交。'
           : action === 'restart'
             ? '已重开会话。'
-            : '任务已驳回。'),
+            : '任务已删除。'),
     });
   } catch (err) {
     taskMessages.set(projectId, { ok: false, text: '操作失败：' + (err.message || String(err)) });
@@ -1951,29 +1951,29 @@ function taskControls(projectId) {
         task.taskId + ' · ' + task.phase + ' · ' + (task.currentAgent || '—')));
       const actions = el('div', 'task-actions');
       const approvePending = pendingTaskActions.has(projectId + '/' + task.taskId + '/approve');
-      const rejectPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/reject');
+      const deletePending = pendingTaskActions.has(projectId + '/' + task.taskId + '/delete');
       const restartPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/restart');
-      const busy = approvePending || rejectPending || restartPending;
+      const busy = approvePending || deletePending || restartPending;
       const restart = el('button', 'btn warn', restartPending ? '重开中…' : '重开');
       const approve = el('button', 'btn', approvePending ? '提交中…' : '提交');
-      const reject = el('button', 'btn danger', rejectPending ? '驳回中…' : '驳回');
+      const del = el('button', 'btn danger', deletePending ? '删除中…' : '删除');
       restart.disabled = busy;
       approve.disabled = busy;
-      reject.disabled = busy;
+      del.disabled = busy;
       restart.title = '销毁当前会话、撤销本轮改动，从入口角色重来。不可撤销。';
       restart.addEventListener('click', () => {
         if (!window.confirm('重开会销毁当前会话并撤销本轮改动，不可撤销。继续？')) return;
         void settleTask(projectId, task.taskId, 'restart');
       });
       approve.addEventListener('click', () => {
-        if (!window.confirm('提交会合并本任务改动到主线并结单，确认提交？')) return;
+        if (!window.confirm('提交会合并本任务改动到主线并结单；结单后临时工作区与 worktree 会保留，可继续对话修改。确认提交？')) return;
         void settleTask(projectId, task.taskId, 'approve');
       });
-      reject.addEventListener('click', () => {
-        if (!window.confirm('驳回会丢弃本任务的改动并作废任务，不可撤销。继续？')) return;
-        void settleTask(projectId, task.taskId, 'reject');
+      del.addEventListener('click', () => {
+        if (!window.confirm('删除会删除本任务的 worktree 并清理临时工作区，任务彻底结束、无法继续对话，不可撤销。继续？')) return;
+        void settleTask(projectId, task.taskId, 'delete');
       });
-      actions.append(approve, restart, reject);
+      actions.append(approve, restart, del);
       head.append(actions);
       row.append(head);
       if (task.worktreePath) row.append(taskPathNode(task.worktreePath));

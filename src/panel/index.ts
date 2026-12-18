@@ -257,7 +257,7 @@ export function createPanelDataSource(
         if (active.length > 0) {
           throw new ProjectEditError(
             'conflict',
-            `项目 "${projectId}" 当前有 ${active.length} 个活跃任务，请先完成或驳回后再切换 harness`,
+            `项目 "${projectId}" 当前有 ${active.length} 个活跃任务，请先完成或删除后再切换 harness`,
           )
         }
       }
