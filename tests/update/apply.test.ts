@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -6,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 type ApplyModule = {
   applyPlan: (plan: Record<string, unknown>, deps?: Record<string, unknown>) => Promise<{ status: string }>
   copyTree: (staged: string, install: string) => Promise<string[]>
+  runNpmInstall: (installDir: string, log?: (line: string) => void, timeoutMs?: number) => Promise<void>
 }
 const loadApply = async (): Promise<ApplyModule> =>
   (await import('../../src/update/apply.mjs')) as unknown as ApplyModule
@@ -176,6 +178,36 @@ describe('update/apply', () => {
     expect((await fs.stat(path.join(installDir, launcher))).mode & 0o111).toBe(0o111)
     expect((await fs.stat(path.join(installDir, 'start.sh'))).mode & 0o111).toBe(0o111)
     expect((await fs.stat(path.join(installDir, 'README.md'))).mode & 0o111).toBe(0)
+  })
+
+  it('writes the shared dependency marker after npm install succeeds', async () => {
+    const mod = await loadApply()
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'sa-npm-marker-'))
+    roots.push(root)
+    const installDir = path.join(root, 'install')
+    const packageJson = '{"name":"sa-update-test"}\n'
+    const packageLock = '{"lockfileVersion":3,"packages":{}}\n'
+    await write(path.join(installDir, 'package.json'), packageJson)
+    await write(path.join(installDir, 'package-lock.json'), packageLock)
+    const bin = path.join(root, 'bin')
+    if (process.platform === 'win32') {
+      await write(path.join(bin, 'npm.cmd'), '@echo off\r\nif not exist node_modules mkdir node_modules\r\nexit /b 0\r\n')
+    } else {
+      await write(path.join(bin, 'npm'), '#!/bin/sh\nmkdir -p node_modules\n')
+      await fs.chmod(path.join(bin, 'npm'), 0o755)
+    }
+    const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+    const originalPath = process.env[pathKey]
+    process.env[pathKey] = `${bin}${path.delimiter}${originalPath ?? ''}`
+    try {
+      await mod.runNpmInstall(installDir, () => {})
+    } finally {
+      if (originalPath === undefined) delete process.env[pathKey]
+      else process.env[pathKey] = originalPath
+    }
+    const marker = await fs.readFile(path.join(installDir, 'node_modules', '.superagent-deps-ok'), 'utf8')
+    const expected = createHash('sha256').update(packageJson).update(packageLock).digest('hex')
+    expect(marker).toBe(expected)
   })
 
   it('restores deleted files from the backup when rolling back', async () => {

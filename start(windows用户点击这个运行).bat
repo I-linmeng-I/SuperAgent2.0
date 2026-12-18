@@ -28,6 +28,8 @@ if errorlevel 1 set "NEED_NODE=1"
 set "NEED_DEPS=0"
 call npm ls --depth=0 >nul 2>nul
 if errorlevel 1 set "NEED_DEPS=1"
+if "%NEED_DEPS%"=="0" call :depsMarkerOk
+if errorlevel 1 set "NEED_DEPS=1"
 if /i "%INSTALL_MODE%"=="mock" (
   set "NEED_GIT=1"
   set "NEED_NODE=1"
@@ -43,7 +45,7 @@ if not "%NEED_NODE%"=="1" echo     Node.js  已就绪
 if "%NEED_DEPS%"=="1" echo     依赖     不完整，需要下载
 if not "%NEED_DEPS%"=="1" echo     依赖     已就绪
 
-rem --- 第二步：再去哪下（官方优先，探测不通就自动换国内镜像）---
+rem --- 第二步：再去哪下（依赖按官方与国内镜像的实测速度择优，其余探测不通就换国内镜像）---
 set "NODE_URL=https://nodejs.org/dist/"
 set "NODE_MANUAL=https://nodejs.org/zh-cn/download"
 set "NODE_NOTE="
@@ -60,9 +62,17 @@ if "%NEED_NODE%"=="1" if "%PROBE_OK%"=="0" set "NODE_NOTE=（官方地址不通，已自动
 if "%NEED_GIT%"=="1" call :probeUrl "https://git-scm.com/download/win" "git-scm.com"
 if "%NEED_GIT%"=="1" if "%PROBE_OK%"=="0" set "GIT_URL=https://registry.npmmirror.com/-/binary/git-for-windows/"
 if "%NEED_GIT%"=="1" if "%PROBE_OK%"=="0" set "GIT_NOTE=（官方地址不通，已自动换国内镜像）"
-if "%NEED_DEPS%"=="1" call :probeUrl "https://registry.npmjs.org/" "registry.npmjs.org"
-if "%NEED_DEPS%"=="1" if "%PROBE_OK%"=="0" set "NPM_REGISTRY=https://registry.npmmirror.com/"
-if "%NEED_DEPS%"=="1" if "%PROBE_OK%"=="0" set "NPM_NOTE=（官方地址不通，已自动换国内镜像）"
+if "%NEED_DEPS%"=="1" call :probeSpeed "https://registry.npmjs.org/vitest/-/vitest-5.1.1.tgz"
+if "%NEED_DEPS%"=="1" set "OFFICIAL_SPEED=%PROBE_SPEED%"
+if "%NEED_DEPS%"=="1" call :probeSpeed "https://registry.npmmirror.com/vitest/-/vitest-5.1.1.tgz"
+if "%NEED_DEPS%"=="1" set "MIRROR_SPEED=%PROBE_SPEED%"
+if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "NPM_REGISTRY=https://registry.npmmirror.com/"
+if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if "%OFFICIAL_SPEED%"=="0" set "NPM_NOTE=（官方地址不通，已自动换国内镜像）"
+if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "NPM_REGISTRY=https://registry.npmmirror.com/"
+if "%NEED_DEPS%"=="1" if not "%MIRROR_SPEED%"=="0" if not "%OFFICIAL_SPEED%"=="0" if %MIRROR_SPEED% GTR %OFFICIAL_SPEED% set "NPM_NOTE=（国内镜像更快，已自动切换）"
+if "%NEED_DEPS%"=="1" if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" call :probeUrl "https://registry.npmjs.org/" "registry.npmjs.org"
+if "%NEED_DEPS%"=="1" if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "NPM_REGISTRY=https://registry.npmmirror.com/"
+if "%NEED_DEPS%"=="1" if "%MIRROR_SPEED%%OFFICIAL_SPEED%"=="00" if "%PROBE_OK%"=="0" set "NPM_NOTE=（官方地址不通，已自动换国内镜像）"
 :sourcesDone
 
 if /i not "%INSTALL_MODE%"=="mock" goto realInstall
@@ -93,11 +103,13 @@ if "%NEED_NODE%"=="1" (
 if "%NEED_DEPS%"=="1" (
   call :showSource "DEPS"
   echo 依赖缺失或不完整，正在安装（npm install）...
-  call npm install --registry=%NPM_REGISTRY%
+  if exist "node_modules\.superagent-deps-ok" del /f /q "node_modules\.superagent-deps-ok" >nul 2>nul
+  call npm install --registry=%NPM_REGISTRY% --no-audit --no-fund
   if errorlevel 1 (
     echo 依赖安装失败，请按上面的「手动下载」地址自查网络后重试。
     goto setupFailed
   )
+  call :writeDepsMarker
 )
 
 :installDone
@@ -177,6 +189,27 @@ exit /b 0
 :probeByPing
 ping -n 1 -w 3000 %~2 >nul 2>nul
 if not errorlevel 1 set "PROBE_OK=1"
+exit /b 0
+
+rem 测下载速度：%~1=网址，结果写入 PROBE_SPEED（字节/秒，失败为 0）
+:probeSpeed
+set "PROBE_SPEED=0"
+set "SPEED_LINE="
+where curl >nul 2>nul
+if errorlevel 1 exit /b 0
+for /f "usebackq delims=" %%S in (`curl -s -L -o NUL --max-time 4 -w "%%{http_code},%%{speed_download}" "%~1" 2^>nul`) do set "SPEED_LINE=%%S"
+if not defined SPEED_LINE exit /b 0
+for /f "tokens=1,2 delims=,." %%A in ("%SPEED_LINE%") do if "%%A"=="200" set "PROBE_SPEED=%%B"
+exit /b 0
+
+rem 依赖安装完成标记：内容为 package.json + package-lock.json 的 sha256。
+rem 只有 npm install 成功退出才写；中途被关闭或失败时不写，下次启动会重新补装。
+:depsMarkerOk
+node -e "const fs=require('fs'),c=require('crypto'),h=c.createHash('sha256');for(const f of ['package.json','package-lock.json'])if(fs.existsSync(f))h.update(fs.readFileSync(f));const p='node_modules/.superagent-deps-ok';process.exit(fs.existsSync(p)&&fs.readFileSync(p,'utf8').trim()===h.digest('hex')?0:1)" >nul 2>nul
+exit /b %errorlevel%
+
+:writeDepsMarker
+node -e "const fs=require('fs'),c=require('crypto'),h=c.createHash('sha256');for(const f of ['package.json','package-lock.json'])if(fs.existsSync(f))h.update(fs.readFileSync(f));fs.writeFileSync('node_modules/.superagent-deps-ok',h.digest('hex'))" >nul 2>nul
 exit /b 0
 
 rem 打印「下载地址 / 手动下载地址」：%~1 = GIT | NODE | DEPS

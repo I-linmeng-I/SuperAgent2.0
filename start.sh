@@ -102,6 +102,40 @@ probe() {
   fi
 }
 
+# 测下载速度：$1=网址，输出字节/秒（失败输出 0）
+speed_probe() {
+  command -v curl >/dev/null 2>&1 || { printf '0'; return; }
+  result="$(curl -s -L -o /dev/null --max-time 4 -w '%{http_code} %{speed_download}' "$1" 2>/dev/null)"
+  case "$result" in
+    200\ *) printf '%s' "${result#200 }" ;;
+    *) printf '0' ;;
+  esac
+}
+
+speed_int() {
+  value="${1%%.*}"
+  case "$value" in
+    ''|*[!0-9]*) printf '0' ;;
+    *) printf '%s' "$value" ;;
+  esac
+}
+
+# 依赖安装完成标记：内容为 package.json + package-lock.json 的 sha256。
+# 只有 npm install 成功退出才写；中途被关闭或失败时不写，下次启动会重新补装。
+DEPS_MARKER="node_modules/.superagent-deps-ok"
+
+deps_hash() {
+  node -e 'const fs=require("fs"),c=require("crypto"),h=c.createHash("sha256");for(const f of ["package.json","package-lock.json"])if(fs.existsSync(f))h.update(fs.readFileSync(f));process.stdout.write(h.digest("hex"))' 2>/dev/null
+}
+
+deps_marker_ok() {
+  command -v node >/dev/null 2>&1 || return 1
+  [ -f "$DEPS_MARKER" ] || return 1
+  expected="$(deps_hash)" || return 1
+  [ -n "$expected" ] || return 1
+  [ "$(cat "$DEPS_MARKER" 2>/dev/null)" = "$expected" ]
+}
+
 # 打印「下载地址 / 手动下载地址」：$1 = Git | Node | 依赖
 show_source() {
   case "$1" in
@@ -132,6 +166,7 @@ need_node=0
 if ! node_supported || ! command -v npm >/dev/null 2>&1; then need_node=1; fi
 need_deps=0
 if ! npm ls --depth=0 >/dev/null 2>&1; then need_deps=1; fi
+if [ "$need_deps" = "0" ] && ! deps_marker_ok; then need_deps=1; fi
 if [ "$install_mode" = "mock" ]; then
   need_git=1
   need_node=1
@@ -144,7 +179,7 @@ if [ "$need_git" = "1" ]; then printf '    Git      未安装，需要下载\n';
 if [ "$need_node" = "1" ]; then printf '    Node.js  未安装，需要下载\n'; else printf '    Node.js  已就绪\n'; fi
 if [ "$need_deps" = "1" ]; then printf '    依赖     不完整，需要下载\n'; else printf '    依赖     已就绪\n'; fi
 
-# --- 第二步：去哪下（官方优先，探测不通就自动换国内镜像）---
+# --- 第二步：去哪下（依赖按官方与国内镜像的实测速度择优，其余探测不通就换国内镜像）---
 node_url="https://nodejs.org/dist/"
 node_manual="https://nodejs.org/zh-cn/download"
 node_note=""
@@ -165,9 +200,21 @@ if [ "$need_git" = "1" ] && ! probe "https://git-scm.com/downloads" "git-scm.com
   git_url="https://registry.npmmirror.com/-/binary/git-for-windows/"
   git_note="（官方地址不通，已自动换国内镜像）"
 fi
-if [ "$need_deps" = "1" ] && ! probe "https://registry.npmjs.org/" "registry.npmjs.org"; then
-  npm_registry="https://registry.npmmirror.com/"
-  npm_note="（官方地址不通，已自动换国内镜像）"
+if [ "$need_deps" = "1" ]; then
+  npm_mirror="https://registry.npmmirror.com/"
+  official_speed="$(speed_int "$(speed_probe "${npm_registry}vitest/-/vitest-5.1.1.tgz")")"
+  mirror_speed="$(speed_int "$(speed_probe "${npm_mirror}vitest/-/vitest-5.1.1.tgz")")"
+  if [ "$mirror_speed" -gt 0 ] && { [ "$official_speed" -eq 0 ] || [ "$mirror_speed" -gt "$official_speed" ]; }; then
+    npm_registry="$npm_mirror"
+    if [ "$official_speed" -gt 0 ]; then
+      npm_note="（国内镜像更快，已自动切换）"
+    else
+      npm_note="（官方地址不通，已自动换国内镜像）"
+    fi
+  elif [ "$official_speed" -eq 0 ] && [ "$mirror_speed" -eq 0 ] && ! probe "https://registry.npmjs.org/" "registry.npmjs.org"; then
+    npm_registry="$npm_mirror"
+    npm_note="（官方地址不通，已自动换国内镜像）"
+  fi
 fi
 
 if [ "$install_mode" != "mock" ]; then
@@ -187,7 +234,10 @@ if [ "$install_mode" != "mock" ]; then
   if [ "$need_deps" = "1" ]; then
     show_source '依赖'
     printf '依赖缺失或不完整，正在安装（npm install）...\n'
-    npm install --registry="$npm_registry" || { printf '依赖安装失败，请按上面的「手动下载」地址自查网络后重试。\n'; exit 1; }
+    rm -f "$DEPS_MARKER"
+    npm install --registry="$npm_registry" --no-audit --no-fund || { printf '依赖安装失败，请按上面的「手动下载」地址自查网络后重试。\n'; exit 1; }
+    hash="$(deps_hash)" || hash=""
+    [ -n "$hash" ] && printf '%s' "$hash" > "$DEPS_MARKER"
   fi
 else
   if [ "$need_git" = "1" ] || [ "$need_node" = "1" ] || [ "$need_deps" = "1" ]; then
