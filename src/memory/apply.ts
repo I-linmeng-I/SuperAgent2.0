@@ -232,8 +232,8 @@ export function validateExtraForBucket(
         return `workflow extra.role "${extra.role}" must equal entry_key "${entryKey}"`
       }
       if (typeof extra.is_entry !== 'boolean') return 'workflow extra requires boolean "is_entry"'
-      if (!isNonEmptyString(extra.expected_output)) {
-        return 'workflow extra requires non-empty "expected_output"'
+      if (extra.expected_output !== undefined && typeof extra.expected_output !== 'string') {
+        return 'workflow extra "expected_output" must be a string'
       }
       if (!isStringArray(extra.hands_off_to)) {
         return 'workflow extra requires string[] "hands_off_to"'

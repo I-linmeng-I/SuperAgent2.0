@@ -46,11 +46,11 @@ function stubAgent(over: Partial<MemoryAgentPort> = {}): MemoryAgentPort {
 }
 
 describe('MemoryMaintenancePipeline v2', () => {
-  it('中文工作流意图词会触发 workflow 归纳', async () => {
+  it('没有正式工作流时每轮都触发 workflow 归纳（无需关键词正则匹配）', async () => {
     transcript.appendTurn('p1', 't1', {
       sessionId: 's1',
       speakerRole: 'user',
-      content: '请让写手按体裁使用 skill，先出大纲，再交审校员审核。',
+      content: '好的，先这样吧。',
     })
     const consolidateWorkflow = vi.fn(async () => '{"facts":[]}')
     const pipeline = new MemoryMaintenancePipeline({
@@ -131,6 +131,7 @@ describe('MemoryMaintenancePipeline v2', () => {
           extra: {
             role: 'worker',
             is_entry: true,
+            bootstrap: true,
             expected_output: '按初始化剧本推进。',
             hands_off_to: ['worker'],
             max_reject_rounds: 0,
@@ -294,6 +295,129 @@ describe('MemoryMaintenancePipeline v2', () => {
     expect(position).toBeDefined()
   })
 
+  it('初始化任务里用户带编号确认也会补入紧邻工人轮作为上下文', async () => {
+    const positionTurn = transcript.appendTurn('p1', 't-num', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content: '项目定位：SillyTavern 前端聊天壳子。',
+    })
+    const seen: string[] = []
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({
+        consolidateL1: vi.fn(async ({ candidates }) => {
+          seen.push(...candidates.map((c) => `${c.factId}:${c.role}`))
+          return '{"facts":[]}'
+        }),
+      }),
+    })
+
+    // 工人轮先过一次水位
+    await pipeline.consolidateL1({
+      projectId: 'p1',
+      taskId: 't-num',
+      triggerSource: 'bootstrap',
+    })
+    seen.length = 0
+
+    const confirmTurn = transcript.appendTurn('p1', 't-num', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '1.项目定位没错。 2.用方案a',
+    })
+    await pipeline.consolidateL1({
+      projectId: 'p1',
+      taskId: 't-num',
+      triggerSource: 'bootstrap',
+    })
+
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        `F${positionTurn.turnSeq}:context`,
+        `F${confirmTurn.turnSeq}:user`,
+      ]),
+    )
+  })
+
+  it('已有正式工作流时中途绝不触发 workflow 归纳，只在结单（task_close）时兜底扫一次', async () => {
+    const initTurn = transcript.appendTurn('p1', 't-init', {
+      sessionId: 's0',
+      speakerRole: 'user',
+      content: '确认单人工作流',
+    })
+    const wfCommit = store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'manual',
+      caller: 'manual',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'workflow',
+          entry_key: 'worker',
+          title: '单人推进',
+          body: '单人接手逐轮推进',
+          extra: {
+            role: 'worker',
+            is_entry: true,
+            hands_off_to: ['worker'],
+            max_reject_rounds: 0,
+          },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't-init',
+            turn_seq: initTurn.turnSeq,
+            ts: initTurn.createdAt,
+          },
+        },
+      ],
+    })
+    expect(wfCommit.accepted).toBe(true)
+
+    // 1. 中途即使出现「角色分工」「工作流」等词，task_lifecycle 也不触发 workflow 归纳
+    transcript.appendTurn('p1', 't-chat', {
+      sessionId: 's2',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content: '建议先确认 workflow 里的 reviewer 机制。',
+    })
+    transcript.appendTurn('p1', 't-chat', {
+      sessionId: 's2',
+      speakerRole: 'user',
+      content: '以后调整下角色分工，增加审校把关。',
+    })
+
+    const consolidateWorkflow = vi.fn(async () => '{"facts":[]}')
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ consolidateWorkflow }),
+    })
+
+    await pipeline.consolidateL1({ projectId: 'p1', taskId: 't-chat', triggerSource: 'task_lifecycle' })
+    expect(consolidateWorkflow).not.toHaveBeenCalled()
+
+    // 2. 水位已追平后的 task_close：仍应兜底扫一次全任务轮次
+    const closeRes = await pipeline.consolidateL1({
+      projectId: 'p1',
+      taskId: 't-chat',
+      triggerSource: 'task_close',
+    })
+    expect(closeRes.status).toBe('completed')
+    expect(consolidateWorkflow).toHaveBeenCalledOnce()
+    expect(consolidateWorkflow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        candidates: expect.arrayContaining([
+          expect.objectContaining({ factId: 'F1', role: 'context' }),
+          expect.objectContaining({ factId: 'F2', role: 'user' }),
+        ]),
+      }),
+    )
+  })
+
   it('workflow 归纳的异常、解析失败与被丢弃 verdict 都有日志且不阻断 L1', async () => {
     const parseFailure = 'not-json'
     const disallowedVerdict = JSON.stringify({
@@ -443,9 +567,54 @@ describe('MemoryMaintenancePipeline v2', () => {
       content: '项目定位是自动化工单引擎',
     })
     const r2 = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
-    expect(r2.llmCalls).toBe(1)
+    // 尚无正式工作流时：1 次 consolidateL1 + 1 次 consolidateWorkflow
+    expect(r2.llmCalls).toBe(2)
     expect(r2.appliedCount).toBe(1)
     expect(store.listActiveEntries('L1', 'p1', 'project-memory')).toHaveLength(1)
+  })
+
+  it('极简 workflow（不填 expected_output）可通过写校验并正常渲染', () => {
+    const t1 = transcript.appendTurn('p1', 't-min', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: 'plan -> coder -> reviewer',
+    })
+    const res = store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'task_close',
+      caller: 'memory_agent',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'workflow',
+          entry_key: 'plan',
+          title: '方案规划',
+          body: '负责出方案并交给 coder',
+          extra: {
+            role: 'plan',
+            is_entry: true,
+            hands_off_to: ['coder'],
+            max_reject_rounds: 0,
+          },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't-min',
+            turn_seq: t1.turnSeq,
+            ts: t1.createdAt,
+          },
+        },
+      ],
+    })
+    expect(res.accepted).toBe(true)
+    const rendered = renderMemoryForRole({
+      role: 'planner',
+      l1Entries: store.listActiveEntries('L1', 'p1'),
+      l2Entries: [],
+    })
+    expect(rendered).toContain('role=plan, 入口, 交接=[coder], 打回上限=0')
+    expect(rendered).not.toContain('产出=')
   })
 
   it('L1 -> L2 提取只复制不删 L1，且 L1 删除后 L2 依然独立存活', async () => {

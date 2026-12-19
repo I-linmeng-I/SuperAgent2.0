@@ -223,12 +223,16 @@ function headerLines(input: HandoffInput): string[] {
   if (input.audience === 'audit') {
     lines.push(`1. 这一轮的来路：${auditActionLabel(input)}`)
     lines.push(`2. 动手的是：${input.toAgent} —— 不是我。我不动手，也没有工具，这一轮只做一件事：判接下来由谁动手。`)
-    lines.push(`3. 这一轮被要求做到：${input.expectedOutput}`)
+    if (input.expectedOutput.trim()) {
+      lines.push(`3. 这一轮被要求做到：${input.expectedOutput}`)
+    }
     if (input.instruction) lines.push(`4. 附加指令：${input.instruction}`)
   } else {
     lines.push(`1. 交接动作：${actionLabel(input)}`)
     lines.push(`2. 这一轮动手的是：${input.toAgent}`)
-    lines.push(`3. 这一轮要做到：${input.expectedOutput}`)
+    if (input.expectedOutput.trim()) {
+      lines.push(`3. 这一轮要做到：${input.expectedOutput}`)
+    }
     if (input.instruction) lines.push(`4. 附加指令：${input.instruction}`)
   }
   if (input.currentTime) lines.push(`5. 当前时间：${input.currentTime}`)

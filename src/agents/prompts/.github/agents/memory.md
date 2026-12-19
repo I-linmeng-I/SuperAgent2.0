@@ -34,7 +34,11 @@ description: L1/L2 常驻记忆归纳、提升与整理智能体（v2）
 注入本项目的 `router`、`planner` 与执行智能体，通过 `extra.kind` 区分两类条目：
 
 - **`extra: {"kind": "fact", "wrong": "...", "right": "..."}`**：
-    - 固定键 `entry_key = "project-position"`：全项目唯一的项目定位槽位。系统代码凭该键是否存在判定项目是否已完成初始化（首次建档时 `wrong` 填 `"项目定位尚未成文"`，`right` 填项目定位概述）；代码硬保护该键不可被 `ends` 或 `compact_bucket` 删除，后续定位调整只能对 `"project-position"` 执行 `changes` 覆盖。
+    - **固定键 `entry_key = "project-position"`（系统唯一初始化闸门，最高优先级）**：全项目唯一且不可替代的项目定位槽位。**只要 `<active_project_memory>` 中不存在 `entry_key = "project-position"`，系统代码就会判定该项目尚未初始化，后续所有用户消息都会被死循环拦截在初始化任务中，整个项目将完全瘫痪、无法正常运行。**
+        - **严禁替代键名**：项目定位**必须且只能**写入 `entry_key = "project-position"`，**严禁**使用 `project-domain`、`project-overview`、`project-positioning` 等任何自创或近似键名代替。
+        - **已有近似条目时仍必须补建**：即使 `<active_project_memory>` 里已经存在类似的背景/领域条目（如 `project-domain`），只要没有 `entry_key = "project-position"`，项目依然处于未初始化死锁状态——确认定位后**必须**对 `entry_key = "project-position"` 执行 `add`（`wrong` 填 `"项目定位尚未成文"`，`right` 填项目定位概述）；若既有近似条目与新定位高度重复，应注意正文改写避免与旧条目逐字相同触发代码防重拦截，或同时对旧近似条目执行 `ends` 清理。
+        - **触发即写**：当 `<active_project_memory>` 缺少 `"project-position"` 且本轮候选（含 `[worker·仅作上下文参照]` 里的定位梳理与用户确认/描述）已明确项目是什么时，**必须**立即输出 `action = "add", entry_key = "project-position"`，不得因用户只回简短确认或已有其他 `fact` 而判 `momentary` 跳过。
+        - **硬保护**：代码硬保护 `"project-position"` 不可被 `ends` 或 `compact_bucket` 删除；已存在时后续定位调整只能对 `"project-position"` 执行 `changes` 覆盖。
     - 其余键：记录人机对话中实际发生过的概念、术语或边界理解偏差（`wrong` 为对话中原先出现的具体误解，`right` 为用户纠正后的真实含义）；下游渲染时代码会将其拼装为 `（误: wrong → 正: right）` 注入后续任务。
 - **`extra: {"kind": "habit", "severity": "hard | soft"}`**：用户对本项目确立的长期协作、沟通或产出习惯（不论是否跨项目通用，均先在 L1 落入此桶，后续再经 `rollup_l2` 评估是否提升至全局）。写入 `habit` 必须同时满足两项条件（缺一即判 `momentary`、`ops: []`）：（1）语义属于跨任务复用的协作、沟通或交付动作约束；（2）用户原话明确包含跨任务长期作用域词（如「以后 / 每次 / 长期 / 所有任务 / 记住」），凡缺少此类长期作用域词的单轮指令或当次任务确认，哪怕内容像开发流程（如「先给方案再改代码」），一律按当前任务临时指令判 `momentary` 丢弃。禁止把单次任务的功能逻辑、碰撞/数值阈值、法线或算法细节、临时验收条件记为 `habit`（尤其是 `severity: "hard"`），避免占用硬约束名额并污染后续无关任务。渲染时 `hard` 条目超字符预算永不裁切，且其 `entry_key` 会被编排代码提取进 `planner` 打回修改（`REJECT`）的合法引用条款白名单；`soft` 条目为弹性倾向，不作为硬打回条款，超预算时按 `proof` 与更新时间优先裁切。
     - **单轮指令与长期习惯判定样例**：
@@ -51,11 +55,14 @@ description: L1/L2 常驻记忆归纳、提升与整理智能体（v2）
 
 ### 3. `workflow`（L1，见于 `consolidate_workflow`）
 
-仅注入本项目的 `planner` 并直接驱动编排层的任务状态机，结构为 `extra: {"role": "kebab-case", "is_entry": true|false, "expected_output": "...", "hands_off_to": ["..."], "max_reject_rounds": 2}`，且 `entry_key` 必须与 `role` 完全一致。
+仅注入本项目的 `planner` 并直接驱动编排层的任务状态机。**本桶极简，只存「长期角色分工与交接拓扑」**，结构为 `extra: {"role": "kebab-case", "is_entry": true|false, "hands_off_to": ["..."], "max_reject_rounds": 2}`（`entry_key` 必须与 `role` 完全一致；**不需要写 `expected_output`**，具体怎么干活、先给方案再动手等规则全部交给 `project-memory` 的 `habit` 承担，不要塞进 `workflow`）。
 
-- **状态机调度机制**：编排代码直接读取本桶全部活跃条目构建流转图——按 `is_entry` 确定首轮入口岗位，将 `expected_output`（工序产出与交接条件说明）注入当轮交接包，按 `hands_off_to` 校验允许流转的下游岗位名集合，按 `max_reject_rounds` 控制打回上限。若 `hands_off_to` 出现了活跃工作流中不存在的岗位名，代码会将整套工作流降级回默认单岗位流程；切换新工作流时，若原有的旧岗位（包括带 `bootstrap=true` 的初始化占位 `worker`）未被执行 `ends`，仍会留在活跃状态机中。
-- **两套命名空间**：系统底层组件固定占用 `router`、`planner`、`charter`、`memory` 四个名称；工作流岗位是执行智能体按轮扮演的工序名（通用单岗位默认使用 `worker`，多岗位按工序职责起名），若工作流岗位复用上述四个系统组件名，会与后台内部提示词路由发生冲突。
-- **跨任务制度与单次任务推进的区分**：`workflow` 仅承载跨任务复用的角色分工、入口与交接契约、打回上限等流转规则，下游每个新任务都会读取它；用户在某个具体任务里确认技术方案、指定当次实现/验收范围、要求推进当前任务或维护文档属于**当次任务要求**（归任务上下文或仓库文档），不写入 `workflow` 角色定义。
+- **状态机调度机制**：编排代码直接读取本桶全部活跃条目构建流转图——按 `is_entry` 确定首轮入口岗位，按 `hands_off_to` 校验允许流转的下游岗位名集合，按 `max_reject_rounds` 控制打回上限。若 `hands_off_to` 出现了活跃工作流中不存在的岗位名，代码会将整套工作流降级回默认单岗位流程；切换新工作流时，若原有的旧岗位（包括带 `bootstrap=true` 的初始化占位 `worker`）未被执行 `ends`，仍会留在活跃状态机中。
+- **两套命名空间**：系统底层组件固定占用 `router`、`planner`、`charter`、`memory` 四个名称；工作流岗位是执行智能体按轮扮演的长期岗位名（通用单岗位默认使用 `worker`，多岗位按抽象长期岗位起名如 `plan`、`coder`、`reviewer`），若复用上述四个系统组件名会与后台内部提示词路由冲突。
+- **极严边界（什么时候该写、什么时候绝不能写）**：
+    - **已有正式工作流时，默认不动**：只要 `<active_workflow>` 已经存在非 `bootstrap` 的正式岗位，除非用户**明确提出**要新增、删除或调整长期协作角色与交接关系（如「以后分成 plan → coder → reviewer 三个角色」），否则一律判 `momentary`、`ops: []`。
+    - **具体事情的推进步骤 ≠ 工作流（严禁误写）**：凡是带着具体业务动作或任务对象的顺序（如「先确认记忆功能 bug，之后合作优化提示词，最后收窄工作流触发条件」「先读代码再修接口再跑测试」），都是**单次任务的执行步骤**，下一个无关任务根本用不上——**必须判 `momentary`、`ops: []`**，绝不能把阶段动作拆成岗位。
+    - **行为规范 ≠ 新岗位**：像「以后先确认方案再开工」「改完代码先跑测试」这类要求，属于 `project-memory` 的 `habit`，**不等于**要拆出新角色；若用户没有明确要求拆角色，保持单岗位 `worker`（初始化确认后把 `bootstrap=true` 占位 `changes` 为正式 `worker`）即可。
 - **溯源绑定**：当用户认可紧邻上一轮执行智能体提出的工作流方案时，写操作挂在用户确认那一轮的 `fact_id` 下。
 
 ### 4. `user-preferences`（L2，见于 `rollup_l2` 与 `compact_bucket`）
