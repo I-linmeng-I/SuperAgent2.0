@@ -250,7 +250,7 @@ async function main(): Promise<void> {
     await notifier.sendMergeCard({
       projectId: 'probe',
       taskId,
-      title: `任务 ${taskId} 待合并`,
+      title: `任务 ${taskId} 待合并修改`,
       ...(changedFiles.length > 0 ? { changedFiles } : {}),
       ...(gates.length > 0 ? { gates } : {}),
       ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
@@ -275,7 +275,12 @@ async function main(): Promise<void> {
       ['### 命令验证', body.includes('### 命令验证')],
       ['文件行 `- **totals.mjs** `src/`', body.includes('- **totals.mjs** `src/`')],
       ['文件验证勾选 `- [X] `src/totals.mjs`', body.includes('- [X] `src/totals.mjs`')],
-      ['招呼语', body.includes(`任务 \`${taskId}\` 已完成，请审核合并。`)],
+      [
+        '招呼语',
+        body.includes(
+          `任务 \`${taskId}\` 已完成，请审核合并：批准只会把改动合入主线，不会删除临时工作区，任务仍可继续对话；彻底清理请用 /delete。`,
+        ),
+      ],
     ].filter(([, ok]) => !ok)
     record(
       'H-03',
@@ -315,8 +320,8 @@ async function main(): Promise<void> {
     if (markdowns.length !== 1) cardProblems.push(`markdown 元素 ${markdowns.length} 个`)
     else if (markdowns[0]!.content !== body) cardProblems.push('markdown 正文与 renderMergeCardBody 不一致')
     const headerTitle = (body2['header'] as { title?: { content?: string } } | undefined)?.title?.content
-    if (headerTitle !== `任务 ${taskId} 待合并`) cardProblems.push(`header 标题="${String(headerTitle)}"`)
-    if (body.includes(`任务 ${taskId} 待合并`)) cardProblems.push('正文里又出现了标题')
+    if (headerTitle !== `任务 ${taskId} 待合并修改`) cardProblems.push(`header 标题="${String(headerTitle)}"`)
+    if (body.includes(`任务 ${taskId} 待合并修改`)) cardProblems.push('正文里又出现了标题')
     record(
       'H-06',
       cardProblems.length === 0 ? 'PASS' : 'FAIL',

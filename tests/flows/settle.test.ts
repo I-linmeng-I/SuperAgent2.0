@@ -80,6 +80,13 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
     expect(harness.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
     expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
     expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledWith(PROJECT, TASK, 'main')
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: `任务 ${TASK} 待合并修改`,
+        summary:
+          '已完成与原始仓库的冲突检查，请决定是否批准合并（批准后仍可继续聊天；彻底结束任务请用 /delete）。',
+      }),
+    )
   })
 
   it('回退目标是被中止的那一轮（会话里最新的回退点），不是上一棒已完成轮', async () => {
@@ -447,6 +454,11 @@ describe('SETTLE-04 最终探针与三种出口', () => {
     })
 
     expect(result.status).toBe(status)
+    expect(result.message).toBe(
+      mode === 'approve'
+        ? '已合并修改内容，临时工作区保留，仍然可继续对话。'
+        : '已删除任务并清理临时工作区，任务已彻底结束、无法继续对话。',
+    )
     const expected = {
       projectId: PROJECT,
       taskId: TASK,
@@ -468,7 +480,7 @@ describe('SETTLE-04 最终探针与三种出口', () => {
 
   it.each([
     { outcome: 'denied' as const, message: '只有任务发起人' },
-    { outcome: 'conflict' as const, message: '基线再次变化' },
+    { outcome: 'conflict' as const, message: '原始仓库再次变化' },
   ])('direct 决定为 $outcome：映射失败，不伪造成结单', async ({ outcome, message }) => {
     const { decide, settle } = fixture()
     decide.mockResolvedValue({ outcome, taskClosed: false })

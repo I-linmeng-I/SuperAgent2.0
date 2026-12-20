@@ -180,9 +180,9 @@ describe('MD-01 批准：干净合并 → 结单但保留 worktree 与临时工�
       expect.objectContaining({ sourceId: `merge-approve:${TASK}` }),
     )
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
-    expect(text).toContain('保留')
-    expect(text).toContain('继续对话')
-    expect(text).toContain('/delete')
+    expect(text).toBe(
+      '[planner] 已合并修改，改动已合并进原始仓库，可以到原始文件夹确认效果了。临时工作区保留，任务仍可继续对话；后续继续在本话题发消息即可。需要彻底清理并结束任务请在面板点「删除」或发 /delete。',
+    )
     // 成功路径不碰冲突出口
     expect(f.git.abortMerge).not.toHaveBeenCalled()
     expect(f.resetGatesFile).not.toHaveBeenCalled()
@@ -366,7 +366,8 @@ describe('MD-01d 删除清 worktree 失败：只播报目录，不发运行时�
     expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
     expect(text).not.toContain('worktree 已清理')
-    expect(text).toContain('任务临时工作区')
+    expect(text).toContain('临时工作区')
+    expect(text).toContain('没能自动删除')
   })
 })
 
@@ -452,7 +453,7 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
     const text = f.notify.sendText.mock.calls[0]?.[0] as { text: string; sourceId: string }
     expect(text.sourceId).toBe(`merge-conflict-start:${TASK}`)
     expect(text.text).toBe(
-      '[planner] 合并冲突（src/a.ts、src/b.ts）。已启动一轮自动修复；完成后会重新发合并卡片，请等待工人完成。',
+      '[planner] 合并修改冲突（src/a.ts、src/b.ts）。已启动一轮自动修复；完成后会重新发合并卡片，请等待工人完成。',
     )
   })
 
@@ -476,7 +477,7 @@ describe('MD-02 批准：探时冲突 → 自动修复后重新发卡，不结�
     expect(f.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: `merge-conflict-failed:${TASK}`,
-        text: '[planner] 冲突自动修复未完成：修复轮没解决冲突 任务未结单。请前往临时工作区 `D:/repo/.worktrees/PROJECT/TASK` 手动或让AI帮忙修复冲突',
+        text: '[planner] 冲突自动修复未完成：修复轮没解决冲突 修改未合并。请前往临时工作区 `D:/repo/.worktrees/PROJECT/TASK` 手动或让 AI 帮忙修复冲突',
       }),
     )
   })
@@ -549,8 +550,9 @@ describe('MD-04 删除：不合并，删 worktree + 清理工作区 + 结束任�
       expect.objectContaining({ sourceId: `merge-delete:${TASK}` }),
     )
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
-    expect(text).toContain('已删除')
-    expect(text).toContain('无法继续对话')
+    expect(text).toBe(
+      '[planner] 已删除任务。临时工作区已清理，任务目录随后清理；任务已彻底结束、无法继续对话。',
+    )
   })
 
   it('旧 /reject 动作仍兼容：走同一套清理，结果仍记 rejected', async () => {
@@ -650,10 +652,11 @@ describe('MD-07 批准：分支已在基线里（up-to-date）→ 照样结单�
     expect(f.git.commitMerge).not.toHaveBeenCalled()
     expect(f.git.removeWorktree).not.toHaveBeenCalled()
     expect(f.memory.closeTask).not.toHaveBeenCalled()
-    // 播报要说明「无需再合并」，且任务可继续对话
+    // 播报要说明「无需再次合并」，且任务可继续对话
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
-    expect(text).toContain('已在基线里')
-    expect(text).toContain('继续对话')
+    expect(text).toBe(
+      '[planner] 该任务的改动已并进原始仓库了，无需再次合并。临时工作区已保留，任务仍可继续对话；后续继续在本话题发消息即可。需要彻底清理并结束任务请在面板点「删除」或发 /delete。',
+    )
   })
 
   it('预演干净但提交时 HEAD 没动（并发被抢先合）→ 同样结单并保留任务', async () => {
@@ -669,7 +672,7 @@ describe('MD-07 批准：分支已在基线里（up-to-date）→ 照样结单�
     expect(result).toEqual({ outcome: 'merged', taskClosed: true })
     expect(f.git.removeWorktree).not.toHaveBeenCalled()
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
-    expect(text).toContain('已在基线里')
+    expect(text).toContain('无需再次合并')
   })
 })
 
@@ -1030,7 +1033,7 @@ describe('MD-12 结单与打回播报 @ 用户', () => {
       text: string
     }
     expect(sent.mention).toEqual({ userId: 'ou_owner' })
-    expect(sent.text).toContain('可以到实际仓库确认效果')
+    expect(sent.text).toContain('可以到原始文件夹确认效果')
   })
 
   it('调用方没带操作人 → 退到章程里的发起人', async () => {

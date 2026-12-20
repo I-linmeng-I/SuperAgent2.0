@@ -39,9 +39,10 @@ export const COMMANDS: readonly CommandSpec[] = [
     description: '撤回输出：中止并回退本轮，还原文件、撤回本轮飞书消息，然后提示你重新发送',
   },
   {
-    name: 'force-settle',
+    name: 'submit',
     scope: 'task',
-    description: '中止当前轮次，自动修复基线冲突并重跑门禁后发送合并卡片',
+    description:
+      '发送合并卡片；点卡片上的「批准合并」后，改动合并回原仓库。合并后临时工作区会保留，任务仍可继续对话。',
   },
   {
     name: 'reset',
@@ -53,7 +54,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'delete',
     aliases: ['删除'],
     scope: 'task',
-    description: '删除当前任务：清理 worktree 与临时工作区，任务彻底结束、无法继续对话（不可撤销；打字即确认）',
+    description: '删除并清理临时工作区（不可撤销）。任务彻底结束、无法继续对话。',
   },
   { name: 'reinit', scope: 'task', description: '重置初始化状态，下一条消息重新进入初始化' },
   {
@@ -128,12 +129,13 @@ export interface CommandContext {
 /**
  * 旧指令名的兼容映射（只做解析，不列进 `/help`）。
  *
- * 「驳回」已改名为「删除」；老用户仍输入 `/reject` 或 `/驳回` 时照常落到
- * `/delete`，不因为改名就让老习惯失效。
+ * 「驳回」已改名为「删除」、`/force-settle` 改名为 `/submit`；老用户输入旧名时
+ * 照常落到新指令，不因为改名就让老习惯失效。
  */
 const LEGACY_COMMAND_ALIASES: Readonly<Record<string, string>> = {
   reject: 'delete',
   驳回: 'delete',
+  'force-settle': 'submit',
 }
 
 /**

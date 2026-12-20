@@ -259,17 +259,29 @@ async function finishDecision(
     ...(commitMessage ? { commitMessage } : {}),
   })
   if (decision.outcome === 'merged') {
-    return { status: 'merged', message: '已提交并结单。', decision }
+    return {
+      status: 'merged',
+      message: '已合并修改内容，临时工作区保留，仍然可继续对话。',
+      decision,
+    }
   }
   if (decision.outcome === 'deleted') {
-    return { status: 'deleted', message: '已删除任务并清理工作区。', decision }
+    return {
+      status: 'deleted',
+      message: '已删除任务并清理临时工作区，任务已彻底结束、无法继续对话。',
+      decision,
+    }
   }
   if (decision.outcome === 'rejected') {
-    return { status: 'rejected', message: '已驳回并结单。', decision }
+    return {
+      status: 'rejected',
+      message: '已删除任务并清理临时工作区，任务已彻底结束、无法继续对话。',
+      decision,
+    }
   }
   if (decision.outcome === 'denied') return failed('只有任务发起人可以执行此操作。')
   if (decision.outcome === 'conflict') {
-    return failed('提交时基线再次变化并产生冲突，请重试；未结单。')
+    return failed('合并时原始仓库再次变化并产生冲突，请重试；未合并。')
   }
   if (decision.outcome === 'blocked') {
     // 基线处理卡已由 merge-decision 的 announceBlocked 发出，这里只说去哪点。
@@ -473,7 +485,7 @@ export function createSettleTask(
           checked = await probe()
           if (checked.status === 'conflict') {
             return failed(
-              `最终合并检查仍有冲突（${checked.files.join('、') || '未列出文件'}），未发卡、未结单。`,
+              `最终合并检查仍有冲突（${checked.files.join('、') || '未列出文件'}），未发卡、未合并。`,
             )
           }
         }
@@ -503,8 +515,9 @@ export function createSettleTask(
         await deps.notify.sendMergeCard({
           projectId: input.projectId,
           taskId: input.taskId,
-          title: `任务 ${input.taskId} 待合并`,
-          summary: '已完成基线对齐、冲突检查与门禁复核，请决定是否合入。',
+          title: `任务 ${input.taskId} 待合并修改`,
+          summary:
+            '已完成与原始仓库的冲突检查，请决定是否批准合并（批准后仍可继续聊天；彻底结束任务请用 /delete）。',
           ...(conflictNotes ? { conflictNotes } : {}),
           ...(changedFiles.length > 0 ? { changedFiles } : {}),
           ...(gateOutcomes.length > 0 ? { gates: gateOutcomes } : {}),

@@ -189,7 +189,7 @@ async function reworkForConflict(
     projectId: input.projectId,
     taskId: input.taskId,
     sourceId: `merge-conflict-start:${source}`,
-    text: `[planner] 合并冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请等待工人完成。`,
+    text: `[planner] 合并修改冲突（${files.join('、') || '未列出文件'}）。已启动一轮自动修复；完成后会重新发合并卡片，请等待工人完成。`,
     ...(mention ? { mention } : {}),
   })
   const settled = await deps.settleConflict({
@@ -205,10 +205,10 @@ async function reworkForConflict(
       projectId: input.projectId,
       taskId: input.taskId,
       sourceId: `merge-conflict-failed:${source}`,
-      text: `[planner] 冲突自动修复未完成：${settled.message} 任务未结单。${
+      text: `[planner] 冲突自动修复未完成：${settled.message} 修改未合并。${
         worktreePath
-          ? `请前往临时工作区 \`${worktreePath}\` 手动或让AI帮忙修复冲突`
-          : '请前往临时工作区手动或让AI帮忙修复冲突'
+          ? `请前往临时工作区 \`${worktreePath}\` 手动或让 AI 帮忙修复冲突`
+          : '请前往临时工作区手动或让 AI 帮忙修复冲突'
       }`,
       ...(mention ? { mention } : {}),
     })
@@ -443,7 +443,7 @@ async function announceClosed(
     await deps.notify.sendFailure({
       projectId: input.projectId,
       taskId: input.taskId,
-      scene: `结单已完成，仅「${ACTION_LABELS[input.action]}」播报未发出`,
+      scene: `操作已完成，仅「${ACTION_LABELS[input.action]}」播报未发出`,
       failure: toFailure(error, { projectId: input.projectId, taskId: input.taskId }),
       ...(mention ? { mention } : {}),
     })
@@ -484,11 +484,11 @@ function cleanupNote(
   input: MergeDecisionInput,
   cleaned: boolean,
 ): string {
-  if (cleaned) return 'worktree 已清理'
+  if (cleaned) return '临时工作区已清理'
   const path = deps.worktreePathFor?.(input.projectId, input.taskId)
   return path
-    ? `任务临时工作区（\`${path}\`）没能删除，请后面手动删除`
-    : '任务临时工作区没能删除，请后面手动删除'
+    ? `临时工作区（\`${path}\`）没能自动删除，请稍后手动删除`
+    : '临时工作区没能自动删除，请稍后手动删除'
 }
 
 /**
@@ -506,16 +506,14 @@ async function closeAsMerged(
 ): Promise<MergeDecisionResult> {
   await deps.maintenance?.onClose(input.projectId, input.taskId)
   const mention = await mentionTarget(deps, input)
-  const head = merged
-    ? '[planner] 已合并'
-    : '[planner] 该任务的改动已在基线里，无需再合并'
-  const kept =
-    '临时工作区与 worktree 已保留，任务仍可继续对话；想改直接在本话题发消息即可。要彻底结束并清理工作区，请在面板点「删除」或发 `/delete`。'
+  const text = merged
+    ? '[planner] 已合并修改，改动已合并进原始仓库，可以到原始文件夹确认效果了。临时工作区保留，任务仍可继续对话；后续继续在本话题发消息即可。需要彻底清理并结束任务请在面板点「删除」或发 /delete。'
+    : '[planner] 该任务的改动已并进原始仓库了，无需再次合并。临时工作区已保留，任务仍可继续对话；后续继续在本话题发消息即可。需要彻底清理并结束任务请在面板点「删除」或发 /delete。'
   await announceClosed(
     deps,
     input,
     `merge-approve:${input.sourceId ?? input.taskId}`,
-    `${head}。${kept}改动已进基线，可以到实际仓库确认效果了。`,
+    text,
     mention,
   )
   return { outcome: 'merged', taskClosed: true }
@@ -660,15 +658,14 @@ async function runMergeDecision(
           : false
       const mention = input.operatorId ?? charter?.initiator_user_id
       const cleanup = cleanupNote(deps, input, cleaned)
-      const head = isDelete ? '[planner] 已删除，任务结束' : '[planner] 已驳回，任务结单'
       // 同 `closeAsMerged`：播报要绑定还在，先发再摘；播不出去也不回滚删除结论。
       await announceClosed(
         deps,
         input,
         `${isDelete ? 'merge-delete' : 'merge-reject'}:${input.taskId}`,
         reset
-          ? `${head}。${cleanup}，任务目录随后清理，无法继续对话。初始化状态已重置，下一条消息会重新进入初始化。`
-          : `${head}。${cleanup}，任务目录随后清理，无法继续对话。`,
+          ? `[planner] 已删除任务。${cleanup}，任务目录随后清理；任务已彻底结束、无法继续对话。初始化状态已重置，下一条消息会重新进入初始化。`
+          : `[planner] 已删除任务。${cleanup}，任务目录随后清理；任务已彻底结束、无法继续对话。`,
         mention ? { userId: mention } : undefined,
       )
       await deps.removeTaskBinding?.(input.projectId, input.taskId)

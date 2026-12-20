@@ -70,7 +70,7 @@ export async function handleServiceCardAction(
 
   const charter = await deps.memory.readCharter(input.projectId, taskId)
   if (!charter) {
-    await tell('这个任务已经删除、工作目录也清掉了，没法再启动服务。要再试的话，直接在话题里发一句让我重新做一轮。')
+    await tell('这个任务已经删除、工作目录也清理掉了，没法再在这个话题内回复了。请在群里重新发一句来开新任务。')
     return 'closed'
   }
 

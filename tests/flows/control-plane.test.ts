@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { parseCommand, parseResetArgs, resolveCommand } from '../../src/flows/commands.js'
+import { helpText, parseCommand, parseResetArgs, resolveCommand } from '../../src/flows/commands.js'
 import { describeOutbox, describePermissions } from '../../src/flows/inbound.js'
 import {
   CIRCUIT_LIMITS,
@@ -84,6 +84,26 @@ describe('ORC-CMD 指令解析', () => {
     // 与重开是两条指令，不能共用一个名字
     const reset = resolveCommand('/reset', { hasTask: true })
     expect(reset?.kind === 'ok' ? reset.spec.name : '').not.toBe('delete')
+  })
+
+  it('CMD-13 /submit（旧 /force-settle 兼容）是任务级合并指令，帮助页显示合并与删除新口径', () => {
+    for (const text of ['/submit', '/force-settle']) {
+      const resolved = resolveCommand(text, { hasTask: true })
+      expect(resolved?.kind).toBe('ok')
+      if (resolved?.kind === 'ok') {
+        expect(resolved.spec.name).toBe('submit')
+        expect(resolved.spec.scope).toBe('task')
+      }
+    }
+    expect(resolveCommand('/submit', { hasTask: false })?.kind).toBe('scope-violation')
+
+    const help = helpText()
+    expect(help).toContain('/submit')
+    expect(help).toContain('发送合并卡片；点卡片上的「批准合并」后，改动合并回原仓库。合并后临时工作区会保留，任务仍可继续对话。')
+    expect(help).toContain('/delete')
+    expect(help).toContain('删除并清理临时工作区（不可撤销）。任务彻底结束、无法继续对话。')
+    expect(help).not.toContain('/force-settle')
+    expect(help).not.toContain('驳回')
   })
 })
 

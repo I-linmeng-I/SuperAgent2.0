@@ -85,7 +85,7 @@ describe('ORC-CMD-12 /delete 指令（旧 /reject、/驳回 兼容）', () => {
         (call) => (call[0] as { sourceId?: string }).sourceId === 'delete-ack:om_delete',
       )
       expect(ack).toBeDefined()
-      expect((ack?.[0] as { text?: string }).text).toContain('正在删除任务并清理工作区')
+      expect((ack?.[0] as { text?: string }).text).toContain('正在删除任务并清理临时工作区')
     },
   )
 

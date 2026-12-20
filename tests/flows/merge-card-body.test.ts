@@ -41,7 +41,9 @@ describe('CARD-BODY-01 段落顺序：已完成 → 本轮修改 → 验证 → 
     })
 
     const parts = sections(body)
-    expect(parts[0]).toBe('任务 `task-1` 已完成，请审核合并。')
+    expect(parts[0]).toBe(
+      '任务 `task-1` 已完成，请审核合并：批准只会把改动合入主线，不会删除临时工作区，任务仍可继续对话；彻底清理请用 /delete。',
+    )
 
     // 「文件验证」「命令验证」之间也用 --- 分隔，所以用位置比较而不是固定下标
     const changed = body.indexOf('# 本轮修改')
@@ -66,7 +68,7 @@ describe('CARD-BODY-02 冲突块：措辞分「已处理」与「尚未处理」
   it('有 conflictNotes → 已处理，需复核', () => {
     const body = renderMergeCardBody({ ...base, conflictNotes: '把两边的校验合并了' })
     expect(body).toContain(
-      '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人已处理冲突，需在 任务工作区 内复核）：**',
+      '**⚠️ 存在冲突：原仓库文件与任务工作区冲突（工人已处理冲突，需在任务工作区复核）：**',
     )
     expect(body).not.toContain('工人尚未处理冲突')
   })
@@ -74,7 +76,7 @@ describe('CARD-BODY-02 冲突块：措辞分「已处理」与「尚未处理」
   it('没 conflictNotes → 提示点批准合并，让工人自动修复', () => {
     const body = renderMergeCardBody(base)
     expect(body).toContain(
-      '**⚠️ 存在冲突，原仓库的文件和任务工作区的文件冲突，请点击批准合并让工人进入自动修复：**',
+      '**⚠️ 存在冲突：原仓库文件与任务工作区冲突。请点击「批准合并」让工人先自动修复，完成后会再次询问是否合并：**',
     )
     expect(body).not.toContain('工人已处理冲突')
     expect(body).not.toContain('需在 任务工作区 内解决')
@@ -82,7 +84,7 @@ describe('CARD-BODY-02 冲突块：措辞分「已处理」与「尚未处理」
 
   it('空白 notes 视同没写（不替工人背书）', () => {
     const body = renderMergeCardBody({ ...base, conflictNotes: '   \n  ' })
-    expect(body).toContain('请点击批准合并让工人进入自动修复')
+    expect(body).toContain('请点击「批准合并」让工人先自动修复')
   })
 
   it('冲突块排在「本轮修改」之前', () => {
@@ -208,7 +210,9 @@ describe('CARD-BODY-06 没有摘要小节时不留空标题', () => {
   it('summary 只有空白 → 不出「摘要」', () => {
     const body = renderMergeCardBody({ taskId: 'task-1', summary: '  \n ' })
     expect(body).not.toContain('**摘要**')
-    expect(body).toBe('任务 `task-1` 已完成，请审核合并。')
+    expect(body).toBe(
+      '任务 `task-1` 已完成，请审核合并：批准只会把改动合入主线，不会删除临时工作区，任务仍可继续对话；彻底清理请用 /delete。',
+    )
   })
 
   it('summary 前后空白被去掉', () => {
@@ -220,7 +224,9 @@ describe('CARD-BODY-06 没有摘要小节时不留空标题', () => {
 describe('CARD-BODY-07 只有招呼语时正文只有一句', () => {
   it('无文件、无门禁、无摘要、无冲突', () => {
     const body = renderMergeCardBody({ taskId: 'task-7' })
-    expect(body).toBe('任务 `task-7` 已完成，请审核合并。')
+    expect(body).toBe(
+      '任务 `task-7` 已完成，请审核合并：批准只会把改动合入主线，不会删除临时工作区，任务仍可继续对话；彻底清理请用 /delete。',
+    )
   })
 })
 

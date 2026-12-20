@@ -1891,10 +1891,10 @@ async function settleTask(projectId, taskId, action) {
       text:
         (result && result.message) ||
         (action === 'approve'
-          ? '任务已提交。'
+          ? '已合并修改内容，临时工作区保留，仍然可继续对话。'
           : action === 'restart'
             ? '已重开会话。'
-            : '任务已删除。'),
+            : '已删除任务并清理临时工作区，任务已彻底结束、无法继续对话。'),
     });
   } catch (err) {
     taskMessages.set(projectId, { ok: false, text: '操作失败：' + (err.message || String(err)) });
@@ -1955,7 +1955,7 @@ function taskControls(projectId) {
       const restartPending = pendingTaskActions.has(projectId + '/' + task.taskId + '/restart');
       const busy = approvePending || deletePending || restartPending;
       const restart = el('button', 'btn warn', restartPending ? '重开中…' : '重开');
-      const approve = el('button', 'btn', approvePending ? '提交中…' : '提交');
+      const approve = el('button', 'btn', approvePending ? '合并中…' : '合并');
       const del = el('button', 'btn danger', deletePending ? '删除中…' : '删除');
       restart.disabled = busy;
       approve.disabled = busy;
@@ -1966,11 +1966,11 @@ function taskControls(projectId) {
         void settleTask(projectId, task.taskId, 'restart');
       });
       approve.addEventListener('click', () => {
-        if (!window.confirm('提交会合并本任务改动到主线并结单；结单后临时工作区与 worktree 会保留，可继续对话修改。确认提交？')) return;
+        if (!window.confirm('合并会把本任务改动合并进主线；临时工作区会保留，任务仍可继续对话修改。确认合并？')) return;
         void settleTask(projectId, task.taskId, 'approve');
       });
       del.addEventListener('click', () => {
-        if (!window.confirm('删除会删除本任务的 worktree 并清理临时工作区，任务彻底结束、无法继续对话，不可撤销。继续？')) return;
+        if (!window.confirm('删除会删除本任务并清理临时工作区，任务彻底结束、无法继续对话，不可撤销。继续？')) return;
         void settleTask(projectId, task.taskId, 'delete');
       });
       actions.append(approve, restart, del);

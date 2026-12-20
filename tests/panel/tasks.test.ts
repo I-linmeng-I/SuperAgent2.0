@@ -164,7 +164,7 @@ describe('面板 active 任务 API', () => {
     expect(await thrown.json()).toMatchObject({ ok: false, error: 'task_settle_failed', message: 'runtime 不可用' })
   })
 
-  it('无 channel 的项目也声明任务管理能力，前端只提供提交、重开与删除', async () => {
+  it('无 channel 的项目也声明任务管理能力，前端只提供合并、重开与删除', async () => {
     const url = await start(source({
       listActiveTasks: async () => [],
       settleTask: async (input) => settleResult(input),
@@ -179,7 +179,11 @@ describe('面板 active 任务 API', () => {
 
     const js = await (await fetch(`${url}/app.js`)).text()
     expect(js.match(/card\.append\(taskControls\(row\.id\)\)/g)).toHaveLength(2)
-    expect(js).toContain("el('button', 'btn', approvePending ? '提交中…' : '提交')")
+    expect(js).toContain("el('button', 'btn', approvePending ? '合并中…' : '合并')")
+    expect(js).toContain('合并会把本任务改动合并进主线；临时工作区会保留，任务仍可继续对话修改。确认合并？')
+    expect(js).toContain('删除会删除本任务并清理临时工作区，任务彻底结束、无法继续对话，不可撤销。继续？')
+    expect(js).toContain('已合并修改内容，临时工作区保留，仍然可继续对话。')
+    expect(js).toContain('已删除任务并清理临时工作区，任务已彻底结束、无法继续对话。')
     expect(js).toContain("el('button', 'btn danger', deletePending ? '删除中…' : '删除')")
     expect(js).toContain("settleTask(projectId, task.taskId, 'delete')")
     expect(js).not.toContain('打回')

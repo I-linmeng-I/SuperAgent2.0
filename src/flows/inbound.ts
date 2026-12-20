@@ -1020,7 +1020,7 @@ async function handleCommand(
 
   if (!taskId) return
 
-  if (command.cmd.name === 'force-settle') {
+  if (command.cmd.name === 'submit') {
     if (!deps.settleTask) {
       await deps.notify.askUser({
         projectId: msg.projectId,
@@ -1030,16 +1030,17 @@ async function handleCommand(
       })
       return
     }
+    const typed = (command.cmd.raw.split(/\s+/)[0] ?? '/submit').split('@')[0] ?? '/submit'
     // 先回执再干活：abort、门禁、基线对齐都可能在跑，不能让用户只看到「发了指令没反应」
     await deps.notify
       .sendText({
         projectId: msg.projectId,
         taskId,
         sourceId: `force-settle-ack:${msg.messageId}`,
-        text: '收到 /force-settle，正在中止当前轮、重跑检查项并对齐基线…',
+        text: `收到 ${typed}，正在中止当前聊天、重跑检查项并准备发送合并卡片…`,
         ...mentionField(msg),
       })
-      .catch(reportFailure(deps, msg, taskId, '/force-settle 回执'))
+      .catch(reportFailure(deps, msg, taskId, '/submit 回执'))
 
     const result = await deps.settleTask({
       projectId: msg.projectId,
@@ -1056,25 +1057,25 @@ async function handleCommand(
         taskId,
         sourceId: `force-settle:${msg.messageId}`,
         text: [
-          `⚠️ 强制结算失败：${result.message}`,
-          '👉 建议操作：任务产出没有丢，可以重发 `/force-settle` 再试着强制结算一次。或者去网页面板直接提交或删除，跳过结算。',
+          `⚠️ 合并失败：${result.message}`,
+          '👉 建议操作：任务产出没有丢，可以重发 `/submit` 再试着强制结算一次。或者去网页面板直接点合并或删除，跳过结算。',
         ].join('\n'),
         ...mentionField(msg),
       })
       // 门禁越界不再拦结算，也不再补卡：失败详情已经写在合并卡的提醒区里
     }
     // blocked（基线脏）的基线处理卡由 settleTask 自己发，这里不再补文本
-    // merged / rejected 由 merge-decision 自己播报结单，这里只补「卡已发出」这一种
+    // merged / rejected 由 merge-decision 自己播报，这里只补「卡已发出」这一种
     if (result.status === 'card') {
       await deps.notify
         .sendText({
           projectId: msg.projectId,
           taskId,
           sourceId: `force-settle-card:${msg.messageId}`,
-          text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（删除任务请手打 /delete）。',
+          text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片并选择「批准合并」或「打回返工」（删除任务请手打 /delete，也可在面板点「删除」）。',
           ...mentionField(msg),
         })
-        .catch(reportFailure(deps, msg, taskId, '/force-settle 发卡回执'))
+        .catch(reportFailure(deps, msg, taskId, '/submit 发卡回执'))
     }
     return
   }
@@ -1226,7 +1227,7 @@ async function handleCommand(
         projectId: msg.projectId,
         taskId,
         sourceId: `delete-ack:${msg.messageId}`,
-        text: `收到 ${typed}，正在删除任务并清理工作区…（结果随后发）`,
+        text: `收到 ${typed}，正在删除任务并清理临时工作区…（结果随后发）`,
         ...mentionField(msg),
       })
       .catch(reportFailure(deps, msg, taskId, '/delete 回执'))
@@ -1792,7 +1793,7 @@ async function switchTaskToDefaultWorkflow(
     taskId,
     sourceId: `default:${msg.messageId}`,
     text: rest
-      ? '已切到默认单角色工作流（worker，可多轮继续也可直接结单）。本轮用你这句输入开始。'
+      ? '已切到默认单角色工作流（worker，可多轮继续也可直接合并）。本轮用你这句输入开始。'
       : '已切到默认单角色工作流（worker）。下一条消息按默认流程处理。',
     ...mentionField(msg),
   })
@@ -2153,7 +2154,7 @@ async function announceWorkflowFallback(
       sourceId: `workflow-fallback:${reasons.join('+')}`,
       text: `[planner] 工作流不可用（${describeWorkflowFallback(
         reasons,
-      )}），已改用默认单角色流程（worker；可自交接继续多轮，也可直接结单）。任务照常进行，请修好工作流定义。`,
+      )}），已改用默认单角色流程（worker；可自交接继续多轮，也可直接合并）。任务照常进行，请修好工作流定义。`,
       ...(mention ? { mention } : {}),
     })
   } catch {
@@ -2309,7 +2310,7 @@ export async function haltIfCircuit(
         `⚠️ 自动化已暂停：${halted.reason}（原有进度不受影响）。`,
         '👉 想接着干，在话题里照常发消息就行；',
         '想换个方向从头来，发 /reset —— 会开一条干净会话，被判偏离那轮的改动会撤回；',
-        '想放弃这条任务，发 /delete —— 工作区连同里面没做完的活一起丢掉，任务彻底结束。',
+        '想彻底放弃这条任务，发 /delete —— 会删除并清理临时工作区，任务彻底结束且不可恢复，无法再继续对话。',
       ].join('\n'),
       mention: {
         userId: msg.userId,
@@ -2394,7 +2395,7 @@ export async function settlePassedTask(
   await deps.notify.sendMergeCard({
     projectId: msg.projectId,
     taskId,
-    title: `任务 ${taskId} 待合并`,
+    title: `任务 ${taskId} 待合并修改`,
     ...(probe.status === 'conflict' ? { conflictFiles: probe.files } : {}),
     ...(conflictNotes ? { conflictNotes } : {}),
     worktreePath,

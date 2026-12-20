@@ -10,7 +10,7 @@ function msg(over: Partial<InboundMessage> = {}): InboundMessage {
     kind: 'message',
     projectId: PROJECT,
     isDefaultRoute: false,
-    text: '/force-settle',
+    text: '/submit',
     attachments: [],
     userId: 'u_force',
     at: 0,
@@ -24,7 +24,7 @@ function msg(over: Partial<InboundMessage> = {}): InboundMessage {
   }
 }
 
-describe('/force-settle', () => {
+describe('/submit（旧 /force-settle 兼容）', () => {
   it('把当前任务、操作者与强制回退标记完整交给共享结算服务', async () => {
     const h = makeInboundHarness({ decisions: [] })
     const settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
@@ -49,7 +49,26 @@ describe('/force-settle', () => {
         projectId: PROJECT,
         taskId: TASK,
         sourceId: 'force-settle-ack:om_force_1',
-        text: expect.stringContaining('收到 /force-settle'),
+        text: '收到 /submit，正在中止当前聊天、重跑检查项并准备发送合并卡片…',
+      }),
+    )
+  })
+
+  it('旧 /force-settle 仍落到同一合并指令', async () => {
+    const h = makeInboundHarness({ decisions: [] })
+    const settleTask = vi.fn(async (): Promise<SettleTaskResult> => ({
+      status: 'card',
+      message: '已发送合并卡片',
+    }))
+    h.deps.settleTask = settleTask
+
+    await handleInbound(h.deps, msg({ text: '/force-settle' }))
+
+    expect(settleTask).toHaveBeenCalledTimes(1)
+    expect(h.notify.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceId: 'force-settle-ack:om_force_1',
+        text: '收到 /force-settle，正在中止当前聊天、重跑检查项并准备发送合并卡片…',
       }),
     )
   })
@@ -64,7 +83,7 @@ describe('/force-settle', () => {
     expect(h.notify.sendText).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceId: 'force-settle-card:om_force_1',
-        text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（删除任务请手打 /delete）。',
+        text: '✅ 基线检查已通过，合并卡片发送中，请等待卡片并选择「批准合并」或「打回返工」（删除任务请手打 /delete，也可在面板点「删除」）。',
       }),
     )
   })
@@ -95,12 +114,12 @@ describe('/force-settle', () => {
     const network = await send(
       "git fetch origin main failed: fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
     )
-    expect(network).toContain('⚠️ 强制结算失败：')
+    expect(network).toContain('⚠️ 合并失败：')
     expect(network).toContain('任务产出没有丢')
     expect(network).toContain('网页面板')
 
     const conflict = await send('最终合并检查仍有冲突（src/a.ts）')
-    expect(conflict).toContain('⚠️ 强制结算失败：最终合并检查仍有冲突（src/a.ts）')
+    expect(conflict).toContain('⚠️ 合并失败：最终合并检查仍有冲突（src/a.ts）')
     expect(conflict).not.toContain('覆盖')
   })
 
@@ -135,7 +154,7 @@ describe('/force-settle', () => {
       .map((c) => c[0] as { sourceId: string; text: string })
       .find((p) => p.sourceId === 'force-settle-card:om_force_1')
     expect(ack?.text).toBe(
-      '✅ 基线检查已通过，合并卡片发送中，请等待卡片发送并选择批准 / 打回（删除任务请手打 /delete）。',
+      '✅ 基线检查已通过，合并卡片发送中，请等待卡片并选择「批准合并」或「打回返工」（删除任务请手打 /delete，也可在面板点「删除」）。',
     )
   })
 
@@ -151,7 +170,7 @@ describe('/force-settle', () => {
         projectId: PROJECT,
         taskId: TASK,
         sourceId: 'force-settle:om_force_1',
-        text: expect.stringContaining('强制结算失败：冲突修复轮停滞'),
+        text: expect.stringContaining('合并失败：冲突修复轮停滞'),
         // 失败是要人处理的事，必须叫到发指令的人
         mention: expect.objectContaining({ userId: 'u_force' }),
       }),
