@@ -194,7 +194,7 @@ export function formatTokenCount(value: number): string {
  *   「已用 X 令牌（窗口未知）」并提醒去设置里补窗口，而不是整行消失；
  * - 连用量都没报（或数量非法）→ 返回 `undefined`，这一节不出现。
  *
- * 余量低于 25% 时给出「建议结单开新任务」—— 这正是用户判断要不要开新任务的依据。
+ * 余量低于 25% 时给出「建议合并后开新任务」—— 这正是用户判断要不要开新任务的依据。
  */
 export function renderContextUsageLine(usage: ContextUsage): string | undefined {
   if (!Number.isFinite(usage.tokens)) return undefined
@@ -210,7 +210,7 @@ export function renderContextUsageLine(usage: ContextUsage): string | undefined 
   const remaining = Math.max(0, limit - tokens)
   // 刚开张时四舍五入会变成「已用 0%」，写成 `<1%` 才不会被误读成没用量
   const percentText = tokens > 0 && percent === 0 ? '<1%' : `${percent}%`
-  const advice = percent >= 75 ? '建议结单开新任务' : percent >= 50 ? '留意余量' : '还很宽裕'
+  const advice = percent >= 75 ? '建议合并后开新任务' : percent >= 50 ? '留意余量' : '还很宽裕'
   return (
     `- 🧠 ${formatTokenCount(tokens)}/${formatTokenCount(limit)} 个令牌` +
     `（已用 ${percentText}，剩 ${formatTokenCount(remaining)}）· ${advice}`
@@ -548,7 +548,9 @@ export function renderMergeCardBody(input: {
   /** 合并前必须让用户知道的风险（例：回退失败会留半成品） */
   warnings?: readonly string[]
 }): string {
-  const parts: string[] = [`任务 \`${input.taskId}\` 已完成，请审核合并。`]
+  const parts: string[] = [
+    `任务 \`${input.taskId}\` 已完成，请审核合并：批准只会把改动合入主线，不会删除临时工作区，任务仍可继续对话；彻底清理请用 /delete。`,
+  ]
   // 风险排在最前面：用户要看完全卡才决定点哪个按钮，埋在末尾等于没说
   const warnings = input.warnings ?? []
   if (warnings.length > 0) {
@@ -568,8 +570,8 @@ export function renderMergeCardBody(input: {
     // 有说明 = 工人动过手；没说明 = 工人没碰。不写「已解决」：合并预演仍是冲突，
     // 说「已解决」等于替工人背书。没说明时不要叫用户进目录处理，直接指向「批准合并」。
     const head = notes
-      ? '**⚠️ 存在冲突，原仓库新改的文件和任务工作区的文件冲突（工人已处理冲突，需在 任务工作区 内复核）：**'
-      : '**⚠️ 存在冲突，原仓库的文件和任务工作区的文件冲突，请点击批准合并让工人进入自动修复：**'
+      ? '**⚠️ 存在冲突：原仓库文件与任务工作区冲突（工人已处理冲突，需在任务工作区复核）：**'
+      : '**⚠️ 存在冲突：原仓库文件与任务工作区冲突。请点击「批准合并」让工人先自动修复，完成后会再次询问是否合并：**'
     const stats = new Map(changedFiles.map((file) => [file.path, file]))
     const lines = [head]
     // 冲突要在目录里处理：路径直接摆在冲突块里，不另起一段
@@ -608,7 +610,7 @@ export function renderBaselineCardBody(input: {
       ? input.files.map((path) => `- \`${path}\``).join('\n')
       : '- （git 未列出文件）'
   const parts = [
-    '**⚠️ 合并被拒绝：原仓库工作区有未提交改动**（不是代码冲突）。',
+    '**⚠️ 这次合并没有执行：原仓库工作区有未提交改动**（不是代码冲突）。',
     `# 会被覆盖的改动 · ${input.files.length} 个文件\n\n${list}`,
     [
       '**请选择一个处理方式**：',

@@ -92,13 +92,13 @@ describe('SVC-ACTION handleServiceCardAction', () => {
     expect(runner.start).toHaveBeenCalledTimes(1)
   })
 
-  it('SVC-ACTION-03 任务已结单（读不到章程）→ closed，不启动', async () => {
+  it('SVC-ACTION-03 任务已删除（读不到章程）→ closed，不启动', async () => {
     const runner = makeRunner()
     const { deps, notices } = makeDeps({ charter: undefined, runner })
 
     expect(await handleServiceCardAction(deps, { projectId: 'p1', value: payload() })).toBe('closed')
     expect(runner.start).not.toHaveBeenCalled()
-    expect(notices.join()).toContain('结单')
+    expect(notices.join()).toContain('删除')
   })
 
   it('SVC-ACTION-04 worktree 已清理 → closed，不启动', async () => {

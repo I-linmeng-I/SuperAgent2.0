@@ -12,7 +12,7 @@
 > | `v2-apply-verdict.test.ts` | 9 | 5 桶 + `extra.kind` 硬校验、240 字红线、`project-position` 保护、`repeats`/`supersede` 语义、同批改口折叠、`workflow` 桶豁免近似名误杀、`compact_bucket` 强护栏 |
 > | `v2-cross-layer-language.test.ts` | 4 | 跨层语言冲突机制（L1 讲英文 / L2 讲中文）：两条相反 `hard` 并列注入无优先级标记、极小预算不裁硬约束、`consolidate_l1` 不能直写 L2、`rollup_l2` 无跨层兜底 |
 > | `v2-pipeline-queue-render.test.ts` | 15 | 归纳管道端到端（Mock LLM + 真实 SQLite）、坏 op 隔离、L1→L2 只复制不删、超软上限整桶瘦身、`need_context` 补 2 轮下钻与 10 路并发、队列同键合并、角色注入隔离 |
-> | `v2-rollback-and-prune-refs.test.ts` | 5 | 驳回任务记忆回退（含跨 key 替换、L2 级联）、`pruneDeadRefs` 死引用清理 |
+> | `v2-rollback-and-prune-refs.test.ts` | 5 | 删除任务记忆回退（含跨 key 替换、L2 级联）、`pruneDeadRefs` 死引用清理 |
 >
 > 下文提到的 `verdict.test.ts` / `apply.test.ts` / `render.test.ts` / `store.test.ts` / `maintenance*.test.ts` / `purge-and-reconcile.test.ts` / `adversarial-*.test.ts` / `coverage-gaps.test.ts` **共 12 个文件已不存在**，其用例已被上面 6 个文件吸收或随机制删除。分区名 `calibration` / `collaboration-*` / `user-profile` 与 `applies_to` 字段均已废弃。现行规范见 [memory.md](../memory.md)。
 

@@ -155,7 +155,7 @@ async function main(): Promise<void> {
       input: {
         projectId: 'default-assistant',
         taskId: 'T-20261201-07',
-        title: '任务 T-20261201-07 待合并',
+        title: '任务 T-20261201-07 待合并修改',
         body: noConflictBody,
       },
     },
@@ -164,7 +164,7 @@ async function main(): Promise<void> {
       input: {
         projectId: 'default-assistant',
         taskId: 'T-20261201-08',
-        title: '任务 T-20261201-08 待合并',
+        title: '任务 T-20261201-08 待合并修改',
         body: conflictBody,
         tone: 'warning' as const,
       },

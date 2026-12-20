@@ -70,7 +70,7 @@ export async function handleServiceCardAction(
 
   const charter = await deps.memory.readCharter(input.projectId, taskId)
   if (!charter) {
-    await tell('这个任务已经结单、工作目录也清掉了，没法再启动服务。要再试的话，直接在话题里发一句让我重新做一轮。')
+    await tell('这个任务已经删除、工作目录也清理掉了，没法再在这个话题内回复了。请在群里重新发一句来开新任务。')
     return 'closed'
   }
 
@@ -90,7 +90,7 @@ export async function handleServiceCardAction(
   const worktreePath = deps.worktreePathFor(input.projectId, taskId)
   const runner = runnerOf(deps)
   if (!runner.worktreeExists(worktreePath)) {
-    await tell('任务的工作目录已经不在了（已合并或已驳回），没法再启动服务。')
+    await tell('任务的工作目录已经不在了（任务已删除或目录被手动清理），没法再启动服务。')
     return 'closed'
   }
 

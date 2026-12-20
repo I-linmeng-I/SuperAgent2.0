@@ -29,6 +29,8 @@ import type {
  */
 export type MergeAction =
   | 'approve'
+  | 'delete'
+  /** 旧名，等价于 `delete`（保留兼容） */
   | 'reject'
   | 'rework'
   | 'commit-baseline'
@@ -114,8 +116,8 @@ export interface MergeCardInput {
    * 按钮组。缺省 = 批准 / 打回。
    *
    * 「基线工作区待处理」卡把它换成两个自助选项、权限卡换成单个「重试」——
-   * 文案属于业务层，`lark/` 只负责排版。重开与驳回不提供卡片按钮，
-   * 只认用户手打 `/reset` / `/reject`。
+   * 文案属于业务层，`lark/` 只负责排版。重开与删除不提供卡片按钮，
+   * 只认用户手打 `/reset` / `/delete`。
    */
   buttons?: readonly MergeCardButton[]
   /**
@@ -341,9 +343,9 @@ export interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort 
     hash: string,
   ): Promise<AttachmentBundleManifest | undefined>
   /**
-   * 结单时把任务从 L1 `active-tasks.md` 摘掉（按任务反查话题，找不到就什么都不做）。
+   * 删除任务时把任务从 L1 `active-tasks.md` 摘掉（按任务反查话题，找不到就什么都不做）。
    *
-   * 不改就会把已结任务永久当成活跃任务：planner 用它判定「新任务 vs 并入旧任务」。
+   * 结单（合并成功）保留绑定，任务仍可继续对话；只有删除才摘掉。
    */
   removeTaskBinding(projectId: string, taskId: string): Promise<void>
 }

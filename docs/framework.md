@@ -16,7 +16,7 @@
 | `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；真实模型题库与当前通过数见 [README](../README.md) 成绩单；逐条见 [test/audit-handoff.md](test/audit-handoff.md) |
 | `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 21 文件 / 212 用例，含 `harness/router.ts`；能力面见 [harness-capabilities.md](harness-capabilities.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 6 文件 / 40 用例全绿，见 [test/memory.md](test/memory.md) |
-| `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 68 文件 / 763 用例 |
+| `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 68 文件 / 778 用例；合并保留工作区 / 删除链路见 [test/retain-worktree.md](test/retain-worktree.md) |
 | `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
 | `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 20 文件 / 227 用例 |
 | `src/update/` 一键更新 | 已完成；离线已验证，真实 Release 端到端与换机重启**未验证** | `tests/update/` 4 文件 / 35 用例 + 面板路由 4 条；见 [test/update.md](test/update.md) |
@@ -53,7 +53,7 @@ SuperAgent2.0/
 ├─ src/                            全部实现，见 §2.3
 ├─ tests/                          离线用例 + 真实模型评测，见 §2.4
 ├─ data/                           运行时数据，不提交，见 §2.5
-└─ .worktrees/<projectId>/<taskId>/    任务代码副本（git worktree），结单即删
+└─ .worktrees/<projectId>/<taskId>/    任务代码副本（git worktree），结单保留、删除任务时清理
 ```
 
 ### 2.2 docs/
@@ -315,7 +315,7 @@ data/
 | `flows/commands.ts`              | 斜杠指令统一解析（`/cmd [args]`）与 `CommandRegistry` 注册表                       | 控制面短路，不进 LLM；不耦合飞书 |
 | `flows/handle-inbound.ts`        | 归一化 → 指令拦截（命中则短路）→ `router` → attach / create → `planner` → 派给 `worker` 或 @用户 | 不含判定规则本身                 |
 | `flows/handle-worker-report.ts`  | 工人产出 → `planner` 取下一棒 → 代发 → 记会话                                 | 不修改 L1（归 `memory-agent`） |
-| `flows/handle-merge-decision.ts` | 卡片回调 → 批准 / 打回；驳回走 `/reject` 指令同一条流水线 → 调 `git` → 删或留 worktree → 记会话 | 不自行改判用户选择               |
+| `flows/handle-merge-decision.ts` | 卡片回调 → 批准 / 打回；删除走 `/delete` 指令同一条流水线 → 调 `git` → 结单保留 / 删除清理 worktree → 记会话 | 不自行改判用户选择               |
 
 #### 指令控制设计（`flows/commands.ts`，具体清单待定）
 
@@ -323,7 +323,7 @@ data/
 - **控制面短路**：`flows/handle-inbound.ts` 入口先检测 `text` 是否以 `/` 开头；命中则直接查表执行，不进 `router` / `planner` / harness 排队（配合通信层关闭 `chatQueue`，保证 `/stop`、`/reset` 等急停类指令在会话繁忙时仍能立即响应）。
 - **作用域隔离**：每个注册指令声明 `project`（话题内外均可用）或 `task`（必须在已绑定话题内、有 `taskId` 才可执行；话题外误发直接提示）。
 - **候选分类（待定，实现编排层时按需注册）**：
-  - 任务控制（`task`）：如 `/stop`、`/reset`、`/reject`、`/status`
+  - 任务控制（`task`）：如 `/stop`、`/reset`、`/delete`、`/status`
   - 路由干预（`project` / `task`）：如 `/new`、`/attach <taskId>`、`/assign <agent>`
   - 运维诊断（`project`）：如 `/help`、`/perms`、`/outbox`
   - 飞书客户端斜杠指令菜单（`application:app_slash_command:write`）仅作前端补全，底层仍走同一套解析入口。
@@ -381,7 +381,7 @@ data/
 | --- | --- | --- |
 | `AgentRuntimePort` | `src/agents/runtime.ts` | 跑一轮：角色 + 会话键 + 工作目录 + prompt + 结构化 schema + 看门狗 → 结果。执行层的 router 结构上即满足它 |
 | `AgentModelRef` | `src/agents/runtime.ts` | 角色选型：执行层种类（`copilot` / `zcode` / `codex`）+ 供应商 + 模型 + 上下文长度 + 思考强度 |
-| `GitPort` | `src/git/index.ts`（生产实现 `createGitPort`） | 建 / 删 worktree、合并预演（干净 / 已合过 / 冲突 / 基线有脏改动）、审批后提交、驳回时中止、一轮一份快照与回退、改动清单 |
+| `GitPort` | `src/git/index.ts`（生产实现 `createGitPort`） | 建 / 删 worktree、合并预演（干净 / 已合过 / 冲突 / 基线有脏改动）、审批后提交、删除时中止、一轮一份快照与回退、改动清单 |
 | `MemoryPort` | `src/flows/ports.ts` | 按角色渲染注入文本、统一写闸门 `commitBatch`、开单 / 结单、归纳与整桶整理（后台单写者队列） |
 | `TranscriptPort` | `src/session/transcript.ts` | 任务原版会话与副作用流水：追加轮次、取最新一轮、幂等副作用登记、未完成任务清单 |
 | `CommandPort` | `src/flows/ports.ts` | 跑命令：超时 + 白名单，只回尾部输出 |
@@ -599,11 +599,10 @@ stateDiagram-v2
     [*] --> active: router 判新任务 + worktree add
     active --> active: worker 产出 → planner 派下一棒
     active --> reviewing: planner 判定完成 + 试合并
-    reviewing --> merged: 用户批准
-    reviewing --> rejected: 用户驳回
+    reviewing --> active: 用户批准结单（合并成功，任务与 worktree 保留，可继续对话/再次合并）
     reviewing --> active: 用户打回
-    merged --> [*]: commit + 删 worktree
-    rejected --> [*]: abort + 删 worktree
+    active --> deleted: 用户删除（/delete 或面板「删除」）
+    deleted --> [*]: abort + 删 worktree + 清理任务目录 + 摘绑定
 ```
 
 合并细则：
@@ -611,11 +610,11 @@ stateDiagram-v2
 1. `planner` 认为任务完成 → 决策 `proposeMerge`。
 2. bot 在项目仓库对 `baseBranch` 执行 `git merge --no-ff --no-commit task/<taskId>`。
 3. 结果：
-   - **干净**：合并在暂存区挂起，向话题发审批卡片（批准 / 打回；驳回需用户手打 `/reject`）。
+   - **干净**：合并在暂存区挂起，向话题发审批卡片（批准 / 打回；删除需用户手打 `/delete`，旧 `/reject` 兼容）。
    - **冲突**：`git merge --abort`，在话题内 @用户，列出冲突文件与双方改动摘要，附同一张卡片。
 4. 用户选择：
-   - **批准**：完成 merge commit → 删除 `worktree/` → 保留 `raw_turn.db` → 任务结单。
-   - **驳回**（话题内手打 `/reject`）：`git merge --abort` → 删除 `worktree/` → 保留 `raw_turn.db` → 任务标记废弃。
+   - **批准**：完成 merge commit → **保留 `worktree/`、任务目录与话题绑定** → 任务仍可继续对话/修改并再次合并。此时 worktree 里已有基线最新改动，发现合并后有问题可直接在话题里说。
+   - **删除**（话题内手打 `/delete` 或面板点「删除」）：`git merge --abort` → 删除 `worktree/` → 删除整个任务目录并摘掉话题绑定 → 任务彻底结束、无法继续对话。
    - **打回**：`git merge --abort` → 保留 worktree → 任务回到 `active`，由 `planner` 重新派活。
 
 试合并就是预演，冲突不会留在仓库里。

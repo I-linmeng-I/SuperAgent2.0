@@ -80,6 +80,13 @@ describe('SETTLE-01 强制结算先立即中止，再进入任务串行队列', 
     expect(harness.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
     expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
     expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledWith(PROJECT, TASK, 'main')
+    expect(harness.notify.sendMergeCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: `任务 ${TASK} 待合并修改`,
+        summary:
+          '已完成与原始仓库的冲突检查，请决定是否批准合并（批准后仍可继续聊天；彻底结束任务请用 /delete）。',
+      }),
+    )
   })
 
   it('回退目标是被中止的那一轮（会话里最新的回退点），不是上一棒已完成轮', async () => {
@@ -432,6 +439,7 @@ describe('SETTLE-04 最终探针与三种出口', () => {
 
   it.each([
     { mode: 'approve' as const, outcome: 'merged' as const, status: 'merged' as const },
+    { mode: 'delete' as const, outcome: 'deleted' as const, status: 'deleted' as const },
     { mode: 'reject' as const, outcome: 'rejected' as const, status: 'rejected' as const },
   ])('$mode：先完成同一结算流水线，再做最终决定', async ({ mode, outcome, status }) => {
     const { harness, decide, settle } = fixture()
@@ -446,6 +454,11 @@ describe('SETTLE-04 最终探针与三种出口', () => {
     })
 
     expect(result.status).toBe(status)
+    expect(result.message).toBe(
+      mode === 'approve'
+        ? '已合并修改内容，临时工作区保留，仍然可继续对话。'
+        : '已删除任务并清理临时工作区，任务已彻底结束、无法继续对话。',
+    )
     const expected = {
       projectId: PROJECT,
       taskId: TASK,
@@ -467,7 +480,7 @@ describe('SETTLE-04 最终探针与三种出口', () => {
 
   it.each([
     { outcome: 'denied' as const, message: '只有任务发起人' },
-    { outcome: 'conflict' as const, message: '基线再次变化' },
+    { outcome: 'conflict' as const, message: '原始仓库再次变化' },
   ])('direct 决定为 $outcome：映射失败，不伪造成结单', async ({ outcome, message }) => {
     const { decide, settle } = fixture()
     decide.mockResolvedValue({ outcome, taskClosed: false })
@@ -484,26 +497,32 @@ describe('SETTLE-04 最终探针与三种出口', () => {
   })
 })
 
-describe('SETTLE-05 驳回是作废，与基线无关', () => {
-  it('不跑门禁、不提交、不合并、不探针 —— 门禁执行器未接入也能驳回', async () => {
-    // 默认 fixture 没接门禁执行器：card/approve 会因「门禁执行器未接入」失败，
-    // 驳回却能直接结单，正好证明它完全不碰这条流水线。
-    const { harness, decide, settle } = fixture()
-    decide.mockResolvedValue({ outcome: 'rejected', taskClosed: true })
+describe('SETTLE-05 删除（旧名驳回）是彻底结束，与基线无关', () => {
+  it.each([
+    { mode: 'delete' as const, outcome: 'deleted' as const, status: 'deleted' as const },
+    { mode: 'reject' as const, outcome: 'rejected' as const, status: 'rejected' as const },
+  ])(
+    '$mode：不跑门禁、不提交、不合并、不探针 —— 门禁执行器未接入也能$mode',
+    async ({ mode, outcome, status }) => {
+      // 默认 fixture 没接门禁执行器：card/approve 会因「门禁执行器未接入」失败，
+      // 删除却能直接结束任务，正好证明它完全不碰这条流水线。
+      const { harness, decide, settle } = fixture()
+      decide.mockResolvedValue({ outcome, taskClosed: true })
 
-    const result = await settle({
-      projectId: PROJECT,
-      taskId: TASK,
-      mode: 'reject',
-      sourceId: 'panel:reject',
-    })
+      const result = await settle({
+        projectId: PROJECT,
+        taskId: TASK,
+        mode,
+        sourceId: `panel:${mode}`,
+      })
 
-    expect(result.status).toBe('rejected')
-    expect(harness.git.commitWorktree).not.toHaveBeenCalled()
-    expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
-    expect(harness.git.probeMerge).not.toHaveBeenCalled()
-    expect(decide).toHaveBeenCalledTimes(1)
-  })
+      expect(result.status).toBe(status)
+      expect(harness.git.commitWorktree).not.toHaveBeenCalled()
+      expect(harness.git.mergeBaseIntoWorktree).not.toHaveBeenCalled()
+      expect(harness.git.probeMerge).not.toHaveBeenCalled()
+      expect(decide).toHaveBeenCalledTimes(1)
+    },
+  )
 })
 
 describe('SETTLE-06 任务目录自己脏挡住合并：落盘后重试一次', () => {

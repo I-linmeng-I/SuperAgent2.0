@@ -752,7 +752,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(nextWorkerRun?.prompt).toContain('目标已切换：改为由 planner 每轮归纳 active-tasks.body 并支持切题覆盖')
   })
 
-  it('REG-08 附件暂存迁入、按轮隔离注入工人提示词与 raw_turns、批准结单只清附件保留 raw_turn.db', async () => {
+  it('REG-08 附件暂存迁入、按轮隔离注入工人提示词与 raw_turns、批准结单保留任务目录与附件', async () => {
     const sb = await createE2ESandbox({
       handler: async (req, wt) => {
         if (req.role === 'router') return JSON.stringify({ decision: 'create', title: '附件隔离测试' })
@@ -844,7 +844,7 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(userTurns[0]!.attachments.map((a) => a.filename)).toEqual(['round1.zip/secret-r1.txt'])
     expect(userTurns[1]!.attachments.map((a) => a.filename)).toEqual(['round2.zip/secret-r2.txt'])
 
-    // 批准合并结单：只清理附件目录，任务目录与 raw_turn.db 必须保留
+    // 批准合并结单：任务保留可继续对话，任务目录、附件与 raw_turn.db 都不删
     // （删掉 raw_turn.db 会让记忆条目的 source_ref 变成死引用，项目定位被连带清除）
     const mergeRes = await sb.flows.handleMergeDecision({
       projectId: sb.projectId,
@@ -855,7 +855,21 @@ describe('编排层端到端硬漏洞回归与记忆闭环', () => {
     expect(mergeRes.outcome).toBe('merged')
     const taskDirAfterClose = join(sb.dataDir, 'projects', sb.projectId, taskId)
     expect(existsSync(taskDirAfterClose)).toBe(true)
-    expect(existsSync(join(taskDirAfterClose, 'attachments'))).toBe(false)
+    expect(existsSync(join(taskDirAfterClose, 'attachments'))).toBe(true)
     expect(existsSync(join(taskDirAfterClose, 'raw_turn.db'))).toBe(true)
+    const stillActive = await sb.memory.listActive('L1', sb.projectId, 'active-tasks')
+    expect(stillActive.some((entry) => entry.entryKey === taskId)).toBe(true)
+
+    // 只有删除才清理工作区：附件与任务目录随后移除
+    const deleteRes = await sb.flows.handleMergeDecision({
+      projectId: sb.projectId,
+      taskId,
+      action: 'delete',
+      operatorId: 'user-1',
+    })
+    expect(deleteRes.outcome).toBe('deleted')
+    expect(existsSync(taskDirAfterClose)).toBe(false)
+    const afterDelete = await sb.memory.listActive('L1', sb.projectId, 'active-tasks')
+    expect(afterDelete.some((entry) => entry.entryKey === taskId)).toBe(false)
   })
 })

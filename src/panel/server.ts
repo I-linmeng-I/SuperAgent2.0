@@ -581,8 +581,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         }
         return
       }
-      if (action !== 'approve' && action !== 'reject') {
-        sendJson(res, 400, { ok: false, error: 'bad_action', message: 'action 只能是 approve、reject 或 restart' })
+      if (action !== 'approve' && action !== 'delete' && action !== 'reject') {
+        sendJson(res, 400, { ok: false, error: 'bad_action', message: 'action 只能是 approve、delete（旧 reject）或 restart' })
         return
       }
       if (typeof source.settleTask !== 'function') {

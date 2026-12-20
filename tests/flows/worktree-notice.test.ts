@@ -49,11 +49,16 @@ describe('WTN 目录提示句', () => {
     expect(opening).toContain(h.worktree)
     expect(opening).toContain('为了保证独立安全性，本次任务的实际目录：')
     expect(opening).toContain('后续请在本话题内发送消息，向AI继续发送消息。')
-    expect(opening).toContain('结单(/force-settle)')
-    expect(opening).toContain('驳回(/reject)')
+    expect(opening).toContain('合并(/submit)')
+    expect(opening).toContain('发送合并卡片；点卡片上的「批准合并」后，改动合并回原仓库。合并后临时工作区会保留，任务仍可继续对话。')
+    expect(opening).toContain('删除(/delete)')
+    expect(opening).toContain('删除并清理临时工作区（不可撤销）。任务彻底结束、无法继续对话。')
     expect(opening).toContain('重开(/reset)')
     expect(opening).toContain('批准合并')
     expect(opening).toContain('web 面板')
+    expect(opening).toContain('按钮：合并 / 重开 / 删除')
+    expect(opening).not.toContain('结单')
+    expect(opening).not.toContain('/force-settle')
     expect(opening).not.toContain('`')
     expect(opening).not.toContain('**')
     expect(opening).not.toContain('###')
@@ -74,8 +79,10 @@ describe('WTN 目录提示句', () => {
     expect(card?.body).toContain(h.worktree)
     expect(card?.body).toContain('### 为了保证独立安全性，本次任务的实际目录：')
     expect(card?.body).toContain(`\`${h.worktree}\``)
-    expect(card?.body).toContain('/force-settle')
-    expect(card?.body).toContain('**合并回原仓库**')
+    expect(card?.body).toContain('/submit')
+    expect(card?.body).toContain('改动合并回原仓库')
+    expect(card?.body).not.toContain('/force-settle')
+    expect(card?.body).not.toContain('结单')
     expect(card?.buttons).toEqual([
       { action: 'open-worktree', label: '📂 打开工作目录', type: 'default' },
     ])
@@ -150,7 +157,7 @@ describe('WTN 目录提示句', () => {
       worktreePath: 'D:\\repo\\.worktrees\\p1\\t1',
     })
     expect(body).toContain('D:\\repo\\.worktrees\\p1\\t1')
-    expect(body).toContain('请点击批准合并让工人进入自动修复')
+    expect(body).toContain('请点击「批准合并」让工人先自动修复')
   })
 
   it('WTN-08 没有冲突时卡片不出现路径（不制造噪音）', () => {

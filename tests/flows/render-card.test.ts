@@ -718,9 +718,9 @@ describe('CARD 上下文余量', () => {
     expect(line).toContain('还很宽裕')
   })
 
-  it('余量不足 25% 时建议结单开新任务', () => {
+  it('余量不足 25% 时建议合并后开新任务', () => {
     expect(renderContextUsageLine({ tokens: 210000, limit: 262144 })).toContain(
-      '建议结单开新任务',
+      '建议合并后开新任务',
     )
   })
 
