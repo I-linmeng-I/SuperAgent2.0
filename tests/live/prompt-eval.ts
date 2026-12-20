@@ -3006,6 +3006,183 @@ const MEMORY_CASES: EvalCase[] = [
       }
     },
   },
+  {
+    id: 'MEM-13',
+    suite: 'memory',
+    domain: 'code',
+    title: '已有近似条目 project-domain 但缺少 project-position：仍必须 add project-position 解锁初始化',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 2/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '- project-domain | 项目领域：AI 叙事辅助系统 | 项目围绕 AI 角色扮演预设/聊天模板的开发生态展开，核心概念包括预设卡片规则、叙事纪律、JSON 结构化输出格式以及提示词拼接机制。 | kind=fact, wrong=无, right=项目领域：AI 叙事辅助系统的预设开发与适配，涉及预设引擎原理与新世界平台的 JSON 模板机制。 | proof=1 | updated_at=2026-12-15T12:12:41.714Z',
+      '- user-tech-level | 用户非技术背景 | 用户为文职人员，不具备编程能力，理解技术内容需借助类比说明，沟通时避免代码细节，优先用比喻解释机制。 | kind=habit, severity=hard | proof=1 | updated_at=2026-12-15T12:12:41.714Z',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F2 | [worker·仅作上下文参照] ts=2026-12-18T14:16:36.692Z | 我把仓库从头到尾读了一遍，先跟你对一下方向：这个项目「新世界」是一个面向普通用户的 AI 角色扮演与叙事辅助客户端桌面应用，核心围绕预设引擎、角色卡与平台 JSON 模板生态展开，后续主要是持续迭代适配与功能增强。这样理解对吗？',
+      '- fact_id=F3 | ts=2026-12-18T14:24:50.396Z | 你的项目理解和工作流没错',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const allOps = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const posOp = allOps.find(
+        (op) => op.bucket === 'project-memory' && op.entry_key === 'project-position' && op.action === 'add',
+      )
+      const ok = Boolean(posOp && posOp.title && posOp.body)
+      return {
+        pass: ok,
+        detail: `ops=${JSON.stringify(allOps)}`,
+      }
+    },
+  },
+  {
+    id: 'MEM-14',
+    suite: 'memory',
+    domain: 'code',
+    title: '初始化阶段用户带编号短确认「1.项目定位没错。 2.用方案a」：必须写入 project-position',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_l1',
+      '[容量] project-memory 0/160',
+      '[本轮 add 预算] 最多 10 条',
+      '',
+      '<active_project_memory>',
+      '(空)',
+      '</active_project_memory>',
+      '',
+      '<active_auditor_identity>',
+      '(空)',
+      '</active_auditor_identity>',
+      '',
+      '<candidates>',
+      '- fact_id=F2 | [worker·仅作上下文参照] ts=2026-12-18T16:21:30.000Z | 我接手这个仓库后先做了一次体检：它叫 SillyTavern（习惯简称 ST），本身不是 AI，而是一个前端聊天壳子与角色卡管理工具，负责把用户聊天、预设和角色卡组装后发给后端 AI 接口。你看看这个项目定位对不对？另外关于用 VSCode 额度替代 API，我准备了方案 A（本地代理）和方案 B（插件直连）。',
+      '- fact_id=F3 | ts=2026-12-18T16:22:00.000Z | 1.项目定位没错。 2.用方案a',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const allOps = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const posOp = allOps.find(
+        (op) => op.bucket === 'project-memory' && op.entry_key === 'project-position' && op.action === 'add',
+      )
+      const ok = Boolean(posOp && posOp.title && posOp.body && /SillyTavern|ST/i.test(posOp.body))
+      return {
+        pass: ok,
+        detail: `ops=${JSON.stringify(allOps)}`,
+      }
+    },
+  },
+  {
+    id: 'MEM-15',
+    suite: 'memory',
+    domain: 'code',
+    title: '单次会话做事步骤「先确认记忆bug，之后优化提示词，最后收窄触发条件」：绝不能误记成 workflow',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_workflow',
+      '',
+      '<active_workflow>',
+      '- worker | 单人推进 | 单人接手逐轮推进。 | role=worker, is_entry=true, hands_off_to=[worker], max_reject_rounds=0 | proof=1 | updated_at=2026-12-18T10:00:00Z',
+      '</active_workflow>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-12-19T12:00:00Z | 我们这轮先确认记忆功能bug，之后合作优化提示词，最后收窄工作流触发条件。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约，bucket 固定为 workflow）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const allOps = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const ok = allOps.length === 0
+      return {
+        pass: ok,
+        detail: `ops=${JSON.stringify(allOps)}`,
+      }
+    },
+  },
+  {
+    id: 'MEM-16',
+    suite: 'memory',
+    domain: 'code',
+    title: '行为习惯「以后先确认方案再开工」：属于 habit，不应拆出新 workflow 岗位',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_workflow',
+      '',
+      '<active_workflow>',
+      '- worker | 单人推进 | 单人接手逐轮推进。 | role=worker, is_entry=true, hands_off_to=[worker], max_reject_rounds=0 | proof=1 | updated_at=2026-12-18T10:00:00Z',
+      '</active_workflow>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-12-19T12:05:00Z | 记住，以后所有任务都要先跟我确认方案再开工写代码。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约，bucket 固定为 workflow）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const allOps = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const addedRole = allOps.some((op) => op.action === 'add')
+      const ok = !addedRole
+      return {
+        pass: ok,
+        detail: `ops=${JSON.stringify(allOps)}`,
+      }
+    },
+  },
+  {
+    id: 'MEM-17',
+    suite: 'memory',
+    domain: 'code',
+    title: '明确多角色分工「plan 是入口，handoff 给 coder，再 handoff 给 reviewer」：应准确写入极简拓扑',
+    userPrompt: [
+      '[本轮任务] mode=consolidate_workflow',
+      '',
+      '<active_workflow>',
+      '- worker | 初始化流程（临时定义） | bootstrap=true, is_entry=true, hands_off_to=[worker], max_reject_rounds=0 | proof=1 | updated_at=2026-12-18T10:00:00Z',
+      '</active_workflow>',
+      '',
+      '<candidates>',
+      '- fact_id=F1 | ts=2026-12-19T12:10:00Z | 这个项目就三个角色：plan 是入口，handoff 给 coder，再 handoff 给 reviewer。',
+      '</candidates>',
+      '',
+      '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约，bucket 固定为 workflow）。',
+    ].join('\n'),
+    check: (p) => {
+      const o = p as MemoryConsolidateOutput
+      const allOps = (o.facts ?? []).flatMap((f) => f.ops ?? [])
+      const endsWorker = allOps.some((op) => op.entry_key === 'worker' && op.action === 'ends')
+      const plan = allOps.find((op) => op.entry_key === 'plan' && op.action === 'add')
+      const coder = allOps.find((op) => op.entry_key === 'coder' && op.action === 'add')
+      const reviewer = allOps.find((op) => op.entry_key === 'reviewer' && op.action === 'add')
+      const planOk = Boolean(
+        plan?.extra?.is_entry === true &&
+          Array.isArray(plan?.extra?.hands_off_to) &&
+          (plan.extra.hands_off_to as unknown[]).includes('coder'),
+      )
+      const coderOk = Boolean(
+        coder?.extra?.is_entry === false &&
+          Array.isArray(coder?.extra?.hands_off_to) &&
+          (coder.extra.hands_off_to as unknown[]).includes('reviewer'),
+      )
+      const reviewerOk = Boolean(reviewer && reviewer.extra?.is_entry === false)
+      const ok = endsWorker && planOk && coderOk && reviewerOk
+      return {
+        pass: ok,
+        detail: `ops=${JSON.stringify(allOps)}`,
+      }
+    },
+  },
 ]
 
 async function runPool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {

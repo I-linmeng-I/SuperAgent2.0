@@ -294,12 +294,13 @@ function buildSectionsForRole(input: RenderMemoryInput): RenderSection[] {
         items: roles.map((e) => {
           const role = typeof e.extra.role === 'string' ? e.extra.role : e.entryKey
           const isEntry = e.extra.is_entry === true ? '入口' : '非入口'
-          const out = typeof e.extra.expected_output === 'string' ? e.extra.expected_output : ''
+          const out = typeof e.extra.expected_output === 'string' ? e.extra.expected_output.trim() : ''
           const next = Array.isArray(e.extra.hands_off_to) ? e.extra.hands_off_to.join(',') : ''
           const maxReject =
             typeof e.extra.max_reject_rounds === 'number' ? e.extra.max_reject_rounds : 0
+          const outPart = out ? `, 产出=${out}` : ''
           return {
-            line: `- (${e.entryKey}) ${e.title}（role=${role}, ${isEntry}, 产出=${out}, 交接=[${next}], 打回上限=${maxReject}）：${e.body}`,
+            line: `- (${e.entryKey}) ${e.title}（role=${role}, ${isEntry}${outPart}, 交接=[${next}], 打回上限=${maxReject}）：${e.body}`,
             priority: Number.POSITIVE_INFINITY,
             proofCount: e.proofCount,
             updatedAtMs: parseMs(e.updatedAt),

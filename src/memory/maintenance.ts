@@ -115,12 +115,6 @@ export interface PruneDeadRefsResult {
 
 const NON_NEGATIVE_INT_RE = /^\d+$/
 
-/** 用户消息中暗示「修改工作流/角色分工」的轻量触发词（命中或初始化任务时才跑 workflow 归纳） */
-const WORKFLOW_INTENT_RE =
-  /(工作流|流程|角色|分工|交接|打回|串行|并行|单角色|多角色|写手|审校|技能|skills?|体裁|大纲|workflow|agent|reviewer|writer|coder|planner|checker)/i
-const SHORT_CONFIRMATION_RE =
-  /^(?:好|好的|可以|可以的|确认|确定|对|对的|是|是的|没错|没问题|同意|行|就这样|大概对了|差不多|基本对|OK|ok)(?:[了啦吧呀]|[。！!？?，,、\s])*$/i
-
 function candidateFromTurn(
   turn: RawTurnRecord,
   projectId: string,
@@ -143,11 +137,11 @@ function candidateFromTurn(
 }
 
 /**
- * 用户短确认单独成一个维护批次时，补入紧邻的工人轮作为判定上下文。
+ * 用户发言单独成一个维护批次时，补入紧邻的工人轮作为判定上下文。
  *
  * 批次由 `afterHandoff` 逐轮触发：工人方案轮那一批（不含 user 轮）会直接跳过不调 LLM，
- * 于是「用户说『大概对了』」这一批只剩一句两字的 candidate —— memory-agent 看不到被
- * 确认的定位/分工正文，按保守原则只能判 `momentary`，项目定位因此永远进不了库。
+ * 于是用户回复确认时这一批只剩用户自己这一句 —— memory-agent 看不到被确认的定位/
+ * 分工正文，按保守原则只能判 `momentary`。直接补入紧邻上一轮工人发言，不依赖正则猜短确认。
  */
 function confirmedPriorContext(
   turns: readonly RawTurnRecord[],
@@ -158,9 +152,7 @@ function confirmedPriorContext(
 ): CandidateFact[] {
   const context: CandidateFact[] = []
   for (const turn of turns) {
-    if (turn.speakerRole !== 'user' || !SHORT_CONFIRMATION_RE.test(turn.content.trim())) {
-      continue
-    }
+    if (turn.speakerRole !== 'user') continue
     const previous = transcriptReader
       .getTurnWindow(projectId, taskId, turn.turnSeq, 1)
       .find((candidate) => candidate.turnSeq === turn.turnSeq - 1)
@@ -346,7 +338,9 @@ export class MemoryMaintenancePipeline {
       const newTurns = this.transcriptReader.listTurns(input.projectId, input.taskId, {
         afterSeq: currentSeq,
       })
-      if (newTurns.length === 0) {
+      const shouldSweepWorkflowOnClose =
+        input.triggerSource === 'task_close' || input.includeWorkflow === true
+      if (newTurns.length === 0 && !shouldSweepWorkflowOnClose) {
         return {
           status: 'noop',
           llmCalls: 0,
@@ -363,6 +357,7 @@ export class MemoryMaintenancePipeline {
       let addsUsed = 0
       let touchedProjectMemory = false
       let touchedAuditorIdentity = false
+      let ranWorkflowInLoop = false
 
       for (let offset = 0; offset < newTurns.length; offset += this.maxTurnsPerBatch) {
         if (totalLlmCalls >= maxLlmCalls) {
@@ -482,17 +477,14 @@ export class MemoryMaintenancePipeline {
         const pmOps = cappedL1.ops.filter((op) => op.bucket === 'project-memory')
         const aiOps = cappedL1.ops.filter((op) => op.bucket === 'auditor-identity')
 
+        const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')
+        const hasFormalWorkflow = activeWF.some((entry) => entry.extra['bootstrap'] !== true)
         let wfOps: MemoryOp[] = []
-        const shouldCheckWorkflow =
-          input.includeWorkflow === true ||
-          input.triggerSource === 'bootstrap' ||
-          candidates.some(
-            (c) =>
-              (c.role === 'user' || c.role === 'context') && WORKFLOW_INTENT_RE.test(c.text),
-          )
+        // 没有正式工作流时每轮都跑工作流归纳；已有正式工作流时中途不跑，只在结单时兜底扫一次。
+        const shouldCheckWorkflow = !hasFormalWorkflow
 
         if (shouldCheckWorkflow && totalLlmCalls < maxLlmCalls) {
-          const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')
+          ranWorkflowInLoop = true
           const workflowCandidates = [...candidates].sort((a, b) => {
             if (a.sourceRef.kind !== 'task_turn' || b.sourceRef.kind !== 'task_turn') return 0
             return a.sourceRef.turn_seq - b.sourceRef.turn_seq
@@ -586,6 +578,85 @@ export class MemoryMaintenancePipeline {
         }
 
         currentSeq = maxSeq
+      }
+
+      // 已有正式工作流时中途不跑工作流归纳；结单时（含水位已追平的场景）兜底扫一次全任务轮次。
+      if (shouldSweepWorkflowOnClose && !ranWorkflowInLoop) {
+        if (totalLlmCalls >= maxLlmCalls) {
+          budgetExhausted = true
+        } else {
+          const allTurns = this.transcriptReader.listTurns(input.projectId, input.taskId, {
+            afterSeq: 0,
+          })
+          if (allTurns.length > 0) {
+            const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')
+            const workflowCandidates = allTurns.map((turn) =>
+              candidateFromTurn(turn, input.projectId, input.taskId, this.maxTurnChars),
+            )
+            const wfAllowedRefs = new Set(
+              workflowCandidates.map((c) => serializeSourceRefKey(c.sourceRef)),
+            )
+            totalLlmCalls++
+            try {
+              const rawWF = await this.agent.consolidateWorkflow({
+                projectId: input.projectId,
+                activeWorkflow: activeWF,
+                candidates: workflowCandidates,
+              })
+              const parsedWF = parseFactVerdict(rawWF)
+              if (parsedWF.ok) {
+                const translatedWF = translateVerdictsToOps({
+                  allowedBuckets: new Set<MemoryBucket>(['workflow']),
+                  activeEntries: activeWF,
+                  candidates: workflowCandidates,
+                  payload: parsedWF.payload,
+                })
+                totalDropped += translatedWF.dropped.length
+                if (translatedWF.dropped.length > 0) {
+                  console.warn(
+                    `[memory] workflow verdicts dropped project=${input.projectId} task=${input.taskId}`,
+                    translatedWF.dropped,
+                  )
+                }
+                if (translatedWF.ops.length > 0) {
+                  const wfCommit = this.commitWithIsolation(
+                    {
+                      scope: 'L1',
+                      project_id: input.projectId,
+                      trigger_source: input.triggerSource ?? 'task_close',
+                      caller: 'memory_agent',
+                      ops: translatedWF.ops,
+                    },
+                    { allowedSourceRefKeys: wfAllowedRefs },
+                  )
+                  totalApplied += wfCommit.appliedCount
+                  addsUsed += wfCommit.appliedAdds
+                  isolatedFailures.push(...wfCommit.failures)
+                }
+              } else {
+                console.warn(
+                  `[memory] workflow verdict parse failed project=${input.projectId} task=${input.taskId}: ${parsedWF.reason}`,
+                )
+              }
+            } catch (err) {
+              console.warn(
+                `[memory] workflow consolidation failed project=${input.projectId} task=${input.taskId}`,
+                err,
+              )
+            }
+          }
+        }
+      }
+
+      if (totalLlmCalls === 0) {
+        return {
+          status: 'noop',
+          llmCalls: 0,
+          appliedCount: 0,
+          droppedCount: 0,
+          watermarkSeq: currentSeq,
+          isolatedFailures,
+        }
       }
 
       if (input.autoCompact !== false) {
