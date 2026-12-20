@@ -10,6 +10,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import http from 'node:http'
@@ -184,6 +185,25 @@ export async function runNpmInstall(installDir, log = () => {}, timeoutMs = NPM_
   const command = process.platform === 'win32' ? 'npm.cmd' : 'npm'
   const code = await runCommand(command, ['install', '--no-audit', '--no-fund'], installDir, log, timeoutMs)
   if (code !== 0) throw new Error(`npm install 退出码 ${code}`)
+  await writeDepsMarker(installDir, log)
+}
+
+/** 与启动脚本共用：npm install 成功后写入完成标记，启动脚本据此判断依赖是否真的装全 */
+async function writeDepsMarker(installDir, log = () => {}) {
+  try {
+    const hash = createHash('sha256')
+    for (const name of ['package.json', 'package-lock.json']) {
+      try {
+        hash.update(await fs.readFile(path.join(installDir, name)))
+      } catch {
+        /* 文件不存在则跳过，与启动脚本保持一致 */
+      }
+    }
+    const marker = path.join(installDir, 'node_modules', '.superagent-deps-ok')
+    await fs.writeFile(marker, hash.digest('hex'))
+  } catch (error) {
+    log(`写依赖标记失败（忽略）：${error instanceof Error ? error.message : error}`)
+  }
 }
 
 export async function startAppProcess(plan, log = () => {}) {
