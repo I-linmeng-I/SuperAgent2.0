@@ -341,6 +341,306 @@ describe('MemoryMaintenancePipeline v2', () => {
     )
   })
 
+  it('非初始化阶段（project-position 已存在）consolidateL1 不向候选列表注入工人回复轮', async () => {
+    const seedTurn = transcript.appendTurn('p1', 't-seed', {
+      sessionId: 's0',
+      speakerRole: 'user',
+      content: '项目是滑雪小游戏',
+    })
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'bootstrap',
+      caller: 'memory_agent',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: PROJECT_POSITION_ENTRY_KEY,
+          title: '项目定位',
+          body: '滑雪小游戏',
+          extra: { kind: 'fact', wrong: '未成文', right: '滑雪小游戏' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't-seed',
+            turn_seq: seedTurn.turnSeq,
+            ts: seedTurn.createdAt,
+          },
+        },
+      ],
+    })
+
+    transcript.appendTurn('p1', 't-work', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'plan',
+      content: '房子尺寸 420x340，清净半径 500px，概率 0.06。',
+    })
+    const userTurn = transcript.appendTurn('p1', 't-work', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '行，开工吧',
+    })
+
+    const seenRoles: string[] = []
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({
+        consolidateL1: vi.fn(async ({ candidates }) => {
+          seenRoles.push(...candidates.map((c) => `${c.factId}:${c.role}`))
+          return '{"facts":[]}'
+        }),
+      }),
+    })
+
+    await pipeline.consolidateL1({ projectId: 'p1', taskId: 't-work' })
+    expect(seenRoles).toEqual([`F${userTurn.turnSeq}:user`])
+  })
+
+  it('两阶段拆分：空草案跳过 reconcileL1；非空草案触发对账并拦截第 2 步凭空新增的非草案 fact_id', async () => {
+    const seedTurn = transcript.appendTurn('p1', 't-seed', {
+      sessionId: 's0',
+      speakerRole: 'user',
+      content: '回复用中文',
+    })
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'bootstrap',
+      caller: 'memory_agent',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: PROJECT_POSITION_ENTRY_KEY,
+          title: '项目定位',
+          body: '自动化工厂',
+          extra: { kind: 'fact', wrong: '未成文', right: '自动化工厂' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't-seed',
+            turn_seq: seedTurn.turnSeq,
+            ts: seedTurn.createdAt,
+          },
+        },
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: 'reply-lang',
+          title: '回复语言',
+          body: '默认中文回复',
+          extra: { kind: 'habit', severity: 'hard' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't-seed',
+            turn_seq: seedTurn.turnSeq,
+            ts: seedTurn.createdAt,
+          },
+        },
+      ],
+    })
+
+    // 1) 空草案轮次：reconcileL1 不应被调用
+    transcript.appendTurn('p1', 't-two', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '好的，继续',
+    })
+    const reconcileL1 = vi.fn(async () => '{"facts":[]}')
+    const pipeline1 = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({
+        consolidateL1: vi.fn(async () => '{"facts":[{"fact_id":"F1","about":"确认","kind":"momentary","ops":[]}]}'),
+        reconcileL1,
+      }),
+    })
+    const rEmpty = await pipeline1.consolidateL1({ projectId: 'p1', taskId: 't-two' })
+    expect(rEmpty.status).toBe('completed')
+    expect(reconcileL1).not.toHaveBeenCalled()
+
+    // 2) 非空草案轮次：第 1 步提出 add 草案，第 2 步对账为 changes，并试图对非草案 F1 夹带私货（应被拦截）
+    const prefTurn = transcript.appendTurn('p1', 't-two', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '我听不懂英文，所有回复必须简体中文短句',
+    })
+    const reconcileStep2 = vi.fn(async ({ draftFacts }) => {
+      expect(draftFacts).toHaveLength(1)
+      expect(draftFacts[0]!.fact_id).toBe(`F${prefTurn.turnSeq}`)
+      return JSON.stringify({
+        facts: [
+          {
+            fact_id: `F${prefTurn.turnSeq}`,
+            about: '回复语言',
+            kind: 'lasting',
+            ops: [
+              {
+                bucket: 'project-memory',
+                action: 'changes',
+                entry_key: 'reply-lang',
+                about: '回复语言',
+                existing_about: '回复语言',
+                title: '简体中文短句回复',
+                body: '所有回复一律使用简体中文短句。',
+                extra: { kind: 'habit', severity: 'hard' },
+                reason: '用户细化语言要求',
+              },
+            ],
+          },
+          {
+            fact_id: 'F999',
+            about: '越界夹带',
+            kind: 'lasting',
+            ops: [
+              {
+                bucket: 'project-memory',
+                action: 'add',
+                entry_key: 'hallucinated-key',
+                title: '凭空新增',
+                body: '不该落库',
+                extra: { kind: 'habit', severity: 'soft' },
+              },
+            ],
+          },
+        ],
+      })
+    })
+    const pipeline2 = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({
+        consolidateL1: vi.fn(async () =>
+          JSON.stringify({
+            facts: [
+              {
+                fact_id: `F${prefTurn.turnSeq}`,
+                about: '回复语言',
+                kind: 'lasting',
+                ops: [
+                  {
+                    bucket: 'project-memory',
+                    action: 'add',
+                    entry_key: 'chinese-only',
+                    title: '简体中文短句回复',
+                    body: '所有回复一律使用简体中文短句。',
+                    extra: { kind: 'habit', severity: 'hard' },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+        reconcileL1: reconcileStep2,
+      }),
+    })
+
+    const rTwo = await pipeline2.consolidateL1({ projectId: 'p1', taskId: 't-two' })
+    expect(rTwo.status).toBe('completed')
+    expect(reconcileStep2).toHaveBeenCalledOnce()
+
+    const active = store.listActiveEntries('L1', 'p1', 'project-memory')
+    expect(active.find((e) => e.entryKey === 'reply-lang')?.body).toBe('所有回复一律使用简体中文短句。')
+    expect(active.find((e) => e.entryKey === 'hallucinated-key')).toBeUndefined()
+  })
+
+  it('按需钻探：非初始化阶段第 1 步返回 need_context 时拉取上一轮工人发言补提再入库', async () => {
+    const seedTurn = transcript.appendTurn('p1', 't-seed', {
+      sessionId: 's0',
+      speakerRole: 'user',
+      content: '项目定位是自动化工厂',
+    })
+    store.commitBatch({
+      scope: 'L1',
+      project_id: 'p1',
+      trigger_source: 'bootstrap',
+      caller: 'memory_agent',
+      ops: [
+        {
+          op: 'add',
+          bucket: 'project-memory',
+          entry_key: PROJECT_POSITION_ENTRY_KEY,
+          title: '项目定位',
+          body: '自动化工厂',
+          extra: { kind: 'fact', wrong: '未成文', right: '自动化工厂' },
+          source_ref: {
+            kind: 'task_turn',
+            project_id: 'p1',
+            task_id: 't-seed',
+            turn_seq: seedTurn.turnSeq,
+            ts: seedTurn.createdAt,
+          },
+        },
+      ],
+    })
+
+    const workerTurn = transcript.appendTurn('p1', 't-drill', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'plan',
+      content: '我按「结论 / 风险 / 下一步」三段式模板汇报。',
+    })
+    const userTurn = transcript.appendTurn('p1', 't-drill', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '记住这个，以后都按这套来',
+    })
+
+    const callCandidates: string[][] = []
+    const consolidateL1 = vi.fn(async ({ candidates }) => {
+      callCandidates.push(candidates.map((c) => `${c.factId}:${c.role}`))
+      if (callCandidates.length === 1) {
+        return JSON.stringify({
+          facts: [{ fact_id: `F${userTurn.turnSeq}`, about: '汇报格式', kind: 'momentary', ops: [] }],
+          need_context: [`F${userTurn.turnSeq}`],
+        })
+      }
+      return JSON.stringify({
+        facts: [
+          {
+            fact_id: `F${userTurn.turnSeq}`,
+            about: '汇报格式',
+            kind: 'lasting',
+            ops: [
+              {
+                bucket: 'project-memory',
+                action: 'add',
+                entry_key: 'report-three-part',
+                title: '三段式汇报格式',
+                body: '每次汇报按「结论 / 风险 / 下一步」三段式输出。',
+                extra: { kind: 'habit', severity: 'hard' },
+              },
+            ],
+          },
+        ],
+      })
+    })
+    const reconcileL1 = vi.fn(async ({ draftFacts }) => JSON.stringify({ facts: draftFacts }))
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({ consolidateL1, reconcileL1 }),
+    })
+
+    const res = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't-drill' })
+    expect(res.status).toBe('completed')
+    expect(callCandidates).toEqual([
+      [`F${userTurn.turnSeq}:user`],
+      [`F${workerTurn.turnSeq}:context`, `F${userTurn.turnSeq}:user`],
+    ])
+    expect(reconcileL1).toHaveBeenCalledOnce()
+    expect(
+      store
+        .listActiveEntries('L1', 'p1', 'project-memory')
+        .find((e) => e.entryKey === 'report-three-part')?.body,
+    ).toBe('每次汇报按「结论 / 风险 / 下一步」三段式输出。')
+  })
+
   it('已有正式工作流时中途绝不触发 workflow 归纳，只在结单（task_close）时兜底扫一次', async () => {
     const initTurn = transcript.appendTurn('p1', 't-init', {
       sessionId: 's0',

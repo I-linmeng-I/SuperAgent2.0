@@ -404,7 +404,7 @@ export class MemoryMaintenancePipeline {
           continue
         }
 
-        const candidates = confirmedPriorContext(
+        const candidatesWithContext = confirmedPriorContext(
           chunk,
           this.transcriptReader,
           input.projectId,
@@ -420,12 +420,26 @@ export class MemoryMaintenancePipeline {
           ),
         )
         const allowedSourceRefKeys = new Set(
-          candidates.map((c) => serializeSourceRefKey(c.sourceRef)),
+          candidatesWithContext.map((c) => serializeSourceRefKey(c.sourceRef)),
         )
 
         const activePM = this.store.listActiveEntries('L1', input.projectId, 'project-memory')
         const activeAI = this.store.listActiveEntries('L2', undefined, 'auditor-identity')
         const remainingAdds = Math.max(0, maxAdds - addsUsed)
+
+        // 仅在初始化阶段（尚未确立 project-position 或显式 bootstrap）附带工人轮作上下文；
+        // 日常任务只传用户原话，彻底切断工人方案参数借壳入库。
+        const hasProjectPosition = activePM.some(
+          (entry) => entry.entryKey === PROJECT_POSITION_ENTRY_KEY,
+        )
+        const isBootstrapPhase = input.triggerSource === 'bootstrap' || !hasProjectPosition
+        const l1Candidates = isBootstrapPhase
+          ? candidatesWithContext
+          : chunk
+              .filter((turn) => turn.speakerRole === 'user')
+              .map((turn) =>
+                candidateFromTurn(turn, input.projectId, input.taskId, this.maxTurnChars),
+              )
 
         totalLlmCalls++
         let rawL1: string
@@ -434,7 +448,7 @@ export class MemoryMaintenancePipeline {
             projectId: input.projectId,
             activeProjectMemory: activePM,
             activeAuditorIdentity: activeAI,
-            candidates,
+            candidates: l1Candidates,
             maxAdds: remainingAdds,
             projectMemorySoftLimit: this.softLimits['project-memory'],
           })
@@ -463,11 +477,151 @@ export class MemoryMaintenancePipeline {
           }
         }
 
+        // 按需钻探：非初始化阶段若第 1 步模型对某些用户原话请求 need_context（明确长期/纠偏意图
+        // 但缺主语，如「记住这个」「以后都按这套来」），拉取对应轮次的上一轮工人发言补提一次。
+        let draftFacts = parsedL1.payload.facts.filter(
+          (fact) => fact.kind === 'lasting' && fact.ops.length > 0,
+        )
+        const needDrillIds =
+          !isBootstrapPhase && (parsedL1.payload.need_context?.length ?? 0) > 0
+            ? parsedL1.payload.need_context!
+            : []
+
+        if (needDrillIds.length > 0 && totalLlmCalls < maxLlmCalls) {
+          const needIdSet = new Set(needDrillIds)
+          const targetUserCandidates = l1Candidates.filter(
+            (c) => c.role === 'user' && needIdSet.has(c.factId),
+          )
+          const drillCandidates: CandidateFact[] = []
+          let foundPriorWorker = false
+          for (const userCand of targetUserCandidates) {
+            if (userCand.sourceRef.kind === 'task_turn') {
+              const turnSeq = userCand.sourceRef.turn_seq
+              const prev = this.transcriptReader
+                .getTurnWindow(input.projectId, input.taskId, turnSeq, 1)
+                .find((t) => t.turnSeq === turnSeq - 1)
+              if (prev?.speakerRole === 'worker') {
+                const ctxCand = candidateFromTurn(
+                  prev,
+                  input.projectId,
+                  input.taskId,
+                  this.maxTurnChars,
+                )
+                if (!drillCandidates.some((c) => c.factId === ctxCand.factId)) {
+                  drillCandidates.push(ctxCand)
+                }
+                foundPriorWorker = true
+              }
+            }
+            if (!drillCandidates.some((c) => c.factId === userCand.factId)) {
+              drillCandidates.push(userCand)
+            }
+          }
+
+          if (foundPriorWorker) {
+            totalLlmCalls++
+            try {
+              const rawDrill = await this.agent.consolidateL1({
+                projectId: input.projectId,
+                activeProjectMemory: activePM,
+                activeAuditorIdentity: activeAI,
+                candidates: drillCandidates,
+                maxAdds: remainingAdds,
+                projectMemorySoftLimit: this.softLimits['project-memory'],
+              })
+              const parsedDrill = parseFactVerdict(rawDrill)
+              if (parsedDrill.ok) {
+                const drilledLasting = parsedDrill.payload.facts.filter(
+                  (fact) =>
+                    needIdSet.has(fact.fact_id) &&
+                    fact.kind === 'lasting' &&
+                    fact.ops.length > 0,
+                )
+                if (drilledLasting.length > 0) {
+                  const byId = new Map(draftFacts.map((f) => [f.fact_id, f]))
+                  for (const item of drilledLasting) {
+                    byId.set(item.fact_id, item)
+                  }
+                  draftFacts = [...byId.values()]
+                }
+              } else {
+                console.warn(
+                  `[memory] consolidateL1 drill parse failed project=${input.projectId} task=${input.taskId}: ${parsedDrill.reason}`,
+                )
+              }
+            } catch (err) {
+              console.warn(
+                `[memory] consolidateL1 drill failed project=${input.projectId} task=${input.taskId}`,
+                err,
+              )
+            }
+          }
+        }
+
+        // 两阶段对账：第 1 步隔离旧库仅提取草案；草案非空且旧库存在条目（或含非 add 意图）时，
+        // 再进入第 2 步 reconcileL1 与活跃条目对账为 add / repeats / changes / ends。
+        let effectivePayload = { facts: draftFacts }
+
+        if (draftFacts.length === 0) {
+          effectivePayload = { facts: [] }
+        } else if (
+          typeof this.agent.reconcileL1 === 'function' &&
+          (activePM.length > 0 ||
+            activeAI.length > 0 ||
+            draftFacts.some((fact) => fact.ops.some((op) => op.action !== 'add'))) &&
+          totalLlmCalls < maxLlmCalls
+        ) {
+          totalLlmCalls++
+          let rawReconcile: string
+          try {
+            rawReconcile = await this.agent.reconcileL1({
+              projectId: input.projectId,
+              activeProjectMemory: activePM,
+              activeAuditorIdentity: activeAI,
+              candidates: l1Candidates,
+              draftFacts,
+              maxAdds: remainingAdds,
+              projectMemorySoftLimit: this.softLimits['project-memory'],
+            })
+          } catch (err) {
+            return {
+              status: 'failed',
+              llmCalls: totalLlmCalls,
+              appliedCount: totalApplied,
+              droppedCount: totalDropped,
+              watermarkSeq: currentSeq,
+              isolatedFailures,
+              reason: `LLM reconcileL1 failed: ${err instanceof Error ? err.message : String(err)}`,
+            }
+          }
+
+          const parsedReconcile = parseFactVerdict(rawReconcile)
+          if (!parsedReconcile.ok) {
+            return {
+              status: 'failed',
+              llmCalls: totalLlmCalls,
+              appliedCount: totalApplied,
+              droppedCount: totalDropped,
+              watermarkSeq: currentSeq,
+              isolatedFailures,
+              reason: parsedReconcile.reason,
+            }
+          }
+
+          // 代码层护栏：第 2 步只能裁决第 1 步已提取的 fact_id，禁止凭空加戏
+          const draftFactIds = new Set(draftFacts.map((fact) => fact.fact_id))
+          effectivePayload = {
+            facts: parsedReconcile.payload.facts.filter((fact) =>
+              draftFactIds.has(fact.fact_id),
+            ),
+          }
+        }
+
         const translatedL1 = translateVerdictsToOps({
           allowedBuckets: new Set<MemoryBucket>(['project-memory', 'auditor-identity']),
           activeEntries: [...activePM, ...activeAI],
-          candidates,
-          payload: parsedL1.payload,
+          candidates: l1Candidates,
+          payload: effectivePayload,
         })
         totalDropped += translatedL1.dropped.length
 
@@ -485,7 +639,7 @@ export class MemoryMaintenancePipeline {
 
         if (shouldCheckWorkflow && totalLlmCalls < maxLlmCalls) {
           ranWorkflowInLoop = true
-          const workflowCandidates = [...candidates].sort((a, b) => {
+          const workflowCandidates = [...candidatesWithContext].sort((a, b) => {
             if (a.sourceRef.kind !== 'task_turn' || b.sourceRef.kind !== 'task_turn') return 0
             return a.sourceRef.turn_seq - b.sourceRef.turn_seq
           })

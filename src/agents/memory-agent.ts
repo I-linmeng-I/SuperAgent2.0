@@ -6,12 +6,14 @@
  */
 
 import {
+  PROJECT_POSITION_ENTRY_KEY,
   formatCapacityHint,
   parseCompactBucket,
   parseDrillVerifyDecision,
   parseFactVerdict,
   type BareChatCompletion,
   type CandidateFact,
+  type FactVerdictItem,
   type MemoryAgentPort,
   type MemoryEntry,
 } from '../memory/index.js'
@@ -43,6 +45,10 @@ const FACTS_SHAPE = memoryShape({
           ops: { type: 'array', items: { type: 'object' } },
         },
       },
+    },
+    need_context: {
+      type: 'array',
+      items: { type: 'string' },
     },
   },
   required: ['facts'],
@@ -152,8 +158,51 @@ export function buildConsolidateL1Prompt(input: {
   maxAdds: number
   projectMemorySoftLimit: number
 }): string {
+  const hasProjectPosition = input.activeProjectMemory.some(
+    (entry) => entry.entryKey === PROJECT_POSITION_ENTRY_KEY,
+  )
+  const positionStatus = hasProjectPosition
+    ? '已存在（无需重复初始化）'
+    : '缺失（系统初始化闸门未放行：若候选已明确项目定位，必须立即输出 add entry_key="project-position"）'
+
   return [
-    '[本轮任务] mode=consolidate_l1',
+    '[本轮任务] mode=consolidate_l1（第 1 步：纯提取，故意不注入历史活跃条目以防示例污染）',
+    `[project-position 状态] ${positionStatus}`,
+    `[本轮 add 预算] 最多 ${input.maxAdds} 条`,
+    '[按需钻探] 若某条用户原话明确表达长期记忆/偏好/纠偏意图但缺少主语（如「记住这个」「以后都按这套来」「刚才那个不对，以后别这样」），可将其 fact_id 填入 need_context 数组，代码会拉取其上一轮工人发言补提；纯任务确认（「嗯」「行」「可以」「开工」）严禁填 need_context，直接判 momentary。',
+    '',
+    '<candidates>',
+    ...(input.candidates.length > 0 ? [renderCandidates(input.candidates)] : ['(空)']),
+    '</candidates>',
+    '',
+    '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约；bucket 仅限 project-memory 或 auditor-identity，严禁写 user-preferences 或 workflow；无需考虑旧库去重，若用户明确要求取消或修改旧习惯可输出 ends/changes 意图草案交由第 2 步对账；仅确需补上下文时附可选字段 need_context）。',
+  ].join('\n')
+}
+
+function renderDraftFacts(
+  draftFacts: readonly FactVerdictItem[],
+  candidates: readonly CandidateFact[],
+): string {
+  const byId = new Map(candidates.map((c) => [c.factId, c]))
+  return draftFacts
+    .map((fact) => {
+      const cand = byId.get(fact.fact_id)
+      const srcLine = cand ? `ts=${cand.ts} | 原话=${cand.text}` : '原话=(未附)'
+      return `- fact_id=${fact.fact_id} | about=${fact.about} | ${srcLine}\n  draft_ops=${JSON.stringify(fact.ops)}`
+    })
+    .join('\n')
+}
+
+export function buildReconcileL1Prompt(input: {
+  activeProjectMemory: readonly MemoryEntry[]
+  activeAuditorIdentity: readonly MemoryEntry[]
+  candidates: readonly CandidateFact[]
+  draftFacts: readonly FactVerdictItem[]
+  maxAdds: number
+  projectMemorySoftLimit: number
+}): string {
+  return [
+    '[本轮任务] mode=reconcile_l1（第 2 步：对账落库，严禁凭空新增 <draft_facts> 之外的条目）',
     `[容量] project-memory ${formatCapacityHint(input.activeProjectMemory.length, input.projectMemorySoftLimit)}`,
     `[本轮 add 预算] 最多 ${input.maxAdds} 条`,
     '',
@@ -169,11 +218,13 @@ export function buildConsolidateL1Prompt(input: {
       : ['(空)']),
     '</active_auditor_identity>',
     '',
-    '<candidates>',
-    ...(input.candidates.length > 0 ? [renderCandidates(input.candidates)] : ['(空)']),
-    '</candidates>',
+    '<draft_facts>',
+    ...(input.draftFacts.length > 0
+      ? [renderDraftFacts(input.draftFacts, input.candidates)]
+      : ['(空)']),
+    '</draft_facts>',
     '',
-    '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约）。',
+    '[输出] 只输出一个合法 JSON 对象（见 system 指令的 facts[] 契约；bucket 仅限 project-memory 或 auditor-identity；仅针对 <draft_facts> 中已列出的 fact_id 与活跃条目对账为 add / repeats / changes / ends，或在确认无需写入时改为 momentary；执行 changes 时必须重写 body，只写当前生效的新要求，彻底剥离草案中的旧值或「不用/不再」对比字样）。',
   ].join('\n')
 }
 
@@ -332,6 +383,17 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
   return {
     async consolidateL1(input) {
       const prompt = buildConsolidateL1Prompt(input)
+      const raw = await call(prompt)
+      return repairIfInvalid(
+        raw,
+        prompt,
+        FACTS_SHAPE,
+        (t) => parseFactVerdict(t),
+        '{"facts": [{"fact_id": "...", "action": "add|repeats|changes|ends|ignore", ...}]}',
+      )
+    },
+    async reconcileL1(input) {
+      const prompt = buildReconcileL1Prompt(input)
       const raw = await call(prompt)
       return repairIfInvalid(
         raw,

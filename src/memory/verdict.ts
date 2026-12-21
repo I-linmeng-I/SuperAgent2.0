@@ -188,7 +188,26 @@ export function parseFactVerdict(
     facts.push({ fact_id: factId, about, kind, ops })
   }
 
-  return { ok: true, payload: { facts } }
+  const needContextRaw = (parsed as Record<string, unknown>).need_context
+  const needContext: string[] = []
+  if (Array.isArray(needContextRaw)) {
+    const seen = new Set<string>()
+    for (const item of needContextRaw) {
+      if (typeof item !== 'string') continue
+      const id = item.trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      needContext.push(id)
+    }
+  }
+
+  return {
+    ok: true,
+    payload: {
+      facts,
+      ...(needContext.length > 0 ? { need_context: needContext } : {}),
+    },
+  }
 }
 
 export function parseCompactBucket(

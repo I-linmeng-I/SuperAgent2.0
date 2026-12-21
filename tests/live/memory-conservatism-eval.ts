@@ -596,34 +596,82 @@ async function main() {
       const batchResults = await Promise.all(
         batch.map(async (c) => {
           try {
-            const raw =
-              c.mode === 'consolidate_l1'
-                ? await agent.consolidateL1({
-                    projectId: 'mem-eval',
-                    activeProjectMemory: c.activeProjectMemory ?? [],
-                    activeAuditorIdentity: c.activeAuditorIdentity ?? [],
-                    candidates: c.candidates,
-                    maxAdds: 5,
-                    projectMemorySoftLimit: 20,
-                  })
-                : await agent.rollupL2({
-                    projectId: 'mem-eval',
-                    activeUserPreferences: c.activeUserPreferences ?? [],
-                    candidates: c.candidates,
-                    maxAdds: 5,
-                    userPreferencesSoftLimit: 20,
-                  })
-            const parsed = parseFactVerdict(raw)
-            if (!parsed.ok) {
-              return {
-                id: c.id,
-                group: c.group,
-                desc: c.desc,
-                pass: false,
-                detail: `PARSE_ERR: ${parsed.reason} | raw=${raw.slice(0, 200)}`,
+            let finalPayload: FactVerdictPayload
+            if (c.mode === 'consolidate_l1') {
+              const activePM = c.activeProjectMemory ?? []
+              const activeAI = c.activeAuditorIdentity ?? []
+              const raw1 = await agent.consolidateL1({
+                projectId: 'mem-eval',
+                activeProjectMemory: activePM,
+                activeAuditorIdentity: activeAI,
+                candidates: c.candidates,
+                maxAdds: 5,
+                projectMemorySoftLimit: 20,
+              })
+              const parsed1 = parseFactVerdict(raw1)
+              if (!parsed1.ok) {
+                return {
+                  id: c.id,
+                  group: c.group,
+                  desc: c.desc,
+                  pass: false,
+                  detail: `PARSE_ERR(step1): ${parsed1.reason} | raw=${raw1.slice(0, 200)}`,
+                }
               }
+              const draftFacts = parsed1.payload.facts.filter(
+                (f) => f.kind === 'lasting' && f.ops.length > 0,
+              )
+              if (
+                draftFacts.length > 0 &&
+                agent.reconcileL1 &&
+                (activePM.length > 0 ||
+                  activeAI.length > 0 ||
+                  draftFacts.some((f) => f.ops.some((op) => op.action !== 'add')))
+              ) {
+                const raw2 = await agent.reconcileL1({
+                  projectId: 'mem-eval',
+                  activeProjectMemory: activePM,
+                  activeAuditorIdentity: activeAI,
+                  candidates: c.candidates,
+                  draftFacts,
+                  maxAdds: 5,
+                  projectMemorySoftLimit: 20,
+                })
+                const parsed2 = parseFactVerdict(raw2)
+                if (!parsed2.ok) {
+                  return {
+                    id: c.id,
+                    group: c.group,
+                    desc: c.desc,
+                    pass: false,
+                    detail: `PARSE_ERR(step2): ${parsed2.reason} | raw=${raw2.slice(0, 200)}`,
+                  }
+                }
+                finalPayload = parsed2.payload
+              } else {
+                finalPayload = parsed1.payload
+              }
+            } else {
+              const raw = await agent.rollupL2({
+                projectId: 'mem-eval',
+                activeUserPreferences: c.activeUserPreferences ?? [],
+                candidates: c.candidates,
+                maxAdds: 5,
+                userPreferencesSoftLimit: 20,
+              })
+              const parsed = parseFactVerdict(raw)
+              if (!parsed.ok) {
+                return {
+                  id: c.id,
+                  group: c.group,
+                  desc: c.desc,
+                  pass: false,
+                  detail: `PARSE_ERR: ${parsed.reason} | raw=${raw.slice(0, 200)}`,
+                }
+              }
+              finalPayload = parsed.payload
             }
-            const verdict = c.check(parsed.payload)
+            const verdict = c.check(finalPayload)
             return { id: c.id, group: c.group, desc: c.desc, ...verdict }
           } catch (err) {
             return {

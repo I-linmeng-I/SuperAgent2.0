@@ -7,6 +7,7 @@ import {
   buildCompactBucketPrompt,
   buildConsolidateL1Prompt,
   buildConsolidateWorkflowPrompt,
+  buildReconcileL1Prompt,
   buildRollupL2Prompt,
   createMemoryAgent,
 } from '../../src/agents/memory-agent.js'
@@ -46,7 +47,7 @@ function entry(
 }
 
 describe('memory-agent v2 提示词投影与调用契约', () => {
-  it('consolidateL1 投影 project-memory 与 auditor-identity，并区分 user 与 context 候选', () => {
+  it('consolidateL1 第 1 步纯提取不注入旧库正文，仅输出 project-position 状态与候选', () => {
     const candidates: CandidateFact[] = [
       {
         factId: 'F1',
@@ -83,9 +84,63 @@ describe('memory-agent v2 提示词投影与调用契约', () => {
     })
 
     expect(prompt).toContain('mode=consolidate_l1')
-    expect(prompt).toContain('kind=fact, wrong=项目定位尚未成文, right=自动化工厂')
-    expect(prompt).toContain('no-nitpick | 文案微调不打回')
+    expect(prompt).toContain('[project-position 状态] 已存在')
+    expect(prompt).not.toContain('<active_project_memory>')
+    expect(prompt).not.toContain('<active_auditor_identity>')
+    expect(prompt).not.toContain('no-nitpick | 文案微调不打回')
     expect(prompt).toContain('[worker·仅作上下文参照]')
+    expect(prompt).toContain('fact_id=F2')
+  })
+
+  it('reconcileL1 第 2 步对账注入活跃条目与第 1 步草案', () => {
+    const prompt = buildReconcileL1Prompt({
+      activeProjectMemory: [
+        entry('project-memory', 'reply-lang', '回复语言', '默认中文回复', {
+          kind: 'habit',
+          severity: 'hard',
+        }),
+      ],
+      activeAuditorIdentity: [
+        entry('auditor-identity', 'no-nitpick', '文案微调不打回', '纯文案不打回', {
+          kind: 'calibration',
+        }),
+      ],
+      candidates: [
+        {
+          factId: 'F2',
+          text: '以后所有回复一律简体中文短句',
+          ts: '2026-12-03T10:01:00.000Z',
+          role: 'user',
+          sourceRef: { ...BASE_REF, turn_seq: 2, ts: '2026-12-03T10:01:00.000Z' },
+        },
+      ],
+      draftFacts: [
+        {
+          fact_id: 'F2',
+          about: '回复语言',
+          kind: 'lasting',
+          ops: [
+            {
+              bucket: 'project-memory',
+              action: 'add',
+              entry_key: 'reply-style',
+              title: '简体中文短句',
+              body: '所有回复使用简体中文短句',
+              extra: { kind: 'habit', severity: 'hard' },
+            },
+          ],
+        },
+      ],
+      maxAdds: 5,
+      projectMemorySoftLimit: 50,
+    })
+
+    expect(prompt).toContain('mode=reconcile_l1')
+    expect(prompt).toContain('<active_project_memory>')
+    expect(prompt).toContain('reply-lang | 回复语言')
+    expect(prompt).toContain('<active_auditor_identity>')
+    expect(prompt).toContain('no-nitpick | 文案微调不打回')
+    expect(prompt).toContain('<draft_facts>')
     expect(prompt).toContain('fact_id=F2')
   })
 

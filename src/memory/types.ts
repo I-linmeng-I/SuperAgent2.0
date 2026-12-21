@@ -335,6 +335,12 @@ export interface FactVerdictItem {
 
 export interface FactVerdictPayload {
   facts: FactVerdictItem[]
+  /**
+   * 仅 `consolidate_l1` 非初始化第 1 步可用：当用户原话明确表达长期记忆/偏好/纠偏意图
+   * 但缺主语（如「记住这个」「以后都按这套来」）时，填入对应 `fact_id`，由代码拉取紧邻
+   * 上一轮工人发言补提一次。
+   */
+  need_context?: string[]
 }
 
 /** 模式 4：整桶整理输出（`compact_bucket`） */
@@ -378,9 +384,10 @@ export interface CandidateFact {
   extraSummary?: string
 }
 
-/** 四种清晰模式 */
+/** 五种清晰模式（L1 归纳拆为纯提取 consolidate_l1 + 对账 reconcile_l1 两阶段） */
 export type MemoryAgentMode =
   | 'consolidate_l1'
+  | 'reconcile_l1'
   | 'consolidate_workflow'
   | 'rollup_l2'
   | 'compact_bucket'
@@ -417,6 +424,20 @@ export interface MemoryAgentPort {
     activeProjectMemory: readonly MemoryEntry[]
     activeAuditorIdentity: readonly MemoryEntry[]
     candidates: readonly CandidateFact[]
+    maxAdds: number
+    projectMemorySoftLimit: number
+  }): Promise<string>
+
+  /**
+   * L1 两阶段对账（可选）：接收第 1 步纯提取产出的非空草案与当前活跃条目，
+   * 仅负责将草案与旧库对账为 add / repeats / changes / ends（或放弃为 momentary）。
+   */
+  reconcileL1?(input: {
+    projectId: string
+    activeProjectMemory: readonly MemoryEntry[]
+    activeAuditorIdentity: readonly MemoryEntry[]
+    candidates: readonly CandidateFact[]
+    draftFacts: readonly FactVerdictItem[]
     maxAdds: number
     projectMemorySoftLimit: number
   }): Promise<string>
