@@ -91,9 +91,10 @@ export type MergeCommitResult =
  * `.DS_Store` 被系统改写等），git 拒绝合并 —— 不是内容冲突，也不是基线脏。
  * 上层先 `commitWorktree` 落盘再重试；仍脏说明有进程在持续写盘，如实报错。
  */
-export type MergeBaseResult =
+export type MergeBaseResult = (
   | Exclude<MergeProbe, { status: 'blocked' }>
   | { status: 'worktree-dirty'; files: string[]; detail: string }
+) & { remoteUnpulled?: number }
 
 export interface GitPort {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
@@ -105,6 +106,8 @@ export interface GitPort {
     taskId: string,
     baseBranch: string,
   ): Promise<MergeBaseResult>
+  /** 远端 base 上本地还没拉取的提交数（只 fetch 探测，不合并）；无 origin 返回 0 */
+  remoteUnpulledCount(projectId: string, baseBranch: string): Promise<number>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   /**
    * 原子合并任务分支。

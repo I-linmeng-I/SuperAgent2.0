@@ -183,6 +183,18 @@ describe('CLOSE 初始化任务结单', () => {
     expect(h.closeTask).not.toHaveBeenCalled()
   })
 
+  it('CLOSE-12 基线远端有未拉取提交：普通合并卡提醒用户自行处理', async () => {
+    const h = makeInboundHarness({
+      decisions: [decisionFixture({ verdict: 'PASS', to_agent: null })],
+    })
+    h.git.remoteUnpulledCount.mockResolvedValueOnce(3)
+
+    await continueTask(h.deps, msg(), TASK, '做完了')
+
+    const card = h.notify.sendMergeCard.mock.calls[0]?.[0] as { warnings?: string[] }
+    expect(card.warnings?.[0]).toContain('基线分支 `main` 有 3 个远端未拉取提交')
+  })
+
   it('CLOSE-08 普通任务仍走合并卡片，不直接关任务', async () => {
     const h = makeInboundHarness({
       decisions: [decisionFixture({ verdict: 'PASS', to_agent: null })],

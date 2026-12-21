@@ -286,7 +286,7 @@ data/
 
 | 文件 | 实现内容 | 边界 |
 | --- | --- | --- |
-| `index.ts` | git 层的全部业务：任务分支命名 `task/<taskId>`、`addWorktree` / `removeWorktree`、`commitWorktree`、合并预演 `probeMerge`、把主线拉进 worktree `mergeBaseIntoWorktree`、审批后的 `commitMerge` / 驳回时 `abortMerge`、改动清单 `listChangedFiles` / `diffNumstat`、`createGitPort`（`GitPort` 的生产实现）、仓库体检 `checkRepoReady` / `inspectRepo`、**非 git 目录自动 `initRepo`** | 冲突解法不自己决定；合并一律本地，不走 PR |
+| `index.ts` | git 层的全部业务：任务分支命名 `task/<taskId>`、`addWorktree` / `removeWorktree`、`commitWorktree`、合并预演 `probeMerge`、把本地基线拉进 worktree `mergeBaseIntoWorktree`（远端未拉取提交只检测提示 `countRemoteUnpulled`）、审批后的 `commitMerge` / 驳回时 `abortMerge`、改动清单 `listChangedFiles` / `diffNumstat`、`createGitPort`（`GitPort` 的生产实现）、仓库体检 `checkRepoReady` / `inspectRepo`、**非 git 目录自动 `initRepo`** | 冲突解法不自己决定；合并一律本地，不走 PR |
 | `snapshot.ts` | 工作区快照与回退：`createWorktreeSnapshot` / `restoreWorktreeSnapshot`，另有一轮一份的 `saveRoundSnapshot` / `readRoundSnapshot` / `clearRoundSnapshot` / `restoreLatestSnapshot` | 纯 git，执行层中立 |
 | `reap.ts` | `reapProcessesUnder`：删 worktree 前按目录回收残留进程（Windows 文件占用兜底） | 只杀该目录下的进程 |
 
