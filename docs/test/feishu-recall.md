@@ -21,7 +21,7 @@
 | `tests/flows/notify-delivery.test.ts` | NOTIFY-SRC-01..03 | `sourceId` 从 Notifier 透传到 `sendToTask` / `askUser`；服务卡固定带 `service-card:<handoffSeq>` | 已验证 |
 | `tests/flows/service-card-delivery.test.ts` | SVC-NOTIFY-01 | 服务卡原料交给通信层时带 `sourceId = service-card:<handoffSeq>`（撤回时识别服务卡） | 已验证 |
 | `tests/panel/help.test.ts` | PANEL-HELP | 面板 `/help` 与飞书 `/help` 都能看到 `/stop` 的停止本轮输出说明、`/undo` 的撤回输出说明、`/回退`、`/撤回` 别名，以及蓝色停止 / 红色撤回的按钮说明 | 已验证 |
-| `tests/flows/interjection.test.ts` | ORC-STEER-01..04 | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并、不改写已有用户轮次；已 stop 的同一工人会话不重复 stop、直接正常发送；空闲 / 审计在跑不触碰；带附件与末尾工人轮次同样先 stop 再发送；stop 后发送直接进原角色块（`current_agent` 对应工人会话），不经过 router / planner 路由，planner 仅在该棒输出后常规审计 | 已验证 |
+| `tests/flows/interjection.test.ts` | ORC-STEER-01..04、06 | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并、不改写已有用户轮次；已 stop 的同一工人会话不重复 stop、直接正常发送；空闲 / 审计在跑不触碰；带附件与末尾工人轮次同样先 stop 再发送；stop 后发送直接进原角色块（`current_agent` 对应工人会话），不经过 router / planner 路由，planner 仅在该棒输出后常规审计；话题外消息被 router attach 到已有任务时同样先 stop 再发送，不排队等当前轮跑完 | 已验证 |
 | `tests/flows/planner-format-retry.test.ts` | ABORT-01 | planner 被 `/stop` 中止（`code='aborted'`）不重试、不摘回退点，原样上抛 | 已验证 |
 | `tests/harness/factory-and-router.test.ts` | wasStopped | `abort()` 后标记该会话已停止；轮次结束不清除；下一轮 `run()` 开始时自动清除 | 已验证 |
 | `tests/harness/codex/session-and-client.test.ts` | CODEX-ABORT | `abort()` 后 `send()` 统一以 `aborted` 结束：子进程 SIGTERM 退出或事件流提前正常收尾都归一为 `aborted`（全 harness 一致） | 已验证 |
@@ -54,13 +54,13 @@ Test Files  7 passed (7)
 tests/flows/planner-format-retry.test.ts     7 passed
 tests/harness/factory-and-router.test.ts     4 passed
 tests/flows/stop-undo-recall.test.ts        20 passed
-tests/flows/interjection.test.ts             8 passed
+tests/flows/interjection.test.ts            11 passed
 tests/flows/stop-rewind.test.ts             21 passed
 tests/harness/codex/session-and-client.test.ts 10 passed
 tests/harness/zcode/transport-and-session.test.ts  6 passed
 
 Test Files  7 passed (7)
-     Tests  76 passed (76)
+     Tests  79 passed (79)
 ```
 
 最新全量离线回归（`tests/agents tests/cli tests/config tests/domain tests/flows tests/git tests/harness tests/lark tests/memory tests/panel tests/session tests/update tests/log`）：175 个测试文件、1734 条通过 + 1 条跳过（共 1735 条）。
@@ -107,7 +107,7 @@ abort 后 runtime.progress=undefined
 
 结论：真实 harness 上 `abort()` 本身生效（3ms 返回、runWorker 6ms 内以 `aborted` 结束、之后不再写文件），且停止后同一会话发新消息正常回复。此前「`/stop` 貌似没有作用」的根因在编排层：planner 审计的格式重试把 `code='aborted'` 当成格式错误又重试了一轮（`src/flows/worker-report.ts` 的 `auditRound` 已改为直接上抛）。
 
-关于插话：按用户 2026-12-16 纠正，**不存在「撤回 + 合并重发」**。同一工人会话仍在思考时用户插话 = 先执行与 `/stop` 相同的中止，再把新消息当普通消息直接发送；已 stop（`wasStopped`）则直接正常发送。不回退会话/文件、不撤回消息、不改写已有 `raw_turns`。三个 harness 的 `abort()` 契约统一为「中止后 `send()` 立即以 `HarnessError('aborted')` 结束」：Copilot 已由真实探针实测，Codex 用 `activeAborted` 标记归一 SIGTERM/事件流收尾，ZCode 由 `abort()` 直接 reject `activeTurn`。测试由 `ABORT-01` / `ORC-STEER-01..03` / `CODEX-ABORT` / `ZCODE-ABORT` 钉住。
+关于插话：按用户 2026-12-16 纠正，**不存在「撤回 + 合并重发」**。同一工人会话仍在思考时用户插话 = 先执行与 `/stop` 相同的中止，再把新消息当普通消息直接发送；已 stop（`wasStopped`）则直接正常发送。不回退会话/文件、不撤回消息、不改写已有 `raw_turns`。三个 harness 的 `abort()` 契约统一为「中止后 `send()` 立即以 `HarnessError('aborted')` 结束」：Copilot 已由真实探针实测，Codex 用 `activeAborted` 标记归一 SIGTERM/事件流收尾，ZCode 由 `abort()` 直接 reject `activeTurn`。测试由 `ABORT-01` / `ORC-STEER-01..03、06` / `CODEX-ABORT` / `ZCODE-ABORT` 钉住。
 
 ## 真实飞书实测（`tests/live/recall-probe.ts`）
 

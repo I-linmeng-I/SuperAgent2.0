@@ -509,7 +509,7 @@ interface TranscriptPort {
 
 **与 `/stop` 全 harness 一致。** 发送前停止与 `/stop` 调用同一个 `runtime.abort(workerKey)`，三个 harness 的 `abort()` 契约一致：中止返回后，在跑的 `send()` 立即以 `HarnessError('aborted')` 结束、`run()` 的 `finally` 清掉 `running`。Copilot 由 SDK abort 抛出 aborted；Codex 用 `activeAborted` 显式标记，把子进程 SIGTERM 退出或事件流提前收尾都归一为 aborted；ZCode 的 `abort()` 直接 reject 在跑的 `activeTurn` 并发送 `session/stop`，不依赖服务端是否回发 cancelled 事件。真实 harness 探针 `tests/live/stop-probe.ts`（STOP-LIVE-01..03）实测 Copilot 上 abort 4ms 返回、runWorker 7ms 内以 aborted 结束、之后不再写文件。
 
-实现：`src/flows/inbound.ts` 的 `stopThinkingWorkerBeforeSend`，接线在 `handleInbound`（初始化任务与普通任务两条路同一处）。「已 stop」状态由 `RuntimeRouter.wasStopped(sessionKey)` 提供（`abort()` 先标记再发中止请求，新轮次 `run()` 开始时清除；`src/harness/router.ts`），`multiRuntime` 按项目分发。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..03）、`tests/flows/planner-format-retry.test.ts`（ABORT-01）、`tests/harness/factory-and-router.test.ts`（wasStopped 生命周期）、`tests/harness/codex/session-and-client.test.ts`（Codex abort 归一为 aborted）、`tests/harness/zcode/transport-and-session.test.ts`（ZCode abort 立即 aborted）。
+实现：`src/flows/inbound.ts` 的 `stopThinkingWorkerBeforeSend`，接线在 `handleInbound` 的三条发送路径（初始化任务、话题内普通任务、话题外经 router attach 到已有任务）。「已 stop」状态由 `RuntimeRouter.wasStopped(sessionKey)` 提供（`abort()` 先标记再发中止请求，新轮次 `run()` 开始时清除；`src/harness/router.ts`），`multiRuntime` 按项目分发。测试：`tests/flows/interjection.test.ts`（ORC-STEER-01..03、06）、`tests/flows/planner-format-retry.test.ts`（ABORT-01）、`tests/harness/factory-and-router.test.ts`（wasStopped 生命周期）、`tests/harness/codex/session-and-client.test.ts`（Codex abort 归一为 aborted）、`tests/harness/zcode/transport-and-session.test.ts`（ZCode abort 立即 aborted）。
 
 ### 4.2 `/reset`：重开整个任务（用户要求新增）
 
@@ -1637,6 +1637,7 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-STOP-SEP`     | `/stop` 只中止在跑的工人/审计轮次（停止本轮输出），不调用 rewind、不还原文件、不撤回消息、不停服务；`/undo` 才走完整回退+撤回（`tests/flows/stop-undo-recall.test.ts`） |
 | `ORC-STEER-01..03` | 工人轮仍在思考时插话：先 stop（与 `/stop` 同一动作）再直接发送新消息，不回退/不撤回/不合并；已 stop 的同一工人会话不再重复 stop，直接正常发送；空闲 / 审计在跑不触碰（`tests/flows/interjection.test.ts`） |
 | `ORC-STEER-04`     | `/stop` 后的发送直接进原角色块（`current_agent` 对应的 `worker:` 会话），不经过 router / planner 路由；planner 只在该棒输出后常规审计（`tests/flows/interjection.test.ts`） |
+| `ORC-STEER-06`     | 话题外消息经 router attach 到已有任务时，同样先做插话检测（工人轮仍在思考先 stop 再发送），不排队等当前轮跑完（`tests/flows/interjection.test.ts`） |
 | `ORC-CMD-12`       | `/delete`（别名 `/删除`；旧 `/reject` `/驳回` 兼容）是任务级独立指令：话题外报作用域违规、不猜任务；话题内落到共享结算 delete，任务已删除 / 未装配如实回复（`tests/flows/reject-command.test.ts`） |
 | `ORC-UNDO-01`      | `/undo` 回退后按本棒快照时间撤回本轮消息，并排除自己的回执                                                     |
 | `ORC-UNDO-02`      | 撤回部分失败 / 抛错 / 未接入 / 拿不到本轮起点都不推翻回退结论，如实报数                                          |

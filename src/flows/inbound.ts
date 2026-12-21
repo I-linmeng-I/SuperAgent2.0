@@ -921,6 +921,8 @@ export async function handleInbound(
   const validTaskIds = new Set(snapshotList.map((e) => e.entryKey))
   if (decision.decision === 'attach' && decision.task_id && validTaskIds.has(decision.task_id)) {
     const taskId = decision.task_id
+    // 与话题内消息同一规则：工人轮仍在思考时先 stop（与 `/stop` 同一动作），再直接发送。
+    await stopThinkingWorkerBeforeSend(deps, msg, taskId)
     // 话题外发的消息要在旧任务话题内复述一条，否则用户看不到上下文（逐字投递，零改写）
     await deps.taskTopic.relay({ projectId: msg.projectId, taskId, text: msg.text })
     // 暂存附件原子迁入目标任务目录并入账，再刷新当轮附件路径（ORC-IN-04）
