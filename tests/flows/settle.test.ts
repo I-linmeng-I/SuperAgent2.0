@@ -638,6 +638,47 @@ describe('SETTLE-08 提交信息用任务标题与已完成事项（2026-12-07�
   })
 })
 
+describe('SETTLE-11 基线远端有未拉取提交：只提示不自动拉取（2026-12-21）', () => {
+  it('合并卡提醒区带上远端未拉取提示', async () => {
+    const { harness, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree.mockResolvedValueOnce({
+      status: 'clean',
+      remoteUnpulled: 2,
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'card',
+      sourceId: 'om_card',
+    })
+
+    expect(result.status).toBe('card')
+    const card = harness.notify.sendMergeCard.mock.calls[0]?.[0] as { warnings?: string[] }
+    expect(card.warnings?.[0]).toContain('基线分支 `main` 有 2 个远端未拉取提交')
+    expect(card.warnings?.[0]).toContain('请自行在原始仓库拉取')
+  })
+
+  it('直达合并成功也把远端未拉取提示写进回执', async () => {
+    const { harness, settle } = fixture()
+    harness.git.mergeBaseIntoWorktree.mockResolvedValueOnce({
+      status: 'clean',
+      remoteUnpulled: 1,
+    })
+
+    const result = await settle({
+      projectId: PROJECT,
+      taskId: TASK,
+      mode: 'approve',
+      sourceId: 'panel:approve',
+      operatorId: 'u1',
+    })
+
+    expect(result.status).toBe('merged')
+    expect(result.message).toContain('基线分支 `main` 有 1 个远端未拉取提交')
+  })
+})
+
 describe('SETTLE-09 门禁只提醒不拦路：失败照样出合并卡（2026-12-12）', () => {
   const VIOLATING = {
     status: 'fail' as const,

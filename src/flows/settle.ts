@@ -1,4 +1,5 @@
 import type { GateResultSummary } from './gate.js'
+import { remoteUnpulledWarning } from '../domain/baseline.js'
 import { isOrchestrationFile } from '../domain/orchestration-files.js'
 import { readArtifactsFile, removeArtifactsFile } from './artifacts-file.js'
 import {
@@ -322,6 +323,8 @@ export function createSettleTask(
     const startedAt = Date.now()
     /** 回退失败不阻断结算，但要带到合并卡上（用户自己决定合不合） */
     const warnings: string[] = []
+    /** 基线远端有未拉取提交的数目（>0 时明确提示用户自己处理） */
+    let remoteUnpulled = 0
     try {
       // abort 必须立即执行，不能排在 director 的长任务后面；但也不能无限等 —— 僵死时
       // 与 `/stop` 一样超时后继续（回退结果会如实反映在卡上）。
@@ -424,8 +427,17 @@ export function createSettleTask(
         const alignWithBase = async (
           fallbackFiles: readonly string[],
         ): Promise<SettleTaskResult | undefined> => {
-          const merge = () =>
-            deps.git.mergeBaseIntoWorktree(input.projectId, input.taskId, baseBranch)
+          const merge = async () => {
+            const result = await deps.git.mergeBaseIntoWorktree(
+              input.projectId,
+              input.taskId,
+              baseBranch,
+            )
+            if (typeof result.remoteUnpulled === 'number' && result.remoteUnpulled > remoteUnpulled) {
+              remoteUnpulled = result.remoteUnpulled
+            }
+            return result
+          }
           let aligned = await merge()
           if (aligned.status === 'worktree-dirty') {
             // 提交与合并之间又冒出新文件（工人后台进程、编辑器写盘）→ 再落盘一次。
@@ -508,8 +520,18 @@ export function createSettleTask(
           const result = await finishDecision(deps, input, commitMessage)
           if (result.status === 'merged') {
             await deliverArtifacts(deps, input.projectId, input.taskId, artifacts)
+            if (remoteUnpulled > 0) {
+              return {
+                ...result,
+                message: `${result.message}\n${remoteUnpulledWarning(baseBranch, remoteUnpulled)}`,
+              }
+            }
           }
           return result
+        }
+
+        if (remoteUnpulled > 0) {
+          warnings.unshift(remoteUnpulledWarning(baseBranch, remoteUnpulled))
         }
 
         await deps.notify.sendMergeCard({

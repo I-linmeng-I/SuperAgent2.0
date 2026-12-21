@@ -258,6 +258,103 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
       mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
     ).resolves.toEqual({ status: 'conflict', files: ['file.txt'] })
   })
+
+  it('远端有未拉取提交时不自动合入 worktree，只返回 remoteUnpulled 计数', async () => {
+    const { root, repoPath, worktree } = await fixture()
+    const origin = join(root, 'origin.git')
+    await git(root, 'clone', '--bare', repoPath, origin)
+    await git(repoPath, 'remote', 'add', 'origin', origin)
+    const other = join(root, 'other')
+    await git(root, 'clone', origin, other)
+    await git(other, 'config', 'user.email', 'tests@example.invalid')
+    await git(other, 'config', 'user.name', 'SuperAgent Tests')
+    await writeFile(join(other, 'remote.txt'), 'remote\n')
+    await commitAll(other, 'remote adds file')
+    await git(other, 'push', 'origin', 'main')
+    await writeFile(join(worktree, 'task.txt'), 'task\n')
+    await commitAll(worktree, 'task work')
+
+    await expect(
+      mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
+    ).resolves.toEqual({ status: 'up-to-date', remoteUnpulled: 1 })
+    // 远端提交没有自动合进任务分支
+    expect(await git(worktree, 'ls-files')).not.toContain('remote.txt')
+
+    await expect(probeMerge(runner, { repoPath, branch: taskBranch('t1') })).resolves.toEqual({
+      status: 'clean',
+    })
+    await expect(
+      commitMerge(runner, { repoPath, branch: taskBranch('t1'), message: 'merge t1' }),
+    ).resolves.toEqual({ status: 'merged' })
+    // 原仓库本地基线也仍没有远端提交里的文件（由用户自行拉取）
+    expect(await git(repoPath, 'ls-files')).not.toContain('remote.txt')
+  })
+
+  it('本地落后远端且远端改到同一文件：只对齐本地基线，远端冲突留给用户拉取时处理', async () => {
+    const { root, repoPath, worktree } = await fixture()
+    const origin = join(root, 'origin.git')
+    await git(root, 'clone', '--bare', repoPath, origin)
+    await git(repoPath, 'remote', 'add', 'origin', origin)
+    const other = join(root, 'other')
+    await git(root, 'clone', origin, other)
+    await git(other, 'config', 'user.email', 'tests@example.invalid')
+    await git(other, 'config', 'user.name', 'SuperAgent Tests')
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    await writeFile(join(other, 'file.txt'), 'remote\n')
+    await commitAll(other, 'remote edits file')
+    await git(other, 'push', 'origin', 'main')
+
+    await expect(
+      mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
+    ).resolves.toEqual({ status: 'up-to-date', remoteUnpulled: 1 })
+    await expect(probeMerge(runner, { repoPath, branch: taskBranch('t1') })).resolves.toEqual({
+      status: 'clean',
+    })
+    await expect(
+      commitMerge(runner, { repoPath, branch: taskBranch('t1'), message: 'merge t1' }),
+    ).resolves.toEqual({ status: 'merged' })
+    expect(await git(repoPath, 'show', 'HEAD:file.txt')).toBe('task')
+  })
+
+  it('本地与远端分叉且本地基线在任务创建后前进：冲突回到对齐阶段，不再永久卡死', async () => {
+    const { root, repoPath, worktree } = await fixture()
+    const origin = join(root, 'origin.git')
+    await git(root, 'clone', '--bare', repoPath, origin)
+    await git(repoPath, 'remote', 'add', 'origin', origin)
+    const other = join(root, 'other')
+    await git(root, 'clone', origin, other)
+    await git(other, 'config', 'user.email', 'tests@example.invalid')
+    await git(other, 'config', 'user.name', 'SuperAgent Tests')
+    await writeFile(join(other, 'remote.txt'), 'remote\n')
+    await commitAll(other, 'remote adds file')
+    await git(other, 'push', 'origin', 'main')
+
+    // 任务从旧本地 main 切出并修改 file.txt
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await commitAll(worktree, 'task edits file')
+    // 任务建好后本地 main 前进（另一任务合并 / 本地提交），与远端分叉
+    await writeFile(join(repoPath, 'file.txt'), 'local-main-newer\n')
+    await commitAll(repoPath, 'local main advanced')
+
+    await expect(
+      mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
+    ).resolves.toEqual({ status: 'conflict', files: ['file.txt'], remoteUnpulled: 1 })
+    await writeFile(join(worktree, 'file.txt'), 'task+local\n')
+    await git(worktree, 'add', '-A')
+    await expect(
+      mergeBaseIntoWorktree(runner, { repoPath, worktree, baseBranch: 'main' }),
+    ).resolves.toEqual({ status: 'clean', remoteUnpulled: 1 })
+    await expect(commitWorktree(runner, { worktree, message: 'align local base' })).resolves.toBe(
+      true,
+    )
+    await expect(probeMerge(runner, { repoPath, branch: taskBranch('t1') })).resolves.toEqual({
+      status: 'clean',
+    })
+    await expect(
+      commitMerge(runner, { repoPath, branch: taskBranch('t1'), message: 'merge t1' }),
+    ).resolves.toEqual({ status: 'merged' })
+  })
 })
 
 describe('commitWorktree / runner 的失败可见性（真实临时仓库）', () => {

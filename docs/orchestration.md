@@ -1251,6 +1251,18 @@ planner 的 `merge` 覆盖不掉它。卡片点回时在**查副作用账之前*
 `tests/lark/merge-card.test.ts`（`MERGE-CARD-09`）、`tests/flows/settle.test.ts`（`SETTLE-10`）、
 `tests/flows/force-settle-command.test.ts`。
 
+**基线远端有未拉取提交 → 只提示，不替用户拉取/合并**（2026-12-21 定案）。最终 `probeMerge` /
+`commitMerge` 合进的是**本地** `baseBranch`，所以 `mergeBaseIntoWorktree` 对齐也恒用本地
+`baseBranch`：旧实现在本地与远端分叉时改合 `origin/<base>`，漏掉本地基线独有的提交，最终探针
+永远冲突、对齐又只返回 `up-to-date`，工人一次也拿不到可修的冲突（永久无法合并）。现在远端
+`origin/<base>` 有本地还没有的提交时，只 `fetch` 检测并在 `MergeBaseResult.remoteUnpulled`
+（或 `GitPort.remoteUnpulledCount`）里报数：合并卡 `warnings` 最前面挂一条「基线分支
+`<base>` 有 N 个远端未拉取提交（`origin/<base>`）…请自行在原始仓库拉取并处理可能的冲突」，
+面板 / `/submit` 直连合并成功时把同一句追加到回执 `message`；`settlePassedTask` 的普通合并卡
+同样带这条提示。不自动 pull、不自动合并远端提交。
+测试：`tests/git/merge-base-into-worktree.test.ts`（`GIT-REMOTE-01..03`）、
+`tests/flows/settle.test.ts`（`SETTLE-11a/11b`）、`tests/flows/task-closure.test.ts`（`CLOSE-12`）。
+
 **最终检查阶段的冲突也有工人修复轮**（2026-12-12）。同一份冲突，三条入口原先两种结果：
 飞书卡片点「批准」在 `probeMerge` 冲突时走 `reworkForConflict` 起修复轮，而面板「提交」与
 聊天 `/submit` 走共享 `settleTask`，在那里 `probeMerge` 冲突直接 `failed` ——
@@ -1695,7 +1707,8 @@ duplicate，消息永久丢失，而编排层以为已发。改成现在这个�
 | `ORC-CLOSE-11`   | **删除才是终态**：`/delete`（别名 `/删除`，旧 `/reject` `/驳回` 兼容）与面板「删除」走 `delete` 分支 → abortMerge → releaseSessions → removeWorktree → closeTask → 播报 → removeTaskBinding → 删任务目录；`closeTask` 使其脱离 active-tasks、绑定摘除后旧话题无法继续对话（`tests/flows/merge-decision.test.ts` MD-04/MD-10、`tests/flows/reject-command.test.ts`、`tests/panel/tasks.test.ts`）                                                                                                                                                                                                                                          |
 | `ORC-CLOSE-09`   | **`/force-settle` 只能回退「被中止的那一轮」**（2026-12-02 实机事故）。中止轮不落 `raw_turns`（轮次与 `rewind-point` 都在 `runWorkerRound` 返回后才写），用 `lastWorkerTurn` 算目标是**上一棒已完成轮**，`conversation-and-files` 回退会把那一棒的产出一起删掉 —— 随后门禁因文件消失而失败，`/force-settle` 表现为「不生效」。目标改从会话侧取：中止后 `listRewindPoints()` 的最后一点；与已完成轮记录的点相同（没有在飞的轮次）或无法确认新旧时**一步都不退**（`interruptedWorkerRoundRewindPoint`，`src/flows/inbound.ts`，`tests/flows/settle.test.ts` SETTLE-01）                                                                                                                              |
 | `ORC-COMMIT-01`  | **提交信息必须用「标题系统 + done 系统」**（2026-12-07 用户反馈「合并 commit 只有任务 ID 谁知道干了啥」，2026-12-18 起结单保留任务不再删）。工人分支提交与合并提交由 `flows/commit-message.ts` 统一拼装：首行章程 `title`（缺失退回 `body` 前 40 字，再退回 `任务 <taskId>`）、正文逐条列任务级 `progress.json` 的 `done`、末行 `任务：<taskId>`；合并提交加 `合并：` 前缀。`progress.json` 只在删除任务时删（结算「只发卡」与结单都不删，任务可继续对话），面板批准路径另经 `MergeDecisionInput.commitMessage` 透传（`tests/flows/commit-message.test.ts` COMMIT-MSG-01..03、`tests/flows/settle.test.ts` SETTLE-08、`tests/flows/merge-decision.test.ts` MD-12）                                                                                                      |
-| `ORC-MERGE-01`   | **对齐用的 ref 必须覆盖最终合并用的 ref**（2026-12-11 实机：`/force-settle` 回「最终合并检查仍有冲突」，工人从未被叫去修）。`mergeBaseIntoWorktree` 原先无条件合 `origin/<base>`，而 `probeMerge` / `commitMerge` 合的是**本地** base —— 本地 base 领先远端（未推送提交改到同一文件）时，正向对齐 `up-to-date` 零冲突、冲突只在最终检查阶段暴露，而那里**没有**工人修复轮，直接 `failed`。现在 fetch 后若 `origin/<base>` 是本地 base 的祖先（`merge-base --is-ancestor`），对齐改用本地 base，冲突回到正向对齐、进入 `runRepairRound`（`src/git/index.ts`、`tests/git/merge-base-into-worktree.test.ts`）；**并在 2026-12-12 补上最终检查阶段的修复轮**（`settle.ts` 的 `alignWithBase`：探针冲突时再对齐一次并复用同一修复轮），面板「提交」与 `/force-settle` 不再只报「最终合并检查仍有冲突」   |
+| `ORC-MERGE-01`   | **对齐 ref 恒为最终合并用的本地 base**（2026-12-11 实机：`/force-settle` 回「最终合并检查仍有冲突」，工人从未被叫去修；2026-12-21 收敛）。`probeMerge` / `commitMerge` 合的是**本地** `baseBranch`，`mergeBaseIntoWorktree` 便只对齐本地 `baseBranch`，不再改合 `origin/<base>`；冲突回到正向对齐、进入 `runRepairRound`。2026-12-12 补最终检查阶段的修复轮（`settle.ts` 的 `alignWithBase`：探针冲突时再对齐一次并复用同一修复轮）。2026-12-21 修分叉永久冲突：本地与远端分叉且本地 base 在任务创建后前进时，旧逻辑只合 `origin/<base>` → 永远 `up-to-date` + `probeMerge` 冲突；现对齐本地 base 后冲突在 worktree 修（`src/git/index.ts`、`tests/git/merge-base-into-worktree.test.ts` GIT-REMOTE-03） |
+| `ORC-MERGE-02`   | **远端未拉取提交只提示，不替用户拉取/合并**（2026-12-21 定案）：`countRemoteUnpulled` 只 `fetch` 探测 `git rev-list --count <base>..origin/<base>`，>0 时合并卡 `warnings` 最前面提示「基线分支 `<base>` 有 N 个远端未拉取提交，请自行在原始仓库拉取」，直连合并回执同样追加；不自动 pull、不自动合并远端提交（`src/git/index.ts`、`src/domain/baseline.ts`、`src/flows/settle.ts`、`src/flows/inbound.ts`；`tests/git/merge-base-into-worktree.test.ts` GIT-REMOTE-01/02、`tests/flows/settle.test.ts` SETTLE-11、`tests/flows/task-closure.test.ts` CLOSE-12） |
 
 验收：一条脚本（fake 全链路）跑完 `ORC-IN-*` / `ORC-LOOP-*` / `IDM-*` / `ORC-BOOT-*` 全部用例并断言副作用序列。
 

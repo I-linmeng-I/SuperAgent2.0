@@ -7,6 +7,7 @@
 
 import path from 'node:path'
 import { HarnessError } from '../domain/errors.js'
+import { remoteUnpulledWarning } from '../domain/baseline.js'
 import { toFailure } from '../harness/failures.js'
 import type {
   AttachmentBundleManifest,
@@ -2388,6 +2389,11 @@ export async function settlePassedTask(
   // 卡片正文里没有验证节，是因为初始化剧本确实没有门禁（`runGates` 无
   // active gate 时不会产出 `summary.gates`），不是走了另一条渲染分支。
   const probe = await deps.git.probeMerge(msg.projectId, taskId)
+  // 基线远端有未拉取提交时不自动拉取/合并，只在卡片上明确提示用户自行处理
+  const baseBranch = deps.baseBranchFor(msg.projectId)
+  const remoteUnpulled = await deps.git
+    .remoteUnpulledCount(msg.projectId, baseBranch)
+    .catch(() => 0)
   // 改动量优先用门禁执行时算出的那份，没有门禁就退回直接读 numstat
   const changedFiles =
     audit.summary.changedFiles ??
@@ -2403,6 +2409,9 @@ export async function settlePassedTask(
     ...(audit.summary.gates ? { gates: audit.summary.gates } : {}),
     // changes.json 有内容就用它（结构化）；空则靠 workerText 兜底
     ...(changes.summaries.size > 0 ? { fileSummaries: changes.summaries } : {}),
+    ...(remoteUnpulled > 0
+      ? { warnings: [remoteUnpulledWarning(baseBranch, remoteUnpulled)] }
+      : {}),
     workerText: args.workerText,
   })
   console.log(

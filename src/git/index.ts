@@ -538,59 +538,91 @@ async function unmergedFiles(runner: GitRunner, cwd: string): Promise<string[]> 
 }
 
 /**
+ * 远端 `<origin>/<base>` 上有、本地 `<base>` 还没有的提交数。
+ *
+ * 只 fetch 更新 `origin/<base>` 追踪引用，不改本地 base、工作区或任务 worktree。
+ * 2026-12-21 定案：远端未拉取提交不替用户拉取/合并，只检测并暴露给用户自行处理。
+ * 仓库没有 origin 返回 0；fetch / rev-list 失败直接抛错，不伪装成 0。
+ */
+export async function countRemoteUnpulled(
+  runner: GitRunner,
+  input: { repoPath: string; baseBranch: string },
+): Promise<number> {
+  const remotes = await runner(['remote'], { cwd: input.repoPath })
+  if (remotes.code !== 0) {
+    throw new HarnessError('runtime', `git remote failed: ${remotes.stderr.trim()}`)
+  }
+  const hasOrigin = remotes.stdout.split('\n').some((name) => name.trim() === 'origin')
+  if (!hasOrigin) return 0
+
+  const fetched = await runner(['fetch', 'origin', input.baseBranch], { cwd: input.repoPath })
+  if (fetched.code !== 0) {
+    throw new HarnessError(
+      'runtime',
+      `git fetch origin ${input.baseBranch} failed: ${fetched.stderr.trim() || fetched.stdout.trim()}`,
+    )
+  }
+  const ahead = await runner(
+    ['rev-list', '--count', `${input.baseBranch}..origin/${input.baseBranch}`],
+    { cwd: input.repoPath },
+  )
+  if (ahead.code !== 0) {
+    throw new HarnessError(
+      'runtime',
+      `git rev-list ${input.baseBranch}..origin/${input.baseBranch} failed: ${ahead.stderr.trim() || ahead.stdout.trim()}`,
+    )
+  }
+  const count = Number.parseInt(ahead.stdout.trim(), 10)
+  return Number.isFinite(count) && count > 0 ? count : 0
+}
+
+/**
  * 把基线合入任务 worktree 的结果。
  *
  * `worktree-dirty` = **任务 worktree 自己**有未提交 / 未跟踪改动（工人产出的素材、
  * `.DS_Store` 被系统改写等），git 拒绝合并 —— 不是内容冲突，也不是基线脏。
  * 上层先 `commitWorktree` 落盘再重试即可；以前这种情况直接抛错，用户只看到
  * 「操作失败：git merge origin/main into worktree failed」。
+ *
+ * `remoteUnpulled` 只在远端有未拉取提交（>0）时出现，调用方据此提醒用户自行处理。
  */
-export type MergeBaseResult =
+export type MergeBaseResult = (
   | Exclude<MergeProbe, { status: 'blocked' }>
   | { status: 'worktree-dirty'; files: string[]; detail: string }
+) & { remoteUnpulled?: number }
 
 /**
- * 把基线合入任务 worktree。origin 存在时必须使用 origin/<baseBranch>；
- * 只有仓库确实没有 origin 才使用本地基线。fetch 失败直接抛错，不伪装成本地回退。
+ * 把本地基线合入任务 worktree。
+ *
+ * 最终合并（`probeMerge` / `commitMerge`）合进的是**本地** `baseBranch`，所以对齐
+ * 也只合本地 `baseBranch`。以前在本地与远端分叉时会改合 `origin/<baseBranch>`，
+ * 漏掉本地基线独有的提交，最终探针永远冲突、工人拿不到可修的冲突（2026-12-21 修）。
+ *
+ * 远端有未拉取提交时只 fetch 检测并在结果里带 `remoteUnpulled`，不自动把远端提交
+ * 合进来 —— 由上层提示用户自行处理。fetch 失败直接抛错，不伪装成本地回退。
  * 冲突时绝不 abort：工人要在原 worktree 里看到并解决冲突。
  */
 export async function mergeBaseIntoWorktree(
   runner: GitRunner,
   input: { repoPath: string; worktree: string; baseBranch: string },
 ): Promise<MergeBaseResult> {
+  const unpulled = await countRemoteUnpulled(runner, {
+    repoPath: input.repoPath,
+    baseBranch: input.baseBranch,
+  })
+  const remote = unpulled > 0 ? { remoteUnpulled: unpulled } : {}
+
   const existingMerge = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
     cwd: input.worktree,
   })
   if (existingMerge.code === 0) {
     const files = await unmergedFiles(runner, input.worktree)
-    return files.length > 0 ? { status: 'conflict', files } : { status: 'clean' }
+    return files.length > 0
+      ? { status: 'conflict', files, ...remote }
+      : { status: 'clean', ...remote }
   }
 
-  const remotes = await runner(['remote'], { cwd: input.repoPath })
-  if (remotes.code !== 0) {
-    throw new HarnessError('runtime', `git remote failed: ${remotes.stderr.trim()}`)
-  }
-  const hasOrigin = remotes.stdout.split('\n').some((name) => name.trim() === 'origin')
-  let baseRef = input.baseBranch
-  if (hasOrigin) {
-    const fetched = await runner(['fetch', 'origin', input.baseBranch], { cwd: input.repoPath })
-    if (fetched.code !== 0) {
-      throw new HarnessError(
-        'runtime',
-        `git fetch origin ${input.baseBranch} failed: ${fetched.stderr.trim() || fetched.stdout.trim()}`,
-      )
-    }
-    baseRef = `origin/${input.baseBranch}`
-    // 本地基线领先远端时，最终合并（`probeMerge` / `commitMerge`）合进的是本地基线；
-    // 只对齐远端会漏掉这些未推送提交，冲突被推到最终检查阶段，而那里没有工人修复轮
-    // （2026-12-11 实机：本地 main 领先两笔 codex 提交，对齐 up-to-date、最终检查冲突）。
-    const ahead = await runner(['merge-base', '--is-ancestor', baseRef, input.baseBranch], {
-      cwd: input.repoPath,
-    })
-    if (ahead.code === 0) baseRef = input.baseBranch
-    // shortcut: 本地与远端分叉（互不为祖先）时仍取 origin，该场景的冲突仍可能漏到最终检查；需要时改成两段对齐。
-  }
-
+  const baseRef = input.baseBranch
   const merged = await runner(['merge', '--no-ff', '--no-commit', baseRef], {
     cwd: input.worktree,
   })
@@ -598,20 +630,27 @@ export async function mergeBaseIntoWorktree(
     const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
       cwd: input.worktree,
     })
-    return pending.code === 0 ? { status: 'clean' } : { status: 'up-to-date' }
+    return pending.code === 0
+      ? { status: 'clean', ...remote }
+      : { status: 'up-to-date', ...remote }
   }
 
   const files = await unmergedFiles(runner, input.worktree)
   const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], {
     cwd: input.worktree,
   })
-  if (pending.code === 0 && files.length > 0) return { status: 'conflict', files }
+  if (pending.code === 0 && files.length > 0) return { status: 'conflict', files, ...remote }
   // 退出码非 0 也不等于冲突：worktree 有未提交 / 未跟踪改动时 git 同样拒绝合并
   // （"Your local changes would be overwritten"），既没写 MERGE_HEAD 也没有
   // unmerged 条目。区分出来交给上层落盘重试，而不是抛成「操作失败」。
   const dirty = await dirtyFiles(runner, input.worktree)
   if (dirty.length > 0) {
-    return { status: 'worktree-dirty', files: dirty, detail: mergeFailureDetail(merged) }
+    return {
+      status: 'worktree-dirty',
+      files: dirty,
+      detail: mergeFailureDetail(merged),
+      ...remote,
+    }
   }
   throw new HarnessError(
     'runtime',
@@ -848,6 +887,8 @@ export interface GitPortLike {
     taskId: string,
     baseBranch: string,
   ): Promise<MergeBaseResult>
+  /** 远端 base 上本地还没拉取的提交数（只 fetch 探测，不合并）；无 origin 返回 0 */
+  remoteUnpulledCount(projectId: string, baseBranch: string): Promise<number>
   probeMerge(projectId: string, taskId: string): Promise<MergeProbe>
   /** `message` 缺省退化为 `Merge task/<taskId>`（测试 / 旧调用方） */
   commitMerge(
@@ -929,6 +970,12 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
       return mergeBaseIntoWorktree(runner, {
         repoPath: options.repoPathFor(projectId),
         worktree: wt(projectId, taskId),
+        baseBranch,
+      })
+    },
+    remoteUnpulledCount(projectId, baseBranch) {
+      return countRemoteUnpulled(runner, {
+        repoPath: options.repoPathFor(projectId),
         baseBranch,
       })
     },
