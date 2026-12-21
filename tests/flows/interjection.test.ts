@@ -225,6 +225,28 @@ describe('ORC-STEER-04 stop 后的发送直接交给原角色块，不经过 pla
   })
 })
 
+describe('ORC-STEER-06 router 分配到已有任务：与话题内消息走同一插话逻辑', () => {
+  it('工人轮仍在思考时先 stop 再发送（不排队等这一轮跑完），并原样并入目标任务', async () => {
+    const h = harness({
+      routerDecision: { decision: 'attach', task_id: TASK },
+      charter: { current_agent: 'worker' },
+    })
+
+    const outcome = await handleInbound(
+      h.deps,
+      msg(INTERJECTION, { taskId: undefined, topicId: undefined }),
+    )
+
+    expect(outcome).toEqual({ kind: 'attached', taskId: TASK })
+    expect(h.deps.runtime.abort).toHaveBeenCalledWith(`worker:${PROJECT}/${TASK}`)
+    expect(h.relayed).toContain(INTERJECTION)
+    const userTurns = h.turns.filter((turn) => turn.speakerRole === 'user')
+    expect(userTurns).toHaveLength(1)
+    expect(userTurns[0]?.content).toBe(INTERJECTION)
+    expect(h.workerPrompts[0]).toContain(INTERJECTION)
+  })
+})
+
 describe('ORC-STEER-05 /stop 后重发的消息合并进同一条投递（raw_turns 仍各落一条）', () => {
   it('前一条被 stop 打断的用户轮 + 本轮新消息一起给 worker 与 planner，raw_turns 各记一条', async () => {
     const h = harness()
