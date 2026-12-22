@@ -1,11 +1,7 @@
 /**
- * Antigravity 协议类型声明。
+ * Antigravity 协议类型声明（ACP：`agy acp`，stdio JSON-RPC 2.0 NDJSON）。
  *
- * 两条线：
- * - ACP 线（`agy acp`，stdio JSON-RPC 2.0 NDJSON）：worker 等有工具角色的长会话；
- * - headless 线（`agy --input-format stream-json --output-format stream-json`）：零工具 + 需要
- *   结构化输出的角色（router / planner / memory）。
- *
+ * 全部角色（router / planner / worker / memory）都走 ACP。
  * 只声明本适配器实际用到的帧、方法、事件，不搬运整份协议。
  */
 
@@ -130,57 +126,4 @@ export interface AntigravityPermissionResponse {
   outcome:
     | { outcome: 'selected'; optionId: string }
     | { outcome: 'cancelled' }
-}
-
-// ---------------------------------------------------------------------------
-// headless（stream-json）
-// ---------------------------------------------------------------------------
-
-export interface AntigravityHeadlessUsage {
-  input_tokens?: number
-  output_tokens?: number
-  thinking_tokens?: number
-  cache_read_tokens?: number
-  total_tokens?: number
-}
-
-export interface AntigravityHeadlessResult {
-  conversation_id?: string
-  status?: string
-  response?: string
-  error?: string
-  structured_output?: unknown
-  json_schema?: unknown
-  duration_seconds?: number
-  num_turns?: number
-  usage?: AntigravityHeadlessUsage
-  finished_reason?: string
-}
-
-export interface AntigravityHeadlessInit {
-  conversation_id?: string
-  cwd?: string
-  tools?: string[]
-  permission_mode?: string
-  model?: string
-  agent?: string
-}
-
-export interface AntigravityHeadlessStepUpdate {
-  conversation_id?: string
-  step_index?: number
-  state?: string
-  step_type?: string
-  tool_name?: string
-  text_delta?: string
-  tool_info?: { name?: string; parameters?: unknown; output?: string }
-  usage?: AntigravityHeadlessUsage
-}
-
-export interface AntigravityHeadlessEvent {
-  event?: string
-  conversation_id?: string
-  init?: AntigravityHeadlessInit
-  step_update?: AntigravityHeadlessStepUpdate
-  result?: AntigravityHeadlessResult
 }

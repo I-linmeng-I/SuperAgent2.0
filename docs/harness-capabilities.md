@@ -314,17 +314,18 @@ G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_po
 
 ## 7. Antigravity（CLI 1.6.2，Windows 11，2026-12-22 实测）
 
-适配器 `src/harness/antigravity/`。**双线**：`mode: 'empty'`（router / planner / memory：零工具 + 结构化输出）走 headless 常驻进程；`mode: 'coding-agent'`（worker：工具 + 按轮回退）走 `agy acp` JSON-RPC。逐条证据见 [test/harness-antigravity.md](test/harness-antigravity.md)。
+适配器 `src/harness/antigravity/`。**全部角色走 ACP**（`agy acp`，stdio JSON-RPC 2.0 NDJSON）：router / planner / memory 与 worker 都走同一条会话通道，具备统一的按轮回退（`session/fork`）与 `session/load` 回退点重建。早先的 headless 线已移除 —— headless 没有 fork / 截断接口，planner 失败重打无法摘除出错轮次，因此否决。逐条证据见 [test/harness-antigravity.md](test/harness-antigravity.md)。
 
-| 项 | headless 线（empty） | ACP 线（coding-agent） |
-| --- | --- | --- |
-| 进程 | `agy --input-format stream-json --output-format stream-json --agent <sa-…> [--model] [--effort] [--conversation] [--json-schema]`；prompt 走 stdin（避开 Windows 32k 命令行上限） | `agy acp --gemini-dir <隔离目录>`，stdio JSON-RPC 2.0 NDJSON |
-| 系统提示词 | 自定义 agent 正文（`<cwd>/.agents/agents/<name>/agent.md`；manager 的 cwd 是 SuperAgent 数据目录）：`replace` → `excludeDefaultComponents: true`（独占 system）；`append` → `false`（默认 system + 正文） | `session/new` 的 `_meta.antigravity.systemPrompt.append`（字符串）；`session/load` 续接时 system 已持久化，不重复注入 |
-| 零工具 | 自定义 agent `tools: ["finish"]`（`finish` 是 `--json-schema` 回传通道，不是工作区工具）；文件 / 命令 / 网络工具全无 | 复述短轮 / `availableTools` 白名单走独立 `--agent` 自定义 agent（隔离 `--gemini-dir`）；未声明白名单 = 默认全工具 agent |
-| 结构化输出 | 原生 `--json-schema`；`structured_output` 经 `tryParseStructuredText` 校验，失败附 rawText 走 `json-repair` | 无原生 schema（与 zcode 同：`tryParseStructuredText` 兜底） |
-| 按轮回退 | 无（CLI 无 fork / 截断接口）：`listRewindPoints` 返回空点集，`discardPlannerRound` 降级保留历史 | `session/fork` + `_meta.jetbrains.air.fork.messageId`（分支到该轮之后，适配器取前一轮实现排除式）；首轮 → 新建空会话；`session/load` 回放历史重建回退点；文件回退仍走 SuperAgent git 快照 |
-| 权限 | 无工具，无审批 | 反向请求 `session/request_permission`：`allow-all` 选 allow 选项，其余模式选 deny；不传 `--dangerously-skip-permissions` |
-| 模型 / 思考档 | `--model <家族>` + `--effort <low\|medium\|high\|xhigh\|max>`（slug 尾缀自带档位；`none`/`minimal` 落最低档 `low`） | `session/set_config_option`：`model`=家族、`thought_level`=档位 |
-| 上下文 / 用量 | 只上报 token，不报窗口（`contextUsage` 缺省，不估算） | `usage_update`：`used` + `size`（免费档 1,048,576） |
-| MCP / 插件 | 不挂载用户全局 MCP（headless 无 `--gemini-dir`，cwd 内只有 SuperAgent 自定义 agent） | `session/new` 传 `mcpServers: []` + 隔离 `--gemini-dir`，不挂用户全局 MCP；`listMcpServers()` 返回 `[]` |
-| 鉴权 / 模型 | CLI 自身登录态（`agy login`，复用 Google 账号）；`agy models` 动态列模型；不支持任意 BYOK | 同左 |
+| 项 | 做法（已实测） |
+| --- | --- |
+| 进程 | `agy acp --gemini-dir <baseDirectory>/antigravity-home/gemini`（隔离用户全局 MCP / 自定义配置；登录态仍从系统钥匙串复用）；按 agent 派生独立进程 |
+| 系统提示词（真 system 通道） | 默认 agent（未声明工具白名单，工人全工具）：`session/new` 的 `_meta.antigravity.systemPrompt.append`（字符串）；自定义 agent（零工具角色、复述短轮只读白名单）：隔离 `config/agents/<name>/agent.md` 正文，`excludeDefaultComponents` 映射 `replace`（planner / charter：`true`，独占 system）/ `append`（router / memory / worker：`false`）。`session/load` 续接时 system 已持久化，不再重复注入 |
+| 零工具（router / planner / memory） | 自定义 agent `tools: []`（严格零工作区工具）；`replace` / `append` 由 `excludeDefaultComponents` 区分 |
+| 结构化输出 | ACP 无原生 schema 参数：角色提示词本身要求 JSON，适配器 `tryParseStructuredText` 解析；失败附 rawText，交现有 `json-repair` / 强制工具调用恢复口（与 zcode 同） |
+| 按轮回退 | `session/fork` + `_meta.jetbrains.air.fork.messageId`（嵌套，分支到该轮之后；适配器取前一轮实现排除式）；首轮 → `session/new` 建空会话；`session/load` 回放历史（`agent_message_chunk.messageId` = `step-N`）重建回退点；文件回退仍走 SuperAgent git 快照。planner / router / memory / worker 均可用 |
+| 工具白名单 | `spec.availableTools` 声明时生成自定义 agent（映射 `view→view_file`、`glob→find_by_name`、`grep→grep_search`、`edit→replace_file_content`、`bash→run_command`）；省略 / `'*'` 用默认全工具 agent |
+| 权限 | 反向请求 `session/request_permission`：`allow-all` 自动选 allow 选项，其余模式选 deny；不传 `--dangerously-skip-permissions` |
+| 模型 / 思考档 | `session/set_config_option`：`model`=家族（`gemini-helium` / `gemini-4-hydrogen` 等）、`thought_level`=档位；slug 尾缀自带档位，`none` / `minimal` 落最低档 `low` |
+| 上下文 / 用量 | `usage_update`：`used` + `size`（免费档 1,048,576）；`session/prompt` 返回 `usage` |
+| MCP / 插件 | `session/new` 传 `mcpServers: []` + 隔离 `--gemini-dir`，不挂用户全局 MCP；`listMcpServers()` 返回 `[]` |
+| 鉴权 / 模型 | CLI 自身登录态（`agy login`）；`agy models` 动态列模型（只支持软件订阅，无 BYOK 登记）；删会话 `agy conversations clean <id> --yes` |

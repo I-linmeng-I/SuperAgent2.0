@@ -1,9 +1,9 @@
 /**
  * Antigravity 适配器真实联调测试（本地真实 `agy` CLI 1.6.2 + 已登录 Google 账号）。
  *
- * 覆盖：
- * - LIVE-AGY-01：headless（manager，零工具）replace 系统提示词注入 + 原生 `--json-schema` 结构化输出
- * - LIVE-AGY-02：headless append 系统提示词注入 + 跨 schema 变更后 `--conversation` 续接上下文
+ * **全部角色走 ACP**（`agy acp`）：
+ * - LIVE-AGY-01：manager（零工具，replace 系统提示词）→ 自定义 agent 注入系统提示词、结构化输出兜底、可列出回退点
+ * - LIVE-AGY-02：manager（零工具，append 系统提示词）→ 多轮上下文 + `session/fork` 按轮回退真实生效
  * - LIVE-AGY-03：ACP（worker，allow-all）真实读文件、系统提示词 append、工具事件与上下文窗口上报
  * - LIVE-AGY-04：ACP `session/fork` 排除式回退（被回退轮次的事实彻底消失）
  * - LIVE-AGY-05：复述短轮工具白名单（只读 agent 能读文件、不能执行命令）
@@ -97,7 +97,7 @@ const TOKEN_SCHEMA: StructuredOutputSchema<{ systemToken: string; hasCommandTool
 
 describe('Antigravity 真实 CLI 端到端联调', () => {
   it(
-    'LIVE-AGY-01：headless 零工具 + replace 系统提示词 + 原生结构化输出',
+    'LIVE-AGY-01：manager（零工具）走 ACP —— replace 系统提示词注入、结构化输出、回退点可用',
     async () => {
       expectCliInstalled()
       const { baseDir, workdir } = await makeDirs('mgr-replace')
@@ -109,27 +109,32 @@ describe('Antigravity 真实 CLI 端到端联调', () => {
           permissionMode: 'allow-all',
           systemMessage: {
             mode: 'replace',
-            content: 'You are a headless manager with no tools. The system token is AGY_SYS_TOKEN_731.',
+            content: 'You are a manager with no tools. The system token is AGY_SYS_TOKEN_731.',
           },
         },
         INFERENCE,
       )
       handlesToDelete.push({ client, handle })
 
+      const events: HarnessEvent[] = []
+      handle.on((event) => events.push(event))
       const result = await handle.send(
-        'Return the exact token that appears in your system instructions, and whether you have a shell / command execution tool available.',
+        'Reply with ONLY a JSON object (no markdown fence) of shape {"systemToken": string, "hasCommandTool": boolean}. systemToken = the exact token that appears in your system instructions; hasCommandTool = whether you have a shell or command execution tool available.',
         { responseSchema: TOKEN_SCHEMA, timeoutMs: 180_000 },
       )
       const parsed = JSON.parse(result.text!) as { systemToken: string; hasCommandTool: boolean }
       expect(parsed.systemToken).toBe('AGY_SYS_TOKEN_731')
       expect(parsed.hasCommandTool).toBe(false)
-      expect(await handle.listRewindPoints()).toEqual({ fileChangeTrackingEnabled: false, points: [] })
+      expect(events.some((e) => e.type === 'tool-call')).toBe(false)
+      // 零工具角色同样走 ACP：具备按轮回退点（planner 失败重打可摘除出错轮次）
+      const points = await handle.listRewindPoints()
+      expect(points.points.length).toBe(1)
     },
     240_000,
   )
 
   it(
-    'LIVE-AGY-02：headless append 系统提示词 + 多轮上下文保持（schema 变更仍走 --conversation 续接）',
+    'LIVE-AGY-02：manager（零工具，append）走 ACP —— 系统提示词追加、多轮上下文、按轮回退真实生效',
     async () => {
       expectCliInstalled()
       const { baseDir, workdir } = await makeDirs('mgr-append')
@@ -163,7 +168,7 @@ describe('Antigravity 真实 CLI 端到端联调', () => {
         }),
       }
       const first = await handle.send(
-        'Remember the codeword MANGO_77. Also return the exact system instruction token in systemToken and "ok" in ack.',
+        'Remember the codeword MANGO_77. Reply with ONLY a JSON object of shape {"systemToken": string, "ack": string}: systemToken = the exact token that appears in your system instructions; ack = "ok".',
         { responseSchema: schema1, timeoutMs: 180_000 },
       )
       expect(JSON.parse(first.text!)).toEqual({ systemToken: 'AGY_APPEND_TOKEN_852', ack: 'ok' })
@@ -181,12 +186,43 @@ describe('Antigravity 真实 CLI 端到端联调', () => {
         }),
       }
       const second = await handle.send(
-        'What codeword did I ask you to remember in my previous message? Put it in codeword.',
+        'What codeword did I ask you to remember in my previous message? Reply with ONLY a JSON object {"codeword": string}.',
         { responseSchema: schema2, timeoutMs: 180_000 },
       )
       expect(JSON.parse(second.text!)).toEqual({ codeword: 'MANGO_77' })
+
+      // 按轮回退：退掉第 2 轮（fork 边界 = 第 1 轮）→ 第 1 轮记下的 codeword 仍在、系统提示词仍生效
+      const points = await handle.listRewindPoints()
+      expect(points.points.length).toBe(2)
+      const rewound = await handle.rewind(points.points[1]!.eventId, 'conversation')
+      expect(rewound.outcome).toBe('success')
+      expect(rewound.newSessionId).toBeTruthy()
+      expect(handle.sessionId).toBe(rewound.newSessionId)
+
+      const schema3: StructuredOutputSchema<{ codeword: string; systemToken: string }> = {
+        parse: (value) => {
+          const record = value as { codeword?: unknown; systemToken?: unknown }
+          if (typeof record?.codeword !== 'string' || typeof record?.systemToken !== 'string') {
+            throw new Error('bad shape')
+          }
+          return { codeword: record.codeword, systemToken: record.systemToken }
+        },
+        toJSONSchema: () => ({
+          type: 'object',
+          properties: { codeword: { type: 'string' }, systemToken: { type: 'string' } },
+          required: ['codeword', 'systemToken'],
+        }),
+      }
+      const after = await handle.send(
+        'What codeword did I ask you to remember? Also repeat the exact system instruction token. Reply with ONLY a JSON object {"codeword": string, "systemToken": string}.',
+        { responseSchema: schema3, timeoutMs: 180_000 },
+      )
+      expect(JSON.parse(after.text!)).toEqual({
+        codeword: 'MANGO_77',
+        systemToken: 'AGY_APPEND_TOKEN_852',
+      })
     },
-    300_000,
+    360_000,
   )
 
   it(

@@ -1,11 +1,9 @@
 /**
  * Antigravity 传输层。
  *
- * 三类通道：
- * 1. `AntigravityAcpTransport`：`agy acp` 子进程 + JSON-RPC 2.0 NDJSON（worker 长会话）；
- * 2. `AntigravityHeadlessProcess`：`agy --input-format stream-json --output-format stream-json`
- *    常驻子进程（零工具 + 结构化输出角色）；
- * 3. `execAntigravityCommand`：一次性子命令（`agy models` / `agy conversations clean`）。
+ * 两类通道（全部角色走 ACP）：
+ * 1. `AntigravityAcpTransport`：`agy acp` 子进程 + JSON-RPC 2.0 NDJSON（全部角色长会话）；
+ * 2. `execAntigravityCommand`：一次性子命令（`agy models` / `agy conversations clean`）。
  */
 
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -20,7 +18,6 @@ import {
 } from './locate.js'
 import {
   ANTIGRAVITY_ACP_METHODS,
-  type AntigravityHeadlessEvent,
   type AntigravityRpcErrorBody,
 } from './protocol.js'
 
@@ -455,193 +452,4 @@ export function execAntigravityCommand(
       },
     )
   })
-}
-
-// ---------------------------------------------------------------------------
-// headless 常驻进程
-// ---------------------------------------------------------------------------
-
-export interface AntigravityHeadlessProcessOptions {
-  launch: AntigravityLaunchSpec
-  /** 完整 CLI 参数（不含 agyPath / preArgs） */
-  args: readonly string[]
-  cwd: string
-  env?: Record<string, string | undefined>
-}
-
-export interface AntigravityHeadlessExitInfo {
-  code: number | null
-  signal: NodeJS.Signals | null
-  error?: Error
-  stderrTail: string
-}
-
-/** headless（`--input-format stream-json --output-format stream-json`）常驻子进程。 */
-export class AntigravityHeadlessProcess {
-  private readonly options: AntigravityHeadlessProcessOptions
-  private child: ChildProcessWithoutNullStreams | undefined
-  private rl: Interface | undefined
-  private stderrTail = ''
-  private readonly eventListeners = new Set<(event: AntigravityHeadlessEvent) => void>()
-  private readonly exitListeners = new Set<(info: AntigravityHeadlessExitInfo) => void>()
-  private exited = false
-
-  constructor(options: AntigravityHeadlessProcessOptions) {
-    this.options = options
-  }
-
-  get isRunning(): boolean {
-    return (
-      !this.exited &&
-      this.child !== undefined &&
-      this.child.exitCode === null &&
-      this.child.signalCode === null
-    )
-  }
-
-  getStderrTail(): string {
-    return this.stderrTail
-  }
-
-  onEvent(listener: (event: AntigravityHeadlessEvent) => void): () => void {
-    this.eventListeners.add(listener)
-    return () => {
-      this.eventListeners.delete(listener)
-    }
-  }
-
-  onExit(listener: (info: AntigravityHeadlessExitInfo) => void): () => void {
-    this.exitListeners.add(listener)
-    return () => {
-      this.exitListeners.delete(listener)
-    }
-  }
-
-  /** 启动并等待子进程真正 spawn（ENOENT 等错误在此抛出）。 */
-  start(): Promise<void> {
-    const argv = buildAntigravityArgv(this.options.launch, this.options.args)
-    return new Promise<void>((resolve, reject) => {
-      const child = spawn(argv.command, argv.args, {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: mergeEnv(this.options.env),
-        cwd: this.options.cwd,
-        windowsHide: true,
-      })
-      this.child = child
-
-      let spawned = false
-      const onError = (err: Error): void => {
-        this.exited = true
-        const harnessError = isEnoent(err)
-          ? buildEnoentError(err)
-          : new HarnessError('connection', `Antigravity headless 进程错误: ${err.message}`, err)
-        if (!spawned) reject(harnessError)
-        this.notifyExit({ code: null, signal: null, error: harnessError, stderrTail: this.stderrTail })
-      }
-      child.once('spawn', () => {
-        spawned = true
-        resolve()
-      })
-      child.on('error', onError)
-
-      child.stderr.on('data', (chunk: Buffer | string) => {
-        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-        this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL_MAX)
-      })
-
-      const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
-      this.rl = rl
-      rl.on('line', (line) => this.handleLine(line))
-
-      child.on('exit', (code, signal) => {
-        this.exited = true
-        this.rl?.close()
-        this.rl = undefined
-        this.notifyExit({ code, signal, stderrTail: this.stderrTail })
-      })
-    })
-  }
-
-  /** 写入一条 user 事件（prompt 走 stdin，避开 Windows 命令行 32k 长度限制）。 */
-  sendUserMessage(content: string): void {
-    const child = this.child
-    if (!child || child.stdin.destroyed) {
-      throw new HarnessError('connection', 'Antigravity headless stdin 已关闭')
-    }
-    child.stdin.write(
-      `${JSON.stringify({ event: 'user', message: { content } })}\n`,
-    )
-  }
-
-  /** 关闭 stdin 并等待进程退出（超时强杀）。 */
-  async close(graceMs = 2_000): Promise<void> {
-    const child = this.child
-    if (!child || child.exitCode !== null || child.signalCode !== null) return
-    await new Promise<void>((resolve) => {
-      let settled = false
-      const done = () => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve()
-      }
-      const timer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          // 已退出
-        }
-        done()
-      }, graceMs)
-      timer.unref?.()
-      child.once('exit', done)
-      try {
-        child.stdin.end()
-      } catch {
-        done()
-      }
-    })
-  }
-
-  /** 立即终止（abort / 超时用）。 */
-  kill(): void {
-    const child = this.child
-    if (!child || child.exitCode !== null) return
-    // 先标记已退出，避免 `exit` 事件到达前 `isRunning` 仍为 true 被复用
-    this.exited = true
-    try {
-      child.kill()
-    } catch {
-      // 已退出
-    }
-  }
-
-  private handleLine(line: string): void {
-    const trimmed = line.trim()
-    if (!trimmed) return
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed) as unknown
-    } catch {
-      return
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
-    for (const listener of this.eventListeners) {
-      try {
-        listener(parsed as AntigravityHeadlessEvent)
-      } catch {
-        // 单个监听器异常不影响其他订阅方
-      }
-    }
-  }
-
-  private notifyExit(info: AntigravityHeadlessExitInfo): void {
-    for (const listener of this.exitListeners) {
-      try {
-        listener(info)
-      } catch {
-        // 忽略
-      }
-    }
-  }
 }

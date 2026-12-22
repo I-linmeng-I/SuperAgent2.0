@@ -102,14 +102,13 @@
 
 实测记录见 [test/harness-antigravity.md](test/harness-antigravity.md)。接 Antigravity 时先看这十条：
 
-- **两条线各取所长**：零工具 + 需要 `--json-schema` 的角色走 headless（`--input-format stream-json --output-format stream-json`）；需要真实工具与按轮回退的工人走 `agy acp`（headless 没有 fork / 截断接口）。
-- **headless 没有 `--gemini-dir`**（只有 `acp` 子命令有这个 flag）：自定义 agent 只能从 `<cwd>/.agents/agents/<name>/agent.md` 或全局 `~/.gemini/config/agents/` 发现。SuperAgent 的 manager cwd 是数据目录（`data/projects[/<pid>/<tid>]`），写在那里不污染用户仓库。
-- **`--json-schema` 依赖 `finish` 工具**：自定义 agent 设 `tools: []` 时模型会卡在「没有 finish 工具」，`structured_output` 永远是 `undefined`。零工具 + 结构化输出必须给 `tools: ["finish"]`（`finish` 是回合终止 / 结构化回传工具，不是工作区工具；实测 `excludeDefaultComponents: true|false` 都成立）。
-- **agent 正文就是系统指令**：`excludeDefaultComponents: true` 独占 system（映射 `replace`），`false` 保留默认 system + 追加正文（映射 `append`）；同一提示词输入 token 508 vs 2229 可印证。
-- **headless prompt 必须走 stdin**：`-p` 的 prompt 是命令行参数，Windows 上限约 32k 字符（handoff 包轻松超）；用 `--input-format stream-json --output-format stream-json` 常驻进程，每轮写一行 `{event:"user",message:{content}}`，`--json-schema` 每轮都会返回 `structured_output`；`--conversation <id>` 可跨进程续接。
-- **`--model` slug 与 `--effort` 互斥**：`--model gemini-helium-high --effort low` 直接报 `conflicts with --effort`；用家族名 `gemini-helium` + `--effort low`。这些模型也没有 `none` 档（`--effort none` 报错），`none` / `minimal` 落最低档 `low`。
-- **ACP 系统提示词走 `_meta.antigravity.systemPrompt.append`**：值是**字符串**（写对象会被静默忽略）；`session/load` 续接时 system 已持久化，不要再传。
-- **ACP 按轮 fork 的 meta 是嵌套的**：`session/fork` 的 `_meta.jetbrains.air.fork.messageId`（扁平 key 与顶层 `messageId` 都会被忽略并在末尾 fork）；分叉语义是「保留到该 messageId 所在轮之后」，排除式回退要传**前一轮**的 messageId；首轮用 `session/new` 建空会话。
+- **全角色走 ACP，不要走 headless**：headless（`agy -p` / `--input-format stream-json`）没有 fork / 截断接口，按轮回退（`/undo`、`/stop`、用户偏差回退、planner 失败重打摘除出错轮次）全部不可用；ACP 的 `session/fork` + `session/load` 才能兑现 `SessionHandle` 的 rewind 契约。曾试过「零工具 + 结构化输出走 headless」的双线，因这一点被否决。
+- **零工具角色用自定义 agent `tools: []`**：隔离 `--gemini-dir` 下的 `config/agents/<name>/agent.md`；`excludeDefaultComponents: true` 独占 system（映射 `replace`），`false` 保留默认 system + 追加正文（映射 `append`）；同一提示词输入 token 508 vs 2229 可印证。agent 定义不写进用户仓库（不碰 cwd）。
+- **ACP 系统提示词注入走 `_meta.antigravity.systemPrompt.append`**：值是**字符串**（写对象会被静默忽略）；只对默认 agent 用；`session/load` 续接时 system 已持久化，不要再传。
+- **按轮 fork 的 meta 是嵌套的**：`session/fork` 的 `_meta.jetbrains.air.fork.messageId`（扁平 key 与顶层 `messageId` 会被忽略并在末尾 fork）；分叉语义是「保留到该 messageId 所在轮之后」，排除式回退要传**前一轮**的 messageId；首轮用 `session/new` 建空会话；fork 出来的会话保留原 system 提示词（实测复述令牌仍生效）。
 - **`session/load` 回放历史靠 `agent_message_chunk.messageId`（`step-N`）定位轮次**：`user_message_chunk` 自身不带 `messageId`，重建回退点要把它与紧随其后的 agent 块配对。
-- **权限反向请求必答**：`session/request_permission` 的选项形如 `{optionId:"allow",kind:"allow_once"}` / `{optionId:"deny",kind:"reject_once"}`；不答或选错会让会话挂起。`--gemini-dir` 隔离后不读用户全局 MCP / 自定义配置，但登录态仍从系统钥匙串复用。
+- **ACP 没有原生 `--json-schema`**：结构化输出靠角色提示词约束 JSON + `tryParseStructuredText`；解析失败附 rawText 走现有 `json-repair` / 强制工具调用恢复口（与 zcode 同）。
+- **权限反向请求必答**：`session/request_permission` 的选项形如 `{optionId:"allow",kind:"allow_once"}` / `{optionId:"deny",kind:"reject_once"}`；不答或选错会让会话挂起。
+- **模型 / 思考档走 `session/set_config_option`**：`model` 收家族名（`gemini-helium` / `gemini-4-hydrogen`），`thought_level` 收 `low|medium|high|xhigh`；slug 尾缀（`gemini-helium-high`）要拆成家族 + 档位再设置。这些模型没有 `none` 档，`none` / `minimal` 落最低档 `low`。
+- **`agy` 定位**：`ANTIGRAVITY_CLI_PATH` / `AGY_CLI_PATH` > `%LOCALAPPDATA%\agy\bin\agy.exe`（*nix `~/.local/bin/agy`）> PATH；`agy models` 输出是 `slug\tDisplay Name`（进度信息在 stderr）。
 - 另：ACP 没有删除会话的方法，删会话用 `agy conversations clean <id> --yes`；会话存储是 `~/.gemini/antigravity-cli/conversations/<id>.db`（SQLite + protobuf blob），不要直接改库。

@@ -116,11 +116,17 @@ async function handlePrompt(id, params) {
   const session = state.sessions[sessionId];
   if (!session) { respondError(id, -32002, 'Session not found: ' + sessionId); return; }
   const text = (params.prompt && params.prompt[0] && params.prompt[0].text) || '';
+  if (text.includes('TRIGGER_RPC_AUTH')) { respondError(id, -32000, 'Authentication required'); return; }
   const messageId = nextMessageId(session);
   session.turns.push({ userText: text, messageId });
   saveState(state);
   const finish = (result) => { saveState(state); respond(id, result); };
 
+  if (text.includes('RETURN_JSON')) {
+    notifyUpdate(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '{"ok":true}' }, messageId });
+    finish({ stopReason: 'end_turn' });
+    return;
+  }
   if (text.includes('TRIGGER_ABORT') || text.includes('TRIGGER_WATCHDOG') || text.includes('SLOW')) {
     pendingPrompts.set(sessionId, { id });
     if (text.includes('TRIGGER_WATCHDOG')) {
@@ -482,14 +488,14 @@ describe('Antigravity ACP 线（fake acp server 离线验证）', () => {
     const agentsDir = join(baseDir, 'antigravity-home', 'gemini', 'config', 'agents')
     const agentNames = await readdir(agentsDir)
     expect(agentNames.length).toBe(1)
-    expect(agentNames[0]).toMatch(/^sa-w-/)
+    expect(agentNames[0]).toMatch(/^sa-[0-9a-f]{12}$/)
     const markdown = await readFile(join(agentsDir, agentNames[0]!, 'agent.md'), 'utf8')
     expect(markdown).toContain('"view_file"')
     expect(markdown).toContain('"find_by_name"')
     expect(markdown).toContain('"grep_search"')
-    expect(markdown).toContain('"finish"')
     expect(markdown).not.toContain('"run_command"')
     expect(markdown).toContain('RESTATE_SYS_TOKEN')
+    expect(markdown).toContain('excludeDefaultComponents: false')
 
     const invocations = (await readLog(fakeDir, 'acp-invocations.log')).flat()
     expect(invocations).toContain('--agent')
@@ -498,6 +504,99 @@ describe('Antigravity ACP 线（fake acp server 离线验证）', () => {
     const newParams = await readLog(fakeDir, 'new-params.log')
     expect((newParams[0] as unknown as { _meta?: unknown })._meta).toBeUndefined()
     await client.stop()
+  })
+
+  it('零工具角色（mode empty）走 ACP：replace 系统提示词走自定义 agent、结构化输出与按轮回退', async () => {
+    const { baseDir, workdir, fakeDir, makeClient } = await setup()
+    const client = makeClient()
+    const spec: SessionSpec = {
+      workingDirectory: workdir,
+      availableTools: [],
+      permissionMode: 'allow-all',
+      systemMessage: { mode: 'replace', content: 'PLANNER_SYS_TOKEN_REPLACE' },
+    }
+    const handle = await client.createSession(spec, SUBSCRIPTION_INFERENCE)
+
+    // 零工具自定义 agent 写进隔离 gemini-dir（不碰 cwd / 用户仓库）
+    const agentsDir = join(baseDir, 'antigravity-home', 'gemini', 'config', 'agents')
+    const agentNames = await readdir(agentsDir)
+    expect(agentNames.length).toBe(1)
+    expect(agentNames[0]).toMatch(/^sa-[0-9a-f]{12}$/)
+    const markdown = await readFile(join(agentsDir, agentNames[0]!, 'agent.md'), 'utf8')
+    expect(markdown).toContain('tools: []')
+    expect(markdown).toContain('excludeDefaultComponents: true')
+    expect(markdown).toContain('PLANNER_SYS_TOKEN_REPLACE')
+
+    const newParams = await readLog(fakeDir, 'new-params.log')
+    expect((newParams[0] as unknown as { _meta?: unknown })._meta).toBeUndefined()
+    const invocations = (await readLog(fakeDir, 'acp-invocations.log')).flat()
+    expect(invocations[invocations.indexOf('--agent') + 1]).toBe(agentNames[0])
+
+    const events: HarnessEvent[] = []
+    handle.on((event) => events.push(event))
+    const r1 = await handle.send('RETURN_JSON', { responseSchema: SCHEMA })
+    expect(JSON.parse(r1.text!)).toEqual({ ok: true })
+    expect(events.some((e) => e.type === 'tool-call')).toBe(false)
+
+    const bad = await expectHarnessErrorAsync(
+      () => handle.send('TRIGGER_BAD_JSON', { responseSchema: SCHEMA }),
+      'invalid-options',
+    )
+    expect(readRawStructuredText(bad)).toBe('not json')
+
+    // planner 失败重打需要的能力：零工具角色也能按轮回退
+    const points = await handle.listRewindPoints()
+    expect(points.points.map((p) => p.eventId)).toEqual(['step-3', 'step-5'])
+    const rewound = await handle.rewind('step-5', 'conversation')
+    expect(rewound.outcome).toBe('success')
+    expect(rewound.newSessionId).toMatch(/^acp-fork-/)
+    const forks = await readLog(fakeDir, 'forks.log')
+    expect((forks[0] as unknown as { _meta?: unknown })._meta).toEqual({
+      jetbrains: { air: { fork: { messageId: 'step-3' } } },
+    })
+    expect((await handle.listRewindPoints()).points.map((p) => p.eventId)).toEqual(['step-3'])
+
+    // ACP RPC 认证错误分类
+    await expectHarnessErrorAsync(() => handle.send('TRIGGER_RPC_AUTH'), 'auth')
+    await client.stop()
+  })
+
+  it('零工具 append（router / memory）走 ACP：excludeDefaultComponents=false；resume 重建回退点后可回退', async () => {
+    const { baseDir, workdir, fakeDir, makeClient } = await setup()
+    const spec: SessionSpec = {
+      workingDirectory: workdir,
+      availableTools: [],
+      permissionMode: 'allow-all',
+      systemMessage: { mode: 'append', content: 'ROUTER_SYS_TOKEN_APPEND' },
+    }
+    const c1 = makeClient()
+    const h1 = await c1.createSession(spec, SUBSCRIPTION_INFERENCE)
+    const sid = h1.sessionId
+
+    const agentsDir = join(baseDir, 'antigravity-home', 'gemini', 'config', 'agents')
+    const agentNames = await readdir(agentsDir)
+    const markdown = await readFile(join(agentsDir, agentNames[0]!, 'agent.md'), 'utf8')
+    expect(markdown).toContain('tools: []')
+    expect(markdown).toContain('excludeDefaultComponents: false')
+    expect(markdown).toContain('ROUTER_SYS_TOKEN_APPEND')
+
+    await h1.send('RETURN_JSON', { responseSchema: SCHEMA })
+    await h1.send('RETURN_JSON', { responseSchema: SCHEMA })
+    await c1.stop()
+
+    // 新进程 resume：session/load 回放两轮 → 回退点重建；可回退第 2 轮（fork 边界 = 第 1 轮）
+    const c2 = makeClient()
+    const h2 = await c2.resumeSession(sid, spec, SUBSCRIPTION_INFERENCE)
+    const points = await h2.listRewindPoints()
+    expect(points.points.map((p) => p.eventId)).toEqual(['step-3', 'step-5'])
+    const rewound = await h2.rewind('step-5', 'conversation')
+    expect(rewound.outcome).toBe('success')
+    const forks = await readLog(fakeDir, 'forks.log')
+    expect((forks[0] as unknown as { _meta?: unknown })._meta).toEqual({
+      jetbrains: { air: { fork: { messageId: 'step-3' } } },
+    })
+    expect((await h2.listRewindPoints()).points.map((p) => p.eventId)).toEqual(['step-3'])
+    await c2.stop()
   })
 
   it('abort / timeout / watchdog 与释放目录、删除会话、ENOENT 提示', async () => {

@@ -2,7 +2,7 @@
 
 # 代码框架与目录设计
 
-状态：**各层均已落地**；离线套件 179 文件 / 1786 用例通过 + 1 跳过（2026-12-22 实测）。逐层数字见 §0。
+状态：**各层均已落地**；离线套件 178 文件 / 1784 用例通过 + 1 跳过（2026-12-22 实测）。逐层数字见 §0。
 
 本文件描述 SuperAgent 2.0 的代码分层、目录结构、每个文件的职责与边界。实现前以本文件与 [architecture.md](architecture.md)、[memory.md](memory.md) 为准；三者冲突时先改文档。
 
@@ -14,7 +14,7 @@
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 5 文件 / 55 用例；根目录启动脚本 `tests/config/startup-launchers.test.ts` 7 用例（依赖补装标记 + Git/Node/依赖镜像测速择优与直装） |
 | `src/domain/` 纯类型 | 已完成、已验证 | `tests/domain/` 4 文件 / 58 用例。任务状态机在编排层 `src/flows/task-state.ts`，不在 `domain/` |
 | `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；真实模型题库与当前通过数见 [README](../README.md) 成绩单；逐条见 [test/audit-handoff.md](test/audit-handoff.md) |
-| `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 27 文件 / 254 用例（253 通过 + 1 跳过），含 `harness/router.ts`；四个适配器 `copilot/` `codex/` `zcode/` `antigravity/`；能力面见 [harness-capabilities.md](harness-capabilities.md)，Antigravity 实测见 [test/harness-antigravity.md](test/harness-antigravity.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
+| `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 26 文件 / 252 用例（251 通过 + 1 跳过），含 `harness/router.ts`；四个适配器 `copilot/` `codex/` `zcode/` `antigravity/`；能力面见 [harness-capabilities.md](harness-capabilities.md)，Antigravity 实测见 [test/harness-antigravity.md](test/harness-antigravity.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 6 文件 / 40 用例全绿，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 68 文件 / 778 用例；合并保留工作区 / 删除链路见 [test/retain-worktree.md](test/retain-worktree.md) |
 | `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
@@ -23,7 +23,7 @@
 | `src/cli/` 命令行入口 | 已完成、已验证 | `tests/cli/` 1 文件 / 4 用例 |
 | `src/log/` 日志 | 已完成、已验证 | `tests/log/` 1 文件 / 5 用例 |
 
-**合计（2026-12-22 实跑 `npx vitest run --exclude 'tests/live/**'`）：179 文件 / 1787 用例，1786 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
+**合计（2026-12-22 实跑 `npx vitest run --exclude 'tests/live/**'`）：178 文件 / 1785 用例，1784 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
 
 ## 1. 总原则
 
@@ -113,7 +113,7 @@ SuperAgent2.0/
 | `tests/flows/` | 69 | 编排层：建单、门禁、交接、结算、偏离、合并……最大的一块 |
 | `tests/live/` | 46 | 真实模型评测与探针（要花钱、要 key，不进 `npm test`）＋ `logs/` 实测日志 |
 | `tests/lark/` | 28 | 通信层：路由、附件、去重、outbox、卡片 |
-| `tests/harness/` | 27 | 执行层四种适配的封装、失败分类、按轮回退（真实 CLI 的 live 用例在 `tests/live/`） |
+| `tests/harness/` | 26 | 执行层四种适配的封装、失败分类、按轮回退（真实 CLI 的 live 用例在 `tests/live/`） |
 | `tests/panel/` | 20 | 面板快照、引导、设置页、更新路由 |
 | `tests/git/` | 9 | worktree、合并预演、快照回退 |
 | `tests/update/` | 3 | GitHub/Gitee Release 解析、源回退、归档解压剥根、下载暂停、更新器覆盖与回滚 |
@@ -277,7 +277,7 @@ data/
 | `mcp.ts` | MCP server 清单与「本会话禁用哪些」的确定性计算 | 不改用户自己的 MCP 配置 |
 | `copilot/`（6 文件） | 对外入口 `index.ts`、客户端生命周期 `client.ts`、会话与事件归一 + 按轮回退 `session.ts`、会话选项装配 `options.ts`、`COPILOT_HOME` 工具 `home.ts`、错误映射 `errors.ts` | v0 唯一接线的执行层 |
 | `codex/`（7 文件） | 跨平台 CLI 定位 `locate.ts`、会话选项与隔离 `CODEX_HOME` `options.ts`、会话包装 + 事件归一 + 看门狗 `session.ts`、本地 rollout 轮次解析（支持按轮回退）`rollout.ts`、错误映射 `errors.ts` | — |
-| `antigravity/`（8 文件） | 双线适配：`locate.ts`（`agy` 定位，`ANTIGRAVITY_CLI_PATH` / 默认目录 / PATH）、`options.ts`（模型/思考档、自定义 agent 定义、系统提示词 meta、工具名映射）、`transport.ts`（`agy acp` JSON-RPC 2.0 NDJSON + headless stream-json 常驻进程）、`session.ts`（两条线的 `SessionHandle`；ACP 按轮 `session/fork` 回退、重建回退点）、`client.ts`（`mode: 'empty'` 走 headless；`mode: 'coding-agent'` 走 ACP）、`protocol.ts`、`errors.ts`。系统提示词走真 system 通道：ACP 用 `_meta.antigravity.systemPrompt.append`，headless 用自定义 agent 正文（`excludeDefaultComponents` 映射 replace/append）；headless `--json-schema` 结构化输出需要 `tools: ["finish"]` | — |
+| `antigravity/`（8 文件） | 全角色走 ACP：`locate.ts`（`agy` 定位，`ANTIGRAVITY_CLI_PATH` / 默认目录 / PATH）、`options.ts`（模型/思考档、自定义 agent 定义、系统提示词 meta、工具名映射）、`transport.ts`（`agy acp` JSON-RPC 2.0 NDJSON）、`session.ts`（`SessionHandle` + 按轮 `session/fork` 回退 + `session/load` 重建回退点）、`client.ts`、`protocol.ts`、`errors.ts`。系统提示词走真 system 通道：默认 agent（全工具）用 `_meta.antigravity.systemPrompt.append`；自定义 agent（零工具的 router / planner / memory、复述短轮只读白名单）用 agent 正文（`excludeDefaultComponents` 映射 replace/append）。**不走 headless**：headless 无 fork / 截断接口，planner 失败重打无法摘除出错轮次 | — |
 | `zcode/`（8 文件） | `app-server --stdio` 的 NDJSON JSON-RPC 传输 `transport.ts`、客户端（反向请求应答 + 账号 provider 注册）`client.ts`、方法名与协议类型 `protocol.ts`、会话包装 + 事件归一 + 看门狗 + fork 回退 `session.ts`、临时 Personal Provider 配置生成与账号 provider 解析 `options.ts`、`enc:v2` 凭证解密桥与 runtime headers `credentials.ts`、错误映射 `errors.ts` | — |
 | `dsh/`（**未建**） | v3 才接，见 §7.4 | — |
 

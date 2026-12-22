@@ -1,16 +1,14 @@
 /**
- * Antigravity 会话包装（两条线）。
+ * Antigravity 会话包装（全部角色走 ACP）。
  *
- * - `wrapAntigravityAcpSession`：`agy acp` 会话（worker，含按轮回退 via `session/fork`）。
- * - `createAntigravityHeadlessSession`：`agy --input-format stream-json` 常驻进程会话
- *   （零工具 + 结构化输出角色：router / planner / memory）。
+ * `wrapAntigravityAcpSession`：`agy acp` 会话（事件归一、权限、结构化解析兜底、
+ * 按轮回退 via `session/fork`、`session/load` 回放重建回退点）。
  *
  * 与 `copilot/session.ts` / `codex/session.ts` / `zcode/session.ts` 保持同一 `SessionHandle` 契约。
  */
 
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import {
   HarnessError,
@@ -31,8 +29,7 @@ import {
   type WatchdogReason,
 } from '../types.js'
 import { attachRawStructuredText, tryParseStructuredText } from '../json-repair.js'
-import { antigravityHeadlessError, toAntigravityHarnessError } from './errors.js'
-import type { AntigravityLaunchSpec } from './locate.js'
+import { toAntigravityHarnessError } from './errors.js'
 import {
   antigravityToolCallDetail,
   antigravityToolCommand,
@@ -43,14 +40,12 @@ import {
   ANTIGRAVITY_ACP_METHODS,
   type AntigravityAcpUpdate,
   type AntigravityForkResult,
-  type AntigravityHeadlessEvent,
-  type AntigravityHeadlessResult,
   type AntigravityPromptResult,
   type AntigravityTextChunkUpdate,
   type AntigravityToolUpdate,
   type AntigravityUsageUpdate,
 } from './protocol.js'
-import { AntigravityHeadlessProcess, type AntigravityAcpTransport } from './transport.js'
+import type { AntigravityAcpTransport } from './transport.js'
 
 const WATCHDOG_TICK_MS = 1_000
 
@@ -162,8 +157,8 @@ export interface AntigravityServerRequestHandlerOptions {
 /**
  * ACP 反向请求处理器：`session/request_permission` 按会话权限模式选 allow / deny 选项。
  *
- * `allow-all`（工人）选 allow 选项（自动批准）；其余模式选 deny / reject 选项（headless
- * 没有审批人，不能放行）。未知方法回 `{}`，不卡死会话。
+ * `allow-all`（四个角色默认）选 allow 选项（自动批准）；其余模式选 deny / reject 选项
+ * （没有审批人，不能放行）。未知方法回 `{}`，不卡死会话。
  */
 export function createAntigravityServerRequestHandler(
   options: AntigravityServerRequestHandlerOptions,
@@ -681,386 +676,6 @@ export function wrapAntigravityAcpSession(opts: WrapAntigravityAcpSessionOptions
         await transport.request(ANTIGRAVITY_ACP_METHODS.sessionClose, { sessionId: sid })
       } catch (error) {
         throw toAntigravityHarnessError(error)
-      }
-    },
-  }
-}
-
-// ---------------------------------------------------------------------------
-// headless（零工具 + 结构化输出）会话
-// ---------------------------------------------------------------------------
-
-export interface AntigravityHeadlessSessionOptions {
-  sessionId: string
-  spec: SessionSpec
-  agentName: string
-  model: { base?: string; effort?: string }
-  launch: AntigravityLaunchSpec
-  /** schema 临时文件目录（`<baseDirectory>/antigravity-home/headless/schemas`） */
-  schemaDir: string
-  initialConversationId?: string
-  onConversationId?: (conversationId: string) => void | Promise<void>
-  onClosed?: (sessionId: string) => void
-  resolveLaunch?: () => AntigravityLaunchSpec
-}
-
-interface ActiveHeadlessTurn {
-  process: AntigravityHeadlessProcess
-  text: string
-  toolCallCount: number
-  resolve: (result: AntigravityHeadlessResult) => void
-  reject: (error: Error) => void
-  settled: boolean
-  nudged: boolean
-  nudgeReason?: WatchdogReason
-  timedOut: boolean
-  cancelledBy?: 'abort'
-}
-
-export function createAntigravityHeadlessSession(
-  opts: AntigravityHeadlessSessionOptions,
-): SessionHandle {
-  const workingDirectory = opts.spec.workingDirectory
-    ? resolve(opts.spec.workingDirectory)
-    : ''
-  if (!workingDirectory) {
-    throw new HarnessError('invalid-options', 'Antigravity 会话必须有 workingDirectory')
-  }
-
-  let conversationId = opts.initialConversationId
-  let process: AntigravityHeadlessProcess | undefined
-  let runningSchemaKey: string | undefined
-  let busy = false
-  let activeTurn: ActiveHeadlessTurn | undefined
-  const handlers = new Set<HarnessEventHandler>()
-
-  const emit = (event: HarnessEvent): void => {
-    for (const handler of handlers) {
-      try {
-        handler(event)
-      } catch {
-        // 忽略单个订阅方异常
-      }
-    }
-  }
-
-  const handleProcessEvent = (
-    source: AntigravityHeadlessProcess,
-    event: AntigravityHeadlessEvent,
-  ): void => {
-    const turn = activeTurn
-    if (!turn || turn.process !== source || turn.settled) return
-    if (event.event === 'step_update' && event.step_update?.step_type === 'agent_response') {
-      const delta = event.step_update.text_delta
-      if (typeof delta === 'string' && delta !== '') turn.text += delta
-      return
-    }
-    if (event.event === 'step_update' && event.step_update?.step_type === 'tool') {
-      if (event.step_update.state === 'ACTIVE') turn.toolCallCount += 1
-      return
-    }
-    if (event.event === 'result' && event.result) {
-      turn.settled = true
-      turn.resolve(event.result)
-    }
-  }
-
-  const ensureProcess = async (
-    schemaKey: string,
-    schemaFile: string | undefined,
-  ): Promise<AntigravityHeadlessProcess> => {
-    if (process?.isRunning && runningSchemaKey === schemaKey) return process
-    if (process) {
-      const previous = process
-      process = undefined
-      runningSchemaKey = undefined
-      await previous.close().catch(() => undefined)
-    }
-
-    const args = [
-      '--input-format',
-      'stream-json',
-      '--output-format',
-      'stream-json',
-      '--agent',
-      opts.agentName,
-      '--disable-slash-commands',
-      ...(opts.model.base ? ['--model', opts.model.base] : []),
-      ...(opts.model.effort ? ['--effort', opts.model.effort] : []),
-      ...(conversationId ? ['--conversation', conversationId] : []),
-      ...(schemaFile ? ['--json-schema', schemaFile] : []),
-    ]
-    const launch = opts.resolveLaunch ? opts.resolveLaunch() : opts.launch
-    const next = new AntigravityHeadlessProcess({
-      launch,
-      args,
-      cwd: workingDirectory,
-    })
-    next.onEvent((event) => handleProcessEvent(next, event))
-    next.onExit((info) => {
-      if (process === next) {
-        process = undefined
-        runningSchemaKey = undefined
-      }
-      const turn = activeTurn
-      if (turn && turn.process === next && !turn.settled) {
-        turn.settled = true
-        const tail = info.stderrTail.trim()
-        turn.reject(
-          info.error ??
-            new HarnessError(
-              'connection',
-              `Antigravity headless 进程退出（code=${String(info.code)}）${tail ? ` | stderr: ${tail.slice(-300)}` : ''}`,
-            ),
-        )
-      }
-    })
-    await next.start()
-    process = next
-    runningSchemaKey = schemaKey
-    return next
-  }
-
-  return {
-    get sessionId(): string {
-      return opts.sessionId
-    },
-    ...(opts.spec.name === undefined ? {} : { name: opts.spec.name }),
-
-    async send(prompt: string, options?: TurnOptions): Promise<TurnResult> {
-      if (prompt.trim() === '') {
-        throw new HarnessError('invalid-options', 'prompt 不能为空')
-      }
-      if (busy) {
-        throw new HarnessError(
-          'invalid-options',
-          '会话上一轮尚未结束，禁止并发 send（请先 abort 或等待上一轮返回）',
-        )
-      }
-      busy = true
-      const startedAt = Date.now()
-      const elapsed = (): number => Date.now() - startedAt
-
-      let schemaKey = ''
-      let schemaFile: string | undefined
-      if (options?.responseSchema !== undefined) {
-        const rawSchema = JSON.stringify(options.responseSchema.toJSONSchema())
-        schemaKey = createHash('sha1').update(rawSchema).digest('hex')
-        schemaFile = join(opts.schemaDir, `schema-${schemaKey}.json`)
-        await mkdir(opts.schemaDir, { recursive: true })
-        await writeFile(schemaFile, rawSchema, 'utf8')
-      }
-
-      const timeoutMs = options?.timeoutMs ?? NO_LIMIT_TIMEOUT_MS
-      let timeoutTimer: ReturnType<typeof setTimeout> | undefined
-      let watchdogTimer: ReturnType<typeof setInterval> | undefined
-
-      try {
-        const proc = await ensureProcess(schemaKey, schemaFile)
-
-        let resolveTurn!: (result: AntigravityHeadlessResult) => void
-        let rejectTurn!: (error: Error) => void
-        const resultPromise = new Promise<AntigravityHeadlessResult>((resolve, reject) => {
-          resolveTurn = resolve
-          rejectTurn = reject
-        })
-        const turn: ActiveHeadlessTurn = {
-          process: proc,
-          text: '',
-          toolCallCount: 0,
-          resolve: resolveTurn,
-          reject: rejectTurn,
-          settled: false,
-          nudged: false,
-          timedOut: false,
-        }
-        activeTurn = turn
-
-        const killTurn = (reason: 'timeout' | 'watchdog' | 'abort', message: string): void => {
-          if (turn.settled) return
-          turn.settled = true
-          if (reason === 'timeout') turn.timedOut = true
-          if (reason === 'watchdog') turn.nudged = true
-          if (reason === 'abort') turn.cancelledBy = 'abort'
-          proc.kill()
-          turn.reject(
-            reason === 'timeout'
-              ? new HarnessError('timeout', message)
-              : reason === 'watchdog'
-                ? new HarnessError('aborted', message)
-                : new HarnessError('aborted', message),
-          )
-        }
-
-        if (timeoutMs > 0 && timeoutMs < NO_LIMIT_TIMEOUT_MS) {
-          timeoutTimer = setTimeout(() => {
-            killTurn('timeout', `Antigravity headless 单轮等待超时（${timeoutMs}ms）`)
-          }, timeoutMs)
-          timeoutTimer.unref?.()
-        }
-
-        const watchdog = options?.watchdog
-        if (watchdog !== undefined) {
-          watchdogTimer = setInterval(() => {
-            if (turn.settled || turn.nudged || turn.timedOut) return
-            const reason: WatchdogReason | undefined =
-              watchdog.maxElapsedMs !== undefined && elapsed() >= watchdog.maxElapsedMs
-                ? 'elapsed'
-                : watchdog.maxToolCalls !== undefined && turn.toolCallCount >= watchdog.maxToolCalls
-                  ? 'tool-calls'
-                  : undefined
-            if (reason === undefined) return
-            turn.nudgeReason = reason
-            killTurn('watchdog', 'Antigravity headless 轮次触发看门狗')
-          }, WATCHDOG_TICK_MS)
-          watchdogTimer.unref?.()
-        }
-
-        try {
-          proc.sendUserMessage(prompt)
-        } catch (error) {
-          turn.settled = true
-          turn.reject(toAntigravityHarnessError(error))
-        }
-
-        const result = await resultPromise
-        if (turn.cancelledBy === 'abort') {
-          throw new HarnessError('aborted', 'Antigravity headless turn aborted')
-        }
-
-        const prevConversationId = conversationId
-        const nextConversationId = result.conversation_id?.trim()
-        if (nextConversationId && nextConversationId !== conversationId) {
-          conversationId = nextConversationId
-        }
-        if (conversationId && conversationId !== prevConversationId) {
-          await opts.onConversationId?.(conversationId)
-        }
-
-        const status = result.status
-        if (status !== undefined && status !== 'SUCCESS') {
-          throw antigravityHeadlessError(status, result.error)
-        }
-        if (status === undefined && result.error) {
-          throw antigravityHeadlessError(undefined, result.error)
-        }
-
-        const baseText = result.response ?? ''
-        if (baseText !== '') emit({ type: 'message', text: baseText })
-
-        if (options?.responseSchema !== undefined) {
-          const rawText =
-            result.structured_output !== undefined
-              ? JSON.stringify(result.structured_output)
-              : baseText
-          const recovered = tryParseStructuredText(rawText, options.responseSchema)
-          if (recovered.ok) {
-            return {
-              text: recovered.text,
-              timedOut: false,
-              elapsedMs: elapsed(),
-              toolCallCount: turn.toolCallCount,
-            }
-          }
-          throw attachRawStructuredText(
-            new HarnessError('invalid-options', recovered.reason),
-            baseText || rawText,
-          )
-        }
-
-        return {
-          ...(baseText === '' ? {} : { text: baseText }),
-          timedOut: false,
-          elapsedMs: elapsed(),
-          toolCallCount: turn.toolCallCount,
-        }
-      } catch (error) {
-        if (activeTurn?.nudged) {
-          return {
-            ...(activeTurn.text === '' ? {} : { text: activeTurn.text }),
-            timedOut: false,
-            nudged: true,
-            ...(activeTurn.nudgeReason === undefined ? {} : { nudgeReason: activeTurn.nudgeReason }),
-            elapsedMs: elapsed(),
-            toolCallCount: activeTurn.toolCallCount,
-          }
-        }
-        if (activeTurn?.timedOut) {
-          return {
-            ...(activeTurn.text === '' ? {} : { text: activeTurn.text }),
-            timedOut: true,
-            abortedOnTimeout: true,
-            elapsedMs: elapsed(),
-            toolCallCount: activeTurn.toolCallCount,
-          }
-        }
-        throw toAntigravityHarnessError(error)
-      } finally {
-        if (watchdogTimer !== undefined) clearInterval(watchdogTimer)
-        if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
-        activeTurn = undefined
-        busy = false
-      }
-    },
-
-    async abort(): Promise<void> {
-      const turn = activeTurn
-      if (!turn || turn.settled) return
-      turn.settled = true
-      turn.cancelledBy = 'abort'
-      turn.process.kill()
-      turn.reject(new HarnessError('aborted', 'Antigravity headless turn aborted'))
-    },
-
-    on(handler: HarnessEventHandler): () => void {
-      handlers.add(handler)
-      return () => {
-        handlers.delete(handler)
-      }
-    },
-
-    async listRewindPoints(): Promise<RewindPoints> {
-      if (busy) {
-        return { fileChangeTrackingEnabled: false, unavailableReason: 'session-busy', points: [] }
-      }
-      // headless CLI 没有 fork / 会话截断接口：如实返回「无回退点」，
-      // 上层（planner 失败重打）会按 `discardPlannerRound` 的降级路径保留历史继续重试。
-      return { fileChangeTrackingEnabled: false, points: [] }
-    },
-
-    async previewRewind(eventId: string): Promise<RewindPreview> {
-      requireEventId(eventId)
-      return {
-        available: false,
-        reason: 'file-change-tracking-disabled',
-        fileCount: 0,
-        files: [],
-      }
-    },
-
-    async rewind(eventId: string, _mode?: RewindMode): Promise<RewindResult> {
-      requireEventId(eventId)
-      return {
-        outcome: 'truncation-failed',
-        restoredFiles: [],
-        skippedFiles: [],
-        error: 'Antigravity headless 会话不支持按轮回退（没有 fork / 截断接口）',
-      }
-    },
-
-    async truncate(eventId: string): Promise<TruncateResult> {
-      requireEventId(eventId)
-      throw new HarnessError('runtime', 'Antigravity headless 会话不支持截断历史')
-    },
-
-    async disconnect(): Promise<void> {
-      handlers.clear()
-      const current = process
-      process = undefined
-      runningSchemaKey = undefined
-      opts.onClosed?.(opts.sessionId)
-      if (current) {
-        await current.close().catch(() => undefined)
       }
     },
   }

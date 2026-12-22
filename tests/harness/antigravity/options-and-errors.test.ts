@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  antigravityHeadlessError,
   AntigravityRpcError,
   classifyAntigravityError,
   toAntigravityHarnessError,
@@ -10,7 +9,6 @@ import {
   antigravityToolCallDetail,
   buildAntigravityAcpAgent,
   buildAntigravityAcpSystemPromptMeta,
-  buildAntigravityHeadlessAgent,
   mapAntigravityEventToolName,
   mapAntigravityReasoningEffort,
   mapAntigravityToolList,
@@ -86,25 +84,33 @@ describe('Antigravity options 纯函数', () => {
     )
   })
 
-  it('headless agent 定义：tools 只留 finish；replace/append 映射 excludeDefaultComponents', () => {
-    const replaceSpec: SessionSpec = {
+  it('零工具自定义 agent：tools=[]；replace/append 映射 excludeDefaultComponents', () => {
+    const replaceAgent = buildAntigravityAcpAgent({
+      availableTools: [],
       systemMessage: { mode: 'replace', content: 'PLANNER SYSTEM PROMPT' },
-    }
-    const replaceAgent = buildAntigravityHeadlessAgent(replaceSpec)
-    expect(replaceAgent.agentName).toMatch(/^sa-[0-9a-f]{12}$/)
-    expect(replaceAgent.markdown).toContain('tools: ["finish"]')
-    expect(replaceAgent.markdown).toContain('excludeDefaultComponents: true')
-    expect(replaceAgent.markdown).toContain('PLANNER SYSTEM PROMPT')
+    })
+    expect(replaceAgent).toBeDefined()
+    expect(replaceAgent!.agentName).toMatch(/^sa-[0-9a-f]{12}$/)
+    expect(replaceAgent!.markdown).toContain('tools: []')
+    expect(replaceAgent!.markdown).toContain('excludeDefaultComponents: true')
+    expect(replaceAgent!.markdown).toContain('PLANNER SYSTEM PROMPT')
 
-    const appendSpec: SessionSpec = {
+    const appendAgent = buildAntigravityAcpAgent({
+      availableTools: [],
       systemMessage: { mode: 'append', content: 'ROUTER SYSTEM PROMPT' },
-    }
-    const appendAgent = buildAntigravityHeadlessAgent(appendSpec)
-    expect(appendAgent.markdown).toContain('excludeDefaultComponents: false')
-    expect(appendAgent.markdown).toContain('ROUTER SYSTEM PROMPT')
+    })
+    expect(appendAgent).toBeDefined()
+    expect(appendAgent!.markdown).toContain('tools: []')
+    expect(appendAgent!.markdown).toContain('excludeDefaultComponents: false')
+    expect(appendAgent!.markdown).toContain('ROUTER SYSTEM PROMPT')
     // 同名 = 同内容（幂等写盘）
-    expect(buildAntigravityHeadlessAgent(appendSpec).agentName).toBe(appendAgent.agentName)
-    expect(appendAgent.agentName).not.toBe(replaceAgent.agentName)
+    expect(
+      buildAntigravityAcpAgent({
+        availableTools: [],
+        systemMessage: { mode: 'append', content: 'ROUTER SYSTEM PROMPT' },
+      })!.agentName,
+    ).toBe(appendAgent!.agentName)
+    expect(appendAgent!.agentName).not.toBe(replaceAgent!.agentName)
   })
 
   it('ACP 系统提示词走 _meta.antigravity.systemPrompt.append；空白内容不注入', () => {
@@ -117,7 +123,7 @@ describe('Antigravity options 纯函数', () => {
     expect(buildAntigravityAcpSystemPromptMeta({})).toBeUndefined()
   })
 
-  it('ACP 工具白名单：领域名映射到真实工具名并附带 finish；全开/省略返回 undefined', () => {
+  it('ACP 工具白名单：领域名映射到真实工具名；全开/省略返回 undefined（默认 agent）', () => {
     expect(buildAntigravityAcpAgent({})).toBeUndefined()
     expect(buildAntigravityAcpAgent({ availableTools: ['*'] })).toBeUndefined()
     expect(mapAntigravityToolList(['view', 'glob', 'grep', 'edit', 'bash'])).toEqual([
@@ -132,13 +138,13 @@ describe('Antigravity options 纯函数', () => {
       systemMessage: { mode: 'append', content: 'RESTATE SYSTEM PROMPT' },
     })
     expect(agent).toBeDefined()
-    expect(agent!.agentName).toMatch(/^sa-w-[0-9a-f]{12}$/)
+    expect(agent!.agentName).toMatch(/^sa-[0-9a-f]{12}$/)
     expect(agent!.markdown).toContain('RESTATE SYSTEM PROMPT')
     expect(agent!.markdown).toContain('"view_file"')
     expect(agent!.markdown).toContain('"find_by_name"')
     expect(agent!.markdown).toContain('"grep_search"')
-    expect(agent!.markdown).toContain('"finish"')
     expect(agent!.markdown).not.toContain('"run_command"')
+    expect(agent!.markdown).toContain('excludeDefaultComponents: false')
   })
 
   it('工具事件名与参数摘要映射', () => {
@@ -206,7 +212,7 @@ describe('Antigravity 错误分类', () => {
     expect(classifyAntigravityError(new AntigravityRpcError({ code: -32603, message: 'boom' }))).toBe('runtime')
   })
 
-  it('headless 文案分类：认证 / 模型 / 参数冲突', () => {
+  it('错误文案分类：认证 / 模型 / 参数冲突', () => {
     expect(
       classifyAntigravityError(new Error('authentication required: please run agy login')),
     ).toBe('auth')
@@ -225,10 +231,12 @@ describe('Antigravity 错误分类', () => {
     expect(err.message).toContain('ANTIGRAVITY_CLI_PATH')
   })
 
-  it('antigravityHeadlessError：CANCELED/INTERRUPTED → aborted', () => {
-    expect(antigravityHeadlessError('CANCELED', 'turn cancelled').code).toBe('aborted')
-    expect(antigravityHeadlessError('INTERRUPTED', 'interrupted').code).toBe('aborted')
-    expect(antigravityHeadlessError('ERROR', 'authentication required').code).toBe('auth')
-    expect(antigravityHeadlessError('ERROR', 'something odd').code).toBe('runtime')
+  it('ACP 错误对象（认证 / 模型不可用）分类', () => {
+    const auth = toAntigravityHarnessError(
+      new AntigravityRpcError({ code: -32000, message: 'Authentication required' }),
+    )
+    expect(auth.code).toBe('auth')
+    const model = toAntigravityHarnessError(new Error('model x is not recognized as a known model'))
+    expect(model.code).toBe('model-not-found')
   })
 })

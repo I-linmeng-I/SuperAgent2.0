@@ -1,7 +1,7 @@
 /**
  * Antigravity 错误 → 执行层错误映射。
  *
- * 覆盖 ACP JSON-RPC 错误、headless `status: ERROR` 文案、进程启动失败与通用网络错误，
+ * 覆盖 ACP JSON-RPC 错误、错误文案、进程启动失败与通用网络错误，
  * 统一分类到 `HarnessErrorCode`（与 copilot / codex / zcode 同一错误语义）。
  */
 
@@ -93,14 +93,3 @@ export function toAntigravityHarnessError(error: unknown, hint: ErrorHint = {}):
   return new HarnessError(code, msg || 'Antigravity execution failed', error)
 }
 
-/** headless `result.status !== SUCCESS` 的 error 文案 → HarnessError。 */
-export function antigravityHeadlessError(
-  status: string | undefined,
-  errorMessage: string | undefined,
-): HarnessError {
-  const message = (errorMessage ?? '').trim() || `Antigravity 轮次失败（status=${status ?? 'unknown'}）`
-  if (status === 'CANCELED') return new HarnessError('aborted', message)
-  if (status === 'INTERRUPTED') return new HarnessError('aborted', message)
-  const code = classifyAntigravityError(new Error(message))
-  return new HarnessError(code === 'unknown' ? 'runtime' : code, message)
-}

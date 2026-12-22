@@ -1,16 +1,15 @@
 /**
- * Antigravity 会话选项翻译（纯函数）。
+ * Antigravity 会话选项翻译（纯函数）。全部角色走 ACP（`agy acp`）。
  *
- * 两条线的系统提示词都走**系统提示词通道**（与 Copilot 一致，不混进 user 消息）：
- * - headless 线：写自定义 agent 定义（`.agents/agents/<name>/agent.md`）——
- *   `agent.md` 正文即系统指令；`excludeDefaultComponents` 映射 `replace` / `append`：
- *   - `replace`（planner）：`excludeDefaultComponents: true` → 只保留正文（独占 system）；
- *   - `append`（router / memory）：`excludeDefaultComponents: false` → 默认 system + 正文追加。
- *   - `tools: ["finish"]`：Antigravity 的 `--json-schema` 结构化输出靠 `finish` 工具回传；
- *     没有 `finish` 时模型会卡在「请调用 finish」的循环里（实测）。`finish` 是回合终止
- *     工具，不是工作区工具，文件 / 命令 / 网络等工具仍为零。
- * - ACP 线（worker）：`session/new` 的 `_meta.antigravity.systemPrompt.append`（真正的
- *   system 追加通道，实测模型能复述注入的令牌）。
+ * 系统提示词走**系统提示词通道**（与 Copilot 一致，不混进 user 消息）：
+ * - 默认 agent（全工具，工人未声明工具白名单）：`session/new` 的
+ *   `_meta.antigravity.systemPrompt.append`（字符串；真正的 system 追加通道）。
+ * - 自定义 agent（零工具的 router / planner / memory、复述短轮只读白名单等）：
+ *   隔离 `--gemini-dir` 下的 `config/agents/<name>/agent.md`，**正文即系统指令**；
+ *   `excludeDefaultComponents` 映射 `replace` / `append`：
+ *   - `replace`（planner / charter）：`true` → 只保留正文（独占 system）；
+ *   - `append`（router / memory / worker）：`false` → 默认 system + 正文追加。
+ *   `tools` 来自 `spec.availableTools`（空数组 = 严格零工具）。
  *
  * 边界：只做领域规格 → Antigravity 参数 / 文件内容的纯翻译与校验，不 IO、不建进程。
  */
@@ -206,27 +205,7 @@ function renderAgentMarkdown(input: {
 }
 
 /**
- * headless（零工具 + 结构化输出）用的自定义 agent 定义。
- *
- * `tools: ["finish"]` 是 `--json-schema` 结构化输出的硬要求（见文件头注释）。
- */
-export function buildAntigravityHeadlessAgent(spec: SessionSpec): AntigravityAgentDefinition {
-  const content = spec.systemMessage?.content?.trim() ?? ''
-  const replace = spec.systemMessage?.mode === 'replace'
-  const body = content !== '' ? content : 'You are an assistant.'
-  const agentName = `sa-${shortHash(`${replace ? 'replace' : 'append'}\n${body}`)}`
-  const markdown = renderAgentMarkdown({
-    name: agentName,
-    description: `SuperAgent headless manager (${replace ? 'replace' : 'append'})`,
-    tools: ['finish'],
-    excludeDefaultComponents: replace,
-    body,
-  })
-  return { agentName, markdown }
-}
-
-/**
- * ACP 系统提示词注入：`_meta.antigravity.systemPrompt.append`（字符串）。
+ * ACP 系统提示词注入（默认 agent 用）：`_meta.antigravity.systemPrompt.append`（字符串）。
  *
  * 实测（CLI 1.6.2）：模型能复述注入的令牌；ACP 只提供 append 语义（无 replace）。
  */
@@ -239,24 +218,29 @@ export function buildAntigravityAcpSystemPromptMeta(
 }
 
 /**
- * worker 会话声明了工具白名单（复述短轮只读 `view/glob/grep` 或 project.json `tools`）时，
- * 生成一个带 `tools` 白名单的自定义 agent 定义（走隔离 `--gemini-dir`）。
+ * 声明了工具白名单的会话（零工具角色 `availableTools: []`、复述短轮只读
+ * `view/glob/grep`、project.json `tools`）生成自定义 agent 定义（走隔离 `--gemini-dir`）。
  *
- * 返回 `undefined` = 未声明 / 全开（`'*'`），直接用默认 agent（全部内建工具）。
+ * - `tools`：`spec.availableTools` 映射后的真实工具名；空数组 = 严格零工具；
+ * - `excludeDefaultComponents`：`replace` 系统提示词（planner / charter）→ `true`（独占
+ *   system，只留正文）；`append` → `false`（默认 system + 正文追加）。
+ *
+ * 返回 `undefined` = 未声明 / 全开（`'*'`），直接用默认 agent（全部内建工具 + `_meta` 追加）。
  */
 export function buildAntigravityAcpAgent(spec: SessionSpec): AntigravityAgentDefinition | undefined {
   if (spec.availableTools === undefined) return undefined
   const requested = toToolArray(spec.availableTools)
   if (requested.includes('*')) return undefined
-  const tools = [...new Set([...mapAntigravityToolList(requested), 'finish'])]
+  const tools = mapAntigravityToolList(requested)
   const content = spec.systemMessage?.content?.trim() ?? ''
-  const body = content !== '' ? content : 'You are a helpful assistant.'
-  const agentName = `sa-w-${shortHash(JSON.stringify({ tools, body }))}`
+  const replace = spec.systemMessage?.mode === 'replace'
+  const body = content !== '' ? content : 'You are an assistant.'
+  const agentName = `sa-${shortHash(JSON.stringify({ tools, body, replace }))}`
   const markdown = renderAgentMarkdown({
     name: agentName,
-    description: 'SuperAgent worker (restricted toolset)',
+    description: `SuperAgent Antigravity agent (${replace ? 'replace' : 'append'}, ${tools.length} tools)`,
     tools,
-    excludeDefaultComponents: false,
+    excludeDefaultComponents: replace,
     body,
   })
   return { agentName, markdown }
