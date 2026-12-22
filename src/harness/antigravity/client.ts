@@ -38,6 +38,7 @@ import {
   ANTIGRAVITY_PROXY_PROBE_TIMEOUT_MS,
   ANTIGRAVITY_PROXY_URL,
   detectAntigravityLocalProxy,
+  type AntigravityLocalProxy,
 } from './local-proxy.js'
 import {
   resolveAntigravityLaunch,
@@ -76,6 +77,8 @@ export interface AntigravityClientOptions extends HarnessClientOptions {
   /** 本机自定义模型插件代理地址；缺省 `http://127.0.0.1:50999` */
   proxyUrl?: string
   proxyProbeTimeoutMs?: number
+  /** 测试可注入本机代理探测，避免真连端口 */
+  detectProxy?: () => Promise<AntigravityLocalProxy | undefined>
   /** 测试可注入 `agy models` 执行器，避免真起进程 */
   execModels?: (
     launch: AntigravityLaunchSpec,
@@ -151,7 +154,9 @@ export function createAntigravityClient(options: AntigravityClientOptions): Harn
     options.launch ?? resolveAntigravityLaunch(options.locateOptions)
 
   const probeProxy = () =>
-    detectAntigravityLocalProxy({ url: proxyUrl, timeoutMs: proxyProbeTimeoutMs })
+    options.detectProxy
+      ? options.detectProxy()
+      : detectAntigravityLocalProxy({ url: proxyUrl, timeoutMs: proxyProbeTimeoutMs })
 
   const serverRequestHandler = createAntigravityServerRequestHandler({
     getPermissionMode: (sessionId) =>

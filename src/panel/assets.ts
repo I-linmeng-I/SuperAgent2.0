@@ -1434,6 +1434,7 @@ function wireModelPicker(options) {
   // harness 已改为项目级统一（观察页项目信息里换），这里没有 per-角色下拉时就取项目当前值
   const harnessKind = () => (harnessSelect ? harnessSelect.value : (view.harness || 'copilot'));
   let loading = false;
+  let queued = null;
 
   const registryModels = () => {
     const provider = providerSelect.value;
@@ -1448,7 +1449,10 @@ function wireModelPicker(options) {
   };
 
   const refresh = async (keepMissing = true) => {
-    if (loading) return;
+    if (loading) {
+      queued = keepMissing;
+      return;
+    }
     const current = pickModelValue(select.value, initial);
     if (providerSelect.value !== SUBSCRIPTION_PROVIDER) {
       fillModelSelect(select, registryModels(), current, keepMissing);
@@ -1480,6 +1484,11 @@ function wireModelPicker(options) {
     } finally {
       select.disabled = false;
       loading = false;
+      if (queued !== null) {
+        const nextKeep = queued;
+        queued = null;
+        void refresh(nextKeep);
+      }
     }
   };
 
@@ -1581,10 +1590,25 @@ async function openProjectEditor(row) {
     formRow('机器人 appSecret', 'appSecret', secretInput, '留空 = 保持原值'),
   );
 
+  const harnessSel = el('select');
+  for (const pair of HARNESS_OPTIONS) {
+    const opt = el('option', null, pair[1]);
+    opt.value = pair[0];
+    harnessSel.append(opt);
+  }
+  harnessSel.value = view.harness || 'copilot';
+  if (hasRunningRound) {
+    harnessSel.disabled = true;
+    harnessSel.title = '当前有轮次在跑，等这一轮跑完或先发 /stop 停止本轮输出再切换工具';
+  }
+  form.append(
+    formRow('工具', 'harness', harnessSel, '四个角色统一用它；切换后会按所选工具重拉模型'),
+  );
+
   const roleSection = el('section', 'role-section');
   roleSection.append(el('h3', null, '各 agent 的模型与思考强度'));
   roleSection.append(
-    el('div', 'sec-hint', '四个角色统一用同一个工具（harness），在观察页「项目信息」里换；这里只调每个角色的模型与思考强度。'),
+    el('div', 'sec-hint', '四个角色统一用同一个工具（harness），也可在观察页「项目信息」里换；这里调工具与每个角色的模型 / 思考强度。'),
   );
   const roleHead = el('div', 'role-row role-head');
   roleHead.append(
@@ -1622,9 +1646,10 @@ async function openProjectEditor(row) {
   const providerSelects = {};
   const modelInputs = {};
   const reasoningSelects = {};
+  const modelRefreshes = [];
   const roleNote = el('div', 'sec-hint', '');
   const explains = agentExplains(view.agents);
-  const antigravityHarness = (view.harness || 'copilot') === 'antigravity';
+  const isAntigravityHarness = () => harnessSel.value === 'antigravity';
   for (const role of PROJECT_ROLES) {
     const cfg = (view.models && view.models[role]) || {
       provider: SUBSCRIPTION_PROVIDER,
@@ -1642,8 +1667,9 @@ async function openProjectEditor(row) {
     }
     roleRow.append(nameCell);
 
+    const antigravityHarness = isAntigravityHarness();
     const providerSel = providerSelectFor(
-      cfg.provider || SUBSCRIPTION_PROVIDER,
+      antigravityHarness ? SUBSCRIPTION_PROVIDER : (cfg.provider || SUBSCRIPTION_PROVIDER),
       view.availableProviders,
       antigravityHarness,
     );
@@ -1654,13 +1680,15 @@ async function openProjectEditor(row) {
     if (hasRunningRound) providerSel.title = '当前有轮次在跑，等这一轮跑完或先发 /stop 停止本轮输出再切换供应商';
 
     const modelInput = el('select');
-    wireModelPicker({
-      select: modelInput,
-      providerSelect: providerSel,
-      view,
-      note: roleNote,
-      initial: cfg.model || '',
-    });
+    modelRefreshes.push(
+      wireModelPicker({
+        select: modelInput,
+        providerSelect: providerSel,
+        view,
+        note: roleNote,
+        initial: cfg.model || '',
+      }),
+    );
 
     const sel = el('select');
     for (const pair of REASONING_OPTIONS) {
@@ -1678,6 +1706,29 @@ async function openProjectEditor(row) {
   }
   roleSection.append(roleNote);
   form.append(roleSection);
+
+  const syncHarnessUi = () => {
+    const subscriptionOnly = isAntigravityHarness();
+    for (const role of PROJECT_ROLES) {
+      const pSel = providerSelects[role];
+      if (!pSel) continue;
+      fillProviderSelect(
+        pSel,
+        subscriptionOnly ? SUBSCRIPTION_PROVIDER : pSel.value,
+        view.availableProviders,
+        subscriptionOnly,
+      );
+      if (hasRunningRound) {
+        pSel.disabled = true;
+        pSel.title = '当前有轮次在跑，等这一轮跑完或先发 /stop 停止本轮输出再切换供应商';
+      }
+    }
+  };
+  harnessSel.addEventListener('change', () => {
+    view.harness = harnessSel.value;
+    syncHarnessUi();
+    for (const refresh of modelRefreshes) void refresh(false);
+  });
 
   // 工人 MCP 工具：按项目配置（unity 项目不需要 blender，C++ 项目可能全都不要）
   const mcpSection = el('section', 'mcp-section');
@@ -1725,6 +1776,7 @@ async function openProjectEditor(row) {
       repoPath: repo.getRepoPath(),
       baseBranch: repo.getBaseBranch(),
       appId: appInput.value,
+      harness: harnessSel.value || view.harness || 'copilot',
       workerMcpServers: mcpValue,
       models: {},
     };
@@ -1732,8 +1784,8 @@ async function openProjectEditor(row) {
     if (secret) patch.appSecret = secret;
     for (const role of PROJECT_ROLES) {
       patch.models[role] = {
-        // harness 统一：跟项目级走（观察页项目信息里换），四角色不再各存一份
-        harness: view.harness || 'copilot',
+        // harness 统一：跟项目级走，四角色不再各存一份
+        harness: harnessSel.value || view.harness || 'copilot',
         provider: providerSelects[role].value,
         model: modelInputs[role].value,
         reasoning: reasoningSelects[role].value,

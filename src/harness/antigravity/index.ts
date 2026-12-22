@@ -33,9 +33,11 @@ export {
 } from './options.js'
 export {
   ANTIGRAVITY_CLOUD_CODE_URL_ENV,
+  ANTIGRAVITY_PROXY_CATALOG_TIMEOUT_MS,
   ANTIGRAVITY_PROXY_PROBE_TIMEOUT_MS,
   ANTIGRAVITY_PROXY_URL,
   detectAntigravityLocalProxy,
+  parseAntigravityProxyCatalog,
   type AntigravityLocalProxy,
   type DetectAntigravityLocalProxyOptions,
 } from './local-proxy.js'

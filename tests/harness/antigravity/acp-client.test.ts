@@ -4,7 +4,6 @@
 
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -307,8 +306,7 @@ async function setup(): Promise<{
         baseDirectory: baseDir,
         mode: 'coding-agent',
         launch: { agyPath: process.execPath, preArgs: [scriptPath], source: 'env' },
-        proxyUrl: 'http://127.0.0.1:4402',
-        proxyProbeTimeoutMs: 400,
+        detectProxy: async () => undefined,
         ...overrides,
       })
       clients.push(client)
@@ -663,8 +661,7 @@ describe('Antigravity ACP 线（fake acp server 离线验证）', () => {
       baseDirectory: baseDir,
       mode: 'coding-agent',
       launch: { agyPath: 'definitely-nonexistent-agy-binary-xyz', source: 'env' },
-      proxyUrl: 'http://127.0.0.1:4402',
-      proxyProbeTimeoutMs: 400,
+      detectProxy: async () => undefined,
     })
     clients.push(bad)
     const err = await expectHarnessErrorAsync(
@@ -678,68 +675,46 @@ describe('Antigravity ACP 线（fake acp server 离线验证）', () => {
 
   it('本机自定义模型插件代理：探测成功时列表与 ACP 走 --cloud_code_endpoint，可选自定义模型；代理失效回退默认端点', async () => {
     const { workdir, fakeDir, makeClient } = await setup()
-    const server = createServer((req, res) => {
-      if (req.method === 'POST' && req.url === '/v1internal:fetchAvailableModels') {
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(
-          JSON.stringify({
-            models: {
-              'custom-gpt-4o': { displayName: 'GPT-4o (OpenAI via Proxy)' },
-              'custom-claude-3-5-sonnet-latest': { displayName: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
-              'custom-llama3': { displayName: 'Llama 3 (Local Ollama)' },
-            },
-          }),
-        )
-        return
-      }
-      res.writeHead(404)
-      res.end()
-    })
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(4402, '127.0.0.1', () => resolve())
-    })
-    try {
-      const client = makeClient({ proxyUrl: 'http://127.0.0.1:4402', proxyProbeTimeoutMs: 2000 })
-      expect(await client.listSubscriptionModels?.()).toEqual([
-        { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
-        { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
-        { id: 'custom-gpt-4o', name: 'GPT-4o (OpenAI via Proxy)' },
-        { id: 'custom-claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
-        { id: 'custom-llama3', name: 'Llama 3 (Local Ollama)' },
-      ])
-      const customInference: InferenceSpec = {
-        providers: [],
-        models: [],
-        defaultProvider: '',
-        subscription: { model: 'custom-claude-3-5-sonnet-latest', reasoningEffort: 'high' },
-      }
-      const handle = await client.createSession(workerSpec(workdir), customInference)
-      expect((await handle.send('hello custom')).text).toBe('ECHO:hello custom')
+    const proxyModels = [
+      { id: 'custom-gpt-4o', name: 'GPT-4o (OpenAI via Proxy)' },
+      { id: 'custom-claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+      { id: 'custom-llama3', name: 'Llama 3 (Local Ollama)' },
+    ]
 
-      const invocations = (await readLog(fakeDir, 'acp-invocations.log')).flat()
-      expect(invocations).toContain('--cloud_code_endpoint')
-      expect(invocations).toContain('http://127.0.0.1:4402')
-      expect(JSON.stringify(await readLog(fakeDir, 'acp-env.log'))).toContain('http://127.0.0.1:4402')
-      const configLog = await readLog(fakeDir, 'config.log')
-      expect(configLog).toContainEqual(
-        expect.objectContaining({ configId: 'model', value: 'custom-claude-3-5-sonnet-latest' }),
-      )
-      expect(
-        configLog.some(
-          (entry) => (entry as unknown as { configId?: string }).configId === 'thought_level',
-        ),
-      ).toBe(false)
-      await client.stop()
-    } finally {
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve())
-        server.closeAllConnections?.()
-      })
+    const client = makeClient({
+      detectProxy: async () => ({ url: 'http://127.0.0.1:4402', models: proxyModels }),
+    })
+    expect(await client.listSubscriptionModels?.()).toEqual([
+      { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
+      { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
+      ...proxyModels,
+    ])
+    const customInference: InferenceSpec = {
+      providers: [],
+      models: [],
+      defaultProvider: '',
+      subscription: { model: 'custom-claude-3-5-sonnet-latest', reasoningEffort: 'high' },
     }
+    const handle = await client.createSession(workerSpec(workdir), customInference)
+    expect((await handle.send('hello custom')).text).toBe('ECHO:hello custom')
 
-    // 代理已关闭：列表回退默认端点（只有内置模型）；自定义模型报 model-not-found 并提示需要插件代理
-    const offline = makeClient({ proxyUrl: 'http://127.0.0.1:4402', proxyProbeTimeoutMs: 400 })
+    const invocations = (await readLog(fakeDir, 'acp-invocations.log')).flat()
+    expect(invocations).toContain('--cloud_code_endpoint')
+    expect(invocations).toContain('http://127.0.0.1:4402')
+    expect(JSON.stringify(await readLog(fakeDir, 'acp-env.log'))).toContain('http://127.0.0.1:4402')
+    const configLog = await readLog(fakeDir, 'config.log')
+    expect(configLog).toContainEqual(
+      expect.objectContaining({ configId: 'model', value: 'custom-claude-3-5-sonnet-latest' }),
+    )
+    expect(
+      configLog.some(
+        (entry) => (entry as unknown as { configId?: string }).configId === 'thought_level',
+      ),
+    ).toBe(false)
+    await client.stop()
+
+    // 代理不在：列表回退默认端点（只有内置模型）；自定义模型报 model-not-found 并提示需要插件代理
+    const offline = makeClient({ detectProxy: async () => undefined })
     expect(await offline.listSubscriptionModels?.()).toEqual([
       { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
       { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
