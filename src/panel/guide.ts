@@ -202,7 +202,7 @@ export const GUIDE_JS = `
   var DRAFT = freshDraft();
 
   /** 服务商这一步选的是「自己填的服务商」吗（自填的没有 auto 模型） */
-  function useByokProvider() { return !!(S && S.ack && S.ack.provider === 'byok' && (S.providers || []).length > 0); }
+  function useByokProvider() { return DRAFT.harness !== 'antigravity' && !!(S && S.ack && S.ack.provider === 'byok' && (S.providers || []).length > 0); }
   /** 当前选中的服务商（第一步选的；它同时就是四个角色用的那个） */
   function selectedProvider() {
     var names = (S && S.providers) || [];

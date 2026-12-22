@@ -188,6 +188,47 @@ describe('saveProjectEdit', () => {
     })
   })
 
+  it('Antigravity 不允许配置 BYOK 运营商；切到 Antigravity 时强制落回「软件订阅」', async () => {
+    // 显式把 Antigravity 角色配成 BYOK 供应商 → 拒绝且不写盘
+    await expect(
+      saveProjectEdit(dataDir, 'p2', {
+        harness: 'antigravity',
+        models: {
+          worker: { harness: 'antigravity', provider: 'teamorouter', model: 'deepseek-flash' },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('Antigravity') })
+    expect((await readRaw('p2')).harness).toBeUndefined()
+
+    // 只切 harness（不带 provider）：历史 BYOK provider 被强制改成软件订阅
+    const view = await saveProjectEdit(dataDir, 'p2', { harness: 'antigravity' })
+    expect(view.harness).toBe('antigravity')
+    expect(view.models.worker.provider).toBe('软件订阅')
+    const raw = await readRaw('p2')
+    expect((raw.models as Record<string, Record<string, unknown>>).worker).toMatchObject({
+      harness: 'antigravity',
+      provider: '软件订阅',
+    })
+
+    // 用软件订阅 + Antigravity 模型保存 → 通过
+    const saved = await saveProjectEdit(dataDir, 'p2', {
+      models: { worker: { provider: '软件订阅', model: 'gemini-helium-high' } },
+    })
+    expect(saved.models.worker).toMatchObject({
+      provider: '软件订阅',
+      model: 'gemini-helium-high',
+      harness: 'antigravity',
+    })
+  })
+
+  it('读取手改的 Antigravity + BYOK 项目时按软件订阅呈现', async () => {
+    await writeProject('p3', { harness: 'antigravity' })
+    const view = await readProjectEditView(dataDir, 'p3')
+    expect(view.harness).toBe('antigravity')
+    expect(view.models.router.provider).toBe('软件订阅')
+    expect(view.models.worker.provider).toBe('软件订阅')
+  })
+
   it('切到不存在的服务商整体拒绝且不写盘', async () => {
     await expect(
       saveProjectEdit(dataDir, 'p2', {
@@ -347,6 +388,36 @@ describe('createProjectConfig', () => {
     ) as { name: string }
     await expect(saveProjectEdit(dataDir, 'p2', { name: existing.name })).rejects.toMatchObject({
       code: 'conflict',
+    })
+  })
+
+  it('Antigravity 项目只接受软件订阅：带 BYOK 运营商创建被拒，订阅模型可创建', async () => {
+    await expect(
+      createProjectConfig(dataDir, {
+        ...baseInput,
+        harness: 'antigravity',
+        models: { worker: { provider: 'teamorouter', model: 'deepseek-flash' } },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid', message: expect.stringContaining('Antigravity') })
+
+    // 不带 provider、只带订阅模型 → 自动落软件订阅
+    const view = await createProjectConfig(dataDir, {
+      ...baseInput,
+      id: 'p4',
+      appId: 'cli_p4',
+      harness: 'antigravity',
+      models: {
+        router: { model: 'gemini-helium-high' },
+        planner: { model: 'gemini-helium-high' },
+        worker: { model: 'gemini-helium-high' },
+        memory: { model: 'gemini-helium-high' },
+      },
+    })
+    expect(view.harness).toBe('antigravity')
+    expect(view.models.worker).toMatchObject({
+      provider: '软件订阅',
+      model: 'gemini-helium-high',
+      harness: 'antigravity',
     })
   })
 

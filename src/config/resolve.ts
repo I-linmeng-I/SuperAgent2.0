@@ -7,7 +7,7 @@
 
 import { HarnessError } from '../domain/errors.js'
 import type { GlobalConfig } from './global.js'
-import type { ProjectConfig } from './project.js'
+import { resolveRoleHarness, type ProjectConfig } from './project.js'
 import { isSoftwareSubscriptionProvider } from './defaults.js'
 import type { InferenceSpec, ModelSpec, ProviderSpec } from '../harness/types.js'
 import type { Role } from '../agents/runtime.js'
@@ -116,7 +116,8 @@ export function buildInference(
     const config = project.models[role]
     if (!config) continue
 
-    if (isSoftwareSubscriptionProvider(config.provider)) {
+    // Antigravity 不允许自带运营商 / API key：即便配置里残留 BYOK provider，也一律按软件订阅处理
+    if (isSoftwareSubscriptionProvider(config.provider) || resolveRoleHarness(project, role) === 'antigravity') {
       subscription ??= {
         model: config.model,
         ...(config.reasoning === undefined ? {} : { reasoningEffort: config.reasoning }),
@@ -186,7 +187,9 @@ export function listUnregisteredModels(global: GlobalConfig, project: ProjectCon
     const config = project.models[role]
     if (!config) continue
     // 订阅模型按 harness 动态拉取，不在 `models[]` 登记表里，不能误报未登记
-    if (isSoftwareSubscriptionProvider(config.provider)) continue
+    if (isSoftwareSubscriptionProvider(config.provider) || resolveRoleHarness(project, role) === 'antigravity') {
+      continue
+    }
 
     if (declared.length > 0) {
       // 同一个模型 id 可以在不同供应商各登记一行，所以按 `供应商/模型` 判定

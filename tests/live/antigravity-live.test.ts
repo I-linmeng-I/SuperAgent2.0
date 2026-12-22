@@ -20,6 +20,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import {
   createAntigravityClient,
+  detectAntigravityLocalProxy,
   resolveAntigravityLaunch,
 } from '../../src/harness/antigravity/index.js'
 import type {
@@ -321,6 +322,57 @@ describe('Antigravity 真实 CLI 端到端联调', () => {
         events.some((e) => e.type === 'tool-call' && (e.shell === true || e.name === 'bash')),
       ).toBe(false)
       expect(events.some((e) => e.type === 'tool-call')).toBe(true)
+    },
+    300_000,
+  )
+
+  it(
+    'LIVE-AGY-06：本机自定义模型插件代理在跑时，订阅列表与 ACP 可选 gpt-4o / claude-3-5-sonnet / llama3；内置模型经代理跑通一轮',
+    async (ctx) => {
+      expectCliInstalled()
+      const proxy = await detectAntigravityLocalProxy()
+      if (!proxy) {
+        ctx.skip()
+        return
+      }
+      const { baseDir, workdir } = await makeDirs('custom-proxy')
+      const client = makeClient(baseDir, 'coding-agent')
+
+      const models = (await client.listSubscriptionModels?.()) ?? []
+      const byId = new Map(models.map((model) => [model.id, model]))
+      expect(byId.get('custom-gpt-4o')?.name).toContain('GPT-4o')
+      expect(byId.get('custom-claude-3-5-sonnet-latest')?.name).toContain('Claude 3.5 Sonnet')
+      expect(byId.get('custom-llama3')?.name).toContain('Llama 3')
+
+      // 面板选中自定义模型 → ACP session/set_config_option(model) 接受（不发 prompt：供应商凭证由 App 插件管）
+      const customHandle = await client.createSession(
+        {
+          workingDirectory: workdir,
+          availableTools: [],
+          permissionMode: 'allow-all',
+          systemMessage: { mode: 'append', content: 'SYSTEM_PROXY_TOKEN' },
+        },
+        { ...INFERENCE, subscription: { model: 'custom-gpt-4o' } },
+      )
+      handlesToDelete.push({ client, handle: customHandle })
+      expect(customHandle.sessionId).toBeTruthy()
+      expect((await customHandle.listRewindPoints()).points).toEqual([])
+
+      // 内置订阅模型经同一代理端点跑通一轮，证明 --cloud_code_endpoint 没破坏内置链路
+      const builtinHandle = await client.createSession(
+        {
+          workingDirectory: workdir,
+          availableTools: [],
+          permissionMode: 'allow-all',
+          systemMessage: { mode: 'append', content: 'SYSTEM_PROXY_TOKEN' },
+        },
+        INFERENCE,
+      )
+      handlesToDelete.push({ client, handle: builtinHandle })
+      const res = await builtinHandle.send('Reply with exactly: AGY_PROXY_OK', {
+        timeoutMs: 180_000,
+      })
+      expect(res.text?.trim()).toBe('AGY_PROXY_OK')
     },
     300_000,
   )

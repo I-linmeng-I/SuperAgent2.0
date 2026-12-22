@@ -177,11 +177,14 @@ export function degradeInvalidProviders(
       if (!roleConfig) continue
       const provider = typeof roleConfig.provider === 'string' ? roleConfig.provider.trim() : ''
       if (!provider || isSoftwareSubscriptionProvider(provider)) continue
-      if (providers && Object.prototype.hasOwnProperty.call(providers, provider)) continue
-      // copilot 的订阅有万能 auto（BYOK 模型名在订阅里不存在）；zcode / codex 没有，保留原模型名，
-      // 模型真不在订阅里时由执行层报「找不到这个模型」而不是编一个 auto 出来
-      const model =
-        resolveRoleHarness(project, role) === 'copilot' ? SUBSCRIPTION_FALLBACK_MODEL : roleConfig.model
+      const harness = resolveRoleHarness(project, role)
+      // Antigravity 只允许软件订阅（自定义模型在 Antigravity 内添加到订阅模型列表）：
+      // 即使 data/config.json 里还留着同名 provider，也强制退化，绝不把用户 key 交给它。
+      const forcedByHarness = harness === 'antigravity'
+      if (!forcedByHarness && providers && Object.prototype.hasOwnProperty.call(providers, provider)) continue
+      // copilot 的订阅有万能 auto（BYOK 模型名在订阅里不存在）；zcode / codex / antigravity 没有，
+      // 保留原模型名，模型真不在订阅里时由执行层报「找不到这个模型」而不是编一个 auto 出来
+      const model = harness === 'copilot' ? SUBSCRIPTION_FALLBACK_MODEL : roleConfig.model
       degraded.push({ projectId: project.id, role, provider, model })
       roleConfig.provider = SOFTWARE_SUBSCRIPTION_PROVIDER
       roleConfig.model = model

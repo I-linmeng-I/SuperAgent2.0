@@ -155,6 +155,55 @@ describe('panel harness 切换与模型分流', () => {
     })
     expect(badRes.status).toBe(400)
   })
+
+  it('切到 Antigravity：provider 强制落回软件订阅；PUT 指定 BYOK provider 被 400 拒绝', async () => {
+    const source = createPanelDataSource(
+      { getChannelStates: () => [], onChannelStateChange: () => () => {} },
+      [{ id: 'p1', name: 'Project 1', repoPath: '/repo', baseBranch: 'main', harness: 'copilot' }],
+      { dataDir, listActiveTasks: async () => [] },
+    )
+    server = await startPanelServer({ source, port: 0, dataDir })
+
+    const res = await fetch(`${server.url}/api/projects/p1/harness`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ harness: 'antigravity' }),
+    })
+    expect(res.status).toBe(200)
+    const json = (await res.json()) as {
+      ok: boolean
+      project: { harness: string; models: Record<string, { provider: string; model: string }> }
+    }
+    expect(json.project.harness).toBe('antigravity')
+    expect(json.project.models.worker!.provider).toBe('软件订阅')
+    // 原 BYOK 模型不属于 Antigravity 订阅列表，切过去时清空让用户重选
+    expect(json.project.models.worker!.model).toBe('')
+
+    const persisted = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { harness: string; models: Record<string, { provider: string; model: string; harness: string }> }
+    expect(persisted.harness).toBe('antigravity')
+    expect(persisted.models.worker!.harness).toBe('antigravity')
+    expect(persisted.models.worker!.provider).toBe('软件订阅')
+
+    // 试图给 Antigravity 角色配 BYOK provider → 400 且不落盘
+    const bad = await fetch(`${server.url}/api/projects/p1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        models: {
+          worker: { harness: 'antigravity', provider: 'openaiP', model: 'm-openai' },
+        },
+      }),
+    })
+    expect(bad.status).toBe(400)
+    const badJson = (await bad.json()) as { message?: string }
+    expect(badJson.message).toContain('Antigravity')
+    expect(
+      JSON.parse(await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8')).models
+        .worker.provider,
+    ).toBe('软件订阅')
+  })
 })
 
 describe('面板供应商/模型改动热生效', () => {

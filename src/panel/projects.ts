@@ -29,6 +29,17 @@ import { maskSecret } from './settings.js'
 /** 支持的 harness 白名单 */
 export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex', 'antigravity']
 
+/** Antigravity 只允许软件订阅：自定义模型在 Antigravity 内添加到订阅模型列表，不允许自带运营商 / API key。 */
+export const ANTIGRAVITY_SUBSCRIPTION_ONLY_MESSAGE =
+  `选择 Antigravity 时只能使用「${SOFTWARE_SUBSCRIPTION_PROVIDER}」：自定义模型请在 Antigravity 内添加到订阅模型列表，不支持配置运营商 / API key`
+
+function asHarnessKind(value: unknown, fallback: HarnessKind): HarnessKind {
+  if (value === 'copilot' || value === 'zcode' || value === 'codex' || value === 'antigravity') {
+    return value
+  }
+  return fallback
+}
+
 /** 四个角色，顺序与 `docs/framework.md` §4.1 一致 */
 export const PANEL_ROLES = ['router', 'planner', 'worker', 'memory'] as const
 export type PanelRole = (typeof PANEL_ROLES)[number]
@@ -452,28 +463,22 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
   const raw = await readJsonFile(projectFileOf(dataDir, id), `项目 "${id}" 不存在`)
   const context = await readGlobalContext(dataDir)
 
-  const projectHarness: HarnessKind =
-    raw.harness === 'zcode' ||
-    raw.harness === 'codex' ||
-    raw.harness === 'copilot' ||
-    raw.harness === 'antigravity'
-      ? raw.harness
-      : 'copilot'
+  const projectHarness: HarnessKind = asHarnessKind(raw.harness, 'copilot')
 
   const modelsRaw = isRecord(raw.models) ? raw.models : {}
   const models = {} as Record<PanelRole, ProjectRoleEditView>
   for (const role of PANEL_ROLES) {
     const entry = isRecord(modelsRaw[role]) ? modelsRaw[role] : {}
     const reasoning = typeof entry.reasoning === 'string' ? entry.reasoning : ''
-    const roleHarness: HarnessKind =
-      entry.harness === 'zcode' ||
-      entry.harness === 'codex' ||
-      entry.harness === 'copilot' ||
-      entry.harness === 'antigravity'
-        ? entry.harness
-        : projectHarness
+    const roleHarness: HarnessKind = asHarnessKind(entry.harness, projectHarness)
     models[role] = {
-      provider: typeof entry.provider === 'string' ? entry.provider : '',
+      // Antigravity 只允许软件订阅：历史/手改文件里的 BYOK provider 在视图层即按软件订阅呈现
+      provider:
+        roleHarness === 'antigravity'
+          ? SOFTWARE_SUBSCRIPTION_PROVIDER
+          : typeof entry.provider === 'string'
+            ? entry.provider
+            : '',
       model: typeof entry.model === 'string' ? entry.model : '',
       harness: roleHarness,
       reasoning: (REASONING_LEVELS as readonly string[]).includes(reasoning)
@@ -606,7 +611,28 @@ export async function saveProjectEdit(
   }
 
   if (patch.harness !== undefined) {
-    raw.harness = normalizeHarness(patch.harness)
+    const nextHarness = normalizeHarness(patch.harness)
+    raw.harness = nextHarness
+    if (isRecord(raw.models)) {
+      const nextModels: Record<string, unknown> = { ...raw.models }
+      for (const role of PANEL_ROLES) {
+        const entry = nextModels[role]
+        if (!isRecord(entry)) continue
+        if (nextHarness === 'antigravity') {
+          // 切到 Antigravity：BYOK provider 全部强制落回「软件订阅」，原 BYOK 模型清空让用户重选
+          const prevProvider = typeof entry.provider === 'string' ? entry.provider : ''
+          nextModels[role] = {
+            ...entry,
+            harness: nextHarness,
+            provider: SOFTWARE_SUBSCRIPTION_PROVIDER,
+            ...(isSoftwareSubscriptionProvider(prevProvider) ? {} : { model: '' }),
+          }
+        } else {
+          nextModels[role] = { ...entry, harness: nextHarness }
+        }
+      }
+      raw.models = nextModels
+    }
   }
 
   if (patch.models !== undefined) {
@@ -614,6 +640,7 @@ export async function saveProjectEdit(
       throw new ProjectEditError('invalid', 'models 必须是对象')
     }
     const current = isRecord(raw.models) ? raw.models : {}
+    const projectHarness: HarnessKind = asHarnessKind(raw.harness, 'copilot')
     const needsProviderContext = PANEL_ROLES.some((role) => {
       const rolePatch = (patch.models as Record<string, unknown>)[role]
       return isRecord(rolePatch) && rolePatch.provider !== undefined
@@ -627,8 +654,16 @@ export async function saveProjectEdit(
       }
       const entry = isRecord(current[role]) ? { ...current[role] } : {}
 
+      if (rolePatch.harness !== undefined) {
+        entry.harness = normalizeHarness(rolePatch.harness)
+      }
+      const effectiveHarness: HarnessKind = asHarnessKind(entry.harness, projectHarness)
+
       if (rolePatch.provider !== undefined) {
         const provider = assertNonEmpty(rolePatch.provider, `models.${role}.provider`)
+        if (effectiveHarness === 'antigravity' && !isSoftwareSubscriptionProvider(provider)) {
+          throw new ProjectEditError('invalid', ANTIGRAVITY_SUBSCRIPTION_ONLY_MESSAGE)
+        }
         const unchanged = typeof entry.provider === 'string' && entry.provider === provider
         if (!unchanged && !providerContext?.availableProviders.includes(provider)) {
           throw new ProjectEditError(
@@ -639,12 +674,13 @@ export async function saveProjectEdit(
         entry.provider = provider
       }
 
-      if (rolePatch.model !== undefined) {
-        entry.model = assertNonEmpty(rolePatch.model, `models.${role}.model`)
+      if (effectiveHarness === 'antigravity') {
+        // 切到 Antigravity / 历史残留 BYOK provider：一律落回软件订阅（不保留用户运营商 / API key 指向）
+        entry.provider = SOFTWARE_SUBSCRIPTION_PROVIDER
       }
 
-      if (rolePatch.harness !== undefined) {
-        entry.harness = normalizeHarness(rolePatch.harness)
+      if (rolePatch.model !== undefined) {
+        entry.model = assertNonEmpty(rolePatch.model, `models.${role}.model`)
       }
 
       if (rolePatch.reasoning !== undefined) {
@@ -845,7 +881,13 @@ export async function createProjectConfig(
     const roleHarness = normalizeHarness(entry.harness, projectHarness)
     let provider: string
     let modelId: string
-    if (desiredProvider !== undefined) {
+    if (roleHarness === 'antigravity') {
+      if (desiredProvider !== undefined && !isSoftwareSubscriptionProvider(desiredProvider)) {
+        throw new ProjectEditError('invalid', ANTIGRAVITY_SUBSCRIPTION_ONLY_MESSAGE)
+      }
+      provider = SOFTWARE_SUBSCRIPTION_PROVIDER
+      modelId = desiredModel ?? ''
+    } else if (desiredProvider !== undefined) {
       provider = desiredProvider
       if (isSoftwareSubscriptionProvider(provider)) {
         modelId = desiredModel ?? (roleHarness === 'copilot' ? 'auto' : '')
@@ -885,7 +927,9 @@ export async function createProjectConfig(
     if (!modelId || (modelId === 'auto' && roleHarness !== 'copilot')) {
       throw new ProjectEditError(
         'invalid',
-        `角色 "${role}" 没有可用的模型：${roleHarness} 不支持 auto，请选一个具体模型（订阅模型读不到时先登录 ${roleHarness} 再重试）`,
+        roleHarness === 'antigravity'
+          ? `角色 "${role}" 没有可用模型：请先在 Antigravity 内添加模型并登录，再选择具体模型`
+          : `角色 "${role}" 没有可用的模型：${roleHarness} 不支持 auto，请选一个具体模型（订阅模型读不到时先登录 ${roleHarness} 再重试）`,
       )
     }
 
@@ -942,7 +986,16 @@ export async function switchProjectHarnessConfig(
   const current = isRecord(raw.models) ? { ...raw.models } : {}
   for (const role of PANEL_ROLES) {
     if (isRecord(current[role])) {
-      current[role] = { ...current[role], harness: next }
+      // 切到 Antigravity：只允许软件订阅（不带运营商 / API key）；原 BYOK 模型不属于订阅列表，清空让用户重选
+      const prevProvider = typeof current[role].provider === 'string' ? current[role].provider : ''
+      const keepModel = isSoftwareSubscriptionProvider(prevProvider)
+      current[role] = {
+        ...current[role],
+        harness: next,
+        ...(next === 'antigravity'
+          ? { provider: SOFTWARE_SUBSCRIPTION_PROVIDER, ...(keepModel ? {} : { model: '' }) }
+          : {}),
+      }
     }
   }
   raw.models = current

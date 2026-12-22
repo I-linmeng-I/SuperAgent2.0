@@ -253,6 +253,45 @@ describe('buildInference 软件订阅', () => {
     expect(inference.subscription).toEqual({ model: 'auto', reasoningEffort: 'medium' })
   })
 
+  it('Antigravity 角色即使残留 BYOK provider 也按软件订阅产出（不注入用户 key）', () => {
+    const base = project()
+    const anti: ProjectConfig = {
+      ...base,
+      harness: 'antigravity',
+      models: {
+        router: { ...base.models.router, harness: 'antigravity' },
+        planner: { ...base.models.planner, harness: 'antigravity' },
+        worker: {
+          ...base.models.worker,
+          harness: 'antigravity',
+          model: 'gemini-helium-high',
+          reasoning: 'low',
+        },
+        memory: { ...base.models.memory, harness: 'antigravity' },
+      },
+    }
+    const inference = buildInference(globalConfig([]), anti, ['worker'])
+    expect(inference.providers).toEqual([])
+    expect(inference.models).toEqual([])
+    expect(inference.defaultProvider).toBe('')
+    expect(inference.subscription).toEqual({ model: 'gemini-helium-high', reasoningEffort: 'low' })
+  })
+
+  it('Antigravity 角色的订阅模型不当作未登记', () => {
+    const base = project()
+    const anti: ProjectConfig = {
+      ...base,
+      harness: 'antigravity',
+      models: {
+        router: { provider: 'teamorouter', model: 'gemini-helium-high', harness: 'antigravity' },
+        planner: { provider: 'teamorouter', model: 'gemini-helium-high', harness: 'antigravity' },
+        worker: { provider: 'teamorouter', model: 'gemini-helium-high', harness: 'antigravity' },
+        memory: { provider: 'teamorouter', model: 'gemini-helium-high', harness: 'antigravity' },
+      },
+    }
+    expect(listUnregisteredModels(globalConfig([{ id: 'other', provider: 'teamorouter' }]), anti)).toEqual([])
+  })
+
   it('BYOK 与订阅混用时两种目标都保留', () => {
     const base = project()
     const mixed: ProjectConfig = {

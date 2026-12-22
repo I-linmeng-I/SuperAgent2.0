@@ -4,12 +4,16 @@
 
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createAntigravityClient } from '../../../src/harness/antigravity/index.js'
+import {
+  createAntigravityClient,
+  type AntigravityClientOptions,
+} from '../../../src/harness/antigravity/index.js'
 import { readRawStructuredText } from '../../../src/harness/json-repair.js'
 import type {
   HarnessClient,
@@ -39,7 +43,12 @@ const path = require('path');
 const args = process.argv.slice(2);
 const dir = __dirname;
 if (args[0] === 'models') {
-  process.stdout.write('gemini-helium-high\\tGemini Helium (High)\\ngemini-4-hydrogen-low\\tGemini Hydrogen (Low)\\n');
+  fs.appendFileSync(path.join(dir, 'models-env.log'), JSON.stringify({ cloudCodeUrl: process.env.CLOUD_CODE_URL || null }) + '\\n');
+  let out = 'gemini-helium-high\\tGemini Helium (High)\\ngemini-4-hydrogen-low\\tGemini Hydrogen (Low)\\n';
+  if (process.env.CLOUD_CODE_URL) {
+    out += 'custom-gpt-4o\\tGPT-4o (OpenAI via Proxy)\\ncustom-claude-3-5-sonnet-latest\\tClaude 3.5 Sonnet (Anthropic via Proxy)\\ncustom-llama3\\tLlama 3 (Local Ollama)\\n';
+  }
+  process.stdout.write(out);
   process.exit(0);
 }
 if (args[0] === 'conversations') {
@@ -48,6 +57,7 @@ if (args[0] === 'conversations') {
 }
 const acpArgs = args[0] === 'acp' ? args.slice(1) : args;
 fs.appendFileSync(path.join(dir, 'acp-invocations.log'), JSON.stringify(acpArgs) + '\\n');
+fs.appendFileSync(path.join(dir, 'acp-env.log'), JSON.stringify({ cloudCodeUrl: process.env.CLOUD_CODE_URL || null }) + '\\n');
 
 const statePath = path.join(dir, 'sessions-state.json');
 function loadState() {
@@ -66,8 +76,16 @@ function respondError(id, code, message) { send({ jsonrpc: '2.0', id, error: { c
 function notifyUpdate(sessionId, update) { send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } }); }
 
 function configOptions(session) {
+  const modelOptions = [{ value: 'gemini-helium', name: 'Gemini Helium' }, { value: 'gemini-4-hydrogen', name: 'Gemini Hydrogen' }];
+  if (process.env.CLOUD_CODE_URL) {
+    modelOptions.push(
+      { value: 'custom-gpt-4o', name: 'GPT-4o (OpenAI via Proxy)' },
+      { value: 'custom-claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+      { value: 'custom-llama3', name: 'Llama 3 (Local Ollama)' },
+    );
+  }
   return [
-    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.config.model, options: [{ value: 'gemini-helium', name: 'Gemini Helium' }, { value: 'gemini-4-hydrogen', name: 'Gemini Hydrogen' }] },
+    { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: session.config.model, options: modelOptions },
     { id: 'thought_level', name: 'Thinking Level', category: 'thought_level', type: 'select', currentValue: session.config.thought_level, options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }] },
     { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default', options: [] },
   ];
@@ -198,6 +216,14 @@ rl.on('line', (line) => {
     const session = state.sessions[params.sessionId];
     if (!session) { respondError(id, -32002, 'Session not found: ' + params.sessionId); return; }
     fs.appendFileSync(path.join(dir, 'config.log'), JSON.stringify(params) + '\\n');
+    if (params.configId === 'model' && !configOptions(session)[0].options.some((opt) => opt.value === params.value)) {
+      respondError(id, -32602, 'Unknown model ID: ' + params.value);
+      return;
+    }
+    if (params.configId === 'thought_level' && String(session.config.model || '').startsWith('custom-')) {
+      respondError(id, -32602, 'Thinking level "' + params.value + '" is not offered for model');
+      return;
+    }
     session.config[params.configId] = params.value;
     saveState(state);
     respond(id, { configOptions: configOptions(session) });
@@ -262,7 +288,7 @@ async function setup(): Promise<{
   baseDir: string
   workdir: string
   fakeDir: string
-  makeClient: () => HarnessClient
+  makeClient: (overrides?: Partial<AntigravityClientOptions>) => HarnessClient
 }> {
   const baseDir = await mkdtemp(join(tmpdir(), 'agy-acp-'))
   tempDirs.push(baseDir)
@@ -276,11 +302,14 @@ async function setup(): Promise<{
     baseDir,
     workdir,
     fakeDir,
-    makeClient: () => {
+    makeClient: (overrides = {}) => {
       const client = createAntigravityClient({
         baseDirectory: baseDir,
         mode: 'coding-agent',
         launch: { agyPath: process.execPath, preArgs: [scriptPath], source: 'env' },
+        proxyUrl: 'http://127.0.0.1:4402',
+        proxyProbeTimeoutMs: 400,
+        ...overrides,
       })
       clients.push(client)
       return client
@@ -634,6 +663,8 @@ describe('Antigravity ACP 线（fake acp server 离线验证）', () => {
       baseDirectory: baseDir,
       mode: 'coding-agent',
       launch: { agyPath: 'definitely-nonexistent-agy-binary-xyz', source: 'env' },
+      proxyUrl: 'http://127.0.0.1:4402',
+      proxyProbeTimeoutMs: 400,
     })
     clients.push(bad)
     const err = await expectHarnessErrorAsync(
@@ -643,5 +674,87 @@ describe('Antigravity ACP 线（fake acp server 离线验证）', () => {
     expect(err.message).toContain('ENOENT')
     expect(err.message).toContain('ANTIGRAVITY_CLI_PATH')
     await bad.stop()
+  })
+
+  it('本机自定义模型插件代理：探测成功时列表与 ACP 走 --cloud_code_endpoint，可选自定义模型；代理失效回退默认端点', async () => {
+    const { workdir, fakeDir, makeClient } = await setup()
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1internal:fetchAvailableModels') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            models: {
+              'custom-gpt-4o': { displayName: 'GPT-4o (OpenAI via Proxy)' },
+              'custom-claude-3-5-sonnet-latest': { displayName: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+              'custom-llama3': { displayName: 'Llama 3 (Local Ollama)' },
+            },
+          }),
+        )
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(4402, '127.0.0.1', () => resolve())
+    })
+    try {
+      const client = makeClient({ proxyUrl: 'http://127.0.0.1:4402', proxyProbeTimeoutMs: 2000 })
+      expect(await client.listSubscriptionModels?.()).toEqual([
+        { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
+        { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
+        { id: 'custom-gpt-4o', name: 'GPT-4o (OpenAI via Proxy)' },
+        { id: 'custom-claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+        { id: 'custom-llama3', name: 'Llama 3 (Local Ollama)' },
+      ])
+      const customInference: InferenceSpec = {
+        providers: [],
+        models: [],
+        defaultProvider: '',
+        subscription: { model: 'custom-claude-3-5-sonnet-latest', reasoningEffort: 'high' },
+      }
+      const handle = await client.createSession(workerSpec(workdir), customInference)
+      expect((await handle.send('hello custom')).text).toBe('ECHO:hello custom')
+
+      const invocations = (await readLog(fakeDir, 'acp-invocations.log')).flat()
+      expect(invocations).toContain('--cloud_code_endpoint')
+      expect(invocations).toContain('http://127.0.0.1:4402')
+      expect(JSON.stringify(await readLog(fakeDir, 'acp-env.log'))).toContain('http://127.0.0.1:4402')
+      const configLog = await readLog(fakeDir, 'config.log')
+      expect(configLog).toContainEqual(
+        expect.objectContaining({ configId: 'model', value: 'custom-claude-3-5-sonnet-latest' }),
+      )
+      expect(
+        configLog.some(
+          (entry) => (entry as unknown as { configId?: string }).configId === 'thought_level',
+        ),
+      ).toBe(false)
+      await client.stop()
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections?.()
+      })
+    }
+
+    // 代理已关闭：列表回退默认端点（只有内置模型）；自定义模型报 model-not-found 并提示需要插件代理
+    const offline = makeClient({ proxyUrl: 'http://127.0.0.1:4402', proxyProbeTimeoutMs: 400 })
+    expect(await offline.listSubscriptionModels?.()).toEqual([
+      { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
+      { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
+    ])
+    const offlineCustom: InferenceSpec = {
+      providers: [],
+      models: [],
+      defaultProvider: '',
+      subscription: { model: 'custom-gpt-4o' },
+    }
+    const err = await expectHarnessErrorAsync(
+      () => offline.createSession(workerSpec(workdir), offlineCustom),
+      'model-not-found',
+    )
+    expect(err.message).toContain('本机自定义模型插件代理')
+    await offline.stop()
   })
 })

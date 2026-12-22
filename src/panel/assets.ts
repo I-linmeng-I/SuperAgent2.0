@@ -1514,8 +1514,20 @@ function unknownProvider(provider, availableProviders) {
   return known.indexOf(provider) === -1 ? provider : '';
 }
 
-function providerSelectFor(current, availableProviders) {
-  const sel = el('select');
+function fillProviderSelect(sel, current, availableProviders, subscriptionOnly) {
+  sel.replaceChildren();
+  if (subscriptionOnly) {
+    // Antigravity 只允许软件订阅：自定义模型在 Antigravity 内添加到订阅模型列表，不允许自带运营商 / API key
+    const opt = el('option', null, SUBSCRIPTION_PROVIDER);
+    opt.value = SUBSCRIPTION_PROVIDER;
+    opt.selected = true;
+    sel.append(opt);
+    sel.disabled = true;
+    sel.title = 'Antigravity 只允许软件订阅：自定义模型请在 Antigravity 内添加到订阅模型列表';
+    return;
+  }
+  sel.disabled = false;
+  sel.title = '';
   const names = [];
   for (const name of [SUBSCRIPTION_PROVIDER].concat(availableProviders || [])) {
     if (name && names.indexOf(name) === -1) names.push(name);
@@ -1528,6 +1540,11 @@ function providerSelectFor(current, availableProviders) {
     if (name === selected) opt.selected = true;
     sel.append(opt);
   }
+}
+
+function providerSelectFor(current, availableProviders, subscriptionOnly) {
+  const sel = el('select');
+  fillProviderSelect(sel, current, availableProviders, subscriptionOnly === true);
   return sel;
 }
 
@@ -1607,6 +1624,7 @@ async function openProjectEditor(row) {
   const reasoningSelects = {};
   const roleNote = el('div', 'sec-hint', '');
   const explains = agentExplains(view.agents);
+  const antigravityHarness = (view.harness || 'copilot') === 'antigravity';
   for (const role of PROJECT_ROLES) {
     const cfg = (view.models && view.models[role]) || {
       provider: SUBSCRIPTION_PROVIDER,
@@ -1624,8 +1642,12 @@ async function openProjectEditor(row) {
     }
     roleRow.append(nameCell);
 
-    const providerSel = providerSelectFor(cfg.provider || SUBSCRIPTION_PROVIDER, view.availableProviders);
-    providerSel.disabled = hasRunningRound;
+    const providerSel = providerSelectFor(
+      cfg.provider || SUBSCRIPTION_PROVIDER,
+      view.availableProviders,
+      antigravityHarness,
+    );
+    providerSel.disabled = hasRunningRound || antigravityHarness;
     if (providerSel.dataset.invalidProvider) {
       missingProviders[role] = providerSel.dataset.invalidProvider;
     }
@@ -2349,10 +2371,6 @@ async function openProjectCreator() {
     },
   };
   const modelRefreshes = [];
-  harnessPick.addEventListener('change', () => {
-    pickerView.harness = harnessPick.value;
-    for (const refresh of modelRefreshes) void refresh(false);
-  });
 
   const providerSelects = {};
   const modelInputs = {};
@@ -2395,6 +2413,21 @@ async function openProjectCreator() {
   }
   roleSection.append(roleNote);
   form.append(roleSection);
+
+  // Antigravity 只允许软件订阅：切到它时把各角色 provider 锁到「软件订阅」并重新拉订阅模型
+  const syncHarnessProviders = () => {
+    const subscriptionOnly = harnessPick.value === 'antigravity';
+    for (const role of PROJECT_ROLES) {
+      const sel = providerSelects[role];
+      if (sel) fillProviderSelect(sel, sel.value, defaults.availableProviders, subscriptionOnly);
+    }
+  };
+  harnessPick.addEventListener('change', () => {
+    pickerView.harness = harnessPick.value;
+    syncHarnessProviders();
+    for (const refresh of modelRefreshes) void refresh(false);
+  });
+  syncHarnessProviders();
 
   // 工人 MCP 工具：按项目配置，新建时默认「全部」（= 不限制）
   const mcpSection = el('section', 'mcp-section');

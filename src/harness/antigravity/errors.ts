@@ -15,6 +15,7 @@ const ANTIGRAVITY_AUTH_RE =
 const ANTIGRAVITY_MODEL_RE =
   /model .* (?:not recognized|not found|is not available|not available|unrecognized)|invalid model selection|no available model|unknown model/i
 const ANTIGRAVITY_MODEL_CONFLICT_RE = /conflicts with --effort/i
+const ANTIGRAVITY_UNKNOWN_MODEL_RE = /unknown model id|model .*not recognized|model .*not found/i
 const ANTIGRAVITY_PERMISSION_RE =
   /permission[\s_-]*denied|permission check failed|not allowed/i
 const ANTIGRAVITY_ABORT_RE = /\b(cancelled|canceled|aborted|stopped|interrupted)\b/i
@@ -44,8 +45,9 @@ export function classifyAntigravityError(error: unknown, hint: ErrorHint = {}): 
   if (error instanceof HarnessError) return error.code
 
   if (error instanceof AntigravityRpcError) {
-    if (error.rpcCode === -32602) return 'invalid-options'
     const msg = error.message
+    if (ANTIGRAVITY_UNKNOWN_MODEL_RE.test(msg)) return 'model-not-found'
+    if (error.rpcCode === -32602) return 'invalid-options'
     if (ANTIGRAVITY_SESSION_MISSING_RE.test(msg)) return 'invalid-options'
     if (ANTIGRAVITY_AUTH_RE.test(msg) || error.rpcCode === -32000) return 'auth'
     if (ANTIGRAVITY_MODEL_RE.test(msg)) return 'model-not-found'
