@@ -1,6 +1,6 @@
 # Antigravity 接入实测
 
-状态：**已完成、已验证**（2026-12-22，Antigravity CLI `1.6.2` + Windows 11；离线 29 用例全绿 + 真机 5 条 live 全绿）。
+状态：**已完成、已验证**（2026-12-22，Antigravity CLI `1.6.2` + Windows 11；离线 30 用例全绿 + 真机 5 条 live 全绿）。
 
 适配器：`src/harness/antigravity/`（9 文件）。能力面对照见 [harness-capabilities.md](../harness-capabilities.md) §7，踩坑见 [harness-adapter-pitfalls.md](../harness-adapter-pitfalls.md) §9。
 
@@ -22,7 +22,7 @@
 
 **全部角色走 ACP**（`agy acp --gemini-dir <baseDirectory>/antigravity-home/gemini`，stdio JSON-RPC 2.0 NDJSON）。**不采用 headless**：headless 无 fork / 截断接口，planner 失败重打无法摘除出错轮次（按轮回退是硬要求）。
 
-**自定义模型（本机插件代理）**：启动会话 / 拉订阅列表前探测 `127.0.0.1:50999`（`POST /v1internal:fetchAvailableModels`，1.5s 超时）；代理在跑时 `agy models` 注入 `CLOUD_CODE_URL`、`agy acp` 追加 `--cloud_code_endpoint`，ACP `availableModels` / `configOptions.model` 就包含 `custom-gpt-4o` / `custom-claude-3-5-sonnet-latest` / `custom-llama3`，可用 `session/set_config_option(model, 'custom-gpt-4o')` 选中；代理不在时回退默认端点只列 8 个内置模型。自定义模型不接受 `thought_level`（适配器对 `custom-*` 不拆后缀、不设思考档）。
+**自定义模型（本机插件代理）**：启动会话 / 拉订阅列表前先快速探活 `127.0.0.1:50999`（`GET /GetAvailableModels` 立即回 400 `Missing ls parameter`，1.5s 超时；再尽力拉一次目录，2s 超时）；代理在跑时 `agy models` 注入 `CLOUD_CODE_URL`、`agy acp` 追加 `--cloud_code_endpoint`，ACP `availableModels` / `configOptions.model` 就包含 `custom-gpt-4o` / `custom-claude-3-5-sonnet-latest` / `custom-llama3`，可用 `session/set_config_option(model, 'custom-gpt-4o')` 选中；代理不在时回退默认端点只列 8 个内置模型。自定义模型不接受 `thought_level`（适配器对 `custom-*` 不拆后缀、不设思考档）。
 
 | 角色 | 工具面 | 系统提示词通道（真 system，不混 user） | 结构化输出 | 按轮回退 |
 | --- | --- | --- | --- | --- |
@@ -35,13 +35,13 @@
 
 命令：`npx vitest run tests/harness/antigravity`
 
-结果（2026-12-22 实跑）：**3 文件 / 29 用例全部通过**。
+结果（2026-12-22 实跑）：**3 文件 / 30 用例全部通过**。
 
 | 文件 | 用例 | 覆盖 | 结果 |
 | --- | --- | --- | --- |
-| `tests/harness/antigravity/options-and-errors.test.ts` | 16 | 模型 slug 拆分、思考档映射（`none`/`minimal` → `low`）、`custom-*` 自定义模型不拆思考档 / 不带 effort / 不设档位、零工具 / 白名单自定义 agent 定义（`tools: []`、`replace`/`append` → `excludeDefaultComponents`）、`_meta.antigravity.systemPrompt` meta、工具名/摘要映射、`agy models` 解析（含自定义模型显示名）、代理探测未运行 / 非法地址返回 `undefined`、`request_permission` allow/deny 选择、错误分类与 ENOENT 提示 | 已验证 |
+| `tests/harness/antigravity/options-and-errors.test.ts` | 17 | 模型 slug 拆分、思考档映射（`none`/`minimal` → `low`）、`custom-*` 自定义模型不拆思考档 / 不带 effort / 不设档位、零工具 / 白名单自定义 agent 定义（`tools: []`、`replace`/`append` → `excludeDefaultComponents`）、`_meta.antigravity.systemPrompt` meta、工具名/摘要映射、`agy models` 解析（含自定义模型显示名）、代理目录解析（跳过空 slug）、代理探测未运行 / 非法地址返回 `undefined`、`request_permission` allow/deny 选择、错误分类与 ENOENT 提示 | 已验证 |
 | `tests/harness/antigravity/locate.test.ts` | 4 | 环境变量优先、Windows / 非 Windows 默认目录、PATH 兜底、安装提示 | 已验证 |
-| `tests/harness/antigravity/acp-client.test.ts` | 9 | `_meta.antigravity.systemPrompt.append`、`session/set_config_option` 模型/思考档、工具与用量事件归一化、权限请求 allow-all / deny、`session/fork` 排除式回退（首轮建空会话）、`session/load` 重建回退点、复述短轮只读 agent、**零工具 manager（replace）走 ACP + 结构化输出 + 按轮回退**、**零工具 manager（append）resume 后重建回退点并回退**、abort/timeout/watchdog、释放目录 / 删除会话 / ENOENT、**本机插件代理探测成功 → `CLOUD_CODE_URL` / `--cloud_code_endpoint` / 自定义模型可选且不设 thought_level；代理失效回退默认端点并报 `model-not-found` 提示** | 已验证 |
+| `tests/harness/antigravity/acp-client.test.ts` | 9 | `_meta.antigravity.systemPrompt.append`、`session/set_config_option` 模型/思考档、工具与用量事件归一化、权限请求 allow-all / deny、`session/fork` 排除式回退（首轮建空会话）、`session/load` 重建回退点、复述短轮只读 agent、**零工具 manager（replace）走 ACP + 结构化输出 + 按轮回退**、**零工具 manager（append）resume 后重建回退点并回退**、abort/timeout/watchdog、释放目录 / 删除会话 / ENOENT、**本机插件代理探测成功（注入）→ `CLOUD_CODE_URL` / `--cloud_code_endpoint` / 自定义模型可选且不设 thought_level；代理失效回退默认端点并报 `model-not-found` 提示** | 已验证 |
 
 ### 3.2 真机 live 用例（真实 `agy` CLI 1.6.2 + 已登录账号）
 

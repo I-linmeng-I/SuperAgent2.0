@@ -204,6 +204,53 @@ describe('panel harness 切换与模型分流', () => {
         .worker.provider,
     ).toBe('软件订阅')
   })
+
+  it('PUT /api/projects/:id 带 harness=antigravity（编辑项目弹层保存）：写盘切到 Antigravity 并落回软件订阅', async () => {
+    const source = createPanelDataSource(
+      { getChannelStates: () => [], onChannelStateChange: () => () => {} },
+      [{ id: 'p1', name: 'Project 1', repoPath: '/repo', baseBranch: 'main', harness: 'copilot' }],
+      { dataDir, listActiveTasks: async () => [] },
+    )
+    server = await startPanelServer({ source, port: 0, dataDir })
+
+    const roles = ['router', 'planner', 'worker', 'memory']
+    const models = Object.fromEntries(
+      roles.map((role) => [
+        role,
+        { harness: 'antigravity', provider: '软件订阅', model: 'gemini-helium-high', reasoning: '' },
+      ]),
+    )
+    const res = await fetch(`${server.url}/api/projects/p1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ harness: 'antigravity', models }),
+    })
+    expect(res.status).toBe(200)
+    const json = (await res.json()) as {
+      ok: boolean
+      project: {
+        harness: string
+        models: Record<string, { provider: string; model: string; harness: string }>
+      }
+    }
+    expect(json.ok).toBe(true)
+    expect(json.project.harness).toBe('antigravity')
+    expect(json.project.models.worker).toMatchObject({
+      harness: 'antigravity',
+      provider: '软件订阅',
+      model: 'gemini-helium-high',
+    })
+
+    const persisted = JSON.parse(
+      await fs.readFile(path.join(dataDir, 'projects', 'p1', 'project.json'), 'utf8'),
+    ) as { harness: string; models: Record<string, { provider: string; model: string; harness: string }> }
+    expect(persisted.harness).toBe('antigravity')
+    expect(persisted.models.worker).toMatchObject({
+      harness: 'antigravity',
+      provider: '软件订阅',
+      model: 'gemini-helium-high',
+    })
+  })
 })
 
 describe('面板供应商/模型改动热生效', () => {

@@ -5,7 +5,10 @@ import {
   classifyAntigravityError,
   toAntigravityHarnessError,
 } from '../../../src/harness/antigravity/errors.js'
-import { detectAntigravityLocalProxy } from '../../../src/harness/antigravity/local-proxy.js'
+import {
+  detectAntigravityLocalProxy,
+  parseAntigravityProxyCatalog,
+} from '../../../src/harness/antigravity/local-proxy.js'
 import {
   antigravityToolCallDetail,
   buildAntigravityAcpAgent,
@@ -207,6 +210,26 @@ describe('Antigravity options 纯函数', () => {
     expect(await detectAntigravityLocalProxy({ url: 'http://127.0.0.1:1', timeoutMs: 400 })).toBeUndefined()
     expect(await detectAntigravityLocalProxy({ url: 'not a url', timeoutMs: 200 })).toBeUndefined()
     expect(await detectAntigravityLocalProxy({ url: 'ftp://127.0.0.1:1', timeoutMs: 200 })).toBeUndefined()
+  })
+
+  it('parseAntigravityProxyCatalog：解析代理目录的 custom-* 模型并跳过空 slug', () => {
+    expect(
+      parseAntigravityProxyCatalog(
+        JSON.stringify({
+          models: {
+            'custom-gpt-4o': { displayName: 'GPT-4o (OpenAI via Proxy)' },
+            'custom-llama3': {},
+            '': { displayName: 'empty slug ignored' },
+            ' custom-claude-3-5-sonnet-latest ': { displayName: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+          },
+        }),
+      ),
+    ).toEqual([
+      { id: 'custom-gpt-4o', name: 'GPT-4o (OpenAI via Proxy)' },
+      { id: 'custom-llama3' },
+      { id: 'custom-claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+    ])
+    expect(parseAntigravityProxyCatalog('{}')).toEqual([])
   })
 
   it('request_permission：allow-all 选 allow，其余模式选 deny；无选项回 cancelled', () => {
