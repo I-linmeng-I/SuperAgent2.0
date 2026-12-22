@@ -59,10 +59,14 @@ describe('harness factory & RuntimeRouter 多 harness 路由', () => {
     expect(isHarnessKind('copilot')).toBe(true)
     expect(isHarnessKind('zcode')).toBe(true)
     expect(isHarnessKind('codex')).toBe(true)
+    expect(isHarnessKind('antigravity')).toBe(true)
     expect(isHarnessKind('other')).toBe(false)
 
     const codexClient = createHarnessClientByKind('codex', { baseDirectory: process.cwd() })
     expect(typeof codexClient.createSession).toBe('function')
+
+    const antigravityClient = createHarnessClientByKind('antigravity', { baseDirectory: process.cwd() })
+    expect(typeof antigravityClient.createSession).toBe('function')
 
     expectHarnessError(
       () => createHarnessClientByKind('other' as HarnessKind, { baseDirectory: process.cwd() }),

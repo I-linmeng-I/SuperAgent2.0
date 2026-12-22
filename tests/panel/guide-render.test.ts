@@ -114,13 +114,14 @@ afterEach(() => {
 })
 
 describe('引导浮层的真实渲染', () => {
-  it('「四个角色」这一步一定画得出三个工具选项', async () => {
+  it('「四个角色」这一步一定画得出四个工具选项', async () => {
     await bootGuide()
-    expect(document.querySelectorAll('.onb-opt').length).toBe(3)
+    expect(document.querySelectorAll('.onb-opt').length).toBe(4)
     const text = document.body.textContent ?? ''
     expect(text).toContain('copilot(vs code)')
     expect(text).toContain('zcode')
     expect(text).toContain('codex')
+    expect(text).toContain('Antigravity')
   })
 
   it('选中工具后才展开四个角色卡，名字右边带问号、介绍默认收起', async () => {    await bootGuide()
@@ -284,22 +285,23 @@ describe('引导浮层的真实渲染', () => {
     const opts = document.getElementById('onb-harness-opts') as HTMLElement
     // 两列网格靠 CSS 决定，这里只确认没有被改成单列、行也不是整行铺满
     expect(opts.className).not.toContain('onb-harness-list')
-    expect(document.querySelectorAll('.onb-opt-row').length).toBe(3)
+    expect(document.querySelectorAll('.onb-opt-row').length).toBe(4)
     for (const row of Array.from(document.querySelectorAll('.onb-opt-row'))) {
       expect(row.firstElementChild?.classList.contains('onb-dl')).toBe(true)
     }
     const links = Array.from(document.querySelectorAll('.onb-opt-row .onb-dl')) as HTMLAnchorElement[]
-    expect(links.length).toBe(3)
-    // 三个地址各指各的工具，且都在新窗口打开
-    expect(new Set(links.map((link) => link.getAttribute('href'))).size).toBe(3)
+    expect(links.length).toBe(4)
+    // 四个地址各指各的工具，且都在新窗口打开
+    expect(new Set(links.map((link) => link.getAttribute('href'))).size).toBe(4)
     for (const link of links) expect(link.getAttribute('target')).toBe('_blank')
     expect(links[1]!.getAttribute('href')).toBe('https://zcode.z.ai/cn')
+    expect(links[3]!.getAttribute('href')).toBe('https://antigravity.google/download')
   })
 
   it('工具这一步的说明：蓝字推荐句写在按钮上方那行，不在工具卡里', async () => {
     await bootGuide()
     const note = document.querySelector('.onb-body .onb-note') as HTMLElement | null
-    expect(note?.textContent).toContain('目前支持的工具：codex、copilot(vs code)、zcode。')
+    expect(note?.textContent).toContain('目前支持的工具：codex、copilot(vs code)、zcode、antigravity。')
     const blue = note?.querySelector('.onb-note-blue') as HTMLElement | null
     expect(blue?.textContent).toBe('国内用户推荐使用zcode。')
     // 卡片里不再重复这句（换推荐时只改上面一行）

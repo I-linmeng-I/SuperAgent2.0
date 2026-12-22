@@ -2,7 +2,7 @@
 
 # 代码框架与目录设计
 
-状态：**各层均已落地**；离线套件 175 文件 / 1734 用例通过 + 1 跳过（2026-12-18 实测）。逐层数字见 §0。
+状态：**各层均已落地**；离线套件 179 文件 / 1786 用例通过 + 1 跳过（2026-12-22 实测）。逐层数字见 §0。
 
 本文件描述 SuperAgent 2.0 的代码分层、目录结构、每个文件的职责与边界。实现前以本文件与 [architecture.md](architecture.md)、[memory.md](memory.md) 为准；三者冲突时先改文档。
 
@@ -14,7 +14,7 @@
 | `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 5 文件 / 55 用例；根目录启动脚本 `tests/config/startup-launchers.test.ts` 7 用例（依赖补装标记 + Git/Node/依赖镜像测速择优与直装） |
 | `src/domain/` 纯类型 | 已完成、已验证 | `tests/domain/` 4 文件 / 58 用例。任务状态机在编排层 `src/flows/task-state.ts`，不在 `domain/` |
 | `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；真实模型题库与当前通过数见 [README](../README.md) 成绩单；逐条见 [test/audit-handoff.md](test/audit-handoff.md) |
-| `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 21 文件 / 212 用例，含 `harness/router.ts`；能力面见 [harness-capabilities.md](harness-capabilities.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
+| `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 27 文件 / 254 用例（253 通过 + 1 跳过），含 `harness/router.ts`；四个适配器 `copilot/` `codex/` `zcode/` `antigravity/`；能力面见 [harness-capabilities.md](harness-capabilities.md)，Antigravity 实测见 [test/harness-antigravity.md](test/harness-antigravity.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 6 文件 / 40 用例全绿，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 68 文件 / 778 用例；合并保留工作区 / 删除链路见 [test/retain-worktree.md](test/retain-worktree.md) |
 | `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
@@ -23,7 +23,7 @@
 | `src/cli/` 命令行入口 | 已完成、已验证 | `tests/cli/` 1 文件 / 4 用例 |
 | `src/log/` 日志 | 已完成、已验证 | `tests/log/` 1 文件 / 5 用例 |
 
-**合计（2026-12-18 实跑 `npx vitest run --exclude 'tests/live/**'`）：175 文件 / 1735 用例，1734 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
+**合计（2026-12-22 实跑 `npx vitest run --exclude 'tests/live/**'`）：179 文件 / 1787 用例，1786 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
 
 ## 1. 总原则
 
@@ -67,8 +67,8 @@ SuperAgent2.0/
 | `onboarding.md` | 新手引导：首装向导与权限自检 |
 | `collaboration.md` | 协作习惯与用户画像 |
 | `references.md` | 研究参考与论文索引 |
-| `harness-capabilities.md` | 三种 AI 工具的能力面与按轮回退 |
-| `harness-adapter-pitfalls.md` | 适配三种 AI 工具踩过的坑 |
+| `harness-capabilities.md` | 四种 AI 工具的能力面与按轮回退 |
+| `harness-adapter-pitfalls.md` | 适配四种 AI 工具踩过的坑 |
 | `test/` | 各模块测试清单与实测证据（16 个文件） |
 | `private/` | 不外发的工作笔记 |
 | `assets/` | 文档配图 |
@@ -84,7 +84,7 @@ SuperAgent2.0/
 | `domain/` | 14 | 纯类型与词汇，零 IO、零依赖 | 见 §4.2 |
 | `lark/` | 16 | 与飞书的通信层：收发、附件、路由、去重、权限、通道状态、各类卡片 | 见 §4.3 |
 | `agents/` | 9 + 5 | 四个智能体 + 能力面 + 角色正文 + 决策类型 + 结构化输出 schema | 见 §4.4 |
-| `harness/` | 6 + 21 | 三种 AI 工具的适配：`copilot/` `codex/` `zcode/` 各一套，外加路由、失败分类、MCP 计算、JSON 兜底 | 见 §4.5 |
+| `harness/` | 6 + 29 | 四种 AI 工具的适配：`copilot/` `codex/` `zcode/` `antigravity/` 各一套，外加路由、失败分类、MCP 计算、JSON 兜底 | 见 §4.5 |
 | `git/` | 3 | 任务分支、worktree、合并预演、工作区快照与回退、残留进程回收 | `index.ts`、`snapshot.ts`、`reap.ts` |
 | `memory/` | 10 | 常驻记忆的读写、渲染、判决清洗、维护管道、单写者队列 | 见 §4.7 |
 | `session/` | 2 | 原始会话与交接流水（永久留档）、会话 id 持久化 | `transcript.ts`、`session-registry.ts` |
@@ -113,7 +113,7 @@ SuperAgent2.0/
 | `tests/flows/` | 69 | 编排层：建单、门禁、交接、结算、偏离、合并……最大的一块 |
 | `tests/live/` | 46 | 真实模型评测与探针（要花钱、要 key，不进 `npm test`）＋ `logs/` 实测日志 |
 | `tests/lark/` | 28 | 通信层：路由、附件、去重、outbox、卡片 |
-| `tests/harness/` | 22 | 执行层三种适配的封装、失败分类、按轮回退 |
+| `tests/harness/` | 27 | 执行层四种适配的封装、失败分类、按轮回退（真实 CLI 的 live 用例在 `tests/live/`） |
 | `tests/panel/` | 20 | 面板快照、引导、设置页、更新路由 |
 | `tests/git/` | 9 | worktree、合并预演、快照回退 |
 | `tests/update/` | 3 | GitHub/Gitee Release 解析、源回退、归档解压剥根、下载暂停、更新器覆盖与回滚 |
@@ -269,18 +269,19 @@ data/
 
 | 文件 | 实现内容 | 边界 |
 | --- | --- | --- |
-| `factory.ts` | 客户端工厂：按 `HarnessKind`（`copilot` / `codex` / `zcode`）构造对应客户端 | 不做角色路由 |
+| `factory.ts` | 客户端工厂：按 `HarnessKind`（`copilot` / `codex` / `zcode` / `antigravity`）构造对应客户端 | 不做角色路由 |
 | `router.ts` | 角色 → 运行时实例的路由：按 `models.<role>.harness` + provider/model/cwd 复用或新建，维护 `sessionKey → sessionId` | 不做业务判断 |
 | `types.ts` | `ProviderSpec` / `ModelSpec` / `InferenceSpec`；`SystemMessageSpec` / `PermissionMode`；`TurnOptions` / `TurnResult`；`HarnessEvent` 联合；`SessionSpec` / `SessionHandle`；`HarnessClientOptions` / `HarnessClient`；回退类型 `RewindMode` / `RewindOutcome` / `RewindPoint` / `RewindPoints` / `RewindPreview` / `RewindResult` / `TruncateResult`；错误基类从 `domain/errors.ts` 重导出 | 不做分类、不做重试 |
 | `failures.ts` | `FailureKind` + 7 个具体错误类 + `FailureHint` + `toFailure`（第三参 `hint`，仅 4xx 参与重分类）+ `FAILURE_KIND_LABELS` | 不做重试 |
-| `json-repair.ts` | 结构化 JSON 的三级兜底：确定性剥离（零 LLM）→ 一次裸 `chat/completions` 格式修复 → `tools` + `tool_choice` 硬约束重做。三套执行层与四个角色共用 | 不绕过 schema 校验 |
+| `json-repair.ts` | 结构化 JSON 的三级兜底：确定性剥离（零 LLM）→ 一次裸 `chat/completions` 格式修复 → `tools` + `tool_choice` 硬约束重做。四套执行层与四个角色共用 | 不绕过 schema 校验 |
 | `mcp.ts` | MCP server 清单与「本会话禁用哪些」的确定性计算 | 不改用户自己的 MCP 配置 |
 | `copilot/`（6 文件） | 对外入口 `index.ts`、客户端生命周期 `client.ts`、会话与事件归一 + 按轮回退 `session.ts`、会话选项装配 `options.ts`、`COPILOT_HOME` 工具 `home.ts`、错误映射 `errors.ts` | v0 唯一接线的执行层 |
 | `codex/`（7 文件） | 跨平台 CLI 定位 `locate.ts`、会话选项与隔离 `CODEX_HOME` `options.ts`、会话包装 + 事件归一 + 看门狗 `session.ts`、本地 rollout 轮次解析（支持按轮回退）`rollout.ts`、错误映射 `errors.ts` | — |
+| `antigravity/`（8 文件） | 双线适配：`locate.ts`（`agy` 定位，`ANTIGRAVITY_CLI_PATH` / 默认目录 / PATH）、`options.ts`（模型/思考档、自定义 agent 定义、系统提示词 meta、工具名映射）、`transport.ts`（`agy acp` JSON-RPC 2.0 NDJSON + headless stream-json 常驻进程）、`session.ts`（两条线的 `SessionHandle`；ACP 按轮 `session/fork` 回退、重建回退点）、`client.ts`（`mode: 'empty'` 走 headless；`mode: 'coding-agent'` 走 ACP）、`protocol.ts`、`errors.ts`。系统提示词走真 system 通道：ACP 用 `_meta.antigravity.systemPrompt.append`，headless 用自定义 agent 正文（`excludeDefaultComponents` 映射 replace/append）；headless `--json-schema` 结构化输出需要 `tools: ["finish"]` | — |
 | `zcode/`（8 文件） | `app-server --stdio` 的 NDJSON JSON-RPC 传输 `transport.ts`、客户端（反向请求应答 + 账号 provider 注册）`client.ts`、方法名与协议类型 `protocol.ts`、会话包装 + 事件归一 + 看门狗 + fork 回退 `session.ts`、临时 Personal Provider 配置生成与账号 provider 解析 `options.ts`、`enc:v2` 凭证解密桥与 runtime headers `credentials.ts`、错误映射 `errors.ts` | — |
 | `dsh/`（**未建**） | v3 才接，见 §7.4 | — |
 
-三套执行层共用同一套接口与同一套 JSON 兜底。provider 走 provider 级配置、prompt 走 SDK 会话 API，**不通过环境变量注入**。
+四套执行层共用同一套接口与同一套 JSON 兜底。provider 走 provider 级配置、prompt 走 SDK 会话 API，**不通过环境变量注入**（Antigravity 走 CLI 自身登录态 / 软件订阅）。
 
 ### 4.6 git（工作区与合并）
 
@@ -380,7 +381,7 @@ data/
 | 端口 | 唯一真源 | 干什么 |
 | --- | --- | --- |
 | `AgentRuntimePort` | `src/agents/runtime.ts` | 跑一轮：角色 + 会话键 + 工作目录 + prompt + 结构化 schema + 看门狗 → 结果。执行层的 router 结构上即满足它 |
-| `AgentModelRef` | `src/agents/runtime.ts` | 角色选型：执行层种类（`copilot` / `zcode` / `codex`）+ 供应商 + 模型 + 上下文长度 + 思考强度 |
+| `AgentModelRef` | `src/agents/runtime.ts` | 角色选型：执行层种类（`copilot` / `zcode` / `codex` / `antigravity`）+ 供应商 + 模型 + 上下文长度 + 思考强度 |
 | `GitPort` | `src/git/index.ts`（生产实现 `createGitPort`） | 建 / 删 worktree、合并预演（干净 / 已合过 / 冲突 / 基线有脏改动）、审批后提交、删除时中止、一轮一份快照与回退、改动清单 |
 | `MemoryPort` | `src/flows/ports.ts` | 按角色渲染注入文本、统一写闸门 `commitBatch`、开单 / 结单、归纳与整桶整理（后台单写者队列） |
 | `TranscriptPort` | `src/session/transcript.ts` | 任务原版会话与副作用流水：追加轮次、取最新一轮、幂等副作用登记、未完成任务清单 |
@@ -452,7 +453,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
-- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
+- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`；Antigravity 走 `agy models`，只支持软件订阅、无 BYOK 模型登记），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
 - `web.openBrowser` 控制启动时是否自动打开面板：`always`（缺省，每次启动都打开）/ `bootstrap`（仅首次初始化打开）/ `never`（只打印 URL）。三种模式下都会在终端打印面板 URL。
 - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
 - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：

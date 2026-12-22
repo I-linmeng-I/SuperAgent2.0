@@ -1,6 +1,6 @@
 # Harness 能力表与白名单降级规则
 
-状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；DSH 侧未实现）。
+状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；Antigravity CLI 1.6.2 双线已适配并真机验证，见 §7；DSH 侧未实现）。
 
 本文档定义「一份配置」如何落到不同 harness，以及某 harness 不支持某项时怎么办。
 
@@ -311,3 +311,20 @@ G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_po
 5. 包工头默认白名单：`view` / `glob` / `grep` / `web_fetch` / `ask_user` / `task_complete` / `skill` + `mcp: ['*']`（§4.1）。
 6. 终端工具：**默认不给包工头**；如需，配置里加 `powershell` 家族即可（§4.2）。
 7. 默认值可被 `project.json` 与 Web 面板覆盖（§4.3）。
+
+## 7. Antigravity（CLI 1.6.2，Windows 11，2026-12-22 实测）
+
+适配器 `src/harness/antigravity/`。**双线**：`mode: 'empty'`（router / planner / memory：零工具 + 结构化输出）走 headless 常驻进程；`mode: 'coding-agent'`（worker：工具 + 按轮回退）走 `agy acp` JSON-RPC。逐条证据见 [test/harness-antigravity.md](test/harness-antigravity.md)。
+
+| 项 | headless 线（empty） | ACP 线（coding-agent） |
+| --- | --- | --- |
+| 进程 | `agy --input-format stream-json --output-format stream-json --agent <sa-…> [--model] [--effort] [--conversation] [--json-schema]`；prompt 走 stdin（避开 Windows 32k 命令行上限） | `agy acp --gemini-dir <隔离目录>`，stdio JSON-RPC 2.0 NDJSON |
+| 系统提示词 | 自定义 agent 正文（`<cwd>/.agents/agents/<name>/agent.md`；manager 的 cwd 是 SuperAgent 数据目录）：`replace` → `excludeDefaultComponents: true`（独占 system）；`append` → `false`（默认 system + 正文） | `session/new` 的 `_meta.antigravity.systemPrompt.append`（字符串）；`session/load` 续接时 system 已持久化，不重复注入 |
+| 零工具 | 自定义 agent `tools: ["finish"]`（`finish` 是 `--json-schema` 回传通道，不是工作区工具）；文件 / 命令 / 网络工具全无 | 复述短轮 / `availableTools` 白名单走独立 `--agent` 自定义 agent（隔离 `--gemini-dir`）；未声明白名单 = 默认全工具 agent |
+| 结构化输出 | 原生 `--json-schema`；`structured_output` 经 `tryParseStructuredText` 校验，失败附 rawText 走 `json-repair` | 无原生 schema（与 zcode 同：`tryParseStructuredText` 兜底） |
+| 按轮回退 | 无（CLI 无 fork / 截断接口）：`listRewindPoints` 返回空点集，`discardPlannerRound` 降级保留历史 | `session/fork` + `_meta.jetbrains.air.fork.messageId`（分支到该轮之后，适配器取前一轮实现排除式）；首轮 → 新建空会话；`session/load` 回放历史重建回退点；文件回退仍走 SuperAgent git 快照 |
+| 权限 | 无工具，无审批 | 反向请求 `session/request_permission`：`allow-all` 选 allow 选项，其余模式选 deny；不传 `--dangerously-skip-permissions` |
+| 模型 / 思考档 | `--model <家族>` + `--effort <low\|medium\|high\|xhigh\|max>`（slug 尾缀自带档位；`none`/`minimal` 落最低档 `low`） | `session/set_config_option`：`model`=家族、`thought_level`=档位 |
+| 上下文 / 用量 | 只上报 token，不报窗口（`contextUsage` 缺省，不估算） | `usage_update`：`used` + `size`（免费档 1,048,576） |
+| MCP / 插件 | 不挂载用户全局 MCP（headless 无 `--gemini-dir`，cwd 内只有 SuperAgent 自定义 agent） | `session/new` 传 `mcpServers: []` + 隔离 `--gemini-dir`，不挂用户全局 MCP；`listMcpServers()` 返回 `[]` |
+| 鉴权 / 模型 | CLI 自身登录态（`agy login`，复用 Google 账号）；`agy models` 动态列模型；不支持任意 BYOK | 同左 |

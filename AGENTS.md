@@ -12,7 +12,7 @@ SuperAgent 2.0：一套「自动化工厂 / 包工头体系」。用户以「项
 
 **编排层开工前必读**：[docs/orchestration.md](docs/orchestration.md) §3.3「初始化任务」。新建项目后的第一个任务负责聊清「项目定位 + 工作流」（协作约定不单独成步，用户自己提到就顺带记下），它的产出完全由 `memory-agent` 常规归纳落地 —— **不要切断 `workflow` 的常规归纳**，否则初始化任务只剩一条 `assistant` 占位条目。
 
-**技术选型（已定）：** TypeScript 实现；执行层 **v0 用 Copilot CLI**（BYOK 环境变量模式，无订阅、免登录，实测见 [docs/test/harness-byok.md](docs/test/harness-byok.md)），四个角色全部走它。DeepSeek Harness（DSH，经官方 SDK `@deepseek-ai/dsh-sdk-client`）保留为**后续第二条实现**，v0 不做。
+**技术选型（已定）：** TypeScript 实现；执行层 **v0 用 Copilot CLI**（BYOK 环境变量模式，无订阅、免登录，实测见 [docs/test/harness-byok.md](docs/test/harness-byok.md)），现已扩展出 `zcode` / `codex` / `antigravity` 三个适配器（经 `src/harness/factory.ts` 按 `HarnessKind` 选型，四个角色均可指定）。DeepSeek Harness（DSH，经官方 SDK `@deepseek-ai/dsh-sdk-client`）保留为**后续第二条实现**，v0 不做。
 
 ## 两个上游仓库
 
