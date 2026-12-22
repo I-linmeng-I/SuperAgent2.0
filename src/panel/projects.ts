@@ -27,7 +27,7 @@ import {
 import { maskSecret } from './settings.js'
 
 /** 支持的 harness 白名单 */
-export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex']
+export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex', 'antigravity']
 
 /** 四个角色，顺序与 `docs/framework.md` §4.1 一致 */
 export const PANEL_ROLES = ['router', 'planner', 'worker', 'memory'] as const
@@ -321,6 +321,8 @@ async function readGlobalContext(
       copilot: [...availableModels],
       zcode: zcodeModels,
       codex: codexModels,
+      // Antigravity 只走软件订阅（模型按 `agy models` 动态拉取），没有 BYOK 登记模型
+      antigravity: [],
     },
   }
 }
@@ -418,7 +420,7 @@ export async function findProjectUsingName(
 
 function normalizeHarness(value: unknown, fallback: HarnessKind = 'copilot'): HarnessKind {
   if (value === undefined || value === null || value === '') return fallback
-  if (value !== 'copilot' && value !== 'zcode' && value !== 'codex') {
+  if (value !== 'copilot' && value !== 'zcode' && value !== 'codex' && value !== 'antigravity') {
     throw new ProjectEditError('invalid', `harness 只能是 ${PANEL_HARNESSES.join(' / ')}`)
   }
   return value
@@ -451,7 +453,10 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
   const context = await readGlobalContext(dataDir)
 
   const projectHarness: HarnessKind =
-    raw.harness === 'zcode' || raw.harness === 'codex' || raw.harness === 'copilot'
+    raw.harness === 'zcode' ||
+    raw.harness === 'codex' ||
+    raw.harness === 'copilot' ||
+    raw.harness === 'antigravity'
       ? raw.harness
       : 'copilot'
 
@@ -461,7 +466,10 @@ export async function readProjectEditView(dataDir: string, projectId: string): P
     const entry = isRecord(modelsRaw[role]) ? modelsRaw[role] : {}
     const reasoning = typeof entry.reasoning === 'string' ? entry.reasoning : ''
     const roleHarness: HarnessKind =
-      entry.harness === 'zcode' || entry.harness === 'codex' || entry.harness === 'copilot'
+      entry.harness === 'zcode' ||
+      entry.harness === 'codex' ||
+      entry.harness === 'copilot' ||
+      entry.harness === 'antigravity'
         ? entry.harness
         : projectHarness
     models[role] = {
@@ -770,7 +778,7 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
       ...registry.providers.filter(isProviderName),
     ],
     availableModels: all,
-    availableModelsByHarness: { copilot: all, zcode, codex },
+    availableModelsByHarness: { copilot: all, zcode, codex, antigravity: [] },
     modelEntries: registry.models.map((model) => ({
       id: model.id,
       provider: model.provider,

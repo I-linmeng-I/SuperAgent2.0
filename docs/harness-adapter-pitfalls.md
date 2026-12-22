@@ -95,3 +95,20 @@
 - **`hooks.json` 不受 `--ignore-user-config` 影响**：用户 hooks 仍会加载并产生 error item，最小对话固定多付 13k–31k 输入 token、36 秒起步。
 - **read-only 是真硬边界**：`approval_policy="never"` 下写入仍被 OS 拒绝（`Access to the path ... is denied`）。包工头"不可写"可直接依赖它，不需要额外审批层。
 - **商店版 CLI 路径不可枚举**：`C:\Program Files\WindowsApps` 读目录报 `EPERM`，必须显式配置 CLI 路径。
+
+---
+
+## 9. Antigravity CLI 的已验证坑（2026-12-22，CLI 1.6.2）
+
+实测记录见 [test/harness-antigravity.md](test/harness-antigravity.md)。接 Antigravity 时先看这十条：
+
+- **全角色走 ACP，不要走 headless**：headless（`agy -p` / `--input-format stream-json`）没有 fork / 截断接口，按轮回退（`/undo`、`/stop`、用户偏差回退、planner 失败重打摘除出错轮次）全部不可用；ACP 的 `session/fork` + `session/load` 才能兑现 `SessionHandle` 的 rewind 契约。曾试过「零工具 + 结构化输出走 headless」的双线，因这一点被否决。
+- **零工具角色用自定义 agent `tools: []`**：隔离 `--gemini-dir` 下的 `config/agents/<name>/agent.md`；`excludeDefaultComponents: true` 独占 system（映射 `replace`），`false` 保留默认 system + 追加正文（映射 `append`）；同一提示词输入 token 508 vs 2229 可印证。agent 定义不写进用户仓库（不碰 cwd）。
+- **ACP 系统提示词注入走 `_meta.antigravity.systemPrompt.append`**：值是**字符串**（写对象会被静默忽略）；只对默认 agent 用；`session/load` 续接时 system 已持久化，不要再传。
+- **按轮 fork 的 meta 是嵌套的**：`session/fork` 的 `_meta.jetbrains.air.fork.messageId`（扁平 key 与顶层 `messageId` 会被忽略并在末尾 fork）；分叉语义是「保留到该 messageId 所在轮之后」，排除式回退要传**前一轮**的 messageId；首轮用 `session/new` 建空会话；fork 出来的会话保留原 system 提示词（实测复述令牌仍生效）。
+- **`session/load` 回放历史靠 `agent_message_chunk.messageId`（`step-N`）定位轮次**：`user_message_chunk` 自身不带 `messageId`，重建回退点要把它与紧随其后的 agent 块配对。
+- **ACP 没有原生 `--json-schema`**：结构化输出靠角色提示词约束 JSON + `tryParseStructuredText`；解析失败附 rawText 走现有 `json-repair` / 强制工具调用恢复口（与 zcode 同）。
+- **权限反向请求必答**：`session/request_permission` 的选项形如 `{optionId:"allow",kind:"allow_once"}` / `{optionId:"deny",kind:"reject_once"}`；不答或选错会让会话挂起。
+- **模型 / 思考档走 `session/set_config_option`**：`model` 收家族名（`gemini-helium` / `gemini-4-hydrogen`），`thought_level` 收 `low|medium|high|xhigh`；slug 尾缀（`gemini-helium-high`）要拆成家族 + 档位再设置。这些模型没有 `none` 档，`none` / `minimal` 落最低档 `low`。
+- **`agy` 定位**：`ANTIGRAVITY_CLI_PATH` / `AGY_CLI_PATH` > `%LOCALAPPDATA%\agy\bin\agy.exe`（*nix `~/.local/bin/agy`）> PATH；`agy models` 输出是 `slug\tDisplay Name`（进度信息在 stderr）。
+- 另：ACP 没有删除会话的方法，删会话用 `agy conversations clean <id> --yes`；会话存储是 `~/.gemini/antigravity-cli/conversations/<id>.db`（SQLite + protobuf blob），不要直接改库。

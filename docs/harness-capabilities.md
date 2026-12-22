@@ -1,6 +1,6 @@
 # Harness 能力表与白名单降级规则
 
-状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；DSH 侧未实现）。
+状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；Antigravity CLI 1.6.2 双线已适配并真机验证，见 §7；DSH 侧未实现）。
 
 本文档定义「一份配置」如何落到不同 harness，以及某 harness 不支持某项时怎么办。
 
@@ -311,3 +311,21 @@ G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_po
 5. 包工头默认白名单：`view` / `glob` / `grep` / `web_fetch` / `ask_user` / `task_complete` / `skill` + `mcp: ['*']`（§4.1）。
 6. 终端工具：**默认不给包工头**；如需，配置里加 `powershell` 家族即可（§4.2）。
 7. 默认值可被 `project.json` 与 Web 面板覆盖（§4.3）。
+
+## 7. Antigravity（CLI 1.6.2，Windows 11，2026-12-22 实测）
+
+适配器 `src/harness/antigravity/`。**全部角色走 ACP**（`agy acp`，stdio JSON-RPC 2.0 NDJSON）：router / planner / memory 与 worker 都走同一条会话通道，具备统一的按轮回退（`session/fork`）与 `session/load` 回退点重建。早先的 headless 线已移除 —— headless 没有 fork / 截断接口，planner 失败重打无法摘除出错轮次，因此否决。逐条证据见 [test/harness-antigravity.md](test/harness-antigravity.md)。
+
+| 项 | 做法（已实测） |
+| --- | --- |
+| 进程 | `agy acp --gemini-dir <baseDirectory>/antigravity-home/gemini`（隔离用户全局 MCP / 自定义配置；登录态仍从系统钥匙串复用）；按 agent 派生独立进程 |
+| 系统提示词（真 system 通道） | 默认 agent（未声明工具白名单，工人全工具）：`session/new` 的 `_meta.antigravity.systemPrompt.append`（字符串）；自定义 agent（零工具角色、复述短轮只读白名单）：隔离 `config/agents/<name>/agent.md` 正文，`excludeDefaultComponents` 映射 `replace`（planner / charter：`true`，独占 system）/ `append`（router / memory / worker：`false`）。`session/load` 续接时 system 已持久化，不再重复注入 |
+| 零工具（router / planner / memory） | 自定义 agent `tools: []`（严格零工作区工具）；`replace` / `append` 由 `excludeDefaultComponents` 区分 |
+| 结构化输出 | ACP 无原生 schema 参数：角色提示词本身要求 JSON，适配器 `tryParseStructuredText` 解析；失败附 rawText，交现有 `json-repair` / 强制工具调用恢复口（与 zcode 同） |
+| 按轮回退 | `session/fork` + `_meta.jetbrains.air.fork.messageId`（嵌套，分支到该轮之后；适配器取前一轮实现排除式）；首轮 → `session/new` 建空会话；`session/load` 回放历史（`agent_message_chunk.messageId` = `step-N`）重建回退点；文件回退仍走 SuperAgent git 快照。planner / router / memory / worker 均可用 |
+| 工具白名单 | `spec.availableTools` 声明时生成自定义 agent（映射 `view→view_file`、`glob→find_by_name`、`grep→grep_search`、`edit→replace_file_content`、`bash→run_command`）；省略 / `'*'` 用默认全工具 agent |
+| 权限 | 反向请求 `session/request_permission`：`allow-all` 自动选 allow 选项，其余模式选 deny；不传 `--dangerously-skip-permissions` |
+| 模型 / 思考档 | `session/set_config_option`：`model`=家族（`gemini-helium` / `gemini-4-hydrogen` 等）、`thought_level`=档位；slug 尾缀自带档位，`none` / `minimal` 落最低档 `low` |
+| 上下文 / 用量 | `usage_update`：`used` + `size`（免费档 1,048,576）；`session/prompt` 返回 `usage` |
+| MCP / 插件 | `session/new` 传 `mcpServers: []` + 隔离 `--gemini-dir`，不挂用户全局 MCP；`listMcpServers()` 返回 `[]` |
+| 鉴权 / 模型 | CLI 自身登录态（`agy login`）；`agy models` 动态列模型（只支持软件订阅，无 BYOK 登记）；删会话 `agy conversations clean <id> --yes` |

@@ -184,6 +184,7 @@ const source: PanelDataSource = {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
       codex: ['deepseek-flash', 'deepseek-pro'],
+      antigravity: [],
     },
     modelEntries: [
       { id: 'deepseek-flash', provider: 'teamorouter', displayName: 'DeepSeek（贵）' },
@@ -319,6 +320,7 @@ function previewView(projectId: string): ProjectEditView {
       copilot: ['deepseek-flash', 'deepseek-pro'],
       zcode: ['deepseek-flash', 'deepseek-pro'],
       codex: ['deepseek-flash', 'deepseek-pro'],
+      antigravity: [],
     },
   }
   previewState.set(projectId, view)

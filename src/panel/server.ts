@@ -1168,12 +1168,17 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       const harness = requestUrl.searchParams.get('harness')?.trim() ?? ''
-      // 三元联合收窄后正好是 HarnessKind，别在这里再维护一份 harness 名单
-      if (harness !== 'copilot' && harness !== 'zcode' && harness !== 'codex') {
+      // 联合收窄后正好是 HarnessKind，别在这里再维护一份 harness 名单
+      if (
+        harness !== 'copilot' &&
+        harness !== 'zcode' &&
+        harness !== 'codex' &&
+        harness !== 'antigravity'
+      ) {
         sendJson(res, 400, {
           ok: false,
           error: 'invalid_harness',
-          message: 'harness 只能是 copilot、zcode 或 codex',
+          message: 'harness 只能是 copilot、zcode、codex 或 antigravity',
           models: [],
         })
         return
@@ -1290,11 +1295,16 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         return
       }
       const harness = (body as { harness?: unknown }).harness
-      if (harness !== 'copilot' && harness !== 'zcode' && harness !== 'codex') {
+      if (
+        harness !== 'copilot' &&
+        harness !== 'zcode' &&
+        harness !== 'codex' &&
+        harness !== 'antigravity'
+      ) {
         sendJson(res, 400, {
           ok: false,
           error: 'invalid_harness',
-          message: 'harness 只能是 copilot、zcode 或 codex',
+          message: 'harness 只能是 copilot、zcode、codex 或 antigravity',
         })
         return
       }

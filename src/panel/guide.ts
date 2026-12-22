@@ -665,7 +665,7 @@ export const GUIDE_JS = `
     var chosen = S.ack.provider || '';
     var opts = el('div', 'onb-opts');
     [
-      { id: 'subscription', t: '用我工具里已有的订阅计划（推荐）', h: '电脑上装过 copilot(vs code) / zcode / codex 并订阅过计划，直接用它们的额度。' },
+      { id: 'subscription', t: '用我工具里已有的订阅计划（推荐）', h: '电脑上装过 copilot(vs code) / zcode / codex / antigravity 并订阅过计划，直接用它们的额度。' },
       { id: 'byok', t: '我自己填一个大模型的服务商', h: '有接口地址和 API Key 的话选这个，比如中转站。' }
     ].forEach(function (o) {
       var card = el('div', 'onb-opt' + (chosen === o.id ? ' on' : ''));
@@ -926,7 +926,7 @@ export const GUIDE_JS = `
   function renderAgents(ctx) {
     // 推荐句单独放上面一行：以后接 DSH / 豆包，换的是这一句，不用动每个工具卡
     var note = el('div', 'onb-note');
-    note.append(el('span', null, '目前支持的工具：codex、copilot(vs code)、zcode。'));
+    note.append(el('span', null, '目前支持的工具：codex、copilot(vs code)、zcode、antigravity。'));
     note.append(el('span', 'onb-note-blue', '国内用户推荐使用zcode。'));
     ctx.body.append(note);
 
@@ -942,7 +942,7 @@ export const GUIDE_JS = `
     var panelHarness = '';     // 面板当前是按哪个工具画的
     var hintEl = null;         // 订阅模型读不到时那条高亮提示（含刷新标）
 
-    ['copilot', 'zcode', 'codex'].forEach(function (h) {
+    ['copilot', 'zcode', 'codex', 'antigravity'].forEach(function (h) {
       var row = el('div', 'onb-opt-row');
       var card = el('div', 'onb-opt' + (picked === h ? ' on' : ''));
       // 工具卡上只留名字：上面那句已经交代过「四个角色统一」，卡片里再逐张重复反而糊
@@ -981,7 +981,7 @@ export const GUIDE_JS = `
       return a;
     }
 
-    function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h; }
+    function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h === 'antigravity' ? 'Antigravity' : h; }
     function withAuto(list, harness) {
       // 只有 copilot 认 auto：自填服务商和 zcode / codex 的模型表里都没有 auto，
       // 带着它去建项目会被打回（这就是「检测成功却建不出项目、下一步点不动」的根因）

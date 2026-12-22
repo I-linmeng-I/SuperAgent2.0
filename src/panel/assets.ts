@@ -455,8 +455,9 @@ const HARNESS_OPTIONS = [
   ['copilot', 'Copilot'],
   ['zcode', 'ZCode'],
   ['codex', 'Codex'],
+  ['antigravity', 'Antigravity'],
 ];
-const HARNESS_LABELS = { copilot: 'Copilot', zcode: 'ZCode', codex: 'Codex' };
+const HARNESS_LABELS = { copilot: 'Copilot', zcode: 'ZCode', codex: 'Codex', antigravity: 'Antigravity' };
 const REASONING_OPTIONS = [
   ['', '（未设）'],
   ['none', 'none（不思考）'],
@@ -2344,6 +2345,7 @@ async function openProjectCreator() {
       copilot: defaults.availableModels || [],
       zcode: defaults.availableModels || [],
       codex: defaults.availableModels || [],
+      antigravity: [],
     },
   };
   const modelRefreshes = [];

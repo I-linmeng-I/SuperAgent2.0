@@ -146,6 +146,7 @@ export const HARNESS_DOWNLOADS: Record<HarnessKind, string> = {
   copilot: 'https://code.visualstudio.com/download',
   zcode: 'https://zcode.z.ai/cn',
   codex: 'https://openai.com/codex/',
+  antigravity: 'https://antigravity.google/download',
 }
 
 // ---------------------------------------------------------------------------
