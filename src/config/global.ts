@@ -145,7 +145,7 @@ export async function loadWorkspaceConfig(dataDir: string = 'data'): Promise<Loa
     )
   }
 
-  // 供应商被删掉后不再保留死值：就地退化为「软件订阅 / auto」并写回盘。
+  // 供应商被删掉 / 该 harness 不允许 BYOK（Antigravity）时不再保留死值：就地退化为「软件订阅 / auto」并写回盘。
   // 写盘失败只告警 —— 内存已退化，本次启动照常可用，下次启动会重试。
   const degraded = degradeInvalidProviders(projects, global.providers)
   for (const [projectId, changes] of groupByProject(degraded)) {
@@ -156,7 +156,7 @@ export async function loadWorkspaceConfig(dataDir: string = 'data'): Promise<Loa
     try {
       await persistProviderDegradation(projectId, changes, projectsDir)
       console.warn(
-        `[config] 项目 ${projectId} 的供应商已不存在，已退化为「${SOFTWARE_SUBSCRIPTION_PROVIDER}」并写回：${detail}`,
+        `[config] 项目 ${projectId} 的角色供应商不可用（已删除，或该 harness 只允许软件订阅），已退化为「${SOFTWARE_SUBSCRIPTION_PROVIDER}」并写回：${detail}`,
       )
     } catch (error) {
       console.warn(

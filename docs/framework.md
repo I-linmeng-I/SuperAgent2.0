@@ -2,7 +2,7 @@
 
 # 代码框架与目录设计
 
-状态：**各层均已落地**；离线套件 178 文件 / 1784 用例通过 + 1 跳过（2026-12-22 实测）。逐层数字见 §0。
+状态：**各层均已落地**；离线套件 178 文件 / 1792 用例通过 + 1 跳过（2026-12-22 实测）。逐层数字见 §0。
 
 本文件描述 SuperAgent 2.0 的代码分层、目录结构、每个文件的职责与边界。实现前以本文件与 [architecture.md](architecture.md)、[memory.md](memory.md) 为准；三者冲突时先改文档。
 
@@ -11,19 +11,19 @@
 | 层 | 状态 | 证据 |
 | --- | --- | --- |
 | `src/lark/` 通信层 | 已完成、已验证 | `tests/lark/` 28 文件 / 157 用例；真实飞书 LIVE-AUTO-01..08 全绿，见 [test/feishu-IO.md](test/feishu-IO.md) |
-| `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 5 文件 / 55 用例；根目录启动脚本 `tests/config/startup-launchers.test.ts` 7 用例（依赖补装标记 + Git/Node/依赖镜像测速择优与直装） |
+| `src/config/` 配置解析 | 已完成、已验证 | `tests/config/` 6 文件 / 65 用例；根目录启动脚本 `tests/config/startup-launchers.test.ts` 7 用例（依赖补装标记 + Git/Node/依赖镜像测速择优与直装） |
 | `src/domain/` 纯类型 | 已完成、已验证 | `tests/domain/` 4 文件 / 58 用例。任务状态机在编排层 `src/flows/task-state.ts`，不在 `domain/` |
 | `src/agents/` 四个智能体 | 已完成、已验证 | `tests/agents/` 3 文件 / 16 用例；四份提示词 `router.md` / `planner.md` / `worker.md` / `memory.md` 均已落盘；真实模型题库与当前通过数见 [README](../README.md) 成绩单；逐条见 [test/audit-handoff.md](test/audit-handoff.md) |
 | `src/harness/` 执行层 | 已完成、已验证 | `tests/harness/` 26 文件 / 252 用例（251 通过 + 1 跳过），含 `harness/router.ts`；四个适配器 `copilot/` `codex/` `zcode/` `antigravity/`；能力面见 [harness-capabilities.md](harness-capabilities.md)，Antigravity 实测见 [test/harness-antigravity.md](test/harness-antigravity.md)，失败分类见 [test/harness-boundaries.md](test/harness-boundaries.md) §6.4。`dsh/` 未建（v3） |
 | `src/memory/`、`src/session/` 记忆与原版会话 | 已完成、已验证（`flows/memory-port.ts` 已接入） | `npx vitest run tests/memory` 6 文件 / 40 用例全绿，见 [test/memory.md](test/memory.md) |
 | `src/flows/` 编排层 | 已完成、已验证 | `tests/flows/` 68 文件 / 778 用例；合并保留工作区 / 删除链路见 [test/retain-worktree.md](test/retain-worktree.md) |
 | `src/git/` | 已完成、已验证 | `tests/git/` 10 文件 / 93 用例 |
-| `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 20 文件 / 227 用例 |
+| `src/panel/` Web 面板 | 已完成、已验证 | `tests/panel/` 21 文件 / 265 用例 |
 | `src/update/` 一键更新 | 已完成；离线已验证，真实 Release 端到端与换机重启**未验证** | `tests/update/` 4 文件 / 35 用例 + 面板路由 4 条；见 [test/update.md](test/update.md) |
 | `src/cli/` 命令行入口 | 已完成、已验证 | `tests/cli/` 1 文件 / 4 用例 |
 | `src/log/` 日志 | 已完成、已验证 | `tests/log/` 1 文件 / 5 用例 |
 
-**合计（2026-12-22 实跑 `npx vitest run --exclude 'tests/live/**'`）：178 文件 / 1785 用例，1784 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
+**合计（2026-12-22 实跑 `npx vitest run --exclude 'tests/live/**'`）：178 文件 / 1793 用例，1792 通过 + 1 条要开真机开关才跑的 `SES-07`。** 改动测试后必须回来改这一行和 [README](../README.md) 成绩单。
 
 ## 1. 总原则
 
@@ -114,10 +114,10 @@ SuperAgent2.0/
 | `tests/live/` | 46 | 真实模型评测与探针（要花钱、要 key，不进 `npm test`）＋ `logs/` 实测日志 |
 | `tests/lark/` | 28 | 通信层：路由、附件、去重、outbox、卡片 |
 | `tests/harness/` | 26 | 执行层四种适配的封装、失败分类、按轮回退（真实 CLI 的 live 用例在 `tests/live/`） |
-| `tests/panel/` | 20 | 面板快照、引导、设置页、更新路由 |
+| `tests/panel/` | 21 | 面板快照、引导、设置页、更新路由 |
 | `tests/git/` | 9 | worktree、合并预演、快照回退 |
 | `tests/update/` | 3 | GitHub/Gitee Release 解析、源回退、归档解压剥根、下载暂停、更新器覆盖与回滚 |
-| `tests/config/` | 5 | 配置解析与校验 |
+| `tests/config/` | 6 | 配置解析与校验 |
 | `tests/memory/` | 5 | 记忆读写、判决、维护管道 |
 | `tests/domain/` | 4 | 纯类型与机械上限 |
 | `tests/agents/` | 3 | 决策表驱动的路由与规划用例 |
@@ -281,7 +281,7 @@ data/
 | `zcode/`（8 文件） | `app-server --stdio` 的 NDJSON JSON-RPC 传输 `transport.ts`、客户端（反向请求应答 + 账号 provider 注册）`client.ts`、方法名与协议类型 `protocol.ts`、会话包装 + 事件归一 + 看门狗 + fork 回退 `session.ts`、临时 Personal Provider 配置生成与账号 provider 解析 `options.ts`、`enc:v2` 凭证解密桥与 runtime headers `credentials.ts`、错误映射 `errors.ts` | — |
 | `dsh/`（**未建**） | v3 才接，见 §7.4 | — |
 
-四套执行层共用同一套接口与同一套 JSON 兜底。provider 走 provider 级配置、prompt 走 SDK 会话 API，**不通过环境变量注入**（Antigravity 走 CLI 自身登录态 / 软件订阅）。
+四套执行层共用同一套接口与同一套 JSON 兜底。provider 走 provider 级配置、prompt 走 SDK 会话 API，**不通过环境变量注入**（Antigravity 只允许软件订阅、不接受 BYOK：面板 / 配置 / 运行时都强制落回「软件订阅」）。
 
 ### 4.6 git（工作区与合并）
 
@@ -357,7 +357,7 @@ data/
 
 改名服务商时，保存会同步更新 `data/projects/*/project.json` 里 `models.<role>.provider` 的引用，避免启动时 provider 找不到。
 
-项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；项目**有轮次正在执行**时下拉锁定，后端也会拒绝真正发生变化的 provider 切换 —— 判据是「有没有轮次在跑」（`FlowTask.running`，来自 `RuntimeRouter.hasRunning`），停在 `waiting_user` / 空闲等用户回话的任务不算在跑、不拦人（2026-12-09 放宽：中转商挂掉时正是靠换供应商把任务救回来）。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
+项目的创建/编辑弹层里，每个 agent 的 provider 是可改下拉（默认「软件订阅」）；**harness 为 Antigravity 时 provider 锁定为「软件订阅」**（不允许自带运营商 / API key，模型统一在 Antigravity 内添加到订阅模型列表；后端创建/保存/切 harness 同样拒绝 BYOK）。项目**有轮次正在执行**时下拉锁定，后端也会拒绝真正发生变化的 provider 切换 —— 判据是「有没有轮次在跑」（`FlowTask.running`，来自 `RuntimeRouter.hasRunning`），停在 `waiting_user` / 空闲等用户回话的任务不算在跑、不拦人（2026-12-09 放宽：中转商挂掉时正是靠换供应商把任务救回来）。模型是真正的下拉选择：选订阅时按 `provider + harness` 现问 `/api/harness-models` 并直接列出订阅模型（Copilot 恒含 `auto`），选 BYOK 时按「当前供应商」从 `models[]` 登记表取候选，显示名取该供应商那一行的 `displayName`。
 
 **harness 是项目级、四个角色统一（2026-12-12）**：同一个项目的四个角色共用 `project.json` 顶层 `harness`，**不再允许分 agent 单独换**（`t23`）。换工具的唯一入口是**观察页「项目信息」**那一处的「绑定 Harness」下拉（`POST /api/projects/<id>/harness` → `switchProjectHarnessConfig`），它会把顶层 `harness` 与四个角色的 `models.<role>.harness` **一起改写**，不会出现半新半旧。因此项目**新建**弹层只有一个「工具（四个角色统一）」选择项，**编辑**弹层只留各角色的 provider / 模型 / 思考强度（`models.<role>.harness` 由项目级值决定，保存时按项目级写回）。设置页「模型」表里新增一行的模型 ID 是**带搜索的输入框**：点开即 `GET /api/provider-models?provider=名字` 拉一次该服务商的模型清单填进 `datalist`（输入即筛，也可直接手输）—— 顺带验证服务商是否真连得上。
 
@@ -453,7 +453,7 @@ interface LarkPort extends ChannelStatusHubPort, PermissionInspectorPort {
 ```
 
 - `providers` 只存连接信息（`baseUrl` / `type` / `apiKey`），**不再带模型清单**。
-- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`；Antigravity 走 `agy models`，只支持软件订阅、无 BYOK 模型登记），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
+- `软件订阅` 是内建供应商，**不写进 `providers`**：`project.json` 里 `provider: "软件订阅"` 表示使用 harness 自己登录的订阅，`buildInference` 只产出 `subscription.model`，不注入任何 BYOK 凭证。模型清单按 harness 动态拉取（Copilot 走 SDK `listModels`，失败时仍返回 `auto`；ZCode 读已安装的 `zcode-builtin.json` 里账号套餐的模型；Codex 走 `codex debug models`；Antigravity 走 `agy models`，只支持软件订阅、无 BYOK 模型登记；Antigravity 角色即使残留 BYOK provider，`degradeInvalidProviders` 与 `buildInference` 也会强制按软件订阅处理），订阅模型**不登记进顶层 `models[]`**，设置页与保存接口都会拒绝这种登记。
 - `web.openBrowser` 控制启动时是否自动打开面板：`always`（缺省，每次启动都打开）/ `bootstrap`（仅首次初始化打开）/ `never`（只打印 URL）。三种模式下都会在终端打印面板 URL。
 - `models` 是顶层登记表：面板展示、`contextLength` 下发、以及「项目引用的模型是否已登记」告警（`listUnregisteredModels`）。
 - **`contextLength` 真实生效**，由 `buildInference` 汇出，再由 `harness/copilot/options.ts` 映射到 SDK 的 `inference.models[].maxContextWindowTokens` **与** `maxPromptTokens`（**同值**）。两级来源，角色级覆盖模型级：

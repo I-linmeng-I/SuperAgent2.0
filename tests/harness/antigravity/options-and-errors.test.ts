@@ -203,6 +203,9 @@ describe('Antigravity 错误分类', () => {
     expect(classifyAntigravityError(new AntigravityRpcError({ code: -32602, message: 'bad params' }))).toBe(
       'invalid-options',
     )
+    expect(
+      classifyAntigravityError(new AntigravityRpcError({ code: -32602, message: 'Unknown model ID: gpt-4o' })),
+    ).toBe('model-not-found')
     expect(classifyAntigravityError(new AntigravityRpcError({ code: -32000, message: 'Authentication required' }))).toBe(
       'auth',
     )

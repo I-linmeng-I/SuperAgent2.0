@@ -112,6 +112,31 @@ describe('degradeInvalidProviders', () => {
     expect(project.models.worker.model).toBe('gpt-5')
   })
 
+  it('Antigravity 角色强制退化：即使 BYOK 供应商仍存在也不允许使用用户 key', () => {
+    const project = projectJson('p1', {
+      router: 'TeamRouter',
+      planner: 'TeamRouter',
+      worker: 'TeamRouter',
+      memory: 'TeamRouter',
+    }) as unknown as ProjectConfig
+    // 只把 router / worker 两个角色设为 antigravity（planner / memory 仍是 copilot 的 BYOK）
+    project.models.router.harness = 'antigravity'
+    project.models.worker.harness = 'antigravity'
+
+    const degraded = degradeInvalidProviders([project], PROVIDERS)
+
+    expect(degraded.map((item) => `${item.projectId}/${item.role}=${item.provider}`)).toEqual([
+      'p1/router=TeamRouter',
+      'p1/worker=TeamRouter',
+    ])
+    expect(project.models.router.provider).toBe(SOFTWARE_SUBSCRIPTION_PROVIDER)
+    expect(project.models.worker.provider).toBe(SOFTWARE_SUBSCRIPTION_PROVIDER)
+    expect(project.models.router.model).toBe('deepseek-flash')
+    // 仍是 copilot 的 BYOK 角色不动
+    expect(project.models.planner.provider).toBe('TeamRouter')
+    expect(project.models.memory.provider).toBe('TeamRouter')
+  })
+
   it('供应商存在但配置崩坏 → 不退化（留给 resolve 报错暴露）', () => {
     const project = projectJson('p1', {
       router: 'LZX',

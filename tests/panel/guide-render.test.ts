@@ -94,7 +94,9 @@ function install(
     vi.fn(async (url: string) => {
       const u = String(url)
       const payload = u.includes('/api/harness-models')
-        ? { models: [{ id: 'auto' }, { id: 'deepseek-flash' }] }
+        ? u.includes('harness=antigravity')
+          ? { models: [{ id: 'gemini-helium-high' }, { id: 'gemini-helium-low' }] }
+          : { models: [{ id: 'auto' }, { id: 'deepseek-flash' }] }
         : u.includes('/api/onboard/check-permissions')
           ? // 权限一律答「都齐了」：引导现在必须当场查一次才放行，不吃上一次的记账
             { ok: true, result: permissionResult ?? { scopes: [] } }
@@ -296,6 +298,25 @@ describe('引导浮层的真实渲染', () => {
     for (const link of links) expect(link.getAttribute('target')).toBe('_blank')
     expect(links[1]!.getAttribute('href')).toBe('https://zcode.z.ai/cn')
     expect(links[3]!.getAttribute('href')).toBe('https://antigravity.google/download')
+  })
+
+  it('Antigravity 不走 BYOK：即使服务商步骤选了 byok，模型列表与 provider 也按软件订阅来', async () => {
+    await bootGuide('agents', {
+      ack: { provider: 'byok' },
+      providers: ['MyProvider'],
+      modelsByProvider: { MyProvider: ['byok-model'] },
+    })
+    // 四个工具卡：copilot / zcode / codex / antigravity
+    const cards = document.querySelectorAll('.onb-opt')
+    ;(cards[3] as HTMLElement).click()
+    await flush()
+    await flush()
+    const modelSelects = Array.from(document.querySelectorAll('.onb-agent select')) as HTMLSelectElement[]
+    // 每个角色卡两个 select（模型 + 思考强度），取模型 select
+    const modelOptions = Array.from(modelSelects[0]!.options).map((o) => o.value)
+    expect(modelOptions).toEqual(['gemini-helium-high', 'gemini-helium-low'])
+    expect(modelOptions).not.toContain('byok-model')
+    expect(modelOptions).not.toContain('auto')
   })
 
   it('工具这一步的说明：蓝字推荐句写在按钮上方那行，不在工具卡里', async () => {

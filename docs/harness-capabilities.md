@@ -1,6 +1,6 @@
 # Harness 能力表与白名单降级规则
 
-状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；Antigravity CLI 1.6.2 双线已适配并真机验证，见 §7；DSH 侧未实现）。
+状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；Antigravity CLI 1.6.2 全角色 ACP 已适配并真机验证，见 §7；DSH 侧未实现）。
 
 本文档定义「一份配置」如何落到不同 harness，以及某 harness 不支持某项时怎么办。
 
@@ -328,4 +328,14 @@ G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_po
 | 模型 / 思考档 | `session/set_config_option`：`model`=家族（`gemini-helium` / `gemini-4-hydrogen` 等）、`thought_level`=档位；slug 尾缀自带档位，`none` / `minimal` 落最低档 `low` |
 | 上下文 / 用量 | `usage_update`：`used` + `size`（免费档 1,048,576）；`session/prompt` 返回 `usage` |
 | MCP / 插件 | `session/new` 传 `mcpServers: []` + 隔离 `--gemini-dir`，不挂用户全局 MCP；`listMcpServers()` 返回 `[]` |
-| 鉴权 / 模型 | CLI 自身登录态（`agy login`）；`agy models` 动态列模型（只支持软件订阅，无 BYOK 登记）；删会话 `agy conversations clean <id> --yes` |
+| 鉴权 / 模型 | CLI 自身登录态（`agy login`）；模型统一来自 Antigravity 订阅模型列表（`agy models` 动态拉取；自定义模型在 Antigravity 内添加）；**不允许 BYOK / 用户自有运营商 API key** —— 面板、`project.json` 校验与运行时（`degradeInvalidProviders` / `buildInference`）都强制落回「软件订阅」；删会话 `agy conversations clean <id> --yes` |
+
+### 自定义模型与「Antigravity 只允许订阅」（2026-12-22 实测）
+
+- **规则（已落地）**：选择 Antigravity 时不允许配置用户自有运营商 / API key，模型统一在 Antigravity 内添加到订阅模型列表。
+  - 面板：新建/编辑弹层与新手引导里，harness 为 `antigravity` 时 provider 下拉锁定为「软件订阅」；
+  - 后端：创建 / 保存 / 切 harness 接口拒绝 BYOK provider（或自动落回「软件订阅」并清空原 BYOK 模型）；
+  - 运行时：`degradeInvalidProviders` 对 Antigravity 角色强制退化（即使 `config.json` 仍留着同名 provider），`buildInference` 也不会为它产出 provider 凭证。
+- **App 内添加的自定义模型**：存在 `~/.gemini/antigravity/custom_models.json`（如 `models/gpt-4o`、`models/claude-3-5-sonnet`、`models/llama3`，带 `provider` / `apiUrl` / `externalModelName`），在 Antigravity App 的模型选择器里属于订阅模型列表。
+- **CLI 1.6.2 现状（实测）**：`agy models` 与 ACP `session/new` 的 `availableModels` 目前只返回 8 个内置 Gemini 模型；把 `gpt-4o` / `models/gpt-4o` / `gpt4` / 显示名传给 `session/set_config_option(model)` 或 `session/set_model` 会返回 `-32602 Unknown model ID`（适配器归类为 `model-not-found`）。适配器的订阅模型清单是动态调用 `agy models`，CLI 后续版本一旦把 App 自定义模型同步进订阅列表即可自动列出，无需改代码。
+- **API key / CLI 自定义模型配置（不采用）**：CLI 另有一套只在 `modelProvider: "gemini"` + `GEMINI_API_KEY` 下生效的 `customModelsConfig.customModels`（`gemini-api://<base_url>/models/<model>` 等 Gemini 协议侧 BYOM），实测 `agy models` 与 `--model` 能识别，但 ACP 的 `availableModels` / `set_config_option` / `set_model` 都不暴露它，也不支持 App 的 OpenAI / Anthropic `apiUrl`。按 F11 规则本项目不接入该路径、不允许 Antigravity 角色配置 BYOK。
