@@ -6,7 +6,10 @@
  *   生成自定义 agent（隔离 `--gemini-dir/config/agents/<name>/agent.md`），系统提示词走
  *   agent 正文（`replace` 独占 system / `append` 默认 system + 正文），`tools` 严格按白名单；
  * - 未声明工具白名单（工人默认全工具）→ 默认 agent，系统提示词走
- *   `session/new` 的 `_meta.antigravity.systemPrompt.append`。
+ *   `session/new` 的 `_meta.antigravity.systemPrompt.append`；
+ * - 本机自定义模型插件代理（Antigravity App，默认 `127.0.0.1:50999`）在跑时，`agy models` /
+ *   `agy acp` 走代理端点（`CLOUD_CODE_URL` / `--cloud_code_endpoint`），目录与 ACP 模型选项
+ *   会多出 `custom-*` 自定义模型（如 `custom-gpt-4o`）；代理不在时回退默认端点只列内置模型。
  *
  * 会话生命周期：`session/new` / `session/load`（回放历史重建回退点）/ `session/prompt` /
  * `session/fork`（按轮排除式回退，新 sessionId 交回 RuntimeRouter）/ `session/close`；
@@ -30,6 +33,12 @@ import {
   type SessionSpec,
 } from '../types.js'
 import { toAntigravityHarnessError } from './errors.js'
+import {
+  ANTIGRAVITY_CLOUD_CODE_URL_ENV,
+  ANTIGRAVITY_PROXY_PROBE_TIMEOUT_MS,
+  ANTIGRAVITY_PROXY_URL,
+  detectAntigravityLocalProxy,
+} from './local-proxy.js'
 import {
   resolveAntigravityLaunch,
   type AntigravityLaunchSpec,
@@ -64,8 +73,14 @@ export interface AntigravityClientOptions extends HarnessClientOptions {
   locateOptions?: ResolveAntigravityLaunchOptions
   startupTimeoutMs?: number
   requestTimeoutMs?: number
+  /** 本机自定义模型插件代理地址；缺省 `http://127.0.0.1:50999` */
+  proxyUrl?: string
+  proxyProbeTimeoutMs?: number
   /** 测试可注入 `agy models` 执行器，避免真起进程 */
-  execModels?: (launch: AntigravityLaunchSpec) => Promise<string>
+  execModels?: (
+    launch: AntigravityLaunchSpec,
+    env?: Record<string, string>,
+  ) => Promise<string>
 }
 
 interface TrackedSession {
@@ -87,9 +102,12 @@ async function applyAntigravityModelConfig(
     if (modelOption) {
       const offered = (modelOption.options ?? []).map((option) => option.value)
       if (offered.length > 0 && !offered.includes(model.base)) {
+        const customHint = model.base.startsWith('custom-')
+          ? '（自定义模型需要 Antigravity App 与本机自定义模型插件代理运行）'
+          : ''
         throw new HarnessError(
           'model-not-found',
-          `Antigravity 当前账号没有模型 "${model.requestedModel}" 可用（可选：${offered.join(' / ')}）`,
+          `Antigravity 当前账号没有模型 "${model.requestedModel}" 可用${customHint}（可选：${offered.join(' / ')}）`,
         )
       }
       if (modelOption.currentValue !== model.base) {
@@ -102,7 +120,8 @@ async function applyAntigravityModelConfig(
     }
   }
 
-  if (model.effort !== undefined) {
+  // 自定义模型（本机插件代理）不接受 thought_level，只设 model
+  if (model.effort !== undefined && !model.base?.startsWith('custom-')) {
     const effortOption = options.find((option) => option.id === 'thought_level')
     if (effortOption) {
       const offered = (effortOption.options ?? []).map((option) => option.value)
@@ -121,6 +140,8 @@ export function createAntigravityClient(options: AntigravityClientOptions): Harn
   const baseDir = resolve(options.baseDirectory)
   const homeDir = join(baseDir, 'antigravity-home')
   const geminiDir = join(homeDir, 'gemini')
+  const proxyUrl = options.proxyUrl ?? ANTIGRAVITY_PROXY_URL
+  const proxyProbeTimeoutMs = options.proxyProbeTimeoutMs ?? ANTIGRAVITY_PROXY_PROBE_TIMEOUT_MS
 
   const sessions = new Map<string, TrackedSession>()
   const sessionPermissions = new Map<string, PermissionMode>()
@@ -128,6 +149,9 @@ export function createAntigravityClient(options: AntigravityClientOptions): Harn
 
   const resolveLaunch = (): AntigravityLaunchSpec =>
     options.launch ?? resolveAntigravityLaunch(options.locateOptions)
+
+  const probeProxy = () =>
+    detectAntigravityLocalProxy({ url: proxyUrl, timeoutMs: proxyProbeTimeoutMs })
 
   const serverRequestHandler = createAntigravityServerRequestHandler({
     getPermissionMode: (sessionId) =>
@@ -137,10 +161,27 @@ export function createAntigravityClient(options: AntigravityClientOptions): Harn
   const listSubscriptionModels = async (): Promise<HarnessModelInfo[]> => {
     try {
       const launch = resolveLaunch()
-      const raw = options.execModels
-        ? await options.execModels(launch)
-        : (await execAntigravityCommand(launch, ['models'], { timeoutMs: 60_000 })).stdout
-      return parseAntigravityModels(raw)
+      const proxy = await probeProxy()
+      const execModels = async (env?: Record<string, string>): Promise<string> =>
+        options.execModels
+          ? options.execModels(launch, env)
+          : (
+              await execAntigravityCommand(launch, ['models'], {
+                timeoutMs: 60_000,
+                ...(env === undefined ? {} : { env }),
+              })
+            ).stdout
+      if (proxy) {
+        try {
+          const withProxy = parseAntigravityModels(
+            await execModels({ [ANTIGRAVITY_CLOUD_CODE_URL_ENV]: proxy.url }),
+          )
+          if (withProxy.length > 0) return withProxy
+        } catch {
+          // 代理在但目录拉取失败：退回默认端点，至少列出内置模型
+        }
+      }
+      return parseAntigravityModels(await execModels())
     } catch {
       return []
     }
@@ -164,7 +205,8 @@ export function createAntigravityClient(options: AntigravityClientOptions): Harn
     agentName: string
     markdown: string
   }): Promise<AntigravityAcpTransport> => {
-    const key = agent?.agentName ?? 'default'
+    const proxy = await probeProxy()
+    const key = `${agent?.agentName ?? 'default'}|${proxy?.url ?? 'default'}`
     const existing = transports.get(key)
     if (existing?.isRunning) return existing
 
@@ -177,8 +219,14 @@ export function createAntigravityClient(options: AntigravityClientOptions): Harn
 
     const transportOptions: AntigravityAcpTransportOptions = {
       launch: resolveLaunch(),
-      acpArgs: ['--gemini-dir', geminiDir, ...(agent ? ['--agent', agent.agentName] : [])],
+      acpArgs: [
+        '--gemini-dir',
+        geminiDir,
+        ...(proxy ? ['--cloud_code_endpoint', proxy.url] : []),
+        ...(agent ? ['--agent', agent.agentName] : []),
+      ],
       cwd: baseDir,
+      ...(proxy ? { env: { [ANTIGRAVITY_CLOUD_CODE_URL_ENV]: proxy.url } } : {}),
       onServerRequest: serverRequestHandler,
       ...(options.startupTimeoutMs !== undefined
         ? { startupTimeoutMs: options.startupTimeoutMs }

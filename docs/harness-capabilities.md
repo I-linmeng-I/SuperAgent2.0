@@ -318,24 +318,27 @@ G10 实测：把 `powershell` / `list_powershell` / `read_powershell` / `stop_po
 
 | 项 | 做法（已实测） |
 | --- | --- |
-| 进程 | `agy acp --gemini-dir <baseDirectory>/antigravity-home/gemini`（隔离用户全局 MCP / 自定义配置；登录态仍从系统钥匙串复用）；按 agent 派生独立进程 |
+| 进程 | `agy acp --gemini-dir <baseDirectory>/antigravity-home/gemini`（隔离用户全局 MCP / 自定义配置；登录态仍从系统钥匙串复用）；本机自定义模型插件代理在跑时追加 `--cloud_code_endpoint http://127.0.0.1:50999`；按 agent 派生独立进程 |
 | 系统提示词（真 system 通道） | 默认 agent（未声明工具白名单，工人全工具）：`session/new` 的 `_meta.antigravity.systemPrompt.append`（字符串）；自定义 agent（零工具角色、复述短轮只读白名单）：隔离 `config/agents/<name>/agent.md` 正文，`excludeDefaultComponents` 映射 `replace`（planner / charter：`true`，独占 system）/ `append`（router / memory / worker：`false`）。`session/load` 续接时 system 已持久化，不再重复注入 |
 | 零工具（router / planner / memory） | 自定义 agent `tools: []`（严格零工作区工具）；`replace` / `append` 由 `excludeDefaultComponents` 区分 |
 | 结构化输出 | ACP 无原生 schema 参数：角色提示词本身要求 JSON，适配器 `tryParseStructuredText` 解析；失败附 rawText，交现有 `json-repair` / 强制工具调用恢复口（与 zcode 同） |
 | 按轮回退 | `session/fork` + `_meta.jetbrains.air.fork.messageId`（嵌套，分支到该轮之后；适配器取前一轮实现排除式）；首轮 → `session/new` 建空会话；`session/load` 回放历史（`agent_message_chunk.messageId` = `step-N`）重建回退点；文件回退仍走 SuperAgent git 快照。planner / router / memory / worker 均可用 |
 | 工具白名单 | `spec.availableTools` 声明时生成自定义 agent（映射 `view→view_file`、`glob→find_by_name`、`grep→grep_search`、`edit→replace_file_content`、`bash→run_command`）；省略 / `'*'` 用默认全工具 agent |
 | 权限 | 反向请求 `session/request_permission`：`allow-all` 自动选 allow 选项，其余模式选 deny；不传 `--dangerously-skip-permissions` |
-| 模型 / 思考档 | `session/set_config_option`：`model`=家族（`gemini-helium` / `gemini-4-hydrogen` 等）、`thought_level`=档位；slug 尾缀自带档位，`none` / `minimal` 落最低档 `low` |
+| 模型 / 思考档 | `session/set_config_option`：`model`=家族（`gemini-helium` / `gemini-4-hydrogen` 等）或代理在跑时的自定义模型（`custom-gpt-4o` 等）、`thought_level`=档位；slug 尾缀自带档位，`none` / `minimal` 落最低档 `low`；自定义模型不接受 `thought_level`，适配器对 `custom-*` 不设思考档 |
 | 上下文 / 用量 | `usage_update`：`used` + `size`（免费档 1,048,576）；`session/prompt` 返回 `usage` |
 | MCP / 插件 | `session/new` 传 `mcpServers: []` + 隔离 `--gemini-dir`，不挂用户全局 MCP；`listMcpServers()` 返回 `[]` |
-| 鉴权 / 模型 | CLI 自身登录态（`agy login`）；模型统一来自 Antigravity 订阅模型列表（`agy models` 动态拉取；自定义模型在 Antigravity 内添加）；**不允许 BYOK / 用户自有运营商 API key** —— 面板、`project.json` 校验与运行时（`degradeInvalidProviders` / `buildInference`）都强制落回「软件订阅」；删会话 `agy conversations clean <id> --yes` |
+| 鉴权 / 模型 | CLI 自身登录态（`agy login`）；模型来自 `agy models`（动态拉取；本机自定义模型插件代理在跑时追加 `CLOUD_CODE_URL=http://127.0.0.1:50999`，列表含 `custom-*` 自定义模型，见下节）；**不允许 BYOK / 用户自有运营商 API key** —— 面板、`project.json` 校验与运行时（`degradeInvalidProviders` / `buildInference`）都强制落回「软件订阅」；删会话 `agy conversations clean <id> --yes` |
 
-### 自定义模型与「Antigravity 只允许订阅」（2026-12-22 实测）
+### 自定义模型（本机插件代理，2026-12-22 实测）
 
-- **规则（已落地）**：选择 Antigravity 时不允许配置用户自有运营商 / API key，模型统一在 Antigravity 内添加到订阅模型列表。
+- **规则（已落地）**：选择 Antigravity 时不允许在 SuperAgent 配置用户自有运营商 / API key；模型统一来自 Antigravity 侧（订阅内置模型 + 用户在 Antigravity App 插件里添加的自定义模型）。依赖与风险按用户确认接受：需要 Antigravity App 常驻 + 自定义模型插件（`127.0.0.1:50999`）；App 升级或插件失效时自定义模型会从列表消失并报 `model-not-found`。
   - 面板：新建/编辑弹层与新手引导里，harness 为 `antigravity` 时 provider 下拉锁定为「软件订阅」；
   - 后端：创建 / 保存 / 切 harness 接口拒绝 BYOK provider（或自动落回「软件订阅」并清空原 BYOK 模型）；
   - 运行时：`degradeInvalidProviders` 对 Antigravity 角色强制退化（即使 `config.json` 仍留着同名 provider），`buildInference` 也不会为它产出 provider 凭证。
-- **App 内添加的自定义模型**：存在 `~/.gemini/antigravity/custom_models.json`（如 `models/gpt-4o`、`models/claude-3-5-sonnet`、`models/llama3`，带 `provider` / `apiUrl` / `externalModelName`），在 Antigravity App 的模型选择器里属于订阅模型列表。
-- **CLI 1.6.2 现状（实测）**：`agy models` 与 ACP `session/new` 的 `availableModels` 目前只返回 8 个内置 Gemini 模型；把 `gpt-4o` / `models/gpt-4o` / `gpt4` / 显示名传给 `session/set_config_option(model)` 或 `session/set_model` 会返回 `-32602 Unknown model ID`（适配器归类为 `model-not-found`）。适配器的订阅模型清单是动态调用 `agy models`，CLI 后续版本一旦把 App 自定义模型同步进订阅列表即可自动列出，无需改代码。
-- **API key / CLI 自定义模型配置（不采用）**：CLI 另有一套只在 `modelProvider: "gemini"` + `GEMINI_API_KEY` 下生效的 `customModelsConfig.customModels`（`gemini-api://<base_url>/models/<model>` 等 Gemini 协议侧 BYOM），实测 `agy models` 与 `--model` 能识别，但 ACP 的 `availableModels` / `set_config_option` / `set_model` 都不暴露它，也不支持 App 的 OpenAI / Anthropic `apiUrl`。按 F11 规则本项目不接入该路径、不允许 Antigravity 角色配置 BYOK。
+- **App 内自定义模型的来源（实测：第三方插件本地代理，不是订阅自带）**：`~/.gemini/antigravity/custom_models.json`（`models/gpt-4o`、`models/claude-3-5-sonnet`、`models/llama3`，带 `provider` / `apiUrl` / `externalModelName`，apiKey 加密）由用户安装的自定义模型插件（`app.asar` 内 `dist/modelPatch`，标记文件 `antigravity-proxy.json` `requiredPort: 50999`）起本地代理 `127.0.0.1:50999`：拦截 `/v1internal:fetchAvailableModels` 把自定义模型合并进目录（slug：`custom-gpt-4o`、`custom-claude-3-5-sonnet-latest`、`custom-llama3`，`model: MODEL_PLACEHOLDER_M599/595/553`），并将自定义模型的生成请求翻译到 OpenAI / Anthropic / Ollama。凭证与供应商地址保存在 App 插件侧，SuperAgent 不读取、不配置。
+- **CLI 接入方式（实测有效）**：`agy` 支持 `--cloud_code_endpoint <url>`（`acp` 子命令）与环境变量 `CLOUD_CODE_URL`（`agy models` / `agy acp` 均生效）。指向代理 `http://127.0.0.1:50999` 后，`agy models` 与 ACP `session/new.availableModels` / `configOptions.model` 都出现 11 个模型（8 个内置 + 3 个自定义，带显示名 `GPT-4o (OpenAI via Proxy)` / `Claude 3.5 Sonnet (Anthropic via Proxy)` / `Llama 3 (Local Ollama)`）；`session/set_config_option(model, 'custom-gpt-4o')` 等全部成功；内置模型经同一代理端点实测跑通一轮（回出 `AGY_PROXY_OK`）。
+  - 探测：`local-proxy.ts` 启动会话 / 拉列表前先 POST `${proxyUrl}/v1internal:fetchAvailableModels`（1.5s 超时，200 且目录非空才算可用）；不在时回退默认端点，列表只含 8 个内置模型，选中已保存的 `custom-*` 会报 `model-not-found` 并提示需要 App 与插件代理；代理地址可用 `AntigravityClientOptions.proxyUrl` 覆盖（默认 `http://127.0.0.1:50999`）。
+  - 自定义模型不接受 `thought_level`（实测传 `high` 返回 `-32602 Thinking level "high" is not offered for model ...`）：`resolveAntigravityModel` 对 `custom-*` 不拆思考档后缀、不带 `effort`，`applyAntigravityModelConfig` 对 `custom-*` 只设 `model`。
+  - 供应商侧现状：本机实测 `custom-gpt-4o` / `custom-claude-3-5-sonnet-latest` 的请求到达代理后返回 `Upstream returned HTTP 401`，`custom-llama3` 超时（Ollama 11434 未运行）——链路已通，能否出字取决于 App 插件里保存的 key 与本地模型服务。
+- **CLI 自带 `settings.json` `customModelsConfig`（实测，不采用）**：`~/.gemini/antigravity-cli/settings.json` 的 `customModelsConfig.customModels.<key>`（`modelName` 须为 `gemini-api://<base_url>/models/<model>` / `blade:` / `evergreen:` / `beyond-api:` 网关协议），且 `modelProvider: "gemini"` + `GEMINI_API_KEY` 才生效；实测 `agy models` 会列出 `GPT-4o`，但 ACP（带 / 不带 `--gemini-dir`）的 `availableModels` 与 `model` configOption 都不含它，`session/set_config_option(model)` 传 `gpt4` / `GPT-4o` / `models/gpt-4o` / `gpt-4o` 仍 `-32602 Unknown model ID`；且不支持 App 的 OpenAI / Anthropic / Ollama `apiUrl`。按 F11 规则本项目不接入该路径、不允许 Antigravity 角色配置 BYOK。

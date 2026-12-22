@@ -102,9 +102,15 @@ export function mapAntigravityReasoningEffort(effort: string | undefined): strin
   return undefined
 }
 
-/** 把模型 id 拆成「家族名 + 思考档后缀」；无后缀时原样返回家族名。 */
+/** Antigravity 自定义模型（来自本机插件代理，slug 形如 `custom-gpt-4o`）。 */
+export function isAntigravityCustomModel(model: string | undefined): boolean {
+  return (model ?? '').trim().startsWith('custom-')
+}
+
+/** 把模型 id 拆成「家族名 + 思考档后缀」；自定义模型不拆档，无后缀时原样返回家族名。 */
 export function splitAntigravityModel(model: string): { base: string; effort?: string } {
   const trimmed = model.trim()
+  if (isAntigravityCustomModel(trimmed)) return { base: trimmed }
   const match = MODEL_EFFORT_SUFFIX_RE.exec(trimmed)
   if (match?.[1]) {
     return { base: match[1], effort: match[2]!.toLowerCase() }
@@ -158,6 +164,10 @@ export function resolveAntigravityModel(
   const split = splitAntigravityModel(requestedModel)
   if (!split.base) {
     throw new HarnessError('invalid-options', `Antigravity 模型名不合法："${requestedModel}"`)
+  }
+  // 自定义模型（本机插件代理）不接受 thought_level，不携带思考档
+  if (isAntigravityCustomModel(split.base)) {
+    return { requestedModel, base: split.base }
   }
   const effort = mappedEffort ?? split.effort
   return {

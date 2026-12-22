@@ -18,6 +18,7 @@ export {
   antigravityToolCommand,
   buildAntigravityAcpAgent,
   buildAntigravityAcpSystemPromptMeta,
+  isAntigravityCustomModel,
   isAntigravityShellTool,
   isProviderSupportedByAntigravity,
   mapAntigravityEventToolName,
@@ -30,6 +31,14 @@ export {
   type AntigravityAgentDefinition,
   type AntigravityModelSelection,
 } from './options.js'
+export {
+  ANTIGRAVITY_CLOUD_CODE_URL_ENV,
+  ANTIGRAVITY_PROXY_PROBE_TIMEOUT_MS,
+  ANTIGRAVITY_PROXY_URL,
+  detectAntigravityLocalProxy,
+  type AntigravityLocalProxy,
+  type DetectAntigravityLocalProxyOptions,
+} from './local-proxy.js'
 export {
   ANTIGRAVITY_ACP_METHODS,
   type AntigravityAcpUpdate,

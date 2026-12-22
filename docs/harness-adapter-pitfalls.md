@@ -100,7 +100,7 @@
 
 ## 9. Antigravity CLI 的已验证坑（2026-12-22，CLI 1.6.2）
 
-实测记录见 [test/harness-antigravity.md](test/harness-antigravity.md)。接 Antigravity 时先看这十条：
+实测记录见 [test/harness-antigravity.md](test/harness-antigravity.md)。接 Antigravity 时先看这十一条：
 
 - **全角色走 ACP，不要走 headless**：headless（`agy -p` / `--input-format stream-json`）没有 fork / 截断接口，按轮回退（`/undo`、`/stop`、用户偏差回退、planner 失败重打摘除出错轮次）全部不可用；ACP 的 `session/fork` + `session/load` 才能兑现 `SessionHandle` 的 rewind 契约。曾试过「零工具 + 结构化输出走 headless」的双线，因这一点被否决。
 - **零工具角色用自定义 agent `tools: []`**：隔离 `--gemini-dir` 下的 `config/agents/<name>/agent.md`；`excludeDefaultComponents: true` 独占 system（映射 `replace`），`false` 保留默认 system + 追加正文（映射 `append`）；同一提示词输入 token 508 vs 2229 可印证。agent 定义不写进用户仓库（不碰 cwd）。
@@ -110,5 +110,6 @@
 - **ACP 没有原生 `--json-schema`**：结构化输出靠角色提示词约束 JSON + `tryParseStructuredText`；解析失败附 rawText 走现有 `json-repair` / 强制工具调用恢复口（与 zcode 同）。
 - **权限反向请求必答**：`session/request_permission` 的选项形如 `{optionId:"allow",kind:"allow_once"}` / `{optionId:"deny",kind:"reject_once"}`；不答或选错会让会话挂起。
 - **模型 / 思考档走 `session/set_config_option`**：`model` 收家族名（`gemini-helium` / `gemini-4-hydrogen`），`thought_level` 收 `low|medium|high|xhigh`；slug 尾缀（`gemini-helium-high`）要拆成家族 + 档位再设置。这些模型没有 `none` 档，`none` / `minimal` 落最低档 `low`。
+- **自定义模型要走本机插件代理的 Cloud Code 端点，且不接受 `thought_level`**：Antigravity App 的自定义模型插件（`127.0.0.1:50999`）只在代理端点下把 `custom-*` 模型合并进目录；必须给 `agy acp` 传 `--cloud_code_endpoint http://127.0.0.1:50999`（或给 `agy models` 设 `CLOUD_CODE_URL`）。`session/set_config_option(model, 'custom-gpt-4o')` 可以设，但 `thought_level` 会报 `-32602 Thinking level ... is not offered for model`，适配器对 `custom-*` 不拆思考档后缀也不设档位。插件代理不在时回退默认端点，只列 8 个内置模型。
 - **`agy` 定位**：`ANTIGRAVITY_CLI_PATH` / `AGY_CLI_PATH` > `%LOCALAPPDATA%\agy\bin\agy.exe`（*nix `~/.local/bin/agy`）> PATH；`agy models` 输出是 `slug\tDisplay Name`（进度信息在 stderr）。
 - 另：ACP 没有删除会话的方法，删会话用 `agy conversations clean <id> --yes`；会话存储是 `~/.gemini/antigravity-cli/conversations/<id>.db`（SQLite + protobuf blob），不要直接改库。

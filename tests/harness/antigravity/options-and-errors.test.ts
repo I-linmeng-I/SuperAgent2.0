@@ -5,10 +5,12 @@ import {
   classifyAntigravityError,
   toAntigravityHarnessError,
 } from '../../../src/harness/antigravity/errors.js'
+import { detectAntigravityLocalProxy } from '../../../src/harness/antigravity/local-proxy.js'
 import {
   antigravityToolCallDetail,
   buildAntigravityAcpAgent,
   buildAntigravityAcpSystemPromptMeta,
+  isAntigravityCustomModel,
   mapAntigravityEventToolName,
   mapAntigravityReasoningEffort,
   mapAntigravityToolList,
@@ -35,6 +37,27 @@ describe('Antigravity options 纯函数', () => {
       effort: 'xhigh',
     })
     expect(splitAntigravityModel('gemini-helium')).toEqual({ base: 'gemini-helium' })
+  })
+
+  it('自定义模型 slug（custom-*）不拆思考档，也不带 effort', () => {
+    expect(isAntigravityCustomModel('custom-gpt-4o')).toBe(true)
+    expect(isAntigravityCustomModel('gemini-helium-high')).toBe(false)
+    expect(isAntigravityCustomModel(undefined)).toBe(false)
+    expect(splitAntigravityModel('custom-gpt-4o')).toEqual({ base: 'custom-gpt-4o' })
+    expect(splitAntigravityModel('custom-foo-high')).toEqual({ base: 'custom-foo-high' })
+    expect(resolveAntigravityModel({ model: 'custom-claude-3-5-sonnet-latest' }, subscriptionInference)).toEqual({
+      requestedModel: 'custom-claude-3-5-sonnet-latest',
+      base: 'custom-claude-3-5-sonnet-latest',
+    })
+    // 角色级 reasoning 也不应用到自定义模型（ACP 不接受自定义模型的 thought_level）
+    const withReasoning: InferenceSpec = {
+      ...subscriptionInference,
+      subscription: { model: 'custom-gpt-4o', reasoningEffort: 'high' },
+    }
+    expect(resolveAntigravityModel({}, withReasoning)).toEqual({
+      requestedModel: 'custom-gpt-4o',
+      base: 'custom-gpt-4o',
+    })
   })
 
   it('mapAntigravityReasoningEffort 把 none/minimal 映射到最低档 low', () => {
@@ -168,7 +191,22 @@ describe('Antigravity options 纯函数', () => {
       { id: 'gemini-helium-high', name: 'Gemini Helium (High)' },
       { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
     ])
+    expect(
+      parseAntigravityModels(
+        'custom-gpt-4o\tGPT-4o (OpenAI via Proxy)\ncustom-claude-3-5-sonnet-latest\tClaude 3.5 Sonnet (Anthropic via Proxy)\ncustom-llama3\tLlama 3 (Local Ollama)\n',
+      ),
+    ).toEqual([
+      { id: 'custom-gpt-4o', name: 'GPT-4o (OpenAI via Proxy)' },
+      { id: 'custom-claude-3-5-sonnet-latest', name: 'Claude 3.5 Sonnet (Anthropic via Proxy)' },
+      { id: 'custom-llama3', name: 'Llama 3 (Local Ollama)' },
+    ])
     expect(parseAntigravityModels('')).toEqual([])
+  })
+
+  it('detectAntigravityLocalProxy：代理未运行或地址非法时返回 undefined', async () => {
+    expect(await detectAntigravityLocalProxy({ url: 'http://127.0.0.1:1', timeoutMs: 400 })).toBeUndefined()
+    expect(await detectAntigravityLocalProxy({ url: 'not a url', timeoutMs: 200 })).toBeUndefined()
+    expect(await detectAntigravityLocalProxy({ url: 'ftp://127.0.0.1:1', timeoutMs: 200 })).toBeUndefined()
   })
 
   it('request_permission：allow-all 选 allow，其余模式选 deny；无选项回 cancelled', () => {
