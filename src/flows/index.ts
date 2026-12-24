@@ -50,6 +50,7 @@ import {
 import { RetryGate } from '../domain/retry.js'
 import type { FailureKind } from '../harness/failures.js'
 import { handleServiceCardAction, type ServiceCardOutcome } from './service-action.js'
+import type { WatermarkStore } from './watermark-file.js'
 
 export interface FlowsOptions {
   runtime: AgentRuntimePort
@@ -99,6 +100,15 @@ export interface FlowsOptions {
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
   /** 删除任务时删整个任务目录（`raw_turn.db` / `progress.json` / `attachments/` 全清） */
   removeTaskDir?: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 合并水位读写（`data/projects/<pid>/<tid>/watermark.json`）。
+   *
+   * 合并成功写水位 → 删除时只裁掉水位之后的轮次；没有水位才整份删目录。
+   * 缺省时按旧行为：删除总是全删。
+   */
+  watermark?: WatermarkStore
+  /** `/delete` 有水位时清空累积态的 `changes.json` / `progress.json`（无轮次粒度） */
+  clearTaskChanges?: (projectId: string, taskId: string) => Promise<void>
   /** @deprecated 结单不再删附件（任务保留、可继续对话）；保留字段仅为装配兼容。 */
   removeTaskAttachments?: (projectId: string, taskId: string) => Promise<void>
   /** 将建单前暂存的附件原子迁入任务目录并入账（ORC-IN-04） */
@@ -348,6 +358,8 @@ export function createFlows(options: FlowsOptions): Flows {
     },
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
           ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),
+          ...(options.watermark ? { watermark: options.watermark } : {}),
+          ...(options.clearTaskChanges ? { clearTaskChanges: options.clearTaskChanges } : {}),
           ...(options.removeTaskAttachments
             ? { removeTaskAttachments: options.removeTaskAttachments }
             : {}),

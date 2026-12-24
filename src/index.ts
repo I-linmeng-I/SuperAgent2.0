@@ -43,6 +43,7 @@ import { createCommandPort } from './flows/exec.js'
 import {
   createProgressStore,
 } from './flows/progress-file.js'
+import { createWatermarkStore } from './flows/watermark-file.js'
 import { FileMemoryPort } from './flows/memory-port.js'
 import { parseWorkflow } from './flows/lifecycle.js'
 import {
@@ -926,6 +927,21 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
         maxRetries: 10,
         retryDelay: 50,
       })
+    },
+    /*
+     * 合并水位：合并成功写 `watermark.json`，删除时据此只裁掉水位之后的轮次。
+     * 与 `progress.json` 同级（任务目录内、worktree 外），只在同进程读写一次。
+     */
+    watermark: createWatermarkStore(dataDir),
+    /*
+     * 有水位删除时：累积态的 `progress.json` 整体清空（`changes.json` 在 worktree
+     * 里，随 `removeWorktree` 一起没了）。
+     *
+     * `progress.json` 只有 done/todos 字符串数组，没有轮次粒度，硬按水位切会切碎；
+     * 水位以下的原话在 `raw_turn.db` 里还在，记忆的证据引用不受影响。
+     */
+    clearTaskChanges: async (projectId, taskId) => {
+      await progress.remove(projectId, taskId).catch(() => undefined)
     },
     /*
      * 批准合并结单：只删下载来的附件目录。

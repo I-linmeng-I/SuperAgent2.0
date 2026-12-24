@@ -278,10 +278,10 @@ export class FileMemoryPort implements MemoryPort {
    * 驳回任务：绝不跑 `onClose` 归纳，先取消排队中的该任务作业并等待在飞作业结束，
    * 随后同步精确回退该任务的所有记忆证据（并从 `before_json` 恢复被覆盖的旧条目、级联减量/删除 L2）。
    */
-  async maintainOnReject(projectId: string, taskId: string): Promise<void> {
+  async maintainOnReject(projectId: string, taskId: string, watermark?: number): Promise<void> {
     this.queue.cancelTask(projectId, taskId)
     await this.queue.drain(this.closeDrainTimeoutMs)
-    this.options.pipeline.rollbackTaskMemories(projectId, taskId)
+    this.options.pipeline.rollbackTaskMemories(projectId, taskId, watermark)
     // 驳回同样在结单边界上：回退后强制整桶清理，顺手清掉被本次驳回放大的冗余
     await this.compactAllForClose(projectId, 'reject')
     this.options.pipeline.pruneDeadRefs(projectId)

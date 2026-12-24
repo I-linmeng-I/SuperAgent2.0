@@ -51,6 +51,12 @@ interface Fakes {
   removeTaskBinding: ReturnType<typeof vi.fn>
   releaseSessions: ReturnType<typeof vi.fn>
   patchCharter: ReturnType<typeof vi.fn>
+  watermark: {
+    read: ReturnType<typeof vi.fn>
+    write: ReturnType<typeof vi.fn>
+    remove: ReturnType<typeof vi.fn>
+  }
+  clearTaskChanges: ReturnType<typeof vi.fn>
 }
 
 /**
@@ -95,7 +101,10 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     sendBaselineCard: vi.fn(async () => undefined),
     // 门禁 `git_diff` 越界时的自助卡片
   }
-  const maintenance = { onClose: vi.fn(async () => true) }
+  const maintenance = {
+    onClose: vi.fn(async () => true),
+    onReject: vi.fn(async () => true),
+  }
   const resetGatesFile = vi.fn(async () => undefined)
   const removeTaskDir = vi.fn(async () => undefined)
   const removeTaskAttachments = vi.fn(async () => undefined)
@@ -104,6 +113,12 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
   })
   const releaseSessions = vi.fn(async () => undefined)
   const patchCharter = vi.fn(async () => undefined)
+  const watermark = {
+    read: vi.fn(async (): Promise<{ mergedTurnSeq: number } | undefined> => undefined),
+    write: vi.fn(async () => undefined),
+    remove: vi.fn(async () => undefined),
+  }
+  const clearTaskChanges = vi.fn(async () => undefined)
 
   // ⑧ 合并幂等：内存版 effect 账本，与真实 `TranscriptStore` 语义一致
   const effects = new Map<string, { kind: string; payload: Record<string, unknown> }>()
@@ -122,7 +137,12 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     const entry = effects.get(key)
     return entry ? { ...entry, createdAt: '' } : undefined
   })
-  const transcript = { recordEffect, getEffect }
+  const transcript = {
+    recordEffect,
+    getEffect,
+    mergedTurnSeq: vi.fn(() => undefined as number | undefined),
+    pruneTurnsAfter: vi.fn(() => ({ turnsDeleted: 0, handoffDeleted: 0 })),
+  }
 
   const deps = {
     git,
@@ -133,7 +153,15 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     patchCharter,
     releaseSessions,
     ...(withOptional
-      ? { maintenance, resetGatesFile, removeTaskDir, removeTaskAttachments, removeTaskBinding }
+      ? {
+          maintenance,
+          resetGatesFile,
+          removeTaskDir,
+          removeTaskAttachments,
+          removeTaskBinding,
+          watermark,
+          clearTaskChanges,
+        }
       : {}),
   } as unknown as MergeDecisionDeps
 
@@ -150,6 +178,8 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     removeTaskBinding,
     releaseSessions,
     patchCharter,
+    watermark,
+    clearTaskChanges,
   }
 }
 
@@ -532,7 +562,7 @@ describe('MD-04 删除：不合并，删 worktree + 清理工作区 + 结束任�
 
     expect(f.git.abortMerge).toHaveBeenCalledWith(PROJECT)
     expect(f.git.removeWorktree).toHaveBeenCalledWith(PROJECT, TASK)
-    expect(f.maintenance.onClose).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.maintenance.onReject).toHaveBeenCalledWith(PROJECT, TASK, undefined)
     expect(f.memory.closeTask).toHaveBeenCalledWith({
       projectId: PROJECT,
       taskId: TASK,
@@ -1158,6 +1188,107 @@ describe('MD-12 合并提交信息用任务标题与已完成事项（2026-12-07
 
     expect(f.git.commitMerge).toHaveBeenCalledWith(PROJECT, TASK, '合并：预先拼好的信息')
     expect(loadSnapshot).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * 合并水位（`watermark.json`）：解决「一 delete 就全没了」。
+ *
+ * - 合并成功 → 写水位（当时任务走到第几轮）；
+ * - 删除结单 → 有水位只裁掉水位之后的轮次，水位以下与记忆保留；
+ * - 没有水位（从没合并过）→ 维持旧行为：删整个任务目录。
+ */
+describe('MD-13 合并水位：合并打水位，删除按水位裁剪', () => {
+  it('批准合并成功 → 写入水位（mergedTurnSeq 取自 transcript）', async () => {
+    const f = makeFakes()
+    ;(f.deps.transcript as unknown as { mergedTurnSeq: ReturnType<typeof vi.fn> }).mergedTurnSeq =
+      vi.fn(() => 7)
+
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'approve' })
+
+    expect(f.watermark.write).toHaveBeenCalledWith(PROJECT, TASK, { mergedTurnSeq: 7 })
+  })
+
+  it('批准合并但取不到轮次 → 不写水位（下次删除按无水位全删），不报错', async () => {
+    const f = makeFakes()
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.watermark.write).not.toHaveBeenCalled()
+  })
+
+  it('写水位失败只降级：合并结论不变、照常播报', async () => {
+    const f = makeFakes()
+    ;(f.deps.transcript as unknown as { mergedTurnSeq: ReturnType<typeof vi.fn> }).mergedTurnSeq =
+      vi.fn(() => 7)
+    f.watermark.write.mockRejectedValueOnce(new Error('EACCES'))
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'approve',
+    })
+
+    expect(result).toEqual({ outcome: 'merged', taskClosed: true })
+    expect(f.notify.sendText).toHaveBeenCalled()
+  })
+
+  it('删除且有水位 → 只裁掉水位之后的轮次，不删任务目录，不删 progress', async () => {
+    const f = makeFakes()
+    f.watermark.read.mockResolvedValue({ mergedTurnSeq: 7 })
+    const remove = vi.fn(async () => undefined)
+    f.deps.progress = { read: async () => ({ done: [], todos: [] }), write: async () => undefined, remove }
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'delete',
+    })
+
+    expect(result).toEqual({ outcome: 'deleted', taskClosed: true })
+    expect(
+      (f.deps.transcript as unknown as { pruneTurnsAfter: ReturnType<typeof vi.fn> })
+        .pruneTurnsAfter,
+    ).toHaveBeenCalledWith(PROJECT, TASK, 7)
+    // 水位以下要保留：目录整删就白搭
+    expect(f.removeTaskDir).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    // 累积态 progress 整体清空（无轮次粒度）
+    expect(f.clearTaskChanges).toHaveBeenCalledWith(PROJECT, TASK)
+    // 回退只退水位之后：watermark 透传给 maintenance.onReject
+    expect(
+      (f.deps.maintenance as unknown as { onReject?: ReturnType<typeof vi.fn> }).onReject,
+    ).toHaveBeenCalledWith(PROJECT, TASK, 7)
+  })
+
+  it('删除且无水位（从没合并过）→ 维持旧行为：删整个任务目录', async () => {
+    const f = makeFakes()
+
+    const result = await handleMergeDecision(f.deps, {
+      projectId: PROJECT,
+      taskId: TASK,
+      action: 'delete',
+    })
+
+    expect(result).toEqual({ outcome: 'deleted', taskClosed: true })
+    expect(f.removeTaskDir).toHaveBeenCalledWith(PROJECT, TASK)
+    expect(f.clearTaskChanges).not.toHaveBeenCalled()
+  })
+
+  it('有水位删除的播报说明「水位之前保留」', async () => {
+    const f = makeFakes()
+    f.watermark.read.mockResolvedValue({ mergedTurnSeq: 7 })
+
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'delete' })
+
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).toContain('第 7 轮')
+    expect(text).toContain('保留')
   })
 })
 

@@ -154,6 +154,14 @@ export interface TranscriptReadPort {
   hasTurn(projectId: string, taskId: string, turnSeq: number): boolean
 }
 
+/** 删除水位之后轮次的结果（`pruneTurnsAfter` 的返回值） */
+export interface PruneTurnsResult {
+  /** 被删掉的 `raw_turns` 行数 */
+  turnsDeleted: number
+  /** 被删掉的 `handoff_logs` 行数 */
+  handoffDeleted: number
+}
+
 const RAW_TURN_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS raw_turns (
   turn_seq         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -382,6 +390,52 @@ export class TaskTranscriptStore implements TranscriptReadPort {
       gateResult: input.gateResult ?? null,
       sourceTurnSeq: input.sourceTurnSeq ?? null,
       createdAt,
+    }
+  }
+
+  /**
+   * 合并水位：该任务「真正通过审计并入基线」的最大轮次。
+   *
+   * 取 `handoff_logs` 中 `verdict = 'PASS'` 的 `MAX(source_turn_seq)`；一条都没有
+   * （或 `source_turn_seq` 全为空）时退化为 `MAX(raw_turns.turn_seq)`。找不到任何
+   * 轮次返回 `undefined`（该任务还没对话过，没得打水位）。
+   */
+  mergedTurnSeq(projectId: string, taskId: string): number | undefined {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return undefined
+    const pass = db
+      .prepare(
+        `SELECT MAX(source_turn_seq) AS seq FROM handoff_logs
+         WHERE verdict = 'PASS' AND source_turn_seq IS NOT NULL`,
+      )
+      .get() as { seq: number | null } | undefined
+    if (typeof pass?.seq === 'number') return pass.seq
+    const max = db
+      .prepare(`SELECT MAX(turn_seq) AS seq FROM raw_turns`)
+      .get() as { seq: number | null } | undefined
+    return typeof max?.seq === 'number' ? max.seq : undefined
+  }
+
+  /**
+   * 按水位裁剪：删掉 `raw_turns` 中 `turn_seq > watermark` 的轮次，并连带删掉
+   * 指向它们的 `handoff_logs`。水位以下的数据原样保留（记忆条目还要靠它解析
+   * `source_ref`）。
+   *
+   * `flow_effects` 不裁：它是幂等记账，留着无害，且没有轮次字段。
+   *
+   * 库句柄在缓存里时一并复用（`openExistingDb`）；任务库不存在时静默返回 0。
+   */
+  pruneTurnsAfter(projectId: string, taskId: string, watermark: number): PruneTurnsResult {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return { turnsDeleted: 0, handoffDeleted: 0 }
+    // 顺序：先删指向超水位的交接记录（有外键），再删轮次本身
+    const handoff = db
+      .prepare(`DELETE FROM handoff_logs WHERE source_turn_seq > ?`)
+      .run(watermark)
+    const turns = db.prepare(`DELETE FROM raw_turns WHERE turn_seq > ?`).run(watermark)
+    return {
+      turnsDeleted: Number(turns.changes ?? 0),
+      handoffDeleted: Number(handoff.changes ?? 0),
     }
   }
 

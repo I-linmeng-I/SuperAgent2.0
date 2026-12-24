@@ -442,6 +442,15 @@ export interface MemoryAgentPort {
     projectMemorySoftLimit: number
   }): Promise<string>
 
+  /**
+   * L1 初始化聚焦补提（可选）：当 `project-position` 缺失且常规 `consolidateL1`
+   * 未产出 `project-position` 时触发，只聚焦判断当前对话能否确立 `project-position`。
+   */
+  extractProjectPosition?(input: {
+    projectId: string
+    candidates: readonly CandidateFact[]
+  }): Promise<string>
+
   consolidateWorkflow(input: {
     projectId: string
     activeWorkflow: readonly MemoryEntry[]

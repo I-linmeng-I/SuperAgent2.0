@@ -228,6 +228,25 @@ export function buildReconcileL1Prompt(input: {
   ].join('\n')
 }
 
+export function buildExtractProjectPositionPrompt(input: {
+  candidates: readonly CandidateFact[]
+}): string {
+  return [
+    '[本轮任务] mode=extract_project_position（初始化闸门聚焦补提）',
+    '[唯一目标] 项目当前缺少 entry_key="project-position"，导致初始化无法放行。请只判断 <candidates>（含工人整理的项目定位草稿与用户的确认/补充）是否已经明确「这个项目是什么」。',
+    '[硬要求]',
+    '1. 若已明确（哪怕用户只回了「对」「理解正确」「没问题」等简短确认），必须输出 1 条 bucket="project-memory", action="add", entry_key="project-position", extra={"kind":"fact","wrong":"项目定位尚未成文","right":"<简明定位>"}；title <= 40 字、body <= 240 字，均为单行纯文本（严禁换行符、# 标题或代码块），fact_id 优先挂在用户确认轮（无用户轮时可挂在工人轮）。',
+    '2. 若 <candidates> 确实未涉及项目定位，返回 {"facts":[]}。',
+    '3. 本次调用禁止输出除 project-position 之外的任何其他条目。',
+    '',
+    '<candidates>',
+    ...(input.candidates.length > 0 ? [renderCandidates(input.candidates)] : ['(空)']),
+    '</candidates>',
+    '',
+    '[输出] 只输出一个合法 JSON 对象：{"facts":[...]}。',
+  ].join('\n')
+}
+
 export function buildConsolidateWorkflowPrompt(input: {
   activeWorkflow: readonly MemoryEntry[]
   candidates: readonly CandidateFact[]
@@ -401,6 +420,17 @@ export function createMemoryAgent(options: MemoryAgentOptions): MemoryAgentPort 
         FACTS_SHAPE,
         (t) => parseFactVerdict(t),
         '{"facts": [{"fact_id": "...", "action": "add|repeats|changes|ends|ignore", ...}]}',
+      )
+    },
+    async extractProjectPosition(input) {
+      const prompt = buildExtractProjectPositionPrompt(input)
+      const raw = await call(prompt)
+      return repairIfInvalid(
+        raw,
+        prompt,
+        FACTS_SHAPE,
+        (t) => parseFactVerdict(t),
+        '{"facts": [{"fact_id": "...", "about": "项目定位", "kind": "lasting", "ops": [{"bucket": "project-memory", "action": "add", "entry_key": "project-position", ...}]}]}',
       )
     },
     async consolidateWorkflow(input) {

@@ -641,6 +641,103 @@ describe('MemoryMaintenancePipeline v2', () => {
     ).toBe('每次汇报按「结论 / 风险 / 下一步」三段式输出。')
   })
 
+  it('初始化硬兜底：project-position 缺失且 consolidateL1 漏提时，自动触发 extractProjectPosition 补提并忽略非定位条目', async () => {
+    const workerTurn = transcript.appendTurn('p1', 't-boot-fallback', {
+      sessionId: 's1',
+      speakerRole: 'worker',
+      workerName: 'worker',
+      content: '项目定位：RuaCat 是千星奇域里的画线解谜游戏。对得上就回确认。',
+    })
+    const userTurn = transcript.appendTurn('p1', 't-boot-fallback', {
+      sessionId: 's1',
+      speakerRole: 'user',
+      content: '对，项目理解正确，工作流沿用仓库约定。',
+    })
+
+    const extractProjectPosition = vi.fn(async ({ candidates }) => {
+      expect(candidates.map((c) => `${c.factId}:${c.role}`)).toEqual(
+        expect.arrayContaining([
+          `F${workerTurn.turnSeq}:context`,
+          `F${userTurn.turnSeq}:user`,
+        ]),
+      )
+      return JSON.stringify({
+        facts: [
+          {
+            fact_id: `F${userTurn.turnSeq}`,
+            about: '项目定位',
+            kind: 'lasting',
+            ops: [
+              {
+                bucket: 'project-memory',
+                action: 'add',
+                entry_key: PROJECT_POSITION_ENTRY_KEY,
+                about: '项目定位',
+                title: 'RuaCat 项目定位',
+                body: '千星奇域画线解谜游戏。',
+                extra: { kind: 'fact', wrong: '项目定位尚未成文', right: '千星奇域画线解谜游戏' },
+              },
+              {
+                bucket: 'project-memory',
+                action: 'add',
+                entry_key: 'extra-noise',
+                about: '杂质',
+                title: '不应落库',
+                body: '聚焦补提只允许写 project-position',
+                extra: { kind: 'habit', severity: 'soft' },
+              },
+            ],
+          },
+        ],
+      })
+    })
+
+    const pipeline = new MemoryMaintenancePipeline({
+      store,
+      transcriptReader: transcript,
+      agent: stubAgent({
+        // 模拟常规 consolidateL1 只抽出协作习惯、漏掉 project-position
+        consolidateL1: vi.fn(async () =>
+          JSON.stringify({
+            facts: [
+              {
+                fact_id: `F${userTurn.turnSeq}`,
+                about: '工作流约定',
+                kind: 'lasting',
+                ops: [
+                  {
+                    bucket: 'project-memory',
+                    action: 'add',
+                    entry_key: 'collab-workflow',
+                    title: '多人接力工作流',
+                    body: 'plan -> coder -> reviewer',
+                    extra: { kind: 'habit', severity: 'hard' },
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+        extractProjectPosition,
+      }),
+    })
+
+    const res = await pipeline.consolidateL1({
+      projectId: 'p1',
+      taskId: 't-boot-fallback',
+      triggerSource: 'bootstrap',
+    })
+
+    expect(res.status).toBe('completed')
+    expect(extractProjectPosition).toHaveBeenCalledOnce()
+    const active = store.listActiveEntries('L1', 'p1', 'project-memory')
+    expect(active.find((e) => e.entryKey === PROJECT_POSITION_ENTRY_KEY)?.body).toBe(
+      '千星奇域画线解谜游戏。',
+    )
+    expect(active.find((e) => e.entryKey === 'collab-workflow')).toBeDefined()
+    expect(active.find((e) => e.entryKey === 'extra-noise')).toBeUndefined()
+  })
+
   it('已有正式工作流时中途绝不触发 workflow 归纳，只在结单（task_close）时兜底扫一次', async () => {
     const initTurn = transcript.appendTurn('p1', 't-init', {
       sessionId: 's0',

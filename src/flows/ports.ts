@@ -193,8 +193,13 @@ export interface MemoryPort {
     opts?: { triggerSource?: 'task_lifecycle' | 'bootstrap' },
   ): Promise<void>
   maintainOnClose(projectId: string, taskId: string): Promise<void>
-  /** 任务被用户删除时立刻撤销该任务产生的记忆（并恢复被其覆盖的旧条、级联更新 L2） */
-  maintainOnReject?(projectId: string, taskId: string): Promise<void>
+  /**
+   * 任务被用户删除时立刻撤销该任务产生的记忆（并恢复被其覆盖的旧条、级联更新 L2）。
+   *
+   * `watermark` 有值（合并过的任务）：只回退 `turn_seq > watermark` 的证据，水位
+   * 以下保留；缺省时全量回退（旧行为）。
+   */
+  maintainOnReject?(projectId: string, taskId: string, watermark?: number): Promise<void>
   maintainOnStartup(projectId: string): Promise<void>
   /** 手动触发整桶整理（面板/运维用） */
   compactBucket(p: {
@@ -229,6 +234,17 @@ export interface TranscriptPort {
    * `/undo` 分界之后的不计：被撤回的那条不能再被合并进来。
    */
   listPendingUserTurns(projectId: string, taskId: string): RawTurnRecord[]
+  /**
+   * 合并水位：`handoff_logs` 里 `verdict = 'PASS'` 的最大 `source_turn_seq`，
+   * 没有则退化为 `MAX(raw_turns.turn_seq)`。用于合并结单打水位、删除结单按水位裁剪。
+   */
+  mergedTurnSeq(projectId: string, taskId: string): number | undefined
+  /** 按水位裁剪 `raw_turns` / `handoff_logs`（水位以下保留） */
+  pruneTurnsAfter(
+    projectId: string,
+    taskId: string,
+    watermark: number,
+  ): { turnsDeleted: number; handoffDeleted: number }
   /** 幂等副作用登记：同一 `effectKey` 第二次返回 `duplicate` */
   recordEffect(projectId: string, taskId: string, e: EffectEntry): 'applied' | 'duplicate'
   /** 读一条副作用（`/stop` 靠它取本棒起点事件 id；不存在返回 undefined） */

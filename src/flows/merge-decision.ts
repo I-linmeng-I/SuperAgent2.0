@@ -28,6 +28,7 @@ import type { ProgressStore } from './progress-file.js'
 import { resolveTaskCommitMessage } from './commit-message.js'
 import type { TaskSnapshot } from './worker-report.js'
 import type { SettleTaskInput, SettleTaskResult } from './settle.js'
+import type { MergeWatermark, WatermarkStore } from './watermark-file.js'
 
 export interface MergeDecisionDeps {
   git: GitPort
@@ -41,10 +42,29 @@ export interface MergeDecisionDeps {
    */
   maintenance?: {
     onClose(projectId: string, taskId: string): Promise<boolean>
-    onReject?(projectId: string, taskId: string): Promise<boolean>
+    /**
+     * `watermark` 有值时为「合并过的任务」：只回退水位之后的轮次证据，水位以下
+     * 保留；缺省（无水位）时全量回退（旧行为）。
+     */
+    onReject?(projectId: string, taskId: string, watermark?: number): Promise<boolean>
   }
   /** 打回（rework）时重建空 `gates.json`，让工人重写门禁 */
   resetGatesFile?: (projectId: string, taskId: string) => Promise<void>
+  /**
+   * 合并水位读写（`data/projects/<pid>/<tid>/watermark.json`）。
+   *
+   * 合并成功写水位 → 之后删除只裁掉水位之后的轮次与记忆证据；没有水位（从没
+   * 合并过）才整份删目录。可选：缺省时删除按旧行为全删。
+   */
+  watermark?: WatermarkStore
+  /**
+   * `/delete` 有水位时：清空累积态的 `changes.json` / `progress.json` 条目。
+   *
+   * 这两个文件没有轮次粒度（`progress.json` 只有 `done`/`todos` 字符串数组），
+   * 硬按水位切会切碎，索性整体清空；水位以下的 `raw_turn.db` 原话还在。
+   * 可选：缺省时不动。
+   */
+  clearTaskChanges?: (projectId: string, taskId: string) => Promise<void>
   /**
    * 删除任务时删整个任务目录 `data/projects/<pid>/<tid>/`。
    *
@@ -53,6 +73,9 @@ export interface MergeDecisionDeps {
    *
    * **由 `handleMergeDecision` 在所有写入之后调用**：记账与播报都会 `openDb` 重建
    * `raw_turn.db`，在分支里删完再记账等于把目录又建回来。
+   *
+   * **只有「没有合并水位」的删除才走这条**（从没合并过的任务）。有水位时改为只
+   * 裁剪水位之后的轮次（`pruneTurnsAfter`），水位以下数据与记忆保留。
    *
    * **批准合并绝不能走这条**：任务要保留继续对话；且删掉 `raw_turn.db` 会让记忆条目
    * 的 `source_ref` 全部变成死引用，`pruneDeadRefs` 随即把 `calibration.project-position`
@@ -282,7 +305,8 @@ export async function handleMergeDecision(
   const replayed = done ? replayMergeResult(done.payload) : undefined
   if (replayed) {
     // 上次记账成功但删目录失败（目录被占用 / 进程重启）：重放时补删，不重复播报
-    await dropClosedTaskDir(deps, input, replayed)
+    const replayedWatermark = await readMergeWatermark(deps, input)
+    await dropClosedTaskDir(deps, input, replayed, replayedWatermark?.mergedTurnSeq)
     return replayed
   }
 
@@ -333,8 +357,43 @@ export async function handleMergeDecision(
    * 一旦排在前面，目录连同刚写好的 raw_turn.db 会被原样重建回来 ——
    * 用户看到的就是「说已清理，文件全在」。
    */
-  await dropClosedTaskDir(deps, input, result)
+  const closedWatermark = await readMergeWatermark(deps, input)
+  await dropClosedTaskDir(deps, input, result, closedWatermark?.mergedTurnSeq)
   return result
+}
+
+/** 读合并水位；没有 / 读失败 → undefined（按「从没合并过」处理） */
+async function readMergeWatermark(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+): Promise<MergeWatermark | undefined> {
+  if (!deps.watermark) return undefined
+  try {
+    return await deps.watermark.read(input.projectId, input.taskId)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 有水位的删除：只裁掉水位之后的轮次（`raw_turns` / `handoff_logs`）。
+ *
+ * 水位以下原样保留 —— 记忆条目的 `source_ref` 还要靠它解析，不然全成死引用。
+ */
+async function pruneAfterWatermark(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+  watermark: number,
+): Promise<void> {
+  try {
+    deps.transcript.pruneTurnsAfter(input.projectId, input.taskId, watermark)
+  } catch (error) {
+    console.warn(
+      `[merge] 水位裁剪失败（删除结论不变）task=${input.projectId}/${input.taskId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    )
+  }
 }
 
 /**
@@ -344,8 +403,10 @@ export async function handleMergeDecision(
  *   `raw_turn.db` / `progress.json` / `attachments/`）和话题绑定都留着，用户可继续
  *   对话与修改。任务目录一删，记忆条目的 `source_ref` 也会成为死引用（真实事故
  *   2026-12-05）。
- * - 删除（`deleted` / 旧兼容 `rejected`）：删掉任务级 `progress.json` 与整个任务目录，
- *   任务已结束、无法继续。
+ * - 删除（`deleted` / 旧兼容 `rejected`）：
+ *   - **有合并水位**：只裁掉水位之后的轮次（已在 `pruneAfterWatermark` 做完），
+ *     水位以下数据、`watermark.json`、`progress.json` 保留，不删整个任务目录；
+ *   - **没有水位**（从没合并过）：删掉任务级 `progress.json` 与整个任务目录。
  *
  * 只清理、不改结论：删不掉只能留垃圾，不能把「已删除」报成「处理失败」。
  * 记账已在调用前落盘，重放时会再试一次。
@@ -354,9 +415,12 @@ async function dropClosedTaskDir(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
   result: MergeDecisionResult,
+  watermarkSeq: number | undefined,
 ): Promise<void> {
   if (!result.taskClosed) return
   if (result.outcome !== 'rejected' && result.outcome !== 'deleted') return
+  // 有水位：水位以下要保留，目录整删就白搭了 —— 什么都不删，水位文件留着
+  if (watermarkSeq !== undefined) return
   // 任务级 `progress.json` 只在真正删除时删；结单保留任务后还要继续用。
   await deps.progress?.remove(input.projectId, input.taskId).catch(() => undefined)
   if (!deps.removeTaskDir) return
@@ -492,6 +556,31 @@ function cleanupNote(
 }
 
 /**
+ * 合并成功 → 打水位：记下「这一刻任务走到第几轮」。
+ *
+ * 水位取 `transcript.mergedTurnSeq`（`handoff_logs` 里 PASS 的最大轮次）。
+ * 写失败只降级（不写水位 = 下次删除按旧行为全删），绝不能让水位文件挡住合并播报。
+ */
+async function writeMergeWatermark(
+  deps: MergeDecisionDeps,
+  input: MergeDecisionInput,
+): Promise<void> {
+  if (!deps.watermark) return
+  try {
+    const seq = deps.transcript.mergedTurnSeq(input.projectId, input.taskId)
+    if (seq === undefined) return
+    const watermark: MergeWatermark = { mergedTurnSeq: seq }
+    await deps.watermark.write(input.projectId, input.taskId, watermark)
+  } catch (error) {
+    console.warn(
+      `[merge] 写合并水位失败（本次合并已完成，删除时将按无水位处理）task=${input.projectId}/${input.taskId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    )
+  }
+}
+
+/**
  * 批准出口的统一收尾：补归纳 → 播报。
  *
  * **不删 worktree、不删任务目录、不摘话题绑定、不关任务**：合并成功后任务保留，
@@ -505,6 +594,7 @@ async function closeAsMerged(
   merged: boolean,
 ): Promise<MergeDecisionResult> {
   await deps.maintenance?.onClose(input.projectId, input.taskId)
+  await writeMergeWatermark(deps, input)
   const mention = await mentionTarget(deps, input)
   const text = merged
     ? '[planner] 已合并修改，改动已合并进原始仓库，可以到原始文件夹确认效果了。临时工作区保留，任务仍可继续对话；后续继续在本话题发消息即可。需要彻底清理并结束任务请在面板点「删除」或发 /delete。'
@@ -639,11 +729,21 @@ async function runMergeDecision(
       // 任务目录也要删（审计会话 cwd = 任务目录），先释放会话再删 worktree
       await deps.releaseSessions(input.projectId, input.taskId).catch(() => undefined)
       const cleaned = await cleanupWorktree(deps, input)
+      // 合并过（有水位）的任务：只裁掉水位之后的轮次与记忆证据；没有水位才全删
+      const watermark = await readMergeWatermark(deps, input)
+      const watermarkSeq = watermark?.mergedTurnSeq
+      if (watermarkSeq !== undefined) {
+        await pruneAfterWatermark(deps, input, watermarkSeq)
+      }
       // 删除/驳回任务绝不跑 `onClose` 归纳：改为立刻回退该任务产生的记忆证据（并恢复被其覆盖的旧条）
       if (deps.maintenance?.onReject) {
-        await deps.maintenance.onReject(input.projectId, input.taskId)
+        await deps.maintenance.onReject(input.projectId, input.taskId, watermarkSeq)
       } else {
         await deps.maintenance?.onClose(input.projectId, input.taskId)
+      }
+      // 有水位：累积态 changes/progress 整体清空（没有轮次粒度，硬切会切碎）
+      if (watermarkSeq !== undefined) {
+        await deps.clearTaskChanges?.(input.projectId, input.taskId).catch(() => undefined)
       }
       // 必须在 `closeTask` 之前读：章程条目关掉后读不到 `bootstrap` 标记。
       const charter = await deps.loadCharter(input.projectId, input.taskId)
@@ -664,8 +764,12 @@ async function runMergeDecision(
         input,
         `${isDelete ? 'merge-delete' : 'merge-reject'}:${input.taskId}`,
         reset
-          ? `[planner] 已删除任务。${cleanup}，任务目录随后清理；任务已彻底结束、无法继续对话。初始化状态已重置，下一条消息会重新进入初始化。`
-          : `[planner] 已删除任务。${cleanup}，任务目录随后清理；任务已彻底结束、无法继续对话。`,
+          ? watermarkSeq !== undefined
+            ? `[planner] 已删除任务。${cleanup}，水位（第 ${watermarkSeq} 轮）之前的记录与记忆保留，之后的已清理；任务已彻底结束、无法继续对话。初始化状态已重置，下一条消息会重新进入初始化。`
+            : `[planner] 已删除任务。${cleanup}，任务目录随后清理；任务已彻底结束、无法继续对话。初始化状态已重置，下一条消息会重新进入初始化。`
+          : watermarkSeq !== undefined
+            ? `[planner] 已删除任务。${cleanup}，水位（第 ${watermarkSeq} 轮）之前的记录与记忆保留，之后的已清理；任务已彻底结束、无法继续对话。`
+            : `[planner] 已删除任务。${cleanup}，任务目录随后清理；任务已彻底结束、无法继续对话。`,
         mention ? { userId: mention } : undefined,
       )
       await deps.removeTaskBinding?.(input.projectId, input.taskId)

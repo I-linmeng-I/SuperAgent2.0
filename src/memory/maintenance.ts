@@ -624,12 +624,71 @@ export class MemoryMaintenancePipeline {
           payload: effectivePayload,
         })
         totalDropped += translatedL1.dropped.length
+        if (translatedL1.dropped.length > 0) {
+          console.warn(
+            `[memory] L1 verdicts dropped project=${input.projectId} task=${input.taskId}`,
+            translatedL1.dropped,
+          )
+        }
 
         const cappedL1 = capAddsPerCall(translatedL1.ops, remainingAdds)
         totalDropped += cappedL1.droppedAdds
 
         const pmOps = cappedL1.ops.filter((op) => op.bucket === 'project-memory')
         const aiOps = cappedL1.ops.filter((op) => op.bucket === 'auditor-identity')
+
+        // 初始化硬兜底：project-position 缺失且常规 consolidateL1 未产出 project-position 时，
+        // 单独做一次极简聚焦补提（只抽 project-position），防止多件事混在一轮里把初始化闸门漏掉。
+        const producedPosition = pmOps.some(
+          (op) => op.entry_key === PROJECT_POSITION_ENTRY_KEY,
+        )
+        if (
+          !hasProjectPosition &&
+          !producedPosition &&
+          typeof this.agent.extractProjectPosition === 'function' &&
+          totalLlmCalls < maxLlmCalls
+        ) {
+          totalLlmCalls++
+          try {
+            const rawPos = await this.agent.extractProjectPosition({
+              projectId: input.projectId,
+              candidates: candidatesWithContext,
+            })
+            const parsedPos = parseFactVerdict(rawPos)
+            if (parsedPos.ok) {
+              const translatedPos = translateVerdictsToOps({
+                allowedBuckets: new Set<MemoryBucket>(['project-memory']),
+                activeEntries: activePM,
+                candidates: candidatesWithContext,
+                payload: parsedPos.payload,
+              })
+              totalDropped += translatedPos.dropped.length
+              if (translatedPos.dropped.length > 0) {
+                console.warn(
+                  `[memory] project-position fallback dropped project=${input.projectId} task=${input.taskId}`,
+                  translatedPos.dropped,
+                )
+              }
+              const posOp = translatedPos.ops.find(
+                (op) =>
+                  op.bucket === 'project-memory' &&
+                  op.entry_key === PROJECT_POSITION_ENTRY_KEY,
+              )
+              if (posOp) {
+                pmOps.push(posOp)
+              }
+            } else {
+              console.warn(
+                `[memory] project-position fallback parse failed project=${input.projectId} task=${input.taskId}: ${parsedPos.reason}`,
+              )
+            }
+          } catch (err) {
+            console.warn(
+              `[memory] project-position fallback failed project=${input.projectId} task=${input.taskId}`,
+              err,
+            )
+          }
+        }
 
         const activeWF = this.store.listActiveEntries('L1', input.projectId, 'workflow')
         const hasFormalWorkflow = activeWF.some((entry) => entry.extra['bootstrap'] !== true)
@@ -1443,7 +1502,11 @@ export class MemoryMaintenancePipeline {
    * 4. 级联扫描 L2 `user-preferences`：对所有归 0 被删的 L1 条目 ID，剔除对应 `l1_entry` 引用，
    *    `proofCount` 减量，归 0 即删（同样支持 `before_json` 恢复）。
    */
-  rollbackTaskMemories(projectId: string, taskId: string): RollbackTaskMemoriesResult {
+  rollbackTaskMemories(
+    projectId: string,
+    taskId: string,
+    watermark?: number,
+  ): RollbackTaskMemoriesResult {
     const result: RollbackTaskMemoriesResult = {
       l1Decremented: 0,
       l1Deleted: 0,
@@ -1455,8 +1518,16 @@ export class MemoryMaintenancePipeline {
     const reason = `任务 ${taskId} 被用户驳回，回退该任务产生的记忆证据`
     const removedL1Ids = new Set<string>()
 
+    /*
+     * 有水位（任务合并过）：只回退 `turn_seq > watermark` 的证据 —— 水位以下的
+     * `raw_turn.db` 原样保留，指向它们的引用仍能解析，不能当死引用摘掉。
+     * 没有水位（从没合并过）：全量回退该任务的证据（旧行为）。
+     */
     const isTargetTaskRef = (ref: MemoryEntry['sourceRefs'][number]): boolean =>
-      ref.kind === 'task_turn' && ref.project_id === projectId && ref.task_id === taskId
+      ref.kind === 'task_turn' &&
+      ref.project_id === projectId &&
+      ref.task_id === taskId &&
+      (watermark === undefined || ref.turn_seq > watermark)
 
     const rollbackScopeEntries = (
       scope: MemoryScope,

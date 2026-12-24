@@ -22,7 +22,7 @@ export interface MaintenanceScheduler {
   /** 结单：先清理死引用 + 补归纳 + L2 提取 + 硬删失效条目 */
   onClose(projectId: string, taskId: string): Promise<boolean>
   /** 驳回：不归纳，立刻取消该任务排队作业并回退该任务产生的记忆（恢复被覆盖旧条 + 级联 L2） */
-  onReject?(projectId: string, taskId: string): Promise<boolean>
+  onReject?(projectId: string, taskId: string, watermark?: number): Promise<boolean>
   /** 进程启动：清理死引用 + 扫描补跑 */
   onStartup(projectId: string): Promise<boolean>
 }
@@ -55,9 +55,9 @@ export function createMaintenanceScheduler(deps: MaintenanceDeps): MaintenanceSc
       }
     },
 
-    async onReject(projectId, taskId) {
+    async onReject(projectId, taskId, watermark) {
       try {
-        await deps.memory.maintainOnReject?.(projectId, taskId)
+        await deps.memory.maintainOnReject?.(projectId, taskId, watermark)
         return true
       } catch (error) {
         return degraded(projectId, taskId, error)
