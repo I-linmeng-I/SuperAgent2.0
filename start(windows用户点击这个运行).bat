@@ -4,9 +4,9 @@ chcp 936 >nul
 cd /d "%~dp0"
 
 set "SA_RUNTIME=%~dp0.runtime"
-set "SA_NODE_FOLDER=node-v22.12.0-win-x64"
+set "SA_NODE_FOLDER=node-v24.24.0-win-x64"
 set "SA_GIT_ZIP=MinGit-2.56.1.2-64-bit.zip"
-if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SA_NODE_FOLDER=node-v22.12.0-win-arm64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SA_NODE_FOLDER=node-v24.24.0-win-arm64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "SA_GIT_ZIP=MinGit-2.56.1.2-arm64.zip"
 if exist "%SA_RUNTIME%\node\%SA_NODE_FOLDER%\node.exe" set "PATH=%SA_RUNTIME%\node\%SA_NODE_FOLDER%;%PATH%"
 if exist "%SA_RUNTIME%\git\cmd\git.exe" set "PATH=%SA_RUNTIME%\git\cmd;%SA_RUNTIME%\git\mingw64\bin;%SA_RUNTIME%\git\usr\bin;%PATH%"
@@ -31,7 +31,7 @@ set "NEED_GIT=0"
 where git >nul 2>nul
 if errorlevel 1 set "NEED_GIT=1"
 set "NEED_NODE=0"
-node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)" >nul 2>nul
+node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit((a===24||a>=26)?0:1)" >nul 2>nul
 if errorlevel 1 set "NEED_NODE=1"
 set "NEED_DEPS=0"
 call npm ls --depth=0 >nul 2>nul
@@ -57,7 +57,7 @@ rem --- 第二步：再去哪下（Git / Node / 依赖都按官方与国内镜像的实测速度择优）---
 set "NODE_URL=https://nodejs.org/dist/"
 set "NODE_MANUAL=https://nodejs.org/zh-cn/download"
 set "NODE_NOTE="
-set "NODE_FILE_URL=https://nodejs.org/dist/v22.12.0/%SA_NODE_FOLDER%.zip"
+set "NODE_FILE_URL=https://nodejs.org/dist/v24.24.0/%SA_NODE_FOLDER%.zip"
 set "GIT_URL=https://git-scm.com/download/win"
 set "GIT_MANUAL=https://git-scm.com/download/win"
 set "GIT_NOTE="
@@ -66,7 +66,7 @@ set "NPM_REGISTRY=https://registry.npmjs.org/"
 set "NPM_NOTE="
 if "%NEED_GIT%%NEED_NODE%%NEED_DEPS%"=="000" goto sourcesDone
 echo 正在检测下载地址…
-if "%NEED_NODE%"=="1" call :chooseSource "https://nodejs.org/dist/v22.12.0/%SA_NODE_FOLDER%.zip" "https://registry.npmmirror.com/-/binary/node/v22.12.0/%SA_NODE_FOLDER%.zip" "https://nodejs.org/dist/" "https://registry.npmmirror.com/-/binary/node/" "https://nodejs.org/dist/" "nodejs.org"
+if "%NEED_NODE%"=="1" call :chooseSource "https://nodejs.org/dist/v24.24.0/%SA_NODE_FOLDER%.zip" "https://registry.npmmirror.com/-/binary/node/v24.24.0/%SA_NODE_FOLDER%.zip" "https://nodejs.org/dist/" "https://registry.npmmirror.com/-/binary/node/" "https://nodejs.org/dist/" "nodejs.org"
 if "%NEED_NODE%"=="1" set "NODE_URL=%CHOSEN_URL%"
 if "%NEED_NODE%"=="1" set "NODE_NOTE=%CHOSEN_NOTE%"
 if "%NEED_NODE%"=="1" set "NODE_FILE_URL=%CHOSEN_FILE%"
@@ -292,7 +292,7 @@ if errorlevel 1 exit /b 1
 call :installRuntime "Node.js" "%NODE_FILE_URL%" "%SA_NODE_FOLDER%.zip" "%SA_RUNTIME%\node" "%SA_NODE_FOLDER%\node.exe"
 if errorlevel 1 exit /b 1
 set "PATH=%SA_RUNTIME%\node\%SA_NODE_FOLDER%;%PATH%"
-node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)" >nul 2>nul
+node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit((a===24||a>=26)?0:1)" >nul 2>nul
 if errorlevel 1 (
   echo Node.js 安装后仍无法运行，请手动检查。
   exit /b 1

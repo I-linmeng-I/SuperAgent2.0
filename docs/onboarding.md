@@ -97,8 +97,10 @@ mac / Linux 同理：`./start.sh`（或双击 `start(MacOS用户点击这个运�
 | --- | --- | --- | --- |
 | Git（Windows） | GitHub `git-for-windows` Release 的 MinGit zip | `https://registry.npmmirror.com/-/binary/git-for-windows/` 同名文件 | `https://git-scm.com/download/win` |
 | Git（macOS / Linux） | `https://github.com/git/git/archive/refs/tags/v2.56.1.tar.gz` | `https://gitee.com/mirrors/git/repository/archive/v2.56.1.tar.gz` | `https://git-scm.com/downloads` |
-| Node.js | `https://nodejs.org/dist/v22.12.0/` 平台归档 | `https://registry.npmmirror.com/-/binary/node/v22.12.0/` 同名文件 | `https://nodejs.org/zh-cn/download` |
+| Node.js | `https://nodejs.org/dist/v24.24.0/` 平台归档 | `https://registry.npmmirror.com/-/binary/node/v24.24.0/` 同名文件 | `https://nodejs.org/zh-cn/download` |
 | 依赖（npm 包） | `https://registry.npmjs.org/` | `https://registry.npmmirror.com/` | `npm install --registry=…` |
+
+**Node 版本与 macOS 隔离（2026-12-25）**：默认下载的 Node 从 `v22.12.0` 升到 **`v24.24.0`**（LTS）。`node:sqlite` 在 22.x 只有实验版（要加 `--experimental-sqlite`），代码是直接 `import 'node:sqlite'` 的，所以启动脚本按 **24.x / 26+** 判定「已就绪」，22.x 一律判成要装 —— 之前钉死 22.12 就是「`Node.js 已就绪` 但一跑就炸」的来源。macOS 上还有隔离属性：浏览器下载/解压来的仓库带 `com.apple.quarantine`，`.command` 会被 Gatekeeper 判成「无法验证开发者」，`.runtime` 里的 `node` 会被直接杀掉。`start.sh` 启动时先跑一次 `xattr -dr com.apple.quarantine "$SA_ROOT"` 自清；目录落在「桌面 / 文稿 / 下载」时额外打印一次提示（macOS 会反复弹系统权限询问，建议整个目录移到 `~/SuperAgent`）。首次双击仍被拦时右键 →「打开」放行一次。
 
 **本机实测（2026-12-12，逐次探测）**：`nodejs.org` 与 `registry.npmjs.org` 在本机**多次超时**（不可达），`git-scm.com` 可达；国内镜像 `registry.npmmirror.com`（node / git-for-windows 二进制）、`mirrors.tuna.tsinghua.edu.cn/nodejs-release/`、`mirrors.huaweicloud.com/nodejs/` 均可返回 200，其中**清华源最快最稳（约 0.3 s）**。默认镜像选 **`registry.npmmirror.com`**：一次覆盖 node 二进制、git-for-windows 二进制与 npm 包三类。**注意**：本机网络本身抖动较大（同一地址两次探测结果不同），所以 Git / Node / 依赖都改为**官方与镜像各测一次速度（只取前 1MB，最多 4 秒）、谁快用谁**，并按选中的源真正下载安装到 `.runtime/`；两边都测不到时再按官方地址连通性判断，并把两个地址都打印出来兜底。测试证据见 [test/startup-launchers.md](test/startup-launchers.md)。
 
