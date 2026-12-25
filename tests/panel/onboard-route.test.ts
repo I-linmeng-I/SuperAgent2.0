@@ -427,6 +427,22 @@ describe('/onboard 引导与状态', () => {
       body: JSON.stringify({ appId: 'cli_x', appSecret: 's' }),
     })
     expect(await dup.json()).toMatchObject({ ok: true, duplicate: 'p1' })
+
+    // 就是当前这个项目自己：不算重复（连续点击 / 改密码重检都能过）
+    const self = await fetch(`${server.url}/api/onboard/bot-info`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ appId: 'cli_x', appSecret: 's', projectId: 'p1' }),
+    })
+    expect(await self.json()).toMatchObject({ ok: true, duplicate: null })
+
+    // 别的项目（target=p2）撞上 p1 的 appId：仍然要拦
+    const other = await fetch(`${server.url}/api/onboard/bot-info`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ appId: 'cli_x', appSecret: 's', projectId: 'p2' }),
+    })
+    expect(await other.json()).toMatchObject({ ok: true, duplicate: 'p1' })
   })
 
   it('provider-models：缺参数 400，服务商不存在返回 ok:false 而不是抛错', async () => {

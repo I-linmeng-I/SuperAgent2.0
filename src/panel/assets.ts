@@ -2353,7 +2353,7 @@ async function openProjectCreator() {
       const res = await fetch('/api/onboard/bot-info', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ appId, appSecret }),
+        body: JSON.stringify({ appId, appSecret, projectId: idInput.value.trim() }),
       });
       const data = await res.json().catch(() => ({}));
       if (!data.ok) {

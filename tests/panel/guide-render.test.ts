@@ -145,6 +145,120 @@ describe('引导浮层的真实渲染', () => {
     expect(buttons).toContain('检测机器人信息')
   })
 
+  it('「创建机器人」这一步：App ID / Secret 输入框和检测按钮排在图片教程上方', async () => {
+    await bootGuide('feishu')
+    const body = document.getElementById('onb-body') as HTMLElement
+    const idInput = body.querySelector('input[placeholder="cli_ 开头的 App ID"]') as HTMLElement | null
+    const detect = Array.from(body.querySelectorAll('.onb-btn')).find(
+      (node) => node.textContent === '检测机器人信息',
+    ) as HTMLElement | undefined
+    const shots = body.querySelector('.onb-shots') as HTMLElement | null
+    expect(idInput).toBeTruthy()
+    expect(detect).toBeTruthy()
+    expect(shots).toBeTruthy()
+    // querySelectorAll 按文档顺序返回：输入框 → 检测按钮 → 截图教程
+    const ordered = Array.from(body.querySelectorAll('.onb-field input, .onb-btn, .onb-shots'))
+    expect(ordered.indexOf(idInput!)).toBeGreaterThanOrEqual(0)
+    expect(ordered.indexOf(detect!)).toBeGreaterThan(ordered.indexOf(idInput!))
+    expect(ordered.indexOf(shots!)).toBeGreaterThan(ordered.indexOf(detect!))
+  })
+
+  it('同一项目重复点「检测机器人信息」：带 projectId 查重不误报，并把新密码写回已有项目', async () => {
+    let created = false
+    const botBodies: Array<Record<string, unknown>> = []
+    const posts: Array<Record<string, unknown>> = []
+    const puts: Array<Record<string, unknown>> = []
+    const respond = (payload: unknown): Response =>
+      ({ ok: true, status: 200, json: async () => payload }) as unknown as Response
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const u = String(url)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (u.includes('/api/onboard/state')) {
+          return respond(
+            statePayload({
+              projects: created ? ['demo'] : [],
+              guideProjectId: created ? 'demo' : '',
+              project: created ? { appId: 'cli_x', hasSecret: true } : null,
+              next: 'feishu',
+            }),
+          )
+        }
+        if (u.includes('/api/onboard/ack')) return respond({ ok: true })
+        if (u.includes('/api/repo-info')) {
+          return respond({
+            repo: { exists: true, isGit: true, isRoot: true, hasCommit: true, defaultBranch: 'main' },
+          })
+        }
+        if (u.includes('/api/onboard/bot-info')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          botBodies.push(body)
+          // 不排除当前项目（projectId=demo）时，就会误报成被自己占用
+          const duplicate = created && body.projectId !== 'demo' ? 'demo' : null
+          return respond({ ok: true, name: '我的机器人', duplicate })
+        }
+        if (u.endsWith('/api/projects') && method === 'POST') {
+          posts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          created = true
+          return respond({ ok: true, project: { id: 'demo' } })
+        }
+        if (u.endsWith('/api/projects/demo') && method === 'PUT') {
+          puts.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          created = true
+          return respond({ ok: true, project: { id: 'demo' } })
+        }
+        return respond(statePayload())
+      }),
+    )
+    document.body.innerHTML = ''
+    delete (window as unknown as Record<string, unknown>)['__onboardGuide']
+    new Function(GUIDE_JS)()
+    const guide = (window as unknown as { __onboardGuide: GuideHandle }).__onboardGuide
+
+    await guide.start('repo')
+    await flush()
+    const pathInput = document.querySelector('#onb-body input') as HTMLInputElement
+    pathInput.value = 'D:/repos/demo'
+    pathInput.dispatchEvent(new Event('change'))
+    await flush()
+    await flush()
+    const next = Array.from(document.querySelectorAll('#onb-foot button')).find(
+      (node) => (node.textContent ?? '').includes('下一步'),
+    ) as HTMLButtonElement
+    expect(next.disabled).toBe(false)
+    next.click()
+    await flush()
+
+    const fillAndDetect = async (secret: string) => {
+      const inputs = Array.from(document.querySelectorAll('#onb-body input')) as HTMLInputElement[]
+      const id = inputs.find((node) => node.placeholder.startsWith('cli_'))!
+      const sec = inputs.find((node) => node.placeholder === 'App Secret')!
+      id.value = 'cli_x'
+      sec.value = secret
+      const detect = Array.from(document.querySelectorAll('#onb-body button')).find(
+        (node) => node.textContent === '检测机器人信息',
+      ) as HTMLButtonElement
+      detect.click()
+      for (let i = 0; i < 6; i++) await flush()
+    }
+
+    await fillAndDetect('secret-1')
+    expect(posts).toHaveLength(1)
+    expect(botBodies[0]?.projectId).toBe('demo')
+    const nextAfterCreate = Array.from(document.querySelectorAll('#onb-foot button')).find(
+      (node) => (node.textContent ?? '').includes('下一步'),
+    ) as HTMLButtonElement
+    expect(nextAfterCreate.disabled).toBe(false)
+
+    // 再点一次（改密码）：不能报「已经用在项目上了」，而是 PUT 更新已有项目
+    await fillAndDetect('secret-2')
+    expect(botBodies[1]?.projectId).toBe('demo')
+    expect(document.body.textContent).not.toContain('已经用在项目')
+    expect(posts).toHaveLength(1)
+    expect(puts).toEqual([{ appId: 'cli_x', appSecret: 'secret-2' }])
+  })
+
   it('整条引导里没有「跳过这一步」', async () => {
     await bootGuide('repo')
     expect(document.body.textContent ?? '').not.toContain('跳过这一步')
