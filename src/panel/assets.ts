@@ -125,6 +125,21 @@ main > .empty { column-span: all; }
 .scopes .scope-row.granted .flag { color: var(--ok); }
 .scopes .scope-row.granted code { color: var(--text-dim); }
 .scopes .scope-row.missing .flag { color: var(--down); }
+.scopes-box {
+  margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid rgba(248,81,73,.35); background: rgba(248,81,73,.06);
+}
+.scopes-summary { font-size: 12px; font-weight: 700; color: #ffa198; margin-bottom: 8px; }
+.scopes-group + .scopes-group {
+  margin-top: 10px; padding-top: 9px; border-top: 1px dashed rgba(248,81,73,.28);
+}
+.scopes-title {
+  display: inline-block; margin: 0 0 5px; padding: 2px 8px; border-radius: 4px;
+  font-size: 12px; font-weight: 700; letter-spacing: .02em;
+}
+.scopes-group.scopes .scopes-title { color: #ffa198; background: rgba(248,81,73,.16); border: 1px solid rgba(248,81,73,.45); }
+.scopes-group.events .scopes-title { color: #f0c674; background: rgba(210,153,34,.16); border: 1px solid rgba(210,153,34,.5); }
+.scopes-group.callbacks .scopes-title { color: var(--accent); background: rgba(88,166,255,.14); border: 1px solid rgba(88,166,255,.45); }
 
 .btn {
   margin-left: 8px; font: inherit; font-size: 12px; padding: 3px 12px; cursor: pointer;
@@ -2200,25 +2215,51 @@ function renderCard(row) {
     if (perms.error) {
       card.append(el('div', 'scopes', '权限预检失败：' + perms.error + '（修好凭据/网络后点「重连」或刷新）'));
     } else {
-      // 只列确实缺的项：权限齐全时不再把 10 几行全铺出来占地方
-      const missing = [];
-      for (const spec of perms.missingRequired || []) {
-        missing.push({ key: spec.scope, description: spec.description, tag: '必检' });
+      // 只列确实缺的项：权限齐全时不再把 10 几行全铺出来占地方。
+      // 权限、事件、卡片回调分区并加醒目标题，避免混在一个「缺失权限」清单里分不清。
+      const missingGroups = [];
+      const missingRequired = perms.missingRequired || [];
+      const missingEvents = perms.missingEvents || [];
+      const missingCallbacks = perms.missingCallbacks || [];
+      if (missingRequired.length > 0) {
+        missingGroups.push({
+          kind: 'scopes',
+          title: '缺失权限',
+          items: missingRequired.map((spec) => ({ key: spec.scope, description: spec.description })),
+        });
       }
-      for (const spec of perms.missingEvents || []) {
-        missing.push({ key: spec.event, description: spec.description, tag: '事件' });
+      if (missingEvents.length > 0) {
+        missingGroups.push({
+          kind: 'events',
+          title: '缺失事件',
+          items: missingEvents.map((spec) => ({ key: spec.event, description: spec.description })),
+        });
       }
-      for (const spec of perms.missingCallbacks || []) {
-        missing.push({ key: spec.event, description: spec.description, tag: '回调' });
+      if (missingCallbacks.length > 0) {
+        missingGroups.push({
+          kind: 'callbacks',
+          title: '缺失卡片回调',
+          items: missingCallbacks.map((spec) => ({ key: spec.event, description: spec.description })),
+        });
       }
-      if (missing.length > 0) {
-        const box = el('div', 'scopes', '缺失权限（' + missing.length + ' 项）：');
-        for (const item of missing) {
-          const scopeRow = el('div', 'scope-row missing');
-          scopeRow.append(el('span', 'flag', '✗'));
-          scopeRow.append(el('code', null, item.key));
-          scopeRow.append(document.createTextNode(' ' + (item.description || '') + '（' + item.tag + '）'));
-          box.append(scopeRow);
+      if (missingGroups.length > 0) {
+        const summary = [];
+        if (missingRequired.length > 0) summary.push(missingRequired.length + ' 项权限');
+        if (missingEvents.length > 0) summary.push(missingEvents.length + ' 项事件');
+        if (missingCallbacks.length > 0) summary.push(missingCallbacks.length + ' 项卡片回调');
+        const box = el('div', 'scopes scopes-box');
+        box.append(el('div', 'scopes-summary', '权限预检未通过：缺 ' + summary.join('、')));
+        for (const group of missingGroups) {
+          const section = el('div', 'scopes-group ' + group.kind);
+          section.append(el('div', 'scopes-title', group.title + '（' + group.items.length + ' 项）'));
+          for (const item of group.items) {
+            const scopeRow = el('div', 'scope-row missing');
+            scopeRow.append(el('span', 'flag', '✗'));
+            scopeRow.append(el('code', null, item.key));
+            scopeRow.append(document.createTextNode(' ' + (item.description || '')));
+            section.append(scopeRow);
+          }
+          box.append(section);
         }
         card.append(box);
       } else if (perms.ok) {
