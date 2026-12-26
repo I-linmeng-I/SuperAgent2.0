@@ -105,7 +105,7 @@
 | `MEM-PRG-01` | `purgeInactive` 硬删 | 非 active 条目物理删除；`op_log.before` 保留原 title/body；重复调用幂等 | 已验证 |
 | `MEM-PRG-02` | 对不存在项目 purge | 返回 `deleted: 0` 且**不创建空库文件** | 已验证 |
 | `MEM-PRG-03` | `reconcileL2Orphans` | 仅当**全部** L1 证据失效时失效 L2 条目；部分失效不动；无孤儿返回 `noop` | 已验证 |
-| `MEM-PRG-04` | 提交隔离（D1） | 单条非法 `entry_key` 只被单独丢弃并记入 `isolatedFailures`，其余落库、水位推进、同批不重烧 LLM | 已验证 |
+| `MEM-PRG-04` | 提交隔离（D1） | 单条非法 `entry_key` 只被单独丢弃并记入 `isolatedFailures`，其余照常落库；**水位只在项目定位已存在或本批入库后推进**，否则停在原地待下轮重提（2026-12-27 需求变更，用户裁定方案 1） | 已验证 |
 | `MEM-PRG-05` | update 预算（D7） | 超 `maxLlmCalls` 返回 `partial` 且水位停在已消费批次；下次调用续跑到底 | 已验证 |
 | `MEM-PRG-06` | schema v1 → v2 迁移 | `superseded_by` → `superseded_by_key`（旧 id 解析为 entry_key）、`op_log` 补 `before_json`、版本号升到 2 | 已验证 |
 | `MEM-PRG-07` | schema v3 → v4 迁移 | `op_log` 重建后旧的 `manual` 流水保留；新 CHECK 接受 `bootstrap` | 已验证 |

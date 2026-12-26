@@ -362,16 +362,48 @@ export async function handleMergeDecision(
   return result
 }
 
-/** 读合并水位；没有 / 读失败 → undefined（按「从没合并过」处理） */
+/**
+ * 读合并水位。
+ *
+ * 水位文件不存在时退一步看**合并记账**（`kind: 'merge'` 的 effect 写在
+ * `raw_turn.db` 里，任务库此时还在）：记账里有 `merged` 就说明这个任务合并过，
+ * 只是水位文件丢了 —— 这时按「合并过」处理（不退记忆、不删目录），宁可多留垃圾，
+ * 也不能因为水位文件丢了就把整任务的记忆清空。
+ *
+ * 都没有 → 确实从没合并过，返回 `undefined`（旧行为）。
+ */
 async function readMergeWatermark(
   deps: MergeDecisionDeps,
   input: MergeDecisionInput,
 ): Promise<MergeWatermark | undefined> {
   if (!deps.watermark) return undefined
   try {
-    return await deps.watermark.read(input.projectId, input.taskId)
+    const fromFile = await deps.watermark.read(input.projectId, input.taskId)
+    if (fromFile) return fromFile
   } catch {
-    return undefined
+    // 读坏当没有，继续看记账
+  }
+  // 水位文件缺失：用「已合并」记账兜底，水位取当时能拿到的最大轮次
+  if (!hasMergedEffect(deps, input)) return undefined
+  try {
+    const seq = deps.transcript.mergedTurnSeq(input.projectId, input.taskId)
+    return { mergedTurnSeq: seq ?? 0 }
+  } catch {
+    return { mergedTurnSeq: 0 }
+  }
+}
+
+/**
+ * 该任务是否合并过：扫本任务库里的 `merge` 记账。
+ *
+ * 不看 effectKey（审批与删除的 `sourceId` 不同，键对不上），只看
+ * `kind = 'merge'` 且 `payload.outcome = 'merged'`。
+ */
+function hasMergedEffect(deps: MergeDecisionDeps, input: MergeDecisionInput): boolean {
+  try {
+    return deps.transcript.hasMergedEffect(input.projectId, input.taskId)
+  } catch {
+    return false
   }
 }
 
@@ -566,17 +598,29 @@ async function writeMergeWatermark(
   input: MergeDecisionInput,
 ): Promise<void> {
   if (!deps.watermark) return
-  try {
-    const seq = deps.transcript.mergedTurnSeq(input.projectId, input.taskId)
-    if (seq === undefined) return
-    const watermark: MergeWatermark = { mergedTurnSeq: seq }
-    await deps.watermark.write(input.projectId, input.taskId, watermark)
-  } catch (error) {
-    console.warn(
-      `[merge] 写合并水位失败（本次合并已完成，删除时将按无水位处理）task=${input.projectId}/${input.taskId}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    )
+  const seq = (() => {
+    try {
+      return deps.transcript.mergedTurnSeq(input.projectId, input.taskId)
+    } catch {
+      return undefined
+    }
+  })()
+  if (seq === undefined) return
+  const watermark: MergeWatermark = { mergedTurnSeq: seq }
+  // 写失败必须重试：写不进去 = 下次删除按「没合并过」全删记忆（静默降级成最坏结果）
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await deps.watermark.write(input.projectId, input.taskId, watermark)
+      return
+    } catch (error) {
+      if (attempt === 1) {
+        console.warn(
+          `[merge] 写合并水位失败两次，删除该任务时将保留任务目录（不清记忆）task=${input.projectId}/${input.taskId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+      }
+    }
   }
 }
 
@@ -753,7 +797,7 @@ async function runMergeDecision(
         reason: isDelete ? '用户删除任务' : '用户驳回合并',
       })
       const reset =
-        charter?.bootstrap === true
+        charter?.bootstrap === true && watermarkSeq === undefined
           ? await resetBootstrapPosition(deps, input, isDelete)
           : false
       const mention = input.operatorId ?? charter?.initiator_user_id
