@@ -1761,7 +1761,7 @@ export class MemoryMaintenancePipeline {
     reason: string | null
   } {
     const { watermark, shouldAdvanceWatermark, ...perOpOptions } = options
-    const atomicOptions =
+    const atomicOptions: typeof perOpOptions & { watermark?: WatermarkAdvance } =
       watermark && (!shouldAdvanceWatermark || shouldAdvanceWatermark([]))
         ? { ...perOpOptions, watermark }
         : perOpOptions
