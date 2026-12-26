@@ -417,6 +417,37 @@ export class TaskTranscriptStore implements TranscriptReadPort {
   }
 
   /**
+   * 该任务是否合并过：`flow_effects` 里有 `kind = 'merge'` 且
+   * `payload.outcome = 'merged'` 的记账。
+   *
+   * 用于水位文件丢失时的兜底 —— 合并过的任务绝不能因为 `watermark.json` 没了
+   * 就被当成「从没合并过」而把记忆全量回退。
+   */
+  hasMergedEffect(projectId: string, taskId: string): boolean {
+    const db = this.openExistingDb(projectId, taskId)
+    if (!db) return false
+    const rows = db
+      .prepare(`SELECT payload_json FROM flow_effects WHERE kind = 'merge'`)
+      .all() as unknown as Array<{ payload_json: string }>
+    for (const row of rows) {
+      try {
+        const parsed: unknown = JSON.parse(row.payload_json)
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          (parsed as Record<string, unknown>)['outcome'] === 'merged'
+        ) {
+          return true
+        }
+      } catch {
+        // 坏记录跳过，继续看下一条
+      }
+    }
+    return false
+  }
+
+  /**
    * 按水位裁剪：删掉 `raw_turns` 中 `turn_seq > watermark` 的轮次，并连带删掉
    * 指向它们的 `handoff_logs`。水位以下的数据原样保留（记忆条目还要靠它解析
    * `source_ref`）。
