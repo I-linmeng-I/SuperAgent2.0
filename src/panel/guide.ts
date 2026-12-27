@@ -1112,7 +1112,7 @@ export const GUIDE_JS = `
     link.rel = 'noreferrer';
     linkRow.append(el('span', null, '👉 先打开飞书开放平台：'), link);
     ctx.body.append(linkRow);
-    ctx.body.append(shotGrid(shotsById('feishu-entry', 'feishu-bot', 'feishu-credentials'), true));
+    // 先让用户知道这一步要填什么、能当场检测，再看图照着做
     var appId = input('cli_ 开头的 App ID');
     appId.value = DRAFT.botAppId || '';
     var appSecret = input('App Secret');
@@ -1125,6 +1125,7 @@ export const GUIDE_JS = `
     row.append(detect);
     var result = el('div', 'onb-robot');
     ctx.body.append(row, result);
+    ctx.body.append(shotGrid(shotsById('feishu-entry', 'feishu-bot', 'feishu-credentials'), true));
 
     if (DRAFT.botName) showBot(DRAFT.botName);
     function showBot(name) { result.replaceChildren(el('span', 'ok-text', '✓ 机器人：' + name)); }
@@ -1140,7 +1141,9 @@ export const GUIDE_JS = `
       DRAFT.botAppId = id;
       detect.disabled = true;
       showMsg('正在向飞书确认这个机器人…', false);
-      api('/api/onboard/bot-info', { method: 'POST', body: JSON.stringify({ appId: id, appSecret: secret }) })
+      // 只跟别的项目查重：这一遍正在配置的项目（DRAFT.id）自己不算重复
+      var projectId = DRAFT.id || (S && S.guideProjectId) || '';
+      api('/api/onboard/bot-info', { method: 'POST', body: JSON.stringify({ appId: id, appSecret: secret, projectId: projectId }) })
         .then(function (r) {
           if (!r.ok) { showMsg(r.message || '没检测到，请核对 App ID 与 App Secret。并确认是否为企业级账号。', true); return; }
           if (r.duplicate) { showMsg('这个机器人已经用在项目「' + r.duplicate + '」上了，换一个吧。', true); return; }
@@ -1156,10 +1159,12 @@ export const GUIDE_JS = `
     });
 
     function createProject(id, secret) {
-      // 同一个机器人已经建过这个项目了：不重复建
-      if (S.project && S.project.appId === id && S.project.hasSecret) {
-        DRAFT.projectReady = true;
-        return reload();
+      // 这个项目已经在上一轮点击里建好了（或重开引导时指向当前项目）：
+      // 不重复建，改为把新填的 appId / appSecret 写回去 —— 密码填错了也能改
+      var targetId = DRAFT.id || (S && S.guideProjectId) || '';
+      var alreadyBuilt = DRAFT.projectReady || !!(S && S.guideProjectId && targetId === S.guideProjectId);
+      if (alreadyBuilt && targetId && (S.projects || []).indexOf(targetId) >= 0) {
+        return updateProject(targetId, id, secret);
       }
       return api('/api/projects', {
         method: 'POST',
@@ -1171,13 +1176,22 @@ export const GUIDE_JS = `
         DRAFT.projectReady = true;
         return reload();
       }).catch(function (e) {
-        // 同名项目已建过：不算失败，继续往下走
-        if (/已存在/.test(e.message || '')) {
-          DRAFT.projectReady = true;
-          return reload();
-        }
+        // 同名项目已建过：改为更新它，不算失败
+        if (/已存在/.test(e.message || '') && targetId) return updateProject(targetId, id, secret);
         // 别的失败必须抛出去 —— 从前这里吞掉，外层照样打「✓ 好了」，用户就卡在点不了下一步
         throw new Error('建项目失败：' + e.message + (e.fix ? '（可试：' + e.fix.join(' / ') + '）' : ''));
+      });
+    }
+
+    function updateProject(projectId, id, secret) {
+      return api('/api/projects/' + encodeURIComponent(projectId), {
+        method: 'PUT',
+        body: JSON.stringify({ appId: id, appSecret: secret })
+      }).then(function () {
+        DRAFT.projectReady = true;
+        return reload();
+      }).catch(function (e) {
+        throw new Error('保存机器人信息失败：' + e.message + (e.fix ? '（可试：' + e.fix.join(' / ') + '）' : ''));
       });
     }
   }

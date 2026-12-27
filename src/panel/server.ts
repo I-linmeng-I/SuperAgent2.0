@@ -851,6 +851,8 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       const record = isPlainRecord(body) ? body : {}
       const appId = typeof record.appId === 'string' ? record.appId.trim() : ''
       const appSecret = typeof record.appSecret === 'string' ? record.appSecret.trim() : ''
+      // 只跟「别的项目」查重：请求体带 projectId 时排除自己，避免同一项目重复点击被误判占用
+      const projectId = typeof record.projectId === 'string' ? record.projectId.trim() : ''
       if (!appId || !appSecret) {
         sendJson(res, 400, { ok: false, error: 'invalid_body', message: 'App ID 与 App Secret 都要填。' })
         return
@@ -862,7 +864,7 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
       }
       try {
         const info = await check(appId, appSecret)
-        const duplicate = await findProjectUsingAppId(dataDir, appId, '')
+        const duplicate = await findProjectUsingAppId(dataDir, appId, projectId)
         sendJson(res, 200, { ok: true, name: info.name, duplicate: duplicate ?? null })
       } catch (error: unknown) {
         sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
