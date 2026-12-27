@@ -245,6 +245,8 @@ export interface TranscriptPort {
     taskId: string,
     watermark: number,
   ): { turnsDeleted: number; handoffDeleted: number }
+  /** 该任务是否合并过（`flow_effects` 里有 `merge` + `outcome: merged`）；水位文件丢失时的兜底 */
+  hasMergedEffect(projectId: string, taskId: string): boolean
   /** 幂等副作用登记：同一 `effectKey` 第二次返回 `duplicate` */
   recordEffect(projectId: string, taskId: string, e: EffectEntry): 'applied' | 'duplicate'
   /** 读一条副作用（`/stop` 靠它取本棒起点事件 id；不存在返回 undefined） */

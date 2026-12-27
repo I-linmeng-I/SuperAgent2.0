@@ -28,7 +28,7 @@ Tests       269 passed (269)
 npx tsc --noEmit   (exit 0)
 ```
 
-全量离线回归（`npx vitest run --exclude "tests/live/**"`）：180 个文件、1817 例（1 例跳过），1815 例通过；`tests/harness/antigravity/locate.test.ts` 有 1 例因本机已装 Antigravity CLI 而环境相关失败，与本轮改动无关。
+全量离线回归（`npx vitest run --exclude "tests/live/**"`，合入基线后重跑）：183 个文件、1831 例（2 例跳过），1828 例通过；`tests/harness/antigravity/locate.test.ts` 有 1 例因本机已装 Antigravity CLI 而环境相关失败，与本轮改动无关。
 
 ## 浏览器预览验证
 

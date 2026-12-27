@@ -878,7 +878,7 @@ describe('MemoryMaintenancePipeline v2', () => {
     )
   })
 
-  it('单条坏 op 被拒时隔离丢弃且推进水位，不再永久卡死', async () => {
+  it('单条坏 op 被拒时隔离丢弃但不推进水位：项目定位没拿到，水位停在原地等下次重提', async () => {
     const t1 = transcript.appendTurn('p1', 't1', {
       sessionId: 's1',
       speakerRole: 'user',
@@ -914,12 +914,16 @@ describe('MemoryMaintenancePipeline v2', () => {
     expect(res.status).toBe('completed')
     expect(res.appliedCount).toBe(0)
     expect(res.isolatedFailures).toHaveLength(1)
-    expect(res.watermarkSeq).toBe(t1.turnSeq)
+    // 需求变更（2026-12-27，用户裁定方案 1）：水位只在拿到 project-position 后才推进。
+    // 坏 op 仍被单独丢弃（不卡整批），但不再顺手把水推过去 —— 否则项目定位会被永远跳在后面。
+    expect(res.watermarkSeq).toBe(0)
+    expect(store.getWatermark('L1', 'project-memory', 't1', 'p1')).toBeUndefined()
 
-    // 再次调用直接 noop，不再重烧 LLM
+    // 水位没动 → 下一次仍会重跑归纳，继续尝试补提项目定位（不是 noop，也不永久卡死）
     const res2 = await pipeline.consolidateL1({ projectId: 'p1', taskId: 't1' })
-    expect(res2.status).toBe('noop')
-    expect(res2.llmCalls).toBe(0)
+    expect(res2.status).toBe('completed')
+    expect(res2.llmCalls).toBeGreaterThan(0)
+    expect(res2.isolatedFailures).toHaveLength(1)
   })
 
   it('纯工人轮次零 LLM 调用直接推进水位；新用户轮次触发归纳 + 当场冲突覆盖', async () => {

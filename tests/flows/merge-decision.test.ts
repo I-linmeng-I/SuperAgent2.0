@@ -142,6 +142,7 @@ function makeFakes(over: { withOptional?: boolean } = {}): Fakes {
     getEffect,
     mergedTurnSeq: vi.fn(() => undefined as number | undefined),
     pruneTurnsAfter: vi.fn(() => ({ turnsDeleted: 0, handoffDeleted: 0 })),
+    hasMergedEffect: vi.fn(() => false),
   }
 
   const deps = {
@@ -1289,6 +1290,24 @@ describe('MD-13 合并水位：合并打水位，删除按水位裁剪', () => {
     const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
     expect(text).toContain('第 7 轮')
     expect(text).toContain('保留')
+  })
+
+  it('初始化任务已合并（有水位）：删除时不重置 project-position，保留初始化状态', async () => {
+    const f = makeFakes()
+    f.watermark.read.mockResolvedValue({ mergedTurnSeq: 7 })
+    ;(f.deps.loadCharter as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+      bootstrap: true,
+    })
+    f.memory.listActive.mockResolvedValue([
+      { id: 'pos', entryKey: 'project-position', sourceRefs: [] },
+    ] as unknown as MemoryEntry[])
+
+    await handleMergeDecision(f.deps, { projectId: PROJECT, taskId: TASK, action: 'delete' })
+
+    expect(f.memory.commitBatch).not.toHaveBeenCalled()
+    const text = f.notify.sendText.mock.calls[0]?.[0]?.text as string
+    expect(text).not.toContain('初始化状态已重置')
+    expect(text).toContain('第 7 轮')
   })
 })
 
