@@ -4,7 +4,7 @@ cd "$(dirname "$0")" || exit 1
 SA_ROOT="$(pwd)"
 SA_RUNTIME="$SA_ROOT/.runtime"
 GIT_VERSION="v2.56.1"
-NODE_VERSION="v22.12.0"
+NODE_VERSION="v24.24.0"
 case "$(uname -s 2>/dev/null)-$(uname -m 2>/dev/null)" in
   Darwin-arm64) NODE_PLATFORM="darwin-arm64" ;;
   Darwin-x86_64) NODE_PLATFORM="darwin-x64" ;;
@@ -23,6 +23,21 @@ if [ -x "$SA_RUNTIME/git/bin/git" ]; then
   export PATH
 fi
 
+# macOS：从浏览器下载/解压来的文件带 com.apple.quarantine，Gatekeeper 会拦下 .command 和 .runtime 里的二进制；
+# 放在「桌面 / 文稿 / 下载」还会反复触发系统权限询问。启动时自清一遍隔离属性，并提示换个目录。
+prepare_macos() {
+  [ "$(uname -s 2>/dev/null)" = "Darwin" ] || return 0
+  if command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "$SA_ROOT" >/dev/null 2>&1 || true
+  fi
+  case "$SA_ROOT" in
+    "$HOME"/Desktop/*|"$HOME"/Documents/*|"$HOME"/Downloads/*)
+      printf '提示：程序放在「桌面 / 文稿 / 下载」里，macOS 会反复弹权限询问；把整个目录移到主目录（如 ~/SuperAgent）后再启动。\n'
+      ;;
+  esac
+}
+prepare_macos
+
 confirm() {
   printf '%s（输入 Y 确认，输入 N 退出；什么都不输入直接回车默认为 Y）：' "$1"
   IFS= read -r answer || answer=""
@@ -34,7 +49,7 @@ confirm() {
 
 node_supported() {
   command -v node >/dev/null 2>&1 || return 1
-  node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(((a===22&&b>=12)||a===24||a>=26)?0:1)' >/dev/null 2>&1
+  node -e 'const a=Number(process.versions.node.split(".")[0]);process.exit(a===24||a>=26?0:1)' >/dev/null 2>&1
 }
 
 add_common_paths() {
@@ -118,7 +133,7 @@ ensure_git() {
 
 ensure_node() {
   node_supported && command -v npm >/dev/null 2>&1 && return 0
-  printf '需要 Node.js 22.12+、24.x 或 26+，并需要 npm。\n'
+  printf '需要 Node.js 24.x 或 26+，并需要 npm。\n'
   confirm "是否从选定下载源（$node_file_url）下载并安装 Node.js？" || return 1
   mkdir -p "$SA_RUNTIME/downloads" "$SA_RUNTIME/node" || return 1
   archive="$SA_RUNTIME/downloads/$NODE_ARCHIVE"

@@ -737,8 +737,8 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       resolveProject(projectId).memory.maintainAfterHandoff(projectId, taskId, opts),
     maintainOnClose: (projectId, taskId) =>
       resolveProject(projectId).memory.maintainOnClose(projectId, taskId),
-    maintainOnReject: (projectId, taskId) =>
-      resolveProject(projectId).memory.maintainOnReject(projectId, taskId),
+    maintainOnReject: (projectId, taskId, watermark) =>
+      resolveProject(projectId).memory.maintainOnReject(projectId, taskId, watermark),
     maintainOnStartup: async (projectId) => {
       await resolveProject(projectId).memory.maintainOnStartup(projectId)
       // 进程启动兜底：历史残留（上次结单删不掉 / 崩溃遗留）在这里收

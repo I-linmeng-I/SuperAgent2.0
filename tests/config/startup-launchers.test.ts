@@ -30,6 +30,7 @@ interface RunOptions {
 
 interface SetupOptions {
   missingTools?: boolean
+  darwin?: boolean
 }
 
 interface Launcher {
@@ -52,8 +53,8 @@ const markerPath = (root: string): string => path.join(root, 'node_modules', '.s
 
 const nodeFolder =
   process.platform === 'win32'
-    ? `node-v22.12.0-win-${process.arch === 'arm64' ? 'arm64' : 'x64'}`
-    : `node-v22.12.0-${process.platform === 'darwin' ? 'darwin' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`
+    ? `node-v24.24.0-win-${process.arch === 'arm64' ? 'arm64' : 'x64'}`
+    : `node-v24.24.0-${process.platform === 'darwin' ? 'darwin' : 'linux'}-${process.arch === 'arm64' ? 'arm64' : 'x64'}`
 
 const envWithPath = (binDir: string, extra: Record<string, string>, basePath?: string): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {}
@@ -224,6 +225,10 @@ const posixLauncher: Launcher = {
       'exit 0',
     ])
     await writeScript('git', ['#!/bin/sh', options.missingTools ? 'exit 1' : 'exit 0'])
+    if (options.darwin) {
+      await writeScript('uname', ['#!/bin/sh', 'echo Darwin'])
+      await writeScript('xattr', ['#!/bin/sh', 'echo "$*" >> "$SA_XATTR_LOG"', 'exit 0'])
+    }
     if (options.missingTools) {
       await writeScript('node', ['#!/bin/sh', 'exit 1'])
       await writeScript('cc', ['#!/bin/sh', 'exit 0'])
@@ -306,6 +311,7 @@ const posixLauncher: Launcher = {
     const env = envWithPath(path.join(root, 'bin'), {
       SA_NPM_LOG: path.join(root, 'npm.log'),
       SA_DOWNLOAD_LOG: path.join(root, 'download.log'),
+      SA_XATTR_LOG: path.join(root, 'xattr.log'),
       SA_NPM_OFFICIAL: String(npm.official),
       SA_NPM_MIRROR: String(npm.mirror),
       SA_NODE_OFFICIAL: String(node.official),
@@ -480,7 +486,7 @@ describe(`启动脚本（${isWindows ? 'Windows bat' : 'POSIX sh'}）依赖补�
     expect(gitDownload).not.toContain('npmmirror.com')
     expect(gitDownload).not.toContain('gitee.com')
 
-    const nodeDownload = downloads.find((line) => line.includes('node-v22.12.0-'))
+    const nodeDownload = downloads.find((line) => line.includes('node-v24.24.0-'))
     expect(nodeDownload).toBeDefined()
     expect(nodeDownload).toContain('registry.npmmirror.com/-/binary/node/')
 
@@ -490,5 +496,14 @@ describe(`启动脚本（${isWindows ? 'Windows bat' : 'POSIX sh'}）依赖补�
       : `.runtime/node/${nodeFolder}/bin/node`
     await expect(fs.access(path.join(root, runtimeGit))).resolves.toBeUndefined()
     await expect(fs.access(path.join(root, runtimeNode))).resolves.toBeUndefined()
+  })
+
+  it.skipIf(isWindows)('macOS 启动时先清掉 com.apple.quarantine 隔离属性', async () => {
+    const root = await makeRoot()
+    await launcher.setup(root, { darwin: true })
+    const result = launcher.run(root, { mock: true })
+    expect(result.status).toBe(0)
+    const log = await fs.readFile(path.join(root, 'xattr.log'), 'utf8')
+    expect(log).toMatch(/-dr com\.apple\.quarantine .*sa-launcher-/)
   })
 })

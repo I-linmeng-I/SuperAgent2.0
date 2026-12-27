@@ -770,6 +770,13 @@ export class MemoryMaintenancePipeline {
               sourceKey: input.taskId,
               cvrs0rValue: String(maxSeq),
             },
+            shouldAdvanceWatermark: (failures) =>
+              hasProjectPosition ||
+              (pmOps.some((op) => op.entry_key === PROJECT_POSITION_ENTRY_KEY) &&
+                !failures.some(
+                  (f) =>
+                    f.bucket === 'project-memory' && f.entryKey === PROJECT_POSITION_ENTRY_KEY,
+                )),
           },
         )
 
@@ -790,7 +797,9 @@ export class MemoryMaintenancePipeline {
           }
         }
 
-        currentSeq = maxSeq
+        if (l1Commit.watermarkAdvanced) {
+          currentSeq = maxSeq
+        }
       }
 
       // 已有正式工作流时中途不跑工作流归纳；结单时（含水位已追平的场景）兜底扫一次全任务轮次。
@@ -1740,21 +1749,31 @@ export class MemoryMaintenancePipeline {
     options: {
       allowedSourceRefKeys?: ReadonlySet<string>
       watermark?: WatermarkAdvance
+      /** 仅在降级逐条提交时校验是否允许推进水位（整批原子提交仍按原逻辑由调用方决定或先做无水位检查） */
+      shouldAdvanceWatermark?: (failures: IsolatedOpFailure[]) => boolean
     },
   ): {
     accepted: boolean
     appliedCount: number
     appliedAdds: number
     failures: IsolatedOpFailure[]
+    watermarkAdvanced: boolean
     reason: string | null
   } {
-    const atomic = this.store.commitBatch(batch, options)
+    const { watermark, shouldAdvanceWatermark, ...perOpOptions } = options
+    const atomicOptions: typeof perOpOptions & { watermark?: WatermarkAdvance } =
+      watermark && (!shouldAdvanceWatermark || shouldAdvanceWatermark([]))
+        ? { ...perOpOptions, watermark }
+        : perOpOptions
+
+    const atomic = this.store.commitBatch(batch, atomicOptions)
     if (atomic.accepted) {
       return {
         accepted: true,
         appliedCount: atomic.appliedCount,
         appliedAdds: batch.ops.filter((op) => op.op === 'add').length,
         failures: [],
+        watermarkAdvanced: Boolean(atomicOptions.watermark),
         reason: null,
       }
     }
@@ -1766,11 +1785,11 @@ export class MemoryMaintenancePipeline {
         appliedCount: 0,
         appliedAdds: 0,
         failures: [],
+        watermarkAdvanced: false,
         reason: atomic.reason,
       }
     }
 
-    const { watermark, ...perOpOptions } = options
     const failures: IsolatedOpFailure[] = []
     let appliedCount = 0
     let appliedAdds = 0
@@ -1783,6 +1802,9 @@ export class MemoryMaintenancePipeline {
         op: only.op,
         reason: atomic.reason,
       })
+      console.warn(
+        `[memory] 隔离丢弃单条记忆操作 (${batch.scope}/${batch.project_id ?? 'global'}): ${only.bucket}/${only.entry_key} (${only.op}) — ${atomic.reason}`,
+      )
     } else {
       for (const op of batch.ops) {
         const single = this.store.commitBatch({ ...batch, ops: [op] }, perOpOptions)
@@ -1796,11 +1818,17 @@ export class MemoryMaintenancePipeline {
             op: op.op,
             reason: single.reason,
           })
+          console.warn(
+            `[memory] 隔离丢弃单条记忆操作 (${batch.scope}/${batch.project_id ?? 'global'}): ${op.bucket}/${op.entry_key} (${op.op}) — ${single.reason}`,
+          )
         }
       }
     }
 
-    if (watermark) {
+    const advanceWatermark =
+      Boolean(watermark) && (!shouldAdvanceWatermark || shouldAdvanceWatermark(failures))
+
+    if (advanceWatermark && watermark) {
       const advanced = this.store.commitBatch({ ...batch, ops: [] }, { watermark })
       if (!advanced.accepted) {
         return {
@@ -1808,11 +1836,19 @@ export class MemoryMaintenancePipeline {
           appliedCount,
           appliedAdds,
           failures,
+          watermarkAdvanced: false,
           reason: advanced.reason,
         }
       }
     }
 
-    return { accepted: true, appliedCount, appliedAdds, failures, reason: null }
+    return {
+      accepted: true,
+      appliedCount,
+      appliedAdds,
+      failures,
+      watermarkAdvanced: advanceWatermark,
+      reason: null,
+    }
   }
 }
