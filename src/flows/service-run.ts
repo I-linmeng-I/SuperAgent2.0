@@ -10,14 +10,13 @@
  * ENOENT —— 与 `exec.ts` 同一条回退：交给 ComSpec 执行一次，参数逐项加引号。
  *
  * 端口由章程 `web_port` 提供：启动时注入 `PORT` / `SUPERAGENT_PORT`，并把它
- * 作为「起没起来」与「重开前先杀旧进程」的判据 —— 结单时 `killPortOwner` 也
- * 认同一个端口，所以这里的进程不会变成 worktree 的残留锁。
+ * 作为就绪判据。重开和删除都要核对进程与任务目录的归属。
  */
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 
-import { killPortOwner, probePort } from './port-alloc.js'
+import { killTaskPortOwner, probePort, rememberServiceChild } from './port-alloc.js'
 
 export interface StartServiceInput {
   command: string
@@ -36,7 +35,7 @@ export interface StartServiceResult {
 export interface ServiceRunnerPort {
   worktreeExists(path: string): boolean
   isListening(port: number): Promise<boolean>
-  killOwner(port: number): Promise<void>
+  killOwner(port: number, dir: string): Promise<void>
   start(input: StartServiceInput): Promise<StartServiceResult>
   waitListening(port: number, timeoutMs: number): Promise<boolean>
 }
@@ -56,7 +55,7 @@ type SpawnAttempt =
  * 起一个 detached 子进程，等 `spawn` / `error` 事件再返回。
  *
  * 只等到「系统接受了这次 spawn」为止，不等进程退出：服务的生命周期由用户
- * 点按钮与结单时的 `killPortOwner` 决定。
+ * 点按钮与删除时的 `killTaskPortOwner` 决定。
  */
 function spawnDetached(
   command: string,
@@ -93,6 +92,7 @@ function spawnDetached(
       resolve(result)
     }
     const onSpawn = (): void => {
+      rememberServiceChild(child, options.cwd)
       // 不让子进程拖住主进程退出；服务本身继续跑
       try {
         child.unref()
@@ -130,8 +130,8 @@ export function createServiceRunner(): ServiceRunnerPort {
 
     isListening: (port) => probePort(port),
 
-    async killOwner(port) {
-      await killPortOwner(port).catch(() => [])
+    async killOwner(port, dir) {
+      await killTaskPortOwner(port, dir)
     },
 
     async start(input) {

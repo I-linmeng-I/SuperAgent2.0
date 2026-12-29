@@ -10,17 +10,16 @@
  * 2. 真在被监听的端口（TCP 或 UDP，包含上一个任务残留的后台服务）。
  *
  * 分配时**不杀进程**：残留进程导致端口被占时，下次分配自然跳过它。
- * 但结单清 worktree 时**必须**回收：工人用 shell 工具起的后台服务是 detach 出来的
- * 孙进程，会话 `disconnect` 杀不到，而它的 cwd 就是 worktree（Windows 下目录删不掉）。
- *
- * 边界：只做端口选择与「按端口回收监听者」；不启动任何进程。
+ * 重启、撤回和删除前用工作目录核对监听者。无法确认归属时不关闭进程。
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, type ChildProcess } from 'node:child_process'
 import dgram from 'node:dgram'
 import net from 'node:net'
+import { posix } from 'node:path'
 
 import { TASK_WEB_PORT_END, TASK_WEB_PORT_START } from '../config/defaults.js'
+import { windowsProcessesUnder } from '../git/reap.js'
 
 /** 单个端口探测的超时（毫秒）：连接被拒绝会立刻返回，只有防火墙丢包才会等到超时 */
 const PROBE_TIMEOUT_MS = 200
@@ -49,7 +48,13 @@ export function probeTcpPort(
     socket.setTimeout(timeoutMs)
     socket.once('connect', () => finish(true))
     socket.once('timeout', () => finish(false))
-    socket.once('error', () => finish(false))
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EACCES' && error.code !== 'EPERM') return finish(false)
+      // 禁止回环连接的环境里，connect 被拒不能证明端口空闲。仅在此时试绑一次。
+      const server = net.createServer((client) => client.destroy())
+      server.once('error', (err: NodeJS.ErrnoException) => finish(err.code === 'EADDRINUSE'))
+      server.listen({ host, port, exclusive: true }, () => server.close(() => finish(false)))
+    })
   })
 }
 
@@ -141,38 +146,96 @@ export type PortProbeExec = (file: string, args: readonly string[]) => Promise<s
 
 function defaultExec(file: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(file, [...args], { windowsHide: true }, (error, stdout) => {
+    execFile(file, [...args], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
       if (error) reject(error)
       else resolve(stdout)
     })
   })
 }
 
-/**
- * 杀掉监听该端口的进程树，返回命中的 PID（找不到属主 = 空数组）。
- *
- * 结单删 worktree 前调用：按建单时写进章程的 `web_port` 找监听者，连子进程一起杀，
- * 否则那个进程一直以 worktree 为 cwd，Windows 上 `git worktree remove` 永远删不掉。
- *
- * shortcut: 只认「监听登记端口」的后台进程；工人起在别的端口的进程由
- * `src/git/reap.ts` 按命令行匹配目录兜底，两边都覆盖不到的形态（`WorkingDirectory`
- * 型、命令行不含路径）只降级为告警，不再阻断结单。
- */
+export async function listenerPids(
+  port: number,
+  exec: PortProbeExec = defaultExec,
+  platform: NodeJS.Platform = process.platform,
+): Promise<number[]> {
+  return platform === 'win32' ? windowsListenerPids(port, exec) : posixListenerPids(port, exec)
+}
+
+// 启动卡可能用相对路径（如 node server.js），此时命令行里没有工作目录。
+const serviceChildren = new Map<number, { child: ChildProcess; dir: string }>()
+
+export function rememberServiceChild(child: ChildProcess, dir: string): void {
+  const pid = child.pid
+  if (!pid) return
+  serviceChildren.set(pid, { child, dir })
+  child.once('exit', () => {
+    if (serviceChildren.get(pid)?.child === child) serviceChildren.delete(pid)
+  })
+}
+
+// 整组监听者都要归属本任务。无法识别、或 TCP 和 UDP 分属不同目录时不杀任何一个。
+async function verifiedListeners(
+  port: number,
+  dir: string,
+  exec: PortProbeExec,
+  platform: NodeJS.Platform,
+): Promise<number[] | undefined> {
+  const pids = await listenerPids(port, exec, platform)
+  if (!pids.length) return []
+  const unknown: number[] = []
+  for (const pid of pids) {
+    const owner = serviceChildren.get(pid)
+    if (!owner) unknown.push(pid)
+    else if (owner.dir !== dir) return undefined
+  }
+  if (!unknown.length) return pids
+  if (platform === 'win32') {
+    const local = await windowsProcessesUnder(dir, exec)
+    return unknown.every((pid) => local.includes(pid)) ? pids : undefined
+  }
+  const root = posix.resolve(dir)
+  for (const pid of unknown) {
+    const out = await exec('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']).catch(() => '')
+    const cwd = out.split('\n').find((line) => line.startsWith('n/'))?.slice(1)
+    if (!cwd || (cwd !== root && !cwd.startsWith(root + posix.sep))) return undefined
+  }
+  return pids
+}
+
+export async function taskOwnsPort(port: number, dir: string): Promise<boolean> {
+  return Boolean((await verifiedListeners(port, dir, defaultExec, process.platform))?.length)
+}
+
+export async function killTaskPortOwner(
+  port: number,
+  dir: string,
+  exec: PortProbeExec = defaultExec,
+  platform: NodeJS.Platform = process.platform,
+): Promise<number[]> {
+  const pids = await verifiedListeners(port, dir, exec, platform)
+  if (!pids || (!pids.length && await probePort(port))) {
+    throw new Error(`无法确认端口 ${port} 的进程属于本任务，已跳过关闭。`)
+  }
+  return killPids(pids, exec, platform)
+}
+
+/** 底层探针测试使用，任务入口统一走 killTaskPortOwner。 */
 export async function killPortOwner(
   port: number,
   exec: PortProbeExec = defaultExec,
   platform: NodeJS.Platform = process.platform,
 ): Promise<number[]> {
+  return killPids(await listenerPids(port, exec, platform), exec, platform)
+}
+
+async function killPids(pids: number[], exec: PortProbeExec, platform: NodeJS.Platform) {
   const win = platform === 'win32'
-  const pids = win
-    ? await windowsListenerPids(port, exec)
-    : await posixListenerPids(port, exec)
   for (const pid of pids) {
     if (pid === process.pid) continue
     await exec(
       win ? 'taskkill' : 'kill',
       win ? ['/T', '/F', '/PID', String(pid)] : ['-9', String(pid)],
-    ).catch(() => '')
+    )
   }
   return pids
 }

@@ -1,7 +1,7 @@
 /**
  * 按目录回收残留进程（删 worktree 前的兜底）。
  *
- * `src/flows/port-alloc.ts` 的 `killPortOwner` 只认章程登记的 `web_port`：工人把
+ * `src/flows/port-alloc.ts` 的 `killTaskPortOwner` 只检查章程登记的 `web_port`：工人把
  * dev server 起在别的端口、或起的是不监听端口的后台进程，就抓不到它，而它的 cwd
  * 停在 worktree 里 —— Windows 上那个目录从此删不掉。这里按 worktree 绝对路径去匹配
  * 进程命令行兜底（`node <wt>\server.js`、`npm exec ... <wt>` 这类都命中）。
@@ -43,6 +43,18 @@ export async function reapProcessesUnder(
   platform: NodeJS.Platform = process.platform,
 ): Promise<number[]> {
   if (platform !== 'win32') return []
+  const pids = await windowsProcessesUnder(dir, exec)
+  for (const pid of pids) {
+    await exec('taskkill', ['/T', '/F', '/PID', String(pid)]).catch(() => '')
+  }
+  return pids
+}
+
+/** 只查询，不终止进程。供端口回收和历史重号检查复用相同的路径边界。 */
+export async function windowsProcessesUnder(
+  dir: string,
+  exec: ReapExec = defaultExec,
+): Promise<number[]> {
   const out = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', LIST_COMMAND])
     .catch(() => '')
   const needle = absolutePath(dir).toLowerCase().replace(/\//g, '\\')
@@ -51,9 +63,6 @@ export async function reapProcessesUnder(
     if (row.pid === process.pid) continue
     if (!mentions(row.commandLine, needle)) continue
     if (!pids.includes(row.pid)) pids.push(row.pid)
-  }
-  for (const pid of pids) {
-    await exec('taskkill', ['/T', '/F', '/PID', String(pid)]).catch(() => '')
   }
   return pids
 }

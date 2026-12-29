@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import AdmZip from 'adm-zip'
 import { AttachmentService } from '../../src/lark/attachments.js'
+import { TaskPortPool } from '../../src/flows/task-ports.js'
 import { createFlows } from '../../src/flows/index.js'
 import { createCommandPort } from '../../src/flows/exec.js'
 import { FileMemoryPort } from '../../src/flows/memory-port.js'
@@ -217,6 +218,7 @@ async function createE2ESandbox(options: E2EOptions) {
 
   const attachmentsService = new AttachmentService(dataDir)
   const flows = createFlows({
+    taskPorts: new TaskPortPool(memory, [projectId], async () => false),
     runtime,
     memory,
     transcript,

@@ -89,7 +89,7 @@ import {
   readConflictResolutionFile,
   removeConflictResolutionFile,
 } from './conflict-resolution.js'
-import { allocateWebPort } from './port-alloc.js'
+import type { TaskPortPool } from './task-ports.js'
 import { type GateResultSummary, type GateRunInput } from './gate.js'
 import type { FileChangeStat } from '../git/index.js'
 import type { MemoryOp, SourceRef } from '../memory/index.js'
@@ -204,7 +204,7 @@ export interface InboundDeps {
    *
    * 返回被杀掉的 PID；空数组 = 端口上本来就没有进程。缺省 = 停止服务未接入。
    */
-  killServicePort?: (port: number) => Promise<number[]>
+  killServicePort?: (port: number, worktree: string) => Promise<number[]>
   /**
    * 被权限闸门挡下的建单意图（重试卡片用它接着原来的请求开工）。
    *
@@ -219,12 +219,7 @@ export interface InboundDeps {
    */
   onTaskStarted?: () => void
   now: () => string
-  /**
-   * 网页端口分配（缺省 `flows/port-alloc.ts` 的真实探测）。
-   *
-   * 单独给出注入点：真实探测会 `net.connect` 本机端口，离线测试不能依赖机器状态。
-   */
-  allocatePort?: (taken: readonly number[]) => Promise<number | undefined>
+  taskPorts: Pick<TaskPortPool, 'assign'>
   /** 产物回传（每棒结束、结单时调用）。 */
   deliverArtifacts?: (input: {
     projectId: string
@@ -1672,7 +1667,7 @@ async function recallRoundMessages(
  * 端口只认章程里的 `web_port`（与建卡、结单回收同一真源），不从消息里猜。
  */
 async function stopRoundService(
-  deps: Pick<InboundDeps, 'memory' | 'killServicePort'>,
+  deps: Pick<InboundDeps, 'memory' | 'killServicePort' | 'worktreePathFor'>,
   projectId: string,
   taskId: string,
   serviceCards: number,
@@ -1688,7 +1683,7 @@ async function stopRoundService(
     return `服务启动卡已撤回，但停止服务未接入（端口 ${port} 可能仍在运行）。`
   }
   try {
-    const pids = await kill(port)
+    const pids = await kill(port, deps.worktreePathFor(projectId, taskId))
     return pids.length > 0
       ? `已停掉本轮启动的服务（端口 ${port}，进程 ${pids.join('、')}）。`
       : `服务启动卡已撤回；端口 ${port} 上本来就没有正在运行的进程。`
@@ -2022,20 +2017,6 @@ async function createTask(
   // 空 service.json 同理：工人有东西可覆盖，「空」= 本棒没有可运行的端口服务
   await writeEmptyServiceFile(deps.worktreePathFor(msg.projectId, taskId))
 
-  // 网页端口在建单时分配（零 LLM）：排除其他活跃任务已登记的端口与真在监听的端口，
-  // 工人按它监听，用户在飞书里点 127.0.0.1:<port>。池子满了就不注入，任务照常跑。
-  const activeTasks = await deps.memory.listActive('L1', msg.projectId, 'active-tasks')
-  const takenPorts = activeTasks
-    .map((entry) => entry.extra['web_port'])
-    .filter((port): port is number => typeof port === 'number')
-  const webPort = deps.allocatePort
-    ? await deps
-        .allocatePort(takenPorts)
-        .catch(reportFailure(deps, msg, taskId, '建单时分配网页端口'))
-    : await allocateWebPort({ taken: takenPorts }).catch(
-        reportFailure(deps, msg, taskId, '建单时分配网页端口'),
-      )
-
   await deps.runtime
     .restart(msg.projectId, `worker:${msg.projectId}/${taskId}`)
     .catch(reportFailure(deps, msg, taskId, '建单时重启工人运行时'))
@@ -2055,7 +2036,7 @@ async function createTask(
   // 初始化任务的当前角色必须与项目已有 workflow 的入口一致：写死 `worker` 会让
   // planner 沿用它、而 workflow 里没有这个角色，整条消息被交接校验拒绝。
   const workflowEntryAgent = entryAgentOf(parseWorkflow(existingWorkflow))
-  const createOps = buildCreateTaskOps({
+  const createInput = {
     projectId: msg.projectId,
     taskId,
     topicId: topic.topicId,
@@ -2073,8 +2054,8 @@ async function createTask(
     ...(msg.userId ? { initiatorUserId: msg.userId } : {}),
     ...(bootstrap ? { bootstrap: true } : {}),
     ...(options.workflowOverride ? { workflowOverride: options.workflowOverride } : {}),
-    ...(webPort !== undefined ? { webPort } : {}),
-  })
+  }
+  const workflowOps: MemoryOp[] = []
 
   // 初始化占位不能带进普通任务：否则「本棒产出要求」会一直是初始化剧本，
   // 审计也照剧本判。同 key `supersede`，历史留档。
@@ -2082,7 +2063,7 @@ async function createTask(
   if (!bootstrap && !options.workflowOverride) {
     for (const entry of existingWorkflow) {
       if (entry.status === 'active' && isBootstrapPlaceholderWorkflow(entry)) {
-        createOps.push(
+        workflowOps.push(
           buildUniversalDefaultWorkflowOp({
             entryKey: entry.entryKey,
             sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
@@ -2099,7 +2080,7 @@ async function createTask(
         isBootstrapPlaceholderWorkflow(entry) &&
         entry.extra['expected_output'] !== BOOTSTRAP_SCRIPT
       ) {
-        createOps.push(
+        workflowOps.push(
           buildBootstrapWorkflowOp({
             entryKey: entry.entryKey,
             sourceRef: sourceRef(msg.projectId, taskId, userTurn.turnSeq, userTurn.createdAt),
@@ -2109,12 +2090,15 @@ async function createTask(
     }
   }
 
-  await deps.commitOps(msg.projectId, taskId, createOps)
+  await deps.taskPorts.assign(async (webPort) => {
+    const createOps = buildCreateTaskOps({ ...createInput, webPort })
+    await deps.commitOps(msg.projectId, taskId, [...createOps, ...workflowOps])
+  })
 
   // 门禁不在建单时设定：由工人每轮在 `gates.json` 里提出、代码机械校验（`syncGatesForRound`）。
   // 初始化任务天然没有门禁（`gates.json` 是空的），无需特殊分支。
   // 初始化第一轮保留引导前缀并附上用户原话，让工人能看见用户的真实诉求与语气、结合用户画像灵活沟通。
-  // 用户原话已在上面（`createOps` 前）逐字落成 `user` 轮次，这里不再重复记。
+  // 用户原话已在上面（建单前）逐字落成 `user` 轮次，这里不再重复记。
   //
   // 排队跑：建单后第一棒若绕过 `director`，用户紧接着发的第二条消息会经 `director`
   // 立刻开跑，两轮同时打同一个工人会话 —— 串行保证被直接绕过。

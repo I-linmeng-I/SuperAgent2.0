@@ -70,7 +70,8 @@ import type {
 } from './harness/types.js'
 import { resetGatesFile } from './flows/gates-file.js'
 import { createPendingCreateStore } from './flows/pending-create.js'
-import { killPortOwner } from './flows/port-alloc.js'
+import { killTaskPortOwner, taskOwnsPort } from './flows/port-alloc.js'
+import { TaskPortPool } from './flows/task-ports.js'
 import { extractCharterUpdate } from './flows/charter-sync.js'
 import { createDeadWorktreeSweeper } from './flows/worktree-sweep.js'
 import type { GitPort, MemoryPort } from './flows/ports.js'
@@ -899,7 +900,15 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       : {}),
   })
 
+  const worktreePathFor = (projectId: string, taskId: string) =>
+    join(dataDir, '..', '.worktrees', projectId, taskId)
+  const taskPorts = new TaskPortPool(multiMemory, [...runtimes.keys()])
+  await taskPorts.repairDuplicates((port, projectId, taskId) =>
+    taskOwnsPort(port, worktreePathFor(projectId, taskId)),
+  )
+
   const flows = createFlows({
+    taskPorts,
     runtime: multiRuntime,
     memory: multiMemory,
     transcript,
@@ -916,8 +925,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
     loadSnapshot,
     progress,
     chatCompletion,
-    worktreePathFor: (projectId, taskId) =>
-      join(dataDir, '..', '.worktrees', projectId, taskId),
+    worktreePathFor,
     removeTaskDir: async (projectId, taskId) => {
       // 先关 raw_turn.db：句柄还在时 Windows 上 `rm` 报 EBUSY（SQLite 不共享 DELETE）。
       transcript.closeTask(projectId, taskId)
@@ -980,7 +988,7 @@ export async function start(dataDirInput: string = DATA_DIR): Promise<StartResul
       recallTaskMessages: (input) => lark.recallTaskMessages(input),
     },
     // `/undo` 撤回服务启动卡时停掉任务端口上的进程（与结单回收同一实现）
-    killServicePort: (port) => killPortOwner(port),
+    killServicePort: killTaskPortOwner,
     // 被权限闸门挡下的建单意图（权限卡「重试」要接着原来的请求开工）
     pendingCreate: createPendingCreateStore((projectId) =>
       join(dataDir, 'projects', projectId, 'pending-create.json'),

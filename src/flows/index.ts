@@ -40,7 +40,7 @@ import {
   type SettleTaskResult,
 } from './settle.js'
 import type { MergeDecisionDeps } from './merge-decision.js'
-import { killPortOwner } from './port-alloc.js'
+import { killTaskPortOwner } from './port-alloc.js'
 import {
   handleRetryCardAction,
   reportRetryableFailure,
@@ -53,6 +53,7 @@ import { handleServiceCardAction, type ServiceCardOutcome } from './service-acti
 import type { WatermarkStore } from './watermark-file.js'
 
 export interface FlowsOptions {
+  taskPorts: InboundDeps['taskPorts']
   runtime: AgentRuntimePort
   memory: MemoryPort
   transcript: TranscriptPort
@@ -263,6 +264,7 @@ export function createFlows(options: FlowsOptions): Flows {
       }
 
   const deps: InboundDeps = {
+    taskPorts: options.taskPorts,
     runtime: options.runtime,
     memory: options.memory,
     transcript: options.transcript,
@@ -345,16 +347,15 @@ export function createFlows(options: FlowsOptions): Flows {
       await options.runtime.release(`worker:${projectId}/${taskId}`)
       await options.runtime.release(`review:${projectId}/${taskId}`)
       await options.runtime.release(`charter:${projectId}/${taskId}`)
-      /*
-       * 会话断开杀不到工人用 shell 工具起的 dev server（detach 的孙进程），而它的
-       * cwd 就是 worktree。按建单时写进章程的 `web_port` 杀掉监听者 —— 端口回收
-       * 只覆盖网页任务，其余后台进程交给 `removeWorktree` 退避重试后降级告警。
-       */
+      // 后台服务可能在会话断开后继续运行，只回收属于本任务的监听进程。
       const port = await options.memory
         .readCharter(projectId, taskId)
         .then((charter) => charter?.web_port)
         .catch(() => undefined)
-      if (typeof port === 'number') await killPortOwner(port).catch(() => undefined)
+      if (typeof port === 'number') {
+        await killTaskPortOwner(port, options.worktreePathFor(projectId, taskId))
+          .catch((error) => console.warn('[task-port]', error))
+      }
     },
           ...(options.resetGatesFile ? { resetGatesFile: options.resetGatesFile } : {}),
           ...(options.removeTaskDir ? { removeTaskDir: options.removeTaskDir } : {}),

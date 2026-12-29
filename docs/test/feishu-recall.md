@@ -27,7 +27,7 @@
 | `tests/harness/codex/session-and-client.test.ts` | CODEX-ABORT | `abort()` 后 `send()` 统一以 `aborted` 结束：子进程 SIGTERM 退出或事件流提前正常收尾都归一为 `aborted`（全 harness 一致） | 已验证 |
 | `tests/harness/zcode/transport-and-session.test.ts` | ZCODE-ABORT | `abort()` 立即 reject 在跑的 `activeTurn` 并发送 `session/stop`，`send()` 以 `aborted` 结束（全 harness 一致） | 已验证 |
 
-> 真实杀进程能力沿用 `tests/flows/port-alloc.test.ts` 的 PORT-05（真实子进程 TCP / UDP，`killPortOwner` 命中并回收）；本刀新增的是「`/undo` 在 `serviceCards > 0` 时按章程 `web_port` 调它」。
+> `/undo` 在 `serviceCards > 0` 时传入章程端口和工作目录。跨项目归属校验和进程回收证据见 [任务端口测试](task-ports.md)。
 
 运行：
 
