@@ -130,7 +130,7 @@ function repairPrompt(files: readonly string[]): string {
     '当前任务 worktree 正在合入最新基线，合并冲突必须在这一轮内解决。',
     `冲突文件：${files.join('、') || '请用 git status 查看'}。`,
     '请保留任务已有产出与基线新改动，逐个解决冲突并完成必要的代码调整。',
-    '解决后必须执行 git add -A 标记冲突已解决；不要提交 commit，不要回退任务成果，不要扩大任务范围。',
+    '只修改冲突内容并验证结果，暂存和提交由编排层负责。不要执行 git add、commit 或中止合并，不要回退任务成果，不要扩大任务范围。无法确定取舍时保留冲突标记并说明原因。',
     '请重新生成或更新 gates.json，并在 conflict-resolution.md 说明冲突取舍。',
     '完成后给出解决摘要；编排层会重新读取 gates.json、执行门禁并提交。',
   ].join('\n')
@@ -414,7 +414,7 @@ export function createSettleTask(
 
         // 先落盘再对齐基线：worktree 有未提交或未跟踪文件时 `git merge` 会拒绝
         // （"would be overwritten by merge"）。以前这里直接抛错，用户只看到「操作失败」。
-        await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage)
+        await deps.git.commitWorktree(input.projectId, input.taskId, commitMessage, { deferPendingMerge: true })
 
         const baseBranch = deps.baseBranchFor(input.projectId)
         /**
@@ -427,11 +427,12 @@ export function createSettleTask(
         const alignWithBase = async (
           fallbackFiles: readonly string[],
         ): Promise<SettleTaskResult | undefined> => {
-          const merge = async () => {
+          const merge = async (...repair: [repairedFiles?: readonly string[]]) => {
             const result = await deps.git.mergeBaseIntoWorktree(
               input.projectId,
               input.taskId,
               baseBranch,
+              ...repair,
             )
             if (typeof result.remoteUnpulled === 'number' && result.remoteUnpulled > remoteUnpulled) {
               remoteUnpulled = result.remoteUnpulled
@@ -459,10 +460,10 @@ export function createSettleTask(
             aligned.files.length > 0 ? aligned.files : fallbackFiles,
           )
           if (repair) return repair
-          const remerged = await merge()
+          const remerged = await merge(aligned.files)
           if (remerged.status === 'conflict') {
             return failed(
-              `一轮修复后仍有冲突（${remerged.files.join('、') || '未列出文件'}），未提交、未发卡。`,
+              `一轮修复后仍有冲突（${remerged.files.join('、') || '未列出文件'}）。${remerged.reason ?? ''}已保留现场，未提交、未发卡。`,
             )
           }
           if (remerged.status === 'worktree-dirty') {
