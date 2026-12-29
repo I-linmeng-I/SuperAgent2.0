@@ -82,6 +82,8 @@ describe('codex 选项翻译与隔离 home', () => {
       'coding-agent',
     )
     expect(workerWrite.threadOptions.sandboxMode).toBe('workspace-write')
+    expect(workerWrite.threadOptions.networkAccessEnabled).toBe(true)
+    expect(workerWrite.threadOptions.webSearchMode).toBe('live')
 
     const workerReadonly = buildCodexSessionConfig(
       { workingDirectory: process.cwd(), permissionMode: 'manual' },
@@ -89,6 +91,7 @@ describe('codex 选项翻译与隔离 home', () => {
       'coding-agent',
     )
     expect(workerReadonly.threadOptions.sandboxMode).toBe('read-only')
+    expect(workerReadonly.threadOptions.networkAccessEnabled).toBe(false)
   })
 
   it('BYOK 下注册自定义 provider 并关闭远程压缩；无 apiKey（ChatGPT 账号态）不注入 config', () => {

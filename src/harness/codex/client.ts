@@ -12,6 +12,7 @@ import { readdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { Codex, type CodexOptions, type ThreadOptions } from '@openai/codex-sdk'
+import { tmpdir } from 'node:os'
 
 import {
   type HarnessClient,
@@ -192,6 +193,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
   }
 
   const createSdk = async (config: {
+    threadOptions: ThreadOptions
     baseUrl?: string
     apiKey?: string
     sdkConfig?: CodexSdkConfig
@@ -199,6 +201,10 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     const launch = resolveLaunch()
     const home = await prepareCodexHome(codexHome, options.homeOptions)
     const env = buildCodexEnv(home, options.baseEnv)
+    if (config.threadOptions.sandboxMode === 'workspace-write' &&
+        !Object.keys(env).some(key => key.toLowerCase() === 'npm_config_cache')) {
+      env.npm_config_cache = join(tmpdir(), 'superagent-codex-npm')
+    }
 
     const sdkOptions: CodexOptions = {
       codexPathOverride: launch.codexPath,
