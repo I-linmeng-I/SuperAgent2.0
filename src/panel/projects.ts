@@ -27,14 +27,14 @@ import {
 import { maskSecret } from './settings.js'
 
 /** 支持的 harness 白名单 */
-export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex', 'antigravity']
+export const PANEL_HARNESSES: readonly HarnessKind[] = ['copilot', 'zcode', 'codex', 'antigravity', 'dsh']
 
 /** Antigravity 只允许软件订阅：自定义模型在 Antigravity 内添加到订阅模型列表，不允许自带运营商 / API key。 */
 export const ANTIGRAVITY_SUBSCRIPTION_ONLY_MESSAGE =
   `选择 Antigravity 时只能使用「${SOFTWARE_SUBSCRIPTION_PROVIDER}」：自定义模型请在 Antigravity 内添加到订阅模型列表，不支持配置运营商 / API key`
 
 function asHarnessKind(value: unknown, fallback: HarnessKind): HarnessKind {
-  if (value === 'copilot' || value === 'zcode' || value === 'codex' || value === 'antigravity') {
+  if (value === 'copilot' || value === 'zcode' || value === 'codex' || value === 'antigravity' || value === 'dsh') {
     return value
   }
   return fallback
@@ -334,6 +334,7 @@ async function readGlobalContext(
       codex: codexModels,
       // Antigravity 只走软件订阅（模型按 `agy models` 动态拉取），没有 BYOK 登记模型
       antigravity: [],
+      dsh: typedModels.filter(model => !model.providerType || model.providerType === 'openai').map(model => model.id),
     },
   }
 }
@@ -431,7 +432,7 @@ export async function findProjectUsingName(
 
 function normalizeHarness(value: unknown, fallback: HarnessKind = 'copilot'): HarnessKind {
   if (value === undefined || value === null || value === '') return fallback
-  if (value !== 'copilot' && value !== 'zcode' && value !== 'codex' && value !== 'antigravity') {
+  if (value !== 'copilot' && value !== 'zcode' && value !== 'codex' && value !== 'antigravity' && value !== 'dsh') {
     throw new ProjectEditError('invalid', `harness 只能是 ${PANEL_HARNESSES.join(' / ')}`)
   }
   return value
@@ -674,6 +675,9 @@ export async function saveProjectEdit(
         entry.provider = provider
       }
 
+      if (effectiveHarness === 'dsh' && isSoftwareSubscriptionProvider(String(entry.provider))) {
+        throw new ProjectEditError('invalid', 'DSH 需要自定义服务商')
+      }
       if (effectiveHarness === 'antigravity') {
         // 切到 Antigravity / 历史残留 BYOK provider：一律落回软件订阅（不保留用户运营商 / API key 指向）
         entry.provider = SOFTWARE_SUBSCRIPTION_PROVIDER
@@ -814,7 +818,7 @@ export async function readProjectCreateDefaults(dataDir: string): Promise<Projec
       ...registry.providers.filter(isProviderName),
     ],
     availableModels: all,
-    availableModelsByHarness: { copilot: all, zcode, codex, antigravity: [] },
+    availableModelsByHarness: { copilot: all, zcode, codex, antigravity: [], dsh: registry.models.filter(model => !model.providerType || model.providerType === 'openai').map(model => model.id) },
     modelEntries: registry.models.map((model) => ({
       id: model.id,
       provider: model.provider,
@@ -924,6 +928,9 @@ export async function createProjectConfig(
       modelId = fallbackModel
     }
 
+    if (roleHarness === 'dsh' && isSoftwareSubscriptionProvider(provider)) {
+      throw new ProjectEditError('invalid', 'DSH 需要自定义服务商')
+    }
     if (!modelId || (modelId === 'auto' && roleHarness !== 'copilot')) {
       throw new ProjectEditError(
         'invalid',

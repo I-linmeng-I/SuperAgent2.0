@@ -12,6 +12,7 @@ import { readdir, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import { Codex, type CodexOptions, type ThreadOptions } from '@openai/codex-sdk'
+import { tmpdir } from 'node:os'
 
 import {
   type HarnessClient,
@@ -176,22 +177,23 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
    * 取不到就当作「窗口未知」——会话照建，只是不上报上下文余量（绝不估算）。
    */
   let modelWindows: Map<string, number> | undefined
-  const contextWindowFor = async (model: string | undefined): Promise<number | undefined> => {
-    if (!model) return undefined
-    if (modelWindows === undefined) {
-      try {
-        const raw = await (options.execModels ?? execDebugModels)(resolveLaunch().codexPath)
-        const parsed = parseCodexModelWindows(raw)
-        if (parsed.size > 0) modelWindows = parsed
-        return parsed.get(model)
-      } catch {
-        return undefined
-      }
+  let loadingWindows: Promise<void> | undefined
+  const contextWindowFor = (model: string | undefined) => {
+    if (model && !modelWindows) {
+      loadingWindows ??= Promise.resolve()
+        .then(() => (options.execModels ?? execDebugModels)(resolveLaunch().codexPath))
+        .then(raw => {
+          const parsed = parseCodexModelWindows(raw)
+          if (parsed.size > 0) modelWindows = parsed
+        })
+        .catch(() => undefined)
+        .finally(() => { loadingWindows = undefined })
     }
-    return modelWindows.get(model)
+    return () => model ? modelWindows?.get(model) : undefined
   }
 
   const createSdk = async (config: {
+    threadOptions: ThreadOptions
     baseUrl?: string
     apiKey?: string
     sdkConfig?: CodexSdkConfig
@@ -199,6 +201,10 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
     const launch = resolveLaunch()
     const home = await prepareCodexHome(codexHome, options.homeOptions)
     const env = buildCodexEnv(home, options.baseEnv)
+    if (config.threadOptions.sandboxMode === 'workspace-write' &&
+        !Object.keys(env).some(key => key.toLowerCase() === 'npm_config_cache')) {
+      env.npm_config_cache = join(tmpdir(), 'superagent-codex-npm')
+    }
 
     const sdkOptions: CodexOptions = {
       codexPathOverride: launch.codexPath,
@@ -228,7 +234,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
       try {
         const compiled = buildCodexSessionConfig(spec, inference, mode)
         const contextLength =
-          compiled.contextLength ?? (await contextWindowFor(compiled.threadOptions.model))
+          compiled.contextLength ?? contextWindowFor(compiled.threadOptions.model)
         const sdk = await createSdk(compiled)
         const thread = sdk.startThread(compiled.threadOptions)
         const handle = wrapCodexSession({
@@ -262,7 +268,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
       try {
         const compiled = buildCodexSessionConfig(spec, inference, mode)
         const contextLength =
-          compiled.contextLength ?? (await contextWindowFor(compiled.threadOptions.model))
+          compiled.contextLength ?? contextWindowFor(compiled.threadOptions.model)
         const sdk = await createSdk(compiled)
         const thread = sdk.resumeThread(sessionId, compiled.threadOptions)
         const handle = wrapCodexSession({

@@ -1175,12 +1175,12 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         harness !== 'copilot' &&
         harness !== 'zcode' &&
         harness !== 'codex' &&
-        harness !== 'antigravity'
+        harness !== 'antigravity' && harness !== 'dsh'
       ) {
         sendJson(res, 400, {
           ok: false,
           error: 'invalid_harness',
-          message: 'harness 只能是 copilot、zcode、codex 或 antigravity',
+          message: 'harness 只能是 copilot、zcode、codex、antigravity 或 dsh',
           models: [],
         })
         return
@@ -1301,12 +1301,12 @@ export async function startPanelServer(options: PanelServerOptions): Promise<Pan
         harness !== 'copilot' &&
         harness !== 'zcode' &&
         harness !== 'codex' &&
-        harness !== 'antigravity'
+        harness !== 'antigravity' && harness !== 'dsh'
       ) {
         sendJson(res, 400, {
           ok: false,
           error: 'invalid_harness',
-          message: 'harness 只能是 copilot、zcode、codex 或 antigravity',
+          message: 'harness 只能是 copilot、zcode、codex、antigravity 或 dsh',
         })
         return
       }

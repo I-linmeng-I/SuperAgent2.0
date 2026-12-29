@@ -47,13 +47,17 @@ describe('codex 选项翻译与隔离 home', () => {
     expect(isProviderSupportedByCodex('google')).toBe(false)
   })
 
-  it('思考强度映射：none 省略，合法档位透传，max 映射到 xhigh', () => {
+  it('思考强度映射：none 省略，统一上调一档，max 封顶', () => {
     expect(mapCodexReasoningEffort(undefined)).toBeUndefined()
     expect(mapCodexReasoningEffort('none')).toBeUndefined()
-    expect(mapCodexReasoningEffort('minimal')).toBe('minimal')
-    expect(mapCodexReasoningEffort('low')).toBe('low')
-    expect(mapCodexReasoningEffort('high')).toBe('high')
-    expect(mapCodexReasoningEffort('max')).toBe('xhigh')
+    expect(mapCodexReasoningEffort('minimal')).toBe('low')
+    expect(mapCodexReasoningEffort('minimum')).toBe('low')
+    expect(mapCodexReasoningEffort('low')).toBe('medium')
+    expect(mapCodexReasoningEffort('medium')).toBe('high')
+    expect(mapCodexReasoningEffort('mid')).toBe('high')
+    expect(mapCodexReasoningEffort('high')).toBe('xhigh')
+    expect(mapCodexReasoningEffort('xhigh')).toBe('max')
+    expect(mapCodexReasoningEffort('max')).toBe('max')
   })
 
   it('Manager(empty) 强制 read-only + never 审批 + 禁网；Worker(coding-agent) 按 allow-all 开 workspace-write', () => {
@@ -67,7 +71,7 @@ describe('codex 选项翻译与隔离 home', () => {
     expect(mgr.threadOptions.networkAccessEnabled).toBe(false)
     expect(mgr.threadOptions.webSearchMode).toBe('disabled')
     expect(mgr.threadOptions.model).toBe('gpt-6-luna')
-    expect(mgr.threadOptions.modelReasoningEffort).toBe('medium')
+    expect(mgr.threadOptions.modelReasoningEffort).toBe('high')
     expect(mgr.baseUrl).toBe('https://oa.test/v1')
     expect(mgr.apiKey).toBe('sk-test')
     expect(mgr.contextLength).toBe(128_000)
@@ -78,6 +82,8 @@ describe('codex 选项翻译与隔离 home', () => {
       'coding-agent',
     )
     expect(workerWrite.threadOptions.sandboxMode).toBe('workspace-write')
+    expect(workerWrite.threadOptions.networkAccessEnabled).toBe(true)
+    expect(workerWrite.threadOptions.webSearchMode).toBe('live')
 
     const workerReadonly = buildCodexSessionConfig(
       { workingDirectory: process.cwd(), permissionMode: 'manual' },
@@ -85,6 +91,7 @@ describe('codex 选项翻译与隔离 home', () => {
       'coding-agent',
     )
     expect(workerReadonly.threadOptions.sandboxMode).toBe('read-only')
+    expect(workerReadonly.threadOptions.networkAccessEnabled).toBe(false)
   })
 
   it('BYOK 下注册自定义 provider 并关闭远程压缩；无 apiKey（ChatGPT 账号态）不注入 config', () => {
@@ -110,6 +117,15 @@ describe('codex 选项翻译与隔离 home', () => {
     const account = buildCodexSessionConfig({}, accountInference, 'empty')
     expect(account.baseUrl).toBeUndefined()
     expect(account.sdkConfig).toBeUndefined()
+    for (const inference of [openaiInference, accountInference]) {
+      const manager = buildCodexSessionConfig({ availableTools: [] }, inference, 'empty')
+      expect(manager.sdkConfig).toMatchObject({
+        project_doc_max_bytes: 0,
+        features: { shell_tool: false, unified_exec: false, multi_agent: false, goals: false, apps: false, plugins: false },
+      })
+      const worker = buildCodexSessionConfig({}, inference, 'coding-agent')
+      expect(worker.sdkConfig?.features).toBeUndefined()
+    }
   })
 
   it('不支持的 provider 协议立即报 invalid-options', () => {
@@ -137,7 +153,7 @@ describe('codex 选项翻译与隔离 home', () => {
       'coding-agent',
     )
     expect(compiled.threadOptions.model).toBe('gpt-6-luna')
-    expect(compiled.threadOptions.modelReasoningEffort).toBe('high')
+    expect(compiled.threadOptions.modelReasoningEffort).toBe('xhigh')
     expect(compiled.threadOptions.sandboxMode).toBe('workspace-write')
     expect(compiled.baseUrl).toBeUndefined()
     expect(compiled.apiKey).toBeUndefined()

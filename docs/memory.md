@@ -514,6 +514,8 @@ export interface MemoryOpBatch {
 
 一次调用完成「读增量 → 逐条判决 → 翻译成 op → 单事务落库 → 推进水位」。
 
+驳回在同一写队列中等待在途作业完成，取消排队归纳、结单和启动批次中尚未开始的目标任务。带引用迁移的整桶合并不降级为逐条提交；整批被拒时不迁移引用、不清理原条目。
+
 - 每轮 `add` 上限 `maxAddsPerCall`（默认 **10**），`merge` / `supersede` / `invalidate` 不占预算。
 - 冲突（`repeats` / `changes` / `ends`）**当场**解决，不让冲突条目先进库、下一轮再左右脑互搏。
 - 单条坏 op 走隔离丢弃，绝不把整批卡死（`commitWithIsolation`）。**水位另有一道门**：只有项目定位（`project-position`）已存在、或本批成功把它入库时才推进（`shouldAdvanceWatermark`）；否则水位停在原地，下一轮重跑补提。即「坏的丢掉、好的照进、定位没拿到就不往后走」（2026-12-27 需求变更，用户裁定）。

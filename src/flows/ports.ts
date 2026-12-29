@@ -94,17 +94,18 @@ export type MergeCommitResult =
 export type MergeBaseResult = (
   | Exclude<MergeProbe, { status: 'blocked' }>
   | { status: 'worktree-dirty'; files: string[]; detail: string }
-) & { remoteUnpulled?: number }
+) & { remoteUnpulled?: number; reason?: string }
 
 export interface GitPort {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
   /** 在 worktree 里提交本任务全部改动（预演合并前必须调，否则 task 分支为空） */
-  commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
+  commitWorktree(projectId: string, taskId: string, message: string, options?: { deferPendingMerge: boolean }): Promise<boolean>
   /** 把 base 合入任务 worktree；冲突时保留 MERGE_HEAD 与未合并文件，交给工人解决。 */
   mergeBaseIntoWorktree(
     projectId: string,
     taskId: string,
     baseBranch: string,
+    repairedFiles?: readonly string[],
   ): Promise<MergeBaseResult>
   /** 远端 base 上本地还没拉取的提交数（只 fetch 探测，不合并）；无 origin 返回 0 */
   remoteUnpulledCount(projectId: string, baseBranch: string): Promise<number>

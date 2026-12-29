@@ -276,7 +276,7 @@ interface TranscriptPort {
 
 **整条链路的 cache 命中率未验证**（实测结论仅覆盖「system 不变 / 变 1 字符」这两个受控对比，未在生产装配下测过）。
 
-**codex / zcode 不等价**：两者没有 system 通道，只能退化为「新建会话首轮把正文拼进 prompt」（`src/harness/codex/session.ts` / `src/harness/zcode/session.ts`）。续接时历史已含正文，再拼即重复，所以用「是否 resume」反推是否是新会话。
+**codex / zcode 不等价**：Codex 每轮在用户消息前拼入会话角色正文，恢复会话也一样。指定结构化输出时，同一份 JSON Schema 传给 SDK 并附到当轮消息末尾。ZCode 仍只在新建会话首轮拼入角色正文。
 
 **首段（`[交接上下文 · 代码拼装]`）有 `dispatch` / `audit` 两种口径**（`handoff.ts` 的 `headerLines(input)`）。原因是这条路径上曾经有过五次同源故障（`t-mxhnfnhg-001`、`t-mxisd68e-002`、`t-mxjez2nq-001`、`t-mxkgepge-001`、`AUD-PICK-01`）：判定轮给 planner 的 prompt 开头写的是「正常流转：`worker → worker`」——`fromAgent`/`toAgent` 都取自「当前动手的角色」，而判定轮里那个角色本身就是工人。planner 读到「动手的是 worker」，就把自己当成工人，于是判 `PASS + 正常流转 + to_agent=worker`、`reason` 写成「开始审计本轮产出，先核实仓库与协作约定」这类自己的工序。
 
@@ -841,8 +841,8 @@ interface TranscriptPort {
 | -------------------------- | ------------------------------------ | ----------------------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
 | `workingDirectory`       | `data/projects`                    | `data/projects/<pid>/<tid>` | `.worktrees/<pid>/<tid>`                   | §1.3                                                                      |
 | client `mode`            | `empty`                            | `empty`                     | `coding-agent`                             | §2.3                                                                      |
-| `availableTools`         | `project.json models.router.tools` | 同 `planner`                | 空或含 `*` → **省略**；否则传该清单 | §2.3 语义相反                                                             |
-| `enableConfigDiscovery`  | `true`                             | `true`                      | `true`                                     | MCP 全开、hooks 可生效                                                     |
+| `availableTools`         | 固定 `[]` | 固定 `[]` | 空或含 `*` → **省略**；否则传该清单 | router、planner、memory 均忽略项目工具清单；Codex 通过特性开关禁用操作工具，仍可能声明仅计划模式可用的 `request_user_input` |
+| `enableConfigDiscovery`  | `false` | `false` | `true` | 只有工人开启配置发现 |
 | `skipCustomInstructions` | **`true`（显式）**           | **`true`（显式）**    | `false`                                    | §1.3 硬约束                                                               |
 | `permissionMode`         | **`allow-all`**              | **`allow-all`**       | **`allow-all`**                      | §10.2（四个角色都是 headless）                                            |
 | `trackFileChanges`       | `false`                            | `false`                     | **`true`**                           | `/undo` 的 `conversation-and-files` 依赖它，且**必须从首轮开启** |
@@ -924,7 +924,7 @@ flowchart LR
 为什么不是 `planner` 定命令（三条硬约束，缺一条结论就不成立）：
 
 1. `planner` 的 cwd 是 `data/projects/<pid>/<tid>`（`flows/spec.ts`），**不在仓库里**；
-2. 它的 `availableTools` 恒为 `project.json` 里配的 `[]` ⇒ 读不了 `package.json`；
+2. 它的 `availableTools` 固定为 `[]`，不受项目配置影响 ⇒ 读不了 `package.json`；
 3. 交接包里只有任务标题、200 字 `body`、`confirmed_facts`、`non_goals`。
 
 所以它写出的命令必然是「`npm test`」这类**通用字面猜测**。而**工人**的 cwd 就是 worktree、工具全开 —— 它能读 `package.json`、能看目录结构，本来就知道「本仓库什么命令是真的」。
@@ -953,6 +953,8 @@ flowchart LR
 | 同一轮审计     | 代码 → planner | 代码跑门禁取 `exitCode`；`planner` 只读 `gate_result`         |
 | 提议合并前     | 代码（零 LLM）  | 删掉 `gates.json`，再 `git add -A` 提交（否则会被带进任务分支） |
 | 合并被打回     | 代码（零 LLM）  | 重建空 `gates.json`，把门禁重新交还工人                           |
+
+冲突修复时，所有执行层的工人只修改文件、验证并记录取舍。编排层在任务工作区复查原冲突清单：只有双方均为普通文件、`AUTO_MERGE` 留有标准文本冲突标记、当前文件非空且无二进制内容或残留标记时，才整批按路径暂存并复查索引。无法确认时保留现场并说明原因。重新结算遇到未完成的合并时，先进入修复流程，最终提交仍拒绝未解决的索引条目。
 
 机械校验（`flows/gates-file.ts`，**只防呆，不猜语义**）：
 

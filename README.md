@@ -99,7 +99,7 @@ SuperAgent 的汇报卡片把顺序固定下来了：
 | **能不能拦住糊弄** | 76 道真实考题（含伪造日志、嘴上完成、越权放行、真实事故复刻） | **76/76 通过**（验收 51/51、章程 4/4、记忆 21/21；逐题见 [docs/test/audit-handoff.md](docs/test/audit-handoff.md)） |
 | **会不会冤枉好人** | 51 道验收题里混了 21 道「就该放行」的正向对照（风格不同、术语偏多、主动来问一句） | **21/21 全部放行，零误杀** |
 | **记忆靠不靠谱** | 40 条离线用例（`tests/memory` + `tests/agents/memory-agent.test.ts`）+ 21 道真实模型评测 + 6 道跨层语言冲突评测（`tests/live/memory-language-override-eval.ts`） | **40/40** 离线通过；真实模型 **21/21** 通过；跨层冲突 6 道：补提示词后 5/6，`R3` 补齐 `systemPrompt` 装配后单项复跑 PASS（其余 5 条补齐后未重跑，见 [docs/test/memory.md](docs/test/memory.md) §六） |
-| **整套系统稳不稳** | 184 个测试文件、1843 条离线用例，覆盖违规打回→改对、门禁失败→修复、越级被拒、偏离重开、附件隔离、死 worktree 清扫等跨层回归；另有一组 Antigravity 真实 CLI 联调（`tests/live/antigravity-live.test.ts`） | 上次全量 1830 条通过、1 条失败、2 条跳过。本次新增 10 条，定向验证及 Windows 权限限制见[任务端口测试](docs/test/task-ports.md)，全量未重跑 |
+| **整套系统稳不稳** | 184 个测试文件、1844 条离线用例，覆盖违规打回→改对、门禁失败→修复、越级被拒、偏离重开、附件隔离、死 worktree 清扫等跨层回归；另有 Antigravity 真实 CLI 联调（`tests/live/antigravity-live.test.ts`）和 [DSH 真机回退验证](docs/test/dsh-probe.md) | 上次全量 **1830 条通过**、2 条跳过、1 条失败（本机已装 `agy`，导致 Antigravity 定位用例失败）。新增的 1 条[附件交接卡用例](docs/test/handoff-attachments.md)已单独验证通过。新增的 10 条端口用例见[任务端口测试](docs/test/task-ports.md)，含定向验证结果和 Windows 权限限制。合并后未重跑全量。 |
 | **省不省钱** | 同一段长对话，命中缓存 vs 未命中缓存（按编写时模型定价） | **输入价格差 50 倍** |
 
 ### 3. 它记得你，但只记 AI 自己查不到的东西

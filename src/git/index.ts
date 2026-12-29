@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { existsSync, readFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { lstat, readFile, rm } from 'node:fs/promises'
 import { join, resolve, isAbsolute } from 'node:path'
 
 import { HarnessError } from '../domain/errors.js'
@@ -324,7 +324,7 @@ function isMissingWorktree(stderr: string): boolean {
 /** worktree 内提交全部改动；无改动时返回 false（不是错误） */
 export async function commitWorktree(
   runner: GitRunner,
-  input: { worktree: string; message: string },
+  input: { worktree: string; message: string; deferPendingMerge?: boolean },
 ): Promise<boolean> {
   // 必须在 git add 之前检查：add -A 会把冲突标记一并暂存，随后 ls-files -u 就变空了。
   const beforeAdd = await runner(['ls-files', '-u'], { cwd: input.worktree })
@@ -332,6 +332,10 @@ export async function commitWorktree(
     throw new HarnessError('runtime', `git conflict check failed: ${beforeAdd.stderr.trim()}`)
   }
   if (beforeAdd.stdout.trim()) {
+    if (input.deferPendingMerge) {
+      const pending = await runner(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: input.worktree })
+      if (pending.code === 0) return false
+    }
     throw new HarnessError('runtime', 'worktree still has unresolved merge conflicts')
   }
   const added = await runner(['add', '-A'], { cwd: input.worktree })
@@ -530,11 +534,33 @@ async function conflictOutcome(runner: GitRunner, cwd: string): Promise<string[]
 }
 
 async function unmergedFiles(runner: GitRunner, cwd: string): Promise<string[]> {
-  const result = await runner(['diff', '--name-only', '--diff-filter=U'], { cwd })
-  return result.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+  const result = await runner(['diff', '--name-only', '--diff-filter=U', '-z'], { cwd })
+  if (result.code !== 0) throw new HarnessError('runtime', `读取冲突清单失败：${result.stderr}`)
+  return result.stdout.split('\0').filter(Boolean)
+}
+
+async function stageTextRepairs(runner: GitRunner, cwd: string, files: string[]): Promise<string | undefined> {
+  for (const file of files) {
+    const path = join(cwd, file)
+    const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    if (!stat?.isFile()) return `${file} 已删除或不是普通文件，需要确认是否保留。`
+    const stages = await runner(['--literal-pathspecs', 'ls-files', '-u', '-z', '--', file], { cwd })
+    if (stages.code !== 0) throw new HarnessError('runtime', `读取冲突索引失败：${stages.stderr}`)
+    const sides = stages.stdout.split('\0').filter(entry => /^100(?:644|755) [a-f0-9]+ [23]\t/.test(entry))
+    if (sides.length !== 2) return `${file} 涉及删除或文件类型变化，需要确认取舍。`
+    const original = await runner(['cat-file', 'blob', `AUTO_MERGE:${file}`], { cwd })
+    if (original.code !== 0 || original.stdout.includes('\0') || !/^<<<<<<< .*\n[\s\S]*^=======\r?$[\s\S]*^>>>>>>> /m.test(original.stdout)) {
+      return `${file} 无法从原始合并快照确认是带标记的文本冲突。`
+    }
+    const text = await readFile(path, 'utf8')
+    if (!text.trim() || text.includes('\0')) return `${file} 为空或包含二进制内容，需要确认取舍。`
+    if (/^[ \t]*(?:<{7,}|={7,}|>{7,}|\|{7,})(?:\s|$)/m.test(text)) return `${file} 仍有冲突标记。`
+  }
+  const added = await runner(['--literal-pathspecs', 'add', '--', ...files], { cwd })
+  if (added.code !== 0) throw new HarnessError('runtime', `暂存冲突修复失败：${added.stderr.trim()}`)
 }
 
 /**
@@ -589,7 +615,7 @@ export async function countRemoteUnpulled(
 export type MergeBaseResult = (
   | Exclude<MergeProbe, { status: 'blocked' }>
   | { status: 'worktree-dirty'; files: string[]; detail: string }
-) & { remoteUnpulled?: number }
+) & { remoteUnpulled?: number; reason?: string }
 
 /**
  * 把本地基线合入任务 worktree。
@@ -604,7 +630,7 @@ export type MergeBaseResult = (
  */
 export async function mergeBaseIntoWorktree(
   runner: GitRunner,
-  input: { repoPath: string; worktree: string; baseBranch: string },
+  input: { repoPath: string; worktree: string; baseBranch: string; repairedFiles?: readonly string[] },
 ): Promise<MergeBaseResult> {
   const unpulled = await countRemoteUnpulled(runner, {
     repoPath: input.repoPath,
@@ -616,7 +642,14 @@ export async function mergeBaseIntoWorktree(
     cwd: input.worktree,
   })
   if (existingMerge.code === 0) {
-    const files = await unmergedFiles(runner, input.worktree)
+    let files = await unmergedFiles(runner, input.worktree)
+    const repaired = input.repairedFiles
+    if (repaired && files.length) {
+      const extra = files.find(file => !repaired.includes(file))
+      const reason = extra ? `${extra} 不在本轮冲突清单内。` : await stageTextRepairs(runner, input.worktree, files)
+      if (reason) return { status: 'conflict', files, reason, ...remote }
+      files = await unmergedFiles(runner, input.worktree)
+    }
     return files.length > 0
       ? { status: 'conflict', files, ...remote }
       : { status: 'clean', ...remote }
@@ -881,11 +914,12 @@ export async function diffNumstatSince(
 
 export interface GitPortLike {
   createWorktree(projectId: string, taskId: string, baseBranch: string): Promise<string>
-  commitWorktree(projectId: string, taskId: string, message: string): Promise<boolean>
+  commitWorktree(projectId: string, taskId: string, message: string, options?: { deferPendingMerge: boolean }): Promise<boolean>
   mergeBaseIntoWorktree(
     projectId: string,
     taskId: string,
     baseBranch: string,
+    repairedFiles?: readonly string[],
   ): Promise<MergeBaseResult>
   /** 远端 base 上本地还没拉取的提交数（只 fetch 探测，不合并）；无 origin 返回 0 */
   remoteUnpulledCount(projectId: string, baseBranch: string): Promise<number>
@@ -963,14 +997,15 @@ export function createGitPort(options: GitPortOptions): GitPortLike {
         taskId,
       })
     },
-    commitWorktree(projectId, taskId, message) {
-      return commitWorktree(runner, { worktree: wt(projectId, taskId), message })
+    commitWorktree(projectId, taskId, message, commitOptions) {
+      return commitWorktree(runner, { worktree: wt(projectId, taskId), message, ...commitOptions })
     },
-    mergeBaseIntoWorktree(projectId, taskId, baseBranch) {
+    mergeBaseIntoWorktree(projectId, taskId, baseBranch, repairedFiles) {
       return mergeBaseIntoWorktree(runner, {
         repoPath: options.repoPathFor(projectId),
         worktree: wt(projectId, taskId),
         baseBranch,
+        ...(repairedFiles ? { repairedFiles } : {}),
       })
     },
     remoteUnpulledCount(projectId, baseBranch) {

@@ -119,18 +119,29 @@ describe('mergeBaseIntoWorktree（真实临时仓库）', () => {
     ).resolves.toEqual({ status: 'conflict', files: ['file.txt'] })
     await expect(git(worktree, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')).resolves.toBeTruthy()
     expect(await git(worktree, 'ls-files', '-u')).toContain('file.txt')
+    const repair = { repoPath, worktree, baseBranch: 'main', repairedFiles: ['file.txt'] }
+    await expect(mergeBaseIntoWorktree(runner, repair)).resolves.toMatchObject({ status: 'conflict' })
     await expect(commitWorktree(runner, { worktree, message: 'must fail' })).rejects.toThrow(
       'unresolved merge conflicts',
     )
 
-    // 即调用方提前暂存了带冲突标记的文件，也不能把「unmerged 已消失」误判为解决完成。
+    const marked = await git(worktree, 'show', 'AUTO_MERGE:file.txt')
+    await expect(commitWorktree(runner, { worktree, message: 'retry', deferPendingMerge: true })).resolves.toBe(false)
+    await rm(join(worktree, 'file.txt'))
+    await expect(mergeBaseIntoWorktree(runner, repair)).resolves.toMatchObject({ status: 'conflict', reason: expect.stringContaining('删除') })
+    await writeFile(join(worktree, 'file.txt'), 'binary\0data')
+    await expect(mergeBaseIntoWorktree(runner, repair)).resolves.toMatchObject({ status: 'conflict', reason: expect.stringContaining('二进制') })
+    await writeFile(join(worktree, 'file.txt'), 'task\n')
+    await expect(mergeBaseIntoWorktree(runner, { ...repair, repairedFiles: [] })).resolves.toMatchObject({ status: 'conflict' })
+    await expect(mergeBaseIntoWorktree(runner, repair)).resolves.toMatchObject({ status: 'clean' })
+    expect(await git(worktree, 'ls-files', '-u')).toBe('')
+    await writeFile(join(worktree, 'file.txt'), marked)
     await git(worktree, 'add', '-A')
     await expect(commitWorktree(runner, { worktree, message: 'must also fail' })).rejects.toThrow(
       'unresolved merge conflicts',
     )
 
     // 完全采用任务分支原文，冲突解决后相对任务 HEAD 没有净差异，也必须提交 MERGE_HEAD。
-    // 工人负责把已解决文件暂存；commitWorktree 遇到任何 unmerged entry 都必须拒绝。
     await writeFile(join(worktree, 'file.txt'), 'task\n')
     await git(worktree, 'add', '-A')
     await expect(commitWorktree(runner, { worktree, message: 'resolve with task' })).resolves.toBe(true)

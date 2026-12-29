@@ -176,22 +176,17 @@ export interface WrapCodexSessionOptions {
    * 模型上下文窗口上限；拿不到时仍上报用量（卡片显示「窗口未知」并提醒去设置里补窗口），
    * 只有连用量都没有才不上报（绝不估算）。
    */
-  contextLength?: number
+  contextLength?: number | (() => number | undefined)
   initialSessionId?: string
   onSessionIdChange?: (previousId: string, nextId: string) => void
   onClosed?: (sessionId: string) => void
 }
 
 export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
-  const { spec, contextLength, codexHome } = opts
+  const { spec, codexHome } = opts
   let currentThread: CodexThreadLike = opts.thread
   let currentSessionId = currentThread.id ?? opts.initialSessionId ?? spec.sessionId ?? `codex-${randomUUID()}`
   let busy = false
-  // 本适配器没有 system 通道（`codex` 只吃 user 消息），`spec.systemMessage` 只能
-  // 退化成「首轮把正文拼在 prompt 前面」。因此只在**新建**会话的首轮拼一次：
-  // `initialSessionId` 仅由 resume 路径传入，续接的会话历史里已经有那份正文，
-  // 再拼一遍就是重复注入。
-  let firstTurn = opts.initialSessionId === undefined
   let latestUsage: ContextUsage | undefined
   let activeAbortController: AbortController | undefined
   /**
@@ -225,6 +220,7 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
 
   const updateUsage = (usage: Usage | undefined): void => {
     if (!usage) return
+    const contextLength = typeof opts.contextLength === 'function' ? opts.contextLength() : opts.contextLength
     const tokens = (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0)
     latestUsage =
       contextLength !== undefined && contextLength > 0
@@ -273,12 +269,6 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
       const controller = new AbortController()
       activeAbortController = controller
 
-      const effectivePrompt =
-        firstTurn && spec.systemMessage?.content?.trim()
-          ? `${spec.systemMessage.content.trim()}\n\n${prompt}`
-          : prompt
-      firstTurn = false
-
       const turnEventId = `codex-turn-${recordedTurns.length + 1}`
       recordedTurns.push({
         eventId: turnEventId,
@@ -318,11 +308,15 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
       }
 
       try {
+        const role = spec.systemMessage?.content?.trim()
+        const outputSchema = options?.responseSchema?.toJSONSchema()
+        let effectivePrompt = role ? `${role}\n\n${prompt}` : prompt
+        if (outputSchema !== undefined) {
+          effectivePrompt += `\n\n只输出一个符合以下 JSON Schema 的 JSON 值，严格遵守字段名、类型和必填项。不要输出解释、代码围栏或调用工具。\n${JSON.stringify(outputSchema)}`
+        }
         const codexTurnOptions: CodexTurnOptions = {
           signal: controller.signal,
-          ...(options?.responseSchema !== undefined
-            ? { outputSchema: options.responseSchema.toJSONSchema() }
-            : {}),
+          ...(outputSchema !== undefined ? { outputSchema } : {}),
         }
 
         const { events } = await currentThread.runStreamed(effectivePrompt, codexTurnOptions)
@@ -567,7 +561,6 @@ export function wrapCodexSession(opts: WrapCodexSessionOptions): SessionHandle {
           currentThread = opts.createFreshThread()
           const nextId = currentThread.id ?? `codex-${randomUUID()}`
           recordedTurns.length = 0
-          firstTurn = true
           latestUsage = undefined
           updateSessionId(nextId)
           return {

@@ -55,7 +55,11 @@ function fakeClient(tag: string, rewindResult?: RewindResult): HarnessClient {
 }
 
 describe('harness factory & RuntimeRouter 多 harness 路由', () => {
-  it('factory 校验 harness 类型', () => {
+  it('factory 校验 harness 类型', async () => {
+    expect(isHarnessKind('dsh')).toBe(true)
+    const dsh = createHarnessClientByKind('dsh', { baseDirectory: process.cwd() })
+    await expect(dsh.listSubscriptionModels?.()).resolves.toEqual([])
+    await expect(dsh.createSession({}, { defaultProvider: '', providers: [], models: [] })).rejects.toThrow('DSH')
     expect(isHarnessKind('copilot')).toBe(true)
     expect(isHarnessKind('zcode')).toBe(true)
     expect(isHarnessKind('codex')).toBe(true)
@@ -188,6 +192,19 @@ describe('harness factory & RuntimeRouter 多 harness 路由', () => {
     release()
     await pending
     expect(router.hasRunning('p1')).toBe(false)
+
+    const request = { role: 'router' as const, projectId: 'p1', sessionKey: 'project:p1' }
+    let fail!: (error: Error) => void
+    const firstTurn = new Promise<never>((_, reject) => { fail = reject })
+    const sends = vi.spyOn(blocking, 'send').mockImplementationOnce(() => firstTurn)
+    const first = router.run({ ...request, prompt: 'first' })
+    const second = router.run({ ...request, prompt: 'second' })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(sends).toHaveBeenCalledTimes(1)
+    fail(new Error('first failed'))
+    await expect(first).rejects.toThrow('first failed')
+    await expect(second).resolves.toMatchObject({ text: 'done' })
+    expect(sends).toHaveBeenCalledTimes(2)
   })
 
   it('wasStopped：abort 后标记该会话已停止，下一轮开始自动清除', async () => {

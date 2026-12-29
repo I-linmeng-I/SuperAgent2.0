@@ -132,6 +132,26 @@ describe('③ 播报 at-least-once', () => {
     expect(lark.sendToTask).not.toHaveBeenCalled()
     expect(transcript.recorded.size).toBe(1)
   })
+
+  it('NOTIFY-05 发附件后交接卡只显示本地文件名，保留网络链接和表格', async () => {
+    const { notifier, lark } = makeNotifier()
+    const task = { projectId: 'p1', taskId: 't1' }
+    const filePath = './dist/evidence/RuaCat.mp4'
+    await notifier.sendArtifact({ ...task, sourceId: '3', kind: 'file', filePath, fileName: 'RuaCat.mp4' })
+    await notifier.sendHandoff({
+      ...task,
+      handoffSeq: 3,
+      text: `![实测](./dist/evidence/RuaCat.gif)\n\n[回放](${filePath})\n\n[详情](https://example.org/video)\n\n|项目|结果|\n|---|---|\n|通关|通过|`,
+    })
+    expect(lark.sendToTask).toHaveBeenCalledWith(expect.objectContaining({ format: 'file' }))
+    expect(lark.sendMergeCard).toHaveBeenCalledTimes(1)
+    const card = JSON.stringify(lark.sendMergeCard.mock.calls[0])
+    expect(card).toContain('`RuaCat.gif`')
+    expect(card).toContain('`RuaCat.mp4`')
+    expect(card).not.toContain('./dist/')
+    expect(card).toContain('[详情](https://example.org/video)')
+    expect(card).toContain('|通关|通过|')
+  })
 })
 
 describe('⑨ 失败播报可见', () => {

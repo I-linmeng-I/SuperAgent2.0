@@ -26,6 +26,12 @@ export type MemoryQueueJob =
       taskId: string
     }
   | {
+      kind: 'reject'
+      projectId: string
+      taskId: string
+      watermark?: number
+    }
+  | {
       kind: 'startup'
       projectId: string
       taskIds: readonly string[]
@@ -43,8 +49,10 @@ export class MemoryWorkerQueue {
     key: string
     job: MemoryQueueJob
     resolve: () => void
+    reject: (err: unknown) => void
   }> = []
   private running = false
+  private activeStartup?: Extract<MemoryQueueJob, { kind: 'startup' }>
   private idleWaiters: Array<() => void> = []
 
   constructor(
@@ -56,8 +64,9 @@ export class MemoryWorkerQueue {
     switch (job.kind) {
       case 'consolidate':
         return `consolidate:${job.projectId}:${job.taskId}`
+      case 'reject':
       case 'close':
-        return `close:${job.projectId}:${job.taskId}`
+        return `${job.kind}:${job.projectId}:${job.taskId}`
       case 'startup':
         return `startup:${job.projectId}`
       case 'compact':
@@ -83,8 +92,8 @@ export class MemoryWorkerQueue {
       }
     }
 
-    return new Promise<void>((resolve) => {
-      this.queue.push({ key, job, resolve })
+    return new Promise<void>((resolve, reject) => {
+      this.queue.push({ key, job, resolve, reject })
       if (!this.running) {
         void this.pump()
       }
@@ -94,8 +103,14 @@ export class MemoryWorkerQueue {
   /** 取消尚未开始执行的同任务排队作业（用于驳回任务前防补跑） */
   cancelTask(projectId: string, taskId: string): number {
     let removed = 0
+    if (this.activeStartup?.projectId === projectId) {
+      this.activeStartup.taskIds = this.activeStartup.taskIds.filter((id) => id !== taskId)
+    }
     for (let i = this.queue.length - 1; i >= 0; i--) {
       const item = this.queue[i]!
+      if (item.job.kind === 'startup' && item.job.projectId === projectId) {
+        item.job.taskIds = item.job.taskIds.filter((id) => id !== taskId)
+      }
       if (
         (item.job.kind === 'consolidate' || item.job.kind === 'close') &&
         item.job.projectId === projectId &&
@@ -143,11 +158,14 @@ export class MemoryWorkerQueue {
     try {
       while (this.queue.length > 0) {
         const next = this.queue.shift()!
+        this.activeStartup = next.job.kind === 'startup' ? next.job : undefined
         try {
           await this.executor(next.job)
         } catch (err) {
+          if (next.job.kind === 'reject') next.reject(err)
           this.onError?.(next.job, err)
         } finally {
+          this.activeStartup = undefined
           next.resolve()
         }
       }

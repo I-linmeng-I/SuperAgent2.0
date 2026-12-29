@@ -165,6 +165,7 @@ function tail(text: string, max: number): string {
 
 export class RuntimeRouter {
   private readonly slots = new Map<string, SessionSlot>()
+  private readonly routerTails = new Map<string, Promise<void>>()
   private readonly running = new Map<string, ProgressTracker>()
   /** 被主动中止、且尚未开始新一轮的会话（`/stop` 后发消息的检测依据） */
   private readonly stoppedSessions = new Set<string>()
@@ -183,6 +184,21 @@ export class RuntimeRouter {
    * `resumeSession` 失败视为「磁盘会话已删」，回调 `onSessionLost` 后重建，不重试原 id。
    */
   async run(req: RuntimeRunRequest): Promise<RuntimeRunResult> {
+    if (req.role !== 'router' || req.ephemeral) return this.runRound(req)
+    const previous = this.routerTails.get(req.sessionKey)
+    let release!: () => void
+    const tail = new Promise<void>(resolve => { release = resolve })
+    this.routerTails.set(req.sessionKey, tail)
+    try {
+      if (previous) await previous
+      return await this.runRound(req)
+    } finally {
+      release()
+      if (this.routerTails.get(req.sessionKey) === tail) this.routerTails.delete(req.sessionKey)
+    }
+  }
+
+  private async runRound(req: RuntimeRunRequest): Promise<RuntimeRunResult> {
     const { handle, sessionId } = await this.acquire(req)
     const tracker: ProgressTracker = {
       startedAt: this.now(),

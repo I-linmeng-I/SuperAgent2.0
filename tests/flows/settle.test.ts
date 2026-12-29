@@ -238,6 +238,8 @@ describe('SETTLE-02 基线冲突最多自动修复一轮', () => {
     expect(harness.workerPrompts).toHaveLength(1)
     expect(harness.workerPrompts[0]).toContain('src/a.ts')
     expect(harness.workerPrompts[0]).toContain('不要回退任务成果')
+    expect(harness.workerPrompts[0]).toContain('暂存和提交由编排层负责')
+    expect(harness.git.mergeBaseIntoWorktree).toHaveBeenLastCalledWith(PROJECT, TASK, 'main', ['src/a.ts'])
     expect(harness.deps.runtime.abort).not.toHaveBeenCalled()
     expect(harness.deps.runtime.rewind).not.toHaveBeenCalled()
     expect(harness.git.mergeBaseIntoWorktree).toHaveBeenCalledTimes(2)

@@ -926,7 +926,7 @@ export const GUIDE_JS = `
   function renderAgents(ctx) {
     // 推荐句单独放上面一行：以后接 DSH / 豆包，换的是这一句，不用动每个工具卡
     var note = el('div', 'onb-note');
-    note.append(el('span', null, '目前支持的工具：codex、copilot(vs code)、zcode、antigravity。'));
+    note.append(el('span', null, '目前支持的工具：codex、copilot(vs code)、zcode、antigravity、DSH（自定义服务商）。'));
     note.append(el('span', 'onb-note-blue', '国内用户推荐使用zcode。'));
     ctx.body.append(note);
 
@@ -942,7 +942,8 @@ export const GUIDE_JS = `
     var panelHarness = '';     // 面板当前是按哪个工具画的
     var hintEl = null;         // 订阅模型读不到时那条高亮提示（含刷新标）
 
-    ['copilot', 'zcode', 'codex', 'antigravity'].forEach(function (h) {
+    ['copilot', 'zcode', 'codex', 'antigravity', 'dsh'].forEach(function (h) {
+      if (h === 'dsh' && !(S.ack && S.ack.provider === 'byok')) return;
       var row = el('div', 'onb-opt-row');
       var card = el('div', 'onb-opt' + (picked === h ? ' on' : ''));
       // 工具卡上只留名字：上面那句已经交代过「四个角色统一」，卡片里再逐张重复反而糊
@@ -956,7 +957,8 @@ export const GUIDE_JS = `
         card.classList.add('on');
         check(h);
       });
-      row.append(downloadLink(h), card);
+      if (h !== 'dsh') row.append(downloadLink(h));
+      row.append(card);
       opts.append(row);
     });
 
@@ -981,7 +983,7 @@ export const GUIDE_JS = `
       return a;
     }
 
-    function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h === 'antigravity' ? 'Antigravity' : h; }
+    function harnessLabel(h) { return h === 'copilot' ? 'copilot(vs code)' : h === 'antigravity' ? 'Antigravity' : h === 'dsh' ? 'DSH' : h; }
     function withAuto(list, harness) {
       // 只有 copilot 认 auto：自填服务商和 zcode / codex 的模型表里都没有 auto，
       // 带着它去建项目会被打回（这就是「检测成功却建不出项目、下一步点不动」的根因）
@@ -1001,6 +1003,19 @@ export const GUIDE_JS = `
      */
     function check(harness) {
       var hasPanel = !!selects;
+      if (harness === 'dsh') {
+        return api('/api/harness-models?harness=dsh', { cache: 'no-store' }).then(function () {
+          if (DRAFT.harness !== harness) return;
+          if (hasPanel) { setHint(''); refill([], harness); }
+          else buildPanel(harness, [], '');
+        }).catch(function () {
+          if (DRAFT.harness !== harness) return;
+          DRAFT.harnessPicked = false;
+          syncNext(ctx.step);
+          selects = null;
+          zone.replaceChildren(el('div', 'onb-note', 'DSH 依赖检测失败，请在项目目录运行 npm install 后重试。'));
+        });
+      }
       if (!hasPanel) zone.replaceChildren(el('div', 'onb-note', '正在看这个工具能不能读到订阅模型…'));
       return api('/api/harness-models?harness=' + encodeURIComponent(harness), { cache: 'no-store' })
         .then(function (d) {

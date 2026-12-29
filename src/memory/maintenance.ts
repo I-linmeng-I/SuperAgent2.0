@@ -1289,17 +1289,21 @@ export class MemoryMaintenancePipeline {
         }
       }
 
-      const commit = this.commitWithIsolation(
-        {
-          scope: input.scope,
-          project_id: input.scope === 'L1' ? input.projectId : undefined,
-          trigger_source: 'maintenance',
-          caller: 'memory_agent',
-          ops: translated.ops,
-        },
-        {},
-      )
-      isolatedFailures.push(...commit.failures)
+      const batch: MemoryOpBatch = {
+        scope: input.scope,
+        project_id: input.scope === 'L1' ? input.projectId : undefined,
+        trigger_source: 'maintenance',
+        caller: 'memory_agent',
+        ops: translated.ops,
+      }
+      const commit = translated.redirects.length > 0
+        ? this.store.commitBatch(batch)
+        : this.commitWithIsolation(batch, {})
+      if ('failures' in commit) isolatedFailures.push(...commit.failures)
+      if (!commit.accepted) {
+        return { status: 'failed', llmCalls, appliedCount: 0, droppedCount: translated.dropped.length,
+          purgedCount: 0, isolatedFailures, reason: commit.reason ?? undefined }
+      }
 
       if (input.scope === 'L1' && input.projectId && translated.redirects.length > 0) {
         this.redirectL2RefsAfterMerge(input.projectId, translated.redirects)
@@ -1317,13 +1321,12 @@ export class MemoryMaintenancePipeline {
       }
 
       return {
-        status: commit.accepted ? 'completed' : 'failed',
+        status: 'completed',
         llmCalls,
         appliedCount: commit.appliedCount,
         droppedCount: translated.dropped.length,
         purgedCount: purged.deleted,
         isolatedFailures,
-        reason: commit.reason ?? undefined,
       }
     } catch (err) {
       return {

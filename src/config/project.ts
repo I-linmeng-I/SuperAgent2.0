@@ -144,8 +144,8 @@ function parseHarnessKind(
   configPath: string,
 ): HarnessKind | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined
-  if (raw !== 'copilot' && raw !== 'zcode' && raw !== 'codex' && raw !== 'antigravity') {
-    throw new Error(`"${field}" must be copilot | zcode | codex | antigravity in ${configPath}`)
+  if (raw !== 'copilot' && raw !== 'zcode' && raw !== 'codex' && raw !== 'antigravity' && raw !== 'dsh') {
+    throw new Error(`"${field}" must be copilot | zcode | codex | antigravity | dsh in ${configPath}`)
   }
   return raw
 }
