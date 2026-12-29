@@ -20,6 +20,8 @@
     "test:live": "vitest run tests/live"
   },
   "dependencies": {
+    "@deepseek-ai/dsh-sdk-client": "0.4.0-rc.1",
+    "dsh-redo": "0.11.0",
     "@larksuite/channel": "^0.6.0",
     "@microsoft/copilot-sdk": "^2.0.1",
     "@openai/codex-sdk": "^0.174.0",

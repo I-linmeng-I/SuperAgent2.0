@@ -34,9 +34,12 @@ describe('ORC-PORT-04 availableTools 在两种 mode 下语义相反', () => {
     expect(spec.availableTools).toEqual([])
   })
 
-  it('包工头 tools 具体清单 → 原样传入', () => {
-    const spec = compileSessionSpec({ role: 'router', cwd, tools: ['read_file'] })
-    expect(spec.availableTools).toEqual(['read_file'])
+  it('决策角色忽略项目工具清单并关闭配置发现', () => {
+    for (const role of ['router', 'planner', 'memory'] as const) {
+      const spec = compileSessionSpec({ role, cwd, tools: ['read_file', '*'] })
+      expect(spec.availableTools).toEqual([])
+      expect(spec.enableConfigDiscovery).toBe(false)
+    }
   })
 })
 
@@ -45,7 +48,7 @@ describe('ORC-PORT-05 SessionSpec 与 §6.2 表逐字段一致', () => {  it('ro
     expect(spec.workingDirectory).toBe(cwd.projectRoot)
     expect(spec.skipCustomInstructions).toBe(true)
     expect(spec.trackFileChanges).toBe(false)
-    expect(spec.enableConfigDiscovery).toBe(true)
+    expect(spec.enableConfigDiscovery).toBe(false)
     // headless：没有审批人，assisted 下请求一律被拒（2026-11-30）
     expect(spec.permissionMode).toBe('allow-all')
     expect(spec.sessionId).toBe('sess_r')

@@ -471,8 +471,9 @@ const HARNESS_OPTIONS = [
   ['zcode', 'ZCode'],
   ['codex', 'Codex'],
   ['antigravity', 'Antigravity'],
+  ['dsh', 'DSH'],
 ];
-const HARNESS_LABELS = { copilot: 'Copilot', zcode: 'ZCode', codex: 'Codex', antigravity: 'Antigravity' };
+const HARNESS_LABELS = { copilot: 'Copilot', zcode: 'ZCode', codex: 'Codex', antigravity: 'Antigravity', dsh: 'DSH' };
 const REASONING_OPTIONS = [
   ['', '（未设）'],
   ['none', 'none（不思考）'],
@@ -1538,7 +1539,7 @@ function unknownProvider(provider, availableProviders) {
   return known.indexOf(provider) === -1 ? provider : '';
 }
 
-function fillProviderSelect(sel, current, availableProviders, subscriptionOnly) {
+function fillProviderSelect(sel, current, availableProviders, subscriptionOnly, byokOnly) {
   sel.replaceChildren();
   if (subscriptionOnly) {
     // Antigravity 只允许软件订阅：自定义模型在 Antigravity 内添加到订阅模型列表，不允许自带运营商 / API key
@@ -1554,6 +1555,7 @@ function fillProviderSelect(sel, current, availableProviders, subscriptionOnly) 
   sel.title = '';
   const names = [];
   for (const name of [SUBSCRIPTION_PROVIDER].concat(availableProviders || [])) {
+    if (byokOnly && name === SUBSCRIPTION_PROVIDER) continue;
     if (name && names.indexOf(name) === -1) names.push(name);
   }
   // 供应商已被删除：不把死值补回下拉（否则保存时原样写回），退到「软件订阅」
@@ -1566,9 +1568,9 @@ function fillProviderSelect(sel, current, availableProviders, subscriptionOnly) 
   }
 }
 
-function providerSelectFor(current, availableProviders, subscriptionOnly) {
+function providerSelectFor(current, availableProviders, subscriptionOnly, byokOnly) {
   const sel = el('select');
-  fillProviderSelect(sel, current, availableProviders, subscriptionOnly === true);
+  fillProviderSelect(sel, current, availableProviders, subscriptionOnly === true, byokOnly);
   return sel;
 }
 
@@ -1687,6 +1689,7 @@ async function openProjectEditor(row) {
       antigravityHarness ? SUBSCRIPTION_PROVIDER : (cfg.provider || SUBSCRIPTION_PROVIDER),
       view.availableProviders,
       antigravityHarness,
+      harnessSel.value === 'dsh',
     );
     providerSel.disabled = hasRunningRound || antigravityHarness;
     if (providerSel.dataset.invalidProvider) {
@@ -1732,6 +1735,7 @@ async function openProjectEditor(row) {
         subscriptionOnly ? SUBSCRIPTION_PROVIDER : pSel.value,
         view.availableProviders,
         subscriptionOnly,
+        harnessSel.value === 'dsh',
       );
       if (hasRunningRound) {
         pSel.disabled = true;
@@ -2461,6 +2465,7 @@ async function openProjectCreator() {
       zcode: defaults.availableModels || [],
       codex: defaults.availableModels || [],
       antigravity: [],
+      dsh: [],
     },
   };
   const modelRefreshes = [];
@@ -2481,7 +2486,12 @@ async function openProjectCreator() {
     }
     roleRow.append(nameCell);
 
-    const providerSel = providerSelectFor(SUBSCRIPTION_PROVIDER, defaults.availableProviders);
+    const providerSel = providerSelectFor(
+      SUBSCRIPTION_PROVIDER,
+      defaults.availableProviders,
+      harnessPick.value === 'antigravity',
+      harnessPick.value === 'dsh',
+    );
     const modelInput = el('select');
     modelRefreshes.push(wireModelPicker({
       select: modelInput,
@@ -2512,7 +2522,7 @@ async function openProjectCreator() {
     const subscriptionOnly = harnessPick.value === 'antigravity';
     for (const role of PROJECT_ROLES) {
       const sel = providerSelects[role];
-      if (sel) fillProviderSelect(sel, sel.value, defaults.availableProviders, subscriptionOnly);
+      if (sel) fillProviderSelect(sel, sel.value, defaults.availableProviders, subscriptionOnly, harnessPick.value === 'dsh');
     }
   };
   harnessPick.addEventListener('change', () => {

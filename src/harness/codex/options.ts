@@ -25,16 +25,19 @@ import {
   type SessionMode,
   type SessionSpec,
 } from '../types.js'
-import { validateInference, validateSessionName } from '../copilot/options.js'
+import { toToolArray, validateInference, validateSessionName } from '../copilot/options.js'
 
 const REQUIRED_NO_PROXY = ['127.0.0.1', 'localhost', '::1'] as const
 
-const VALID_CODEX_EFFORTS = new Set<ModelReasoningEffort>([
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
+const CODEX_EFFORTS = new Map<string, ModelReasoningEffort>([
+  ['minimal', 'low'],
+  ['minimum', 'low'],
+  ['low', 'medium'],
+  ['medium', 'high'],
+  ['mid', 'high'],
+  ['high', 'xhigh'],
+  ['xhigh', 'max'],
+  ['max', 'max'],
 ])
 
 /** Codex 仅支持 OpenAI 兼容协议（或原生 ChatGPT 账号登录态），不支持 anthropic / google / azure / winml。 */
@@ -45,20 +48,12 @@ export function isProviderSupportedByCodex(type: string | undefined): boolean {
 /**
  * 把领域 `reasoningEffort` 映射到 Codex `ModelReasoningEffort`。
  *
- * 面板支持 `none | minimal | low | medium | high`；Codex 仅接受 `minimal | low | medium | high | xhigh`。
- * `none` 省略不传（避免 CLI 校验报错）；其余合法值透传。
+ * 已开启的推理档位统一上调一档，最高为 max；关闭或未设置时省略。
  */
 export function mapCodexReasoningEffort(
   effort: string | undefined,
 ): ModelReasoningEffort | undefined {
-  if (!effort || !effort.trim()) return undefined
-  const normalized = effort.trim().toLowerCase()
-  if (normalized === 'none' || normalized === 'disabled') return undefined
-  if (VALID_CODEX_EFFORTS.has(normalized as ModelReasoningEffort)) {
-    return normalized as ModelReasoningEffort
-  }
-  if (normalized === 'max') return 'xhigh'
-  return undefined
+  return CODEX_EFFORTS.get(effort?.trim().toLowerCase() ?? '')
 }
 
 /** 合并 `NO_PROXY` 值，确保本地回环不被代理吞掉。 */
@@ -284,7 +279,26 @@ export function buildCodexSessionConfig(
   const baseUrl = apiKey && provider?.baseUrl?.trim() ? provider.baseUrl.trim() : undefined
 
   // BYOK 端点都是第三方 OpenAI 兼容服务，不支持 Responses 的远程压缩，显式退回本地压缩
-  const sdkConfig = baseUrl ? buildCodexProviderConfig(baseUrl) : undefined
+  const providerConfig = baseUrl ? buildCodexProviderConfig(baseUrl) : undefined
+  const sdkConfig = mode === 'empty' && spec.availableTools !== undefined && toToolArray(spec.availableTools).length === 0
+    ? {
+        ...providerConfig,
+        project_doc_max_bytes: 0,
+        features: {
+          shell_tool: false,
+          unified_exec: false,
+          apps: false,
+          plugins: false,
+          multi_agent: false,
+          multi_agent_v2: false,
+          view_image: false,
+          image_generation: false,
+          sleep_tool: false,
+          goals: false,
+          default_mode_request_user_input: false,
+        },
+      }
+    : providerConfig
 
   return {
     threadOptions,

@@ -148,19 +148,25 @@ describe('codex session & client', () => {
     }
 
     let capturedSchema: unknown
+    const prompts: string[] = []
     const fencedHandle = wrapCodexSession({
       thread: fakeThread(
         [
           { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '```json\n{"ok":true}\n```' } },
           { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } },
         ],
-        { onRun: (_in, o) => { capturedSchema = o?.outputSchema } },
+        { onRun: (input, options) => { prompts.push(input); capturedSchema = options?.outputSchema } },
       ),
-      spec: {},
+      initialSessionId: 'resumed',
+      spec: { systemMessage: { mode: 'append', content: 'router' } },
     })
     const okRes = await fencedHandle.send('go', { responseSchema: schema })
     expect(okRes.text).toBe('{"ok":true}')
     expect(capturedSchema).toEqual(schema.toJSONSchema())
+    expect(prompts[0]).toMatch(/^router\n\ngo\n\n/)
+    expect(prompts[0]?.endsWith(JSON.stringify(capturedSchema))).toBe(true)
+    await fencedHandle.send('next')
+    expect(prompts[1]).toBe('router\n\nnext')
 
     const brokenHandle = wrapCodexSession({
       thread: fakeThread([
@@ -365,9 +371,9 @@ describe('codex session & client', () => {
     )
     const resumeThread = vi.fn((id: string) => fakeThread([], { id }))
     const sdkFactory = vi.fn((): CodexSdkLike => ({ startThread, resumeThread }))
-    const execModels = vi.fn(async () =>
-      JSON.stringify({ models: [{ slug: 'gpt-6-luna', context_window: 272_000 }] }),
-    )
+    let release!: (value: string) => void
+    const catalog = new Promise<string>(resolve => { release = resolve })
+    const execModels = vi.fn(() => catalog)
 
     const client = createCodexClient({
       baseDirectory: root,
@@ -388,7 +394,9 @@ describe('codex session & client', () => {
       { workingDirectory: join(root, 'wt-1') },
       noWindowInference,
     )
-    const res = await handle.send('hi')
+    expect((await handle.send('hi')).contextUsage).toEqual({ tokens: 120 })
+    release(JSON.stringify({ models: [{ slug: 'gpt-6-luna', context_window: 272_000 }] }))
+    const res = await handle.send('again')
     expect(res.contextUsage).toEqual({ tokens: 120, limit: 272_000 })
     expect(execModels).toHaveBeenCalledTimes(1)
 

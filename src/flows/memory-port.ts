@@ -107,6 +107,13 @@ export class FileMemoryPort implements MemoryPort {
   }
 
   private async executeJob(job: MemoryQueueJob): Promise<void> {
+    if (job.kind === 'reject') {
+      this.options.pipeline.rollbackTaskMemories(job.projectId, job.taskId, job.watermark)
+      await this.compactAllForClose(job.projectId, 'reject')
+      this.options.pipeline.pruneDeadRefs(job.projectId)
+      this.options.pipeline.purgeAllInactive(job.projectId)
+      return
+    }
     if (job.kind === 'consolidate') {
       const result = await this.options.pipeline.consolidateL1({
         projectId: job.projectId,
@@ -137,6 +144,7 @@ export class FileMemoryPort implements MemoryPort {
     if (job.kind === 'startup') {
       this.options.pipeline.pruneDeadRefs(job.projectId)
       for (const taskId of job.taskIds) {
+        if (!job.taskIds.includes(taskId)) continue
         const result = await this.options.pipeline.consolidateL1({
           projectId: job.projectId,
           taskId,
@@ -280,12 +288,7 @@ export class FileMemoryPort implements MemoryPort {
    */
   async maintainOnReject(projectId: string, taskId: string, watermark?: number): Promise<void> {
     this.queue.cancelTask(projectId, taskId)
-    await this.queue.drain(this.closeDrainTimeoutMs)
-    this.options.pipeline.rollbackTaskMemories(projectId, taskId, watermark)
-    // 驳回同样在结单边界上：回退后强制整桶清理，顺手清掉被本次驳回放大的冗余
-    await this.compactAllForClose(projectId, 'reject')
-    this.options.pipeline.pruneDeadRefs(projectId)
-    this.options.pipeline.purgeAllInactive(projectId)
+    await this.queue.enqueue({ kind: 'reject', projectId, taskId, watermark })
   }
 
   /** 启动扫尾：异步入队，不阻塞启动 */

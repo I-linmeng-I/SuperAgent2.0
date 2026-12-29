@@ -143,14 +143,13 @@ export function compileSessionSpec(input: CompileSessionSpecInput): SessionSpec 
     // 包工头与记忆归纳必须显式跳过自定义指令文件，不依赖默认值（§1.3 硬约束）
     skipCustomInstructions: true,
     trackFileChanges: false,
-    enableConfigDiscovery: true,
+    enableConfigDiscovery: false,
     // headless：没有审批人，`assisted` 下所有请求一律被拒（见 worker 分支说明）
     permissionMode: 'allow-all',
     ...(input.disabledMcpServers && input.disabledMcpServers.length > 0
       ? { disabledMcpServers: [...input.disabledMcpServers] }
       : {}),
-    // 包工头零工具是刻意的：输入全由交接包注入。要放开就在 project.json 里显式填。
-    availableTools: [...(input.tools ?? [])],
+    availableTools: [],
     ...system,
   }
 }

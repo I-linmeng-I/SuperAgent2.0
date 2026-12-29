@@ -1258,6 +1258,14 @@ describe('MemoryMaintenancePipeline v2', () => {
       projectMemorySoftLimit: 1,
     })
 
+    const commit = vi.spyOn(store, 'commitBatch').mockReturnValueOnce({ accepted: false, reason: 'invalid merge' })
+    const failed = await pipeline.compactBucket({ scope: 'L1', projectId: 'p1', bucket: 'project-memory', force: true })
+    expect(failed.status).toBe('failed')
+    expect(commit).toHaveBeenCalledTimes(1)
+    commit.mockRestore()
+    expect(store.listActiveEntries('L2', undefined, 'user-preferences').find((entry) => entry.entryKey === 'pref-only-b')?.sourceRefs)
+      .toEqual([{ kind: 'l1_entry', project_id: 'p1', entry_id: idB }])
+
     const res = await pipeline.compactBucket({
       scope: 'L1',
       projectId: 'p1',

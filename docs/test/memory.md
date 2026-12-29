@@ -1,5 +1,9 @@
 # 记忆层测试清单（memory）
 
+2026-12-29 回归：整桶合并被拒后保留原引用并允许重试；驳回等待在途归纳，排除启动补跑中的目标任务，保留其他任务。
+
+修复前定向测试：`Tests  2 failed | 25 skipped (27)`。修复后 `npx vitest run tests/memory tests/flows/watermark-e2e.test.ts`：`Test Files  8 passed (8)`，`Tests  55 passed (55)`。扩展原有用例，文件数和用例数不变。
+
 状态：**已完成、已验证**（`npx vitest run tests/memory` **6 文件 / 40 用例全绿**，2026-12-15 实测；`npx tsc --noEmit` → `EXIT=0`）。真实模型评测 `tests/live/memory-language-override-eval.ts`：补入提示词规则后复跑 **5/6 PASS**；补齐评测装配漏传的 `systemPrompt`（对齐生产注入 `memory.md`）后 `R3` 单项复跑 **PASS**（其余 5 条补齐后未重跑，见 §六）。
 
 > **本文档下方表格是 v1 历史基线，不要当作现状。**

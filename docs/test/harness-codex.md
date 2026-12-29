@@ -37,6 +37,16 @@
 | CX-07 | MCP 清单枚举 | 部分完成（仅确认 CLI 有该子命令） |
 | CX-08 | 保留沙箱时能否去掉 MCP | 已验证（不能） |
 
+### App Server 工具隔离探针（2026-12-29）
+
+本机真实 CLI，模型端为回环 HTTP 接收器，返回合成完成事件。检查请求工具数量、输出格式和输入项数，不测模型遵循度或订阅额度。
+
+- `exec`：关闭 `default_mode_request_user_input` 后，两轮仍声明 `request_user_input`。
+- 项目版 `0.174.0`：仅传 `isolatedDynamicTools: true`、`dynamicTools: []` 和临时会话等参数，实际得到 `wire 28 json_schema 4`、`wire 28 json_schema 5`，不能以参数被接受为依据。
+- 系统版 `0.180.0`：启用实验协议，`thread/start` 指定 `ephemeral: true`、`isolatedDynamicTools: true`、显式 `baseInstructions` 和 `developerInstructions`，`dynamicTools`、`environments`、`selectedCapabilityRoots` 均为空数组。同一进程同一线程连续两次 `turn/start`，得到 `wire 0 json_schema 3`、`wire 0 json_schema 4`。改为持久线程返回 `explicit isolation or a fixed dynamic tool catalog requires a fresh ephemeral thread`。
+
+两版参数不同，不据此断言最低支持版本。协议提供账号与线程恢复接口；未实测订阅推理和跨进程恢复。未迁移生产路径。
+
 ### CX-01 冷启动与事件流
 
 命令要点：`exec --json --skip-git-repo-check --sandbox read-only --config approval_policy="never" -C <tmp> "只回复 OK。"`

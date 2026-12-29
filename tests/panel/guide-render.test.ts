@@ -436,7 +436,7 @@ describe('引导浮层的真实渲染', () => {
   it('工具这一步的说明：蓝字推荐句写在按钮上方那行，不在工具卡里', async () => {
     await bootGuide()
     const note = document.querySelector('.onb-body .onb-note') as HTMLElement | null
-    expect(note?.textContent).toContain('目前支持的工具：codex、copilot(vs code)、zcode、antigravity。')
+    expect(note?.textContent).toContain('目前支持的工具：codex、copilot(vs code)、zcode、antigravity、DSH（自定义服务商）。')
     const blue = note?.querySelector('.onb-note-blue') as HTMLElement | null
     expect(blue?.textContent).toBe('国内用户推荐使用zcode。')
     // 卡片里不再重复这句（换推荐时只改上面一行）

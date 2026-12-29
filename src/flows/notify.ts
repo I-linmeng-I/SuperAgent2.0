@@ -416,7 +416,13 @@ export class Notifier {
       return 'duplicate'
     }
 
-    const bodyText = stripDuplicateHeading(input.text, input.title)
+    const bodyText = stripDuplicateHeading(input.text, input.title).replace(
+      /!?\[[^\]\r\n]*\]\(((?:\.{1,2}[\\/]|[a-z]:[\\/]|file:\/\/|\/(?!\/))[^()\r\n]+)\)/gi,
+      (link, path: string) => {
+        const name = path.split(/[\\/]/).pop()
+        return name ? `\`${name}\`` : link
+      },
+    )
     const undoColumn = buildUndoRoundButtonColumn({
       projectId: input.projectId,
       taskId: input.taskId,

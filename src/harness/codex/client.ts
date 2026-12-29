@@ -176,19 +176,19 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
    * 取不到就当作「窗口未知」——会话照建，只是不上报上下文余量（绝不估算）。
    */
   let modelWindows: Map<string, number> | undefined
-  const contextWindowFor = async (model: string | undefined): Promise<number | undefined> => {
-    if (!model) return undefined
-    if (modelWindows === undefined) {
-      try {
-        const raw = await (options.execModels ?? execDebugModels)(resolveLaunch().codexPath)
-        const parsed = parseCodexModelWindows(raw)
-        if (parsed.size > 0) modelWindows = parsed
-        return parsed.get(model)
-      } catch {
-        return undefined
-      }
+  let loadingWindows: Promise<void> | undefined
+  const contextWindowFor = (model: string | undefined) => {
+    if (model && !modelWindows) {
+      loadingWindows ??= Promise.resolve()
+        .then(() => (options.execModels ?? execDebugModels)(resolveLaunch().codexPath))
+        .then(raw => {
+          const parsed = parseCodexModelWindows(raw)
+          if (parsed.size > 0) modelWindows = parsed
+        })
+        .catch(() => undefined)
+        .finally(() => { loadingWindows = undefined })
     }
-    return modelWindows.get(model)
+    return () => model ? modelWindows?.get(model) : undefined
   }
 
   const createSdk = async (config: {
@@ -228,7 +228,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
       try {
         const compiled = buildCodexSessionConfig(spec, inference, mode)
         const contextLength =
-          compiled.contextLength ?? (await contextWindowFor(compiled.threadOptions.model))
+          compiled.contextLength ?? contextWindowFor(compiled.threadOptions.model)
         const sdk = await createSdk(compiled)
         const thread = sdk.startThread(compiled.threadOptions)
         const handle = wrapCodexSession({
@@ -262,7 +262,7 @@ export function createCodexClient(options: CodexClientOptions): HarnessClient {
       try {
         const compiled = buildCodexSessionConfig(spec, inference, mode)
         const contextLength =
-          compiled.contextLength ?? (await contextWindowFor(compiled.threadOptions.model))
+          compiled.contextLength ?? contextWindowFor(compiled.threadOptions.model)
         const sdk = await createSdk(compiled)
         const thread = sdk.resumeThread(sessionId, compiled.threadOptions)
         const handle = wrapCodexSession({

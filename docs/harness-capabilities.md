@@ -1,6 +1,8 @@
 # Harness 能力表与白名单降级规则
 
-状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；Antigravity CLI 1.6.2 全角色 ACP 已适配并真机验证，见 §7；DSH 侧未实现）。
+状态：部分完成（Copilot 侧插件 / MCP / tools / 按轮回退能力均已实测；Antigravity CLI 1.6.2 全角色 ACP 已适配并真机验证，见 §7；DSH 见[真机验证](test/dsh-probe.md)）。
+
+DSH 使用随项目安装的 SDK 与 `dsh-redo`，需要 OpenAI 兼容服务商、密钥和具体模型。建议 Node `^24.22.3 || >=26.13.1`。每个打开的会话独占一个运行时，中止关闭进程，后续按原编号恢复。桥接只撤回可见对话，文件恢复仍由项目 Git 快照负责。工人在会话启动时加载允许的 MCP 服务，配置变更需重建会话。
 
 本文档定义「一份配置」如何落到不同 harness，以及某 harness 不支持某项时怎么办。
 

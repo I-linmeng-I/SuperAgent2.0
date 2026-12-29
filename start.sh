@@ -4,7 +4,7 @@ cd "$(dirname "$0")" || exit 1
 SA_ROOT="$(pwd)"
 SA_RUNTIME="$SA_ROOT/.runtime"
 GIT_VERSION="v2.56.1"
-NODE_VERSION="v22.12.0"
+NODE_VERSION="v24.24.0"
 case "$(uname -s 2>/dev/null)-$(uname -m 2>/dev/null)" in
   Darwin-arm64) NODE_PLATFORM="darwin-arm64" ;;
   Darwin-x86_64) NODE_PLATFORM="darwin-x64" ;;

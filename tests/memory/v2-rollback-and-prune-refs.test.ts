@@ -505,9 +505,31 @@ describe('pruneDeadRefs（方案 2：手动删 L1 或丢失 raw_turn.db 后自�
 
     const agent = stubAgent()
     const pipeline = new MemoryMaintenancePipeline({ store, transcriptReader: transcript, agent })
-    const port = new FileMemoryPort({ store, pipeline, transcript })
-
-    await port.maintainOnReject('p1', 't-bad')
+    const port = new FileMemoryPort({ store, pipeline, transcript, closeDrainTimeoutMs: 1 })
+    const rollback = vi.spyOn(pipeline, 'rollbackTaskMemories')
+    const original = pipeline.consolidateL1.bind(pipeline)
+    const consolidate = vi.spyOn(pipeline, 'consolidateL1')
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    consolidate.mockImplementationOnce(async (input) => {
+      await blocked
+      return original(input)
+    })
+    vi.spyOn(transcript, 'listUnfinishedTasks').mockReturnValueOnce([
+      { taskId: 'busy', lastTurnSeq: 1 }, { taskId: 't-bad', lastTurnSeq: 1 },
+    ]).mockReturnValueOnce([
+      { taskId: 't-bad', lastTurnSeq: 1 }, { taskId: 'other', lastTurnSeq: 1 },
+    ])
+    await port.maintainOnStartup('p1')
+    await port.maintainOnStartup('p1')
+    const rejected = port.maintainOnReject('p1', 't-bad')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const early = rollback.mock.calls.length
+    release()
+    await rejected
+    await port.drainQueue()
+    expect(early).toBe(0)
+    expect(consolidate.mock.calls.map(([input]) => input.taskId)).toEqual(['busy', 'other'])
     expect(store.listActiveEntries('L1', 'p1', 'project-memory')).toHaveLength(0)
     expect(agent.consolidateL1).not.toHaveBeenCalled()
   })
