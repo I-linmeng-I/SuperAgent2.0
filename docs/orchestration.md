@@ -470,7 +470,7 @@ interface TranscriptPort {
    - 超过管理员设置的撤回时限（常见 24 h）会失败；撤回失败**不推翻**回退结论，也不播报（飞书侧自会提示撤回了一条消息）。
    - 拿不到本棒快照时间（快照已被上一次中止消费 / 本轮没有快照）时不猜窗口，本轮直接不撤回。
    - 断网时本来就发不出飞书消息，**不做积压撤销**（用户明确划为非目标）。
-4. **停掉本轮启动的服务**：撤回结果里 `serviceCards > 0`（服务卡带 `sourceId = service-card:<handoffSeq>`）时，按章程 `web_port` 调 `killPortOwner` 停掉监听进程。没有发过服务卡就**不动**任务端口，避免误杀上一轮仍在跑的服务。
+4. **停掉本轮启动的服务**：撤回结果里 `serviceCards > 0`（服务卡带 `sourceId = service-card:<handoffSeq>`）时，按章程 `web_port` 和任务工作目录核实归属后停掉监听进程（见 §8.3）。没有发过服务卡就**不动**任务端口，避免误杀上一轮仍在跑的服务。
 5. `active-tasks.phase = 'waiting_user'`，门禁不动，计数器不动。
 6. `handoff_logs` 追加 `verdict = 'REJECT'`（不占 `reject_streak`）× 1，`action = '用户撤回'`。
 7. 话题内回一行：回退结论（成功且文件已还原时为 `已撤回本轮输出，文件已还原到这一轮开始前。`，其余情况为 `rewind.note`）+ 停服务异常 / 审计回退失败（有才说）+ `👉 请把要重做的需求重新发送一遍。`（回退没做成时改为 `👉 处理完上面的问题后，请把要重做的需求重新发送一遍。`）。撤回条数不播报。
@@ -1011,16 +1011,12 @@ flowchart LR
 - 幂等：`effect-key` 的 `send-artifact` step，`sourceId` 带轮次（`round:<turnSeq>` / `repair:<turnSeq>` / `final`），同一棒重放不重复发，不同棒的同名文件（新截图覆盖旧图）照发。
 - `artifacts.json` 与 `gates.json` 一样在提交前删除，且不参与 `git_diff` 判定。
 
-端口分配（`src/flows/port-alloc.ts`）：
+端口分配（`src/flows/task-ports.ts`、`src/flows/port-alloc.ts`）：
 
-- 池子 `TASK_WEB_PORT_START..TASK_WEB_PORT_END`（4400–4499，避开面板 4321）。
-- 排除其他活跃任务章程里的 `web_port` + 真在监听的端口（`net.connect` 探测）；池满返回 `undefined`，**不阻断建单**，只是不注入端口行。
-- **残留进程回收分两道闸门，都不阻断结单**：
-  - `killPortOwner(port)`（`src/flows/port-alloc.ts`）：结单前按章程 `web_port` 杀监听者，覆盖「工人老实监听登记端口」这一主路径。
-  - `reapProcessesUnder(dir)`（`src/git/reap.ts`）：删 worktree 前按**目录绝对路径**匹配进程命令行（Windows `Win32_Process`）并 `taskkill /T /F`，覆盖「工人起在别的端口、但命令行带了 worktree 路径」。
-  - 只按**本任务** worktree 路径匹配，不扫整个端口池：池 4400–4499 是全局的，而 `takenPorts` 只排除本项目章程，扫池会误杀其他项目的 dev server。
-  - **覆盖不到的形态**：`Start-Process -WorkingDirectory <wt>` —— 命令行无路径、cwd 就是 worktree、且监听非 `web_port` 端口。抓它得读 PEB 取 cwd，成本高且脆弱；Restart Manager 已实测否决（注册目录 `RmGetList=5`，但 `pids=[none]`）。这类残留只 `console.warn` + 播报「任务临时工作区（路径）没能删除，请后面手动删除」（成功路径说「worktree 已清理」），**不再单独发 `sendFailure` 运行时错误卡** —— `EBUSY` 原文用户看不懂，同一次播报已说清怎么办，`worktree-sweep` 还会兜底重试；**不改写结单结论**。
-  - **从源头压掉偏离**：`worker.md` §二已把「必须监听分配到的端口、不得自选端口」定为硬约束（Vite `--port N` / Next `-p N` / Express 读 `PORT`），并写明后果（端口对不上 → 杀不掉 → worktree 删不掉 → 只能人工清理）。工人守约时 `killPortOwner` 必中，`reapProcessesUnder` 的盲区就用不上。
+- 同一 SuperAgent 进程的全部项目共用 `TASK_WEB_PORT_START..TASK_WEB_PORT_END`（4400–4499）。建单时串行执行「汇总各项目活跃任务的 `web_port` → 跳过已登记和本机 TCP / UDP 已占用的端口 → 写入新任务章程」。写入失败后下一单照常分配。合并保留任务和端口，删除后释放登记。池满仍可建单，不注入端口。
+- 接收入站事件前检查历史重号。空闲时保留第一份登记；已有监听者时只保留能唯一确认的所属任务。其余任务改用空闲端口，池满则清除重复登记。迁移不停止进程，已换号的旧服务卡失效。
+- 重启服务、撤回服务卡和删除任务都用 `killTaskPortOwner` 检查登记端口上的全部监听进程。启动卡直接创建的进程按存活 PID 和工作目录确认；其他进程在 Windows 上匹配命令行中的 worktree 绝对路径，在 POSIX 上检查工作目录。无法确认时不按端口杀进程，重启请求会提示原因。
+- 删除 worktree 前仍按本任务的目录调用 `reapProcessesUnder` 清理残留，不扫描端口池。Windows 下仅通过 cwd 启动、命令行没有目录且缺少直接启动记录的进程可能仍会锁住目录，删除失败时给出手动清理提示。
 
 ### 8.4 「启动服务」卡片（2026-12-08）
 
@@ -1033,7 +1029,7 @@ flowchart LR
   **不展示启动命令** —— 懂的人不必看，不懂的人看了也没用；用户真正需要的是「点开之后先点哪、看哪里才能判断这次做得对不对」。
 - **只服务端口类产出**：没有 `web_port`、或 `service.json` 没声明服务的回合不发卡（Unity / 纯文档不硬凑）。
 - **每棒读完清空**：`auditRound` 读完就写回 `{"service": null}`，下一棒不重写不会重复发卡；`audit_restate` 只读轮不读也不发。
-- **点击 = 重开**（`src/flows/service-action.ts` + `src/flows/service-run.ts`）：先按端口杀掉旧监听者（`killPortOwner`），再用 detached 子进程按声明命令起服务，注入 `PORT` / `SUPERAGENT_PORT`，轮询端口确认可连；回执走旁路播报（不查账不记账），重复点击天然幂等。只允许任务发起人点（与合并卡同口径）。
+- **点击 = 重开**（`src/flows/service-action.ts` + `src/flows/service-run.ts`）：核对卡片项目、任务和当前登记端口，按 §8.3 回收本任务的旧服务，再用 detached 子进程按声明命令起服务，注入 `PORT` / `SUPERAGENT_PORT`，轮询端口确认可连；回执走旁路播报（不查账不记账），重复点击天然幂等。只允许任务发起人点（与合并卡同口径）。
 - 卡片构造在 `src/lark/service-card.ts`，`flows/` 只给原料；载荷字段点击时再机械校验一遍。发送失败只记 warn，不影响播报与结单（`tests/flows/service-card-audit.test.ts`）。
 - `service.json` 与 `gates.json` / `artifacts.json` / `status.json` / `changes.json` / `conflict-resolution.md` 一样属于编排中间文件：不进「本轮修改」、不参与 `git_diff`，提交前删除（清单单一来源 `src/domain/orchestration-files.ts`）。
 

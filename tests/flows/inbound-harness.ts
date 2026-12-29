@@ -153,8 +153,7 @@ export interface HarnessOptions {
   lastWorkerTurn?: { turnSeq: number; createdAt: string }
   /** 章程提炼入口（`本轮只提炼章程`）；缺省不提炼 */
   extractCharter?: InboundDeps['extractCharter']
-  /** 网页端口分配；缺省 `createTask` 用真实探测（测试建议注入固定值） */
-  allocatePort?: InboundDeps['allocatePort']
+  allocatePort?: (taken: readonly number[]) => Promise<number | undefined>
   /** 产物回传入口；缺省不回传 */
   deliverArtifacts?: InboundDeps['deliverArtifacts']
   /** router 判定的角色块（`router.md` 产物）；缺省不注入，用来验证「注入 vs 不注入」 */
@@ -522,7 +521,10 @@ export function makeInboundHarness(options: HarnessOptions): InboundHarness {
     director: { run: async (_id: string, fn: () => Promise<void>) => fn() },
     maintenance,
     ...(options.extractCharter ? { extractCharter: options.extractCharter } : {}),
-    ...(options.allocatePort ? { allocatePort: options.allocatePort } : {}),
+    taskPorts: {
+      assign: async (commit: (port: number | undefined) => Promise<void>) =>
+        commit(await options.allocatePort?.([])),
+    },
     ...(options.deliverArtifacts ? { deliverArtifacts: options.deliverArtifacts } : {}),
     ...(options.channel ? { channel: options.channel } : {}),
     ...(options.killServicePort ? { killServicePort: options.killServicePort } : {}),

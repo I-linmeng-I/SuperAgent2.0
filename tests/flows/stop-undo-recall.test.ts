@@ -358,7 +358,7 @@ describe('ORC-UNDO-04 撤回服务启动卡时停掉已启动的进程', () => {
 
     await handleInbound(h.deps, msg('/undo'))
 
-    expect(killServicePort).toHaveBeenCalledWith(4400)
+    expect(killServicePort).toHaveBeenCalledWith(4400, h.worktree)
     const text = resultText(h)
     expect(text).toContain('已停掉本轮启动的服务')
     expect(text).toContain('4400')
@@ -372,7 +372,7 @@ describe('ORC-UNDO-04 撤回服务启动卡时停掉已启动的进程', () => {
 
     await handleInbound(h.deps, msg('/undo'))
 
-    expect(killServicePort).toHaveBeenCalledWith(4400)
+    expect(killServicePort).toHaveBeenCalledWith(4400, h.worktree)
     expect(resultText(h)).toContain('本来就没有正在运行的进程')
   })
 

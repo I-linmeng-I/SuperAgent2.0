@@ -1,7 +1,7 @@
 /**
  * 「启动服务」卡片的回调处理。
  *
- * 用户点一次 = 关掉该端口上旧的监听者（如果有）→ 按卡片里声明的命令在任务
+ * 用户点一次 = 关掉确认属于本任务的旧监听者（如果有）→ 按卡片里声明的命令在任务
  * worktree 里重新起一个 detached 进程 → 等端口可连后回一句结果。这样工人
  * 起了服务被验收杀掉、或者进程自己挂了，用户都不用进目录、开终端、猜命令。
  *
@@ -63,6 +63,7 @@ export async function handleServiceCardAction(
   const parsed = parseServicePayload(input.value)
   if (!parsed.ok) return 'ignored'
   const payload = parsed.payload
+  if (payload.projectId !== input.projectId) return 'ignored'
   const { taskId } = payload
 
   const tell = (text: string): Promise<void> =>
@@ -81,9 +82,11 @@ export async function handleServiceCardAction(
   }
 
   // 端口只在建卡时写进载荷；章程里的 `web_port` 是唯一真源，对不上说明卡片过期
-  const port = payload.port ?? charter.web_port
-  if (payload.port !== undefined && charter.web_port !== undefined && payload.port !== charter.web_port) {
-    await tell(`任务当前分配的端口是 ${charter.web_port}，这张卡片已经过期，请用最新那张。`)
+  const port = charter.web_port
+  if (port === undefined || payload.port !== port) {
+    await tell(port === undefined
+      ? '任务当前没有可用端口，这张卡片已经过期。'
+      : `任务当前分配的端口是 ${port}，这张卡片已经过期，请用最新那张。`)
     return 'ignored'
   }
 
@@ -97,30 +100,30 @@ export async function handleServiceCardAction(
   const address = addressOf(payload, port)
   const where = address ? `${address}\n` : ''
 
-  // 重开：先把占着该端口的旧进程收掉，否则新进程绑不上
-  if (port !== undefined && (await runner.isListening(port).catch(() => false))) {
-    await runner.killOwner(port).catch(() => undefined)
+  try {
+    if (await runner.isListening(port)) await runner.killOwner(port, worktreePath)
+  } catch (error) {
+    await tell(`未重启服务：${error instanceof Error ? error.message : String(error)}`)
+    return 'start-failed'
   }
 
   const started = await runner.start({
     command: payload.command,
     args: payload.args,
     cwd: worktreePath,
-    ...(port === undefined ? {} : { port }),
+    port,
   })
   if (!started.started) {
     await tell(`服务没能启动：${started.detail ?? '命令执行失败'}。可以稍后重试，或把这句话发给我看看怎么改。`)
     return 'start-failed'
   }
 
-  if (port !== undefined) {
-    const ready = await runner.waitListening(port, deps.waitMs ?? DEFAULT_WAIT_MS).catch(() => false)
-    if (!ready) {
-      await tell(
-        `启动命令已经发出，但端口 ${port} 还没能连上。可能是服务还在编译，稍等几秒再打开${address ? ` ${address}` : ''}；如果一直打不开，说明启动时报错了，把这句话发给我我来排查。`,
-      )
-      return 'start-failed'
-    }
+  const ready = await runner.waitListening(port, deps.waitMs ?? DEFAULT_WAIT_MS).catch(() => false)
+  if (!ready) {
+    await tell(
+      `启动命令已经发出，但端口 ${port} 还没能连上。可能是服务还在编译，稍等几秒再打开${address ? ` ${address}` : ''}；如果一直打不开，说明启动时报错了，把这句话发给我我来排查。`,
+    )
+    return 'start-failed'
   }
 
   await tell(

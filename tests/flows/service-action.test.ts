@@ -88,7 +88,7 @@ describe('SVC-ACTION handleServiceCardAction', () => {
     const { deps } = makeDeps({ runner })
 
     expect(await handleServiceCardAction(deps, { projectId: 'p1', value: payload() })).toBe('started')
-    expect(runner.killOwner).toHaveBeenCalledWith(4402)
+    expect(runner.killOwner).toHaveBeenCalledWith(4402, '/tmp/worktree')
     expect(runner.start).toHaveBeenCalledTimes(1)
   })
 
@@ -136,6 +136,32 @@ describe('SVC-ACTION handleServiceCardAction', () => {
     expect(
       await handleServiceCardAction(deps, { projectId: 'p1', value: payload({ port: 4402 }) }),
     ).toBe('ignored')
+    expect(runner.start).not.toHaveBeenCalled()
+  })
+
+  it('GP-4 跨项目、缺端口和已释放的旧卡都不能回收或启动服务', async () => {
+    const runner = makeRunner({ isListening: async () => true })
+    const { deps } = makeDeps({ runner })
+    const released = makeDeps({ runner, charter: charterFixture({ web_port: undefined }) })
+    for (const [target, value] of [
+      [deps, payload({ projectId: 'p2' })],
+      [deps, payload({ port: undefined })],
+      [released.deps, payload()],
+    ] as const) {
+      expect(await handleServiceCardAction(target, { projectId: 'p1', value })).toBe('ignored')
+    }
+    expect(runner.killOwner).not.toHaveBeenCalled()
+    expect(runner.start).not.toHaveBeenCalled()
+  })
+
+  it('GP-5 无法确认监听者归属时停止重启，避免把其他服务当成本任务', async () => {
+    const runner = makeRunner({
+      isListening: async () => true,
+      killOwner: async () => { throw new Error('无法确认归属') },
+    })
+    const { deps, notices } = makeDeps({ runner })
+    expect(await handleServiceCardAction(deps, { projectId: 'p1', value: payload() })).toBe('start-failed')
+    expect(notices.join()).toContain('无法确认归属')
     expect(runner.start).not.toHaveBeenCalled()
   })
 

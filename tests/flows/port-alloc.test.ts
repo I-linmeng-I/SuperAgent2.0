@@ -6,6 +6,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import dgram from 'node:dgram'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
@@ -17,6 +18,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   allocateWebPort,
   killPortOwner,
+  killTaskPortOwner,
+  listenerPids,
+  rememberServiceChild,
   probePort,
   probeTcpPort,
   probeUdpPort,
@@ -25,6 +29,7 @@ import {
 import { reapProcessesUnder } from '../../src/git/reap.js'
 import { TASK_WEB_PORT_END, TASK_WEB_PORT_START } from '../../src/config/defaults.js'
 
+const testPort = Number(process.env.SUPERAGENT_PORT ?? process.env.PORT ?? 0)
 const never = async (): Promise<boolean> => false
 
 describe('PORT-01 端口池从独立区间开始，避开面板端口', () => {
@@ -83,13 +88,13 @@ describe('PORT-02 排除已登记端口与真在监听的端口', () => {
 })
 
 describe('PORT-03 probePort：TCP / UDP 未监听返回 false，占用返回 true', () => {
-  it('一个几乎不可能被占用的低位端口 → TCP 探测为 false', async () => {
-    await expect(probeTcpPort(1, '127.0.0.1', 100)).resolves.toBe(false)
+  it('空闲端口 → TCP 探测为 false', async () => {
+    await expect(probeTcpPort(testPort || 1, '127.0.0.1', 100)).resolves.toBe(false)
   })
 
   it('真实 TCP 监听中的端口 → probePort 与 probeTcpPort 均返回 true', async () => {
     const server = net.createServer()
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => server.listen(testPort, '127.0.0.1', resolve))
     const addr = server.address() as net.AddressInfo
     try {
       await expect(probeTcpPort(addr.port, '127.0.0.1', 200)).resolves.toBe(true)
@@ -101,7 +106,7 @@ describe('PORT-03 probePort：TCP / UDP 未监听返回 false，占用返回 tru
 
   it('真实 UDP 监听中的端口 → probePort 与 probeUdpPort 均返回 true，释放后返回 false', async () => {
     const sock = dgram.createSocket({ type: 'udp4', reuseAddr: false })
-    await new Promise<void>((resolve) => sock.bind(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => sock.bind(testPort, '127.0.0.1', resolve))
     const { port } = sock.address()
     try {
       await expect(probeUdpPort(port, '127.0.0.1', 200)).resolves.toBe(true)
@@ -163,6 +168,43 @@ describe('PORT-04 killPortOwner：按登记端口回收残留服务（TCP + UDP�
     expect(calls.some((call) => call.includes('99991'))).toBe(false)
     // 同端口的客户端连接（外部地址不是 :0）不是目录占用者
     expect(calls.some((call) => call.includes('77777'))).toBe(false)
+  })
+
+  it('GP-5 Windows：必须匹配任务目录边界，目录前缀相似的监听者不能关闭', async () => {
+    const dir = join(tmpdir(), 'project', 't-1')
+    const { exec, calls } = fakeExec({
+      'netstat -ano -p TCP': NETSTAT_TCP,
+      powershell: JSON.stringify([{ ProcessId: 62084, CommandLine: 'node "' + join(dir + '0', 'server.js') + '"' }]),
+    })
+    await expect(killTaskPortOwner(4400, dir, exec, 'win32')).rejects.toThrow('无法确认')
+    expect(calls.some((call) => call.startsWith('taskkill'))).toBe(false)
+    await expect(killTaskPortOwner(4400, dir + '0', exec, 'win32')).resolves.toEqual([62084])
+    expect(calls).toContain('taskkill /T /F /PID 62084')
+  })
+
+  it('GP-5 启动卡直属进程只归启动目录，退出后同 PID 不再可信', async () => {
+    const child = Object.assign(new EventEmitter(), { pid: 62084 }) as ChildProcess
+    const { exec, calls } = fakeExec({ 'netstat -ano -p TCP': NETSTAT_TCP })
+    rememberServiceChild(child, 'alpha')
+    try {
+      await expect(killTaskPortOwner(4400, 'beta', exec, 'win32')).rejects.toThrow('无法确认')
+      await expect(killTaskPortOwner(4400, 'alpha', exec, 'win32')).resolves.toEqual([62084])
+    } finally {
+      child.emit('exit')
+    }
+    await expect(killTaskPortOwner(4400, 'alpha', exec, 'win32')).rejects.toThrow('无法确认')
+    expect(calls.filter((call) => call.startsWith('taskkill'))).toHaveLength(1)
+  })
+
+  it('GP-5 POSIX：同号 TCP 和 UDP 分属两个目录时不关闭任何进程', async () => {
+    const { exec, calls } = fakeExec({
+      'lsof -ti tcp:4400 -sTCP:LISTEN': '111',
+      'lsof -ti udp:4400': '222',
+      'lsof -a -p 111 -d cwd -Fn': 'p111\nn/tmp/alpha/app',
+      'lsof -a -p 222 -d cwd -Fn': 'p222\nn/tmp/beta',
+    })
+    await expect(killTaskPortOwner(4400, '/tmp/alpha', exec, 'linux')).rejects.toThrow('无法确认')
+    expect(calls.some((call) => call.startsWith('kill '))).toBe(false)
   })
 
   it('Windows：纯 UDP 监听进程（如游戏服/MC 基岩版）能精确命中并杀掉，不误伤 44020', async () => {
@@ -259,26 +301,31 @@ describe('PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / �
     })
   }
 
+  async function expectBusyPortSkipped(port: number): Promise<void> {
+    // 任务内只探测分配的端口。独立运行时留出窗口，避开 Windows 的连续保留端口。
+    const end = testPort ? port : Math.min(65535, port + 1000)
+    const allocated = await allocateWebPort({ start: port, end })
+    if (testPort) {
+      expect(allocated).toBeUndefined()
+    } else {
+      expect(allocated).toBeGreaterThan(port)
+      expect(allocated).toBeLessThanOrEqual(end)
+      expect(await probePort(allocated!)).toBe(false)
+    }
+  }
+
   it('对抗 1：工人按分配端口起 TCP 服务（模拟游戏服/MC Java 版）→ 探测命中、killPortOwner 彻底回收', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sa2-adv-tcp-'))
     tempDirs.push(dir)
     const { child, port } = await spawnReady(
       [
         '-e',
-        'const net=require("net");const s=net.createServer();s.listen(0,"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);',
+        'const net=require("net");const s=net.createServer();s.listen(Number(process.env.SUPERAGENT_PORT ?? process.env.PORT ?? 0),"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);',
       ],
       dir,
     )
     expect(await probePort(port)).toBe(true)
-    // 分配器要跳过被占的端口，落到窗口里第一个能绑的端口上。
-    // 不能假设紧邻的下一个就可用：`port` 是 OS 顺连分配的临时端口，而 Windows 会保留
-    // 大段 UDP 排除端口（本机 53042–53441 连着好几百个，整段 bind 都 EACCES、探测读作
-    // 已占用），紧邻窗口整段落进去时分配器只能返回 undefined。窗口开 1000 格，保证跨过最长那段。
-    const end = Math.min(65535, port + 1000)
-    const allocated = await allocateWebPort({ start: port, end })
-    expect(allocated).toBeGreaterThan(port)
-    expect(allocated).toBeLessThanOrEqual(end)
-    expect(await probePort(allocated!)).toBe(false)
+    await expectBusyPortSkipped(port)
 
     const killed = await killPortOwner(port)
     expect(killed).toContain(child.pid)
@@ -292,17 +339,12 @@ describe('PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / �
     const { child, port } = await spawnReady(
       [
         '-e',
-        'const dgram=require("dgram");const s=dgram.createSocket({type:"udp4",reuseAddr:false});s.bind(0,"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);',
+        'const dgram=require("dgram");const s=dgram.createSocket({type:"udp4",reuseAddr:false});s.bind(Number(process.env.SUPERAGENT_PORT ?? process.env.PORT ?? 0),"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);',
       ],
       dir,
     )
     expect(await probePort(port)).toBe(true)
-    // 同对抗 1：窗口开 1000 格，别假设紧邻的下一个端口一定可绑
-    const end = Math.min(65535, port + 1000)
-    const allocated = await allocateWebPort({ start: port, end })
-    expect(allocated).toBeGreaterThan(port)
-    expect(allocated).toBeLessThanOrEqual(end)
-    expect(await probePort(allocated!)).toBe(false)
+    await expectBusyPortSkipped(port)
 
     const killed = await killPortOwner(port)
     expect(killed).toContain(child.pid)
@@ -318,13 +360,13 @@ describe('PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / �
       const script = join(dir, 'rogue-server.cjs')
       writeFileSync(
         script,
-        'const net=require("net");const s=net.createServer();s.listen(0,"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);\n',
+        'const net=require("net");const s=net.createServer();s.listen(Number(process.env.SUPERAGENT_PORT ?? process.env.PORT ?? 0),"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);\n',
       )
       const { child, port: roguePort } = await spawnReady([script], dir)
       const assignedPort = roguePort === 4499 ? 4498 : roguePort + 1
 
       // 工人没听话：按分配端口杀不到它
-      expect(await killPortOwner(assignedPort)).not.toContain(child.pid)
+      expect(await listenerPids(assignedPort)).not.toContain(child.pid)
       expect(child.exitCode).toBeNull()
 
       // 兜底按 worktree 路径查命令行能把它收掉
@@ -341,13 +383,13 @@ describe('PORT-05 对抗测试：真实子进程（TCP / UDP / 偏离端口 / �
       tempDirs.push(dir)
       writeFileSync(
         join(dir, 'srv.cjs'),
-        'const net=require("net");const s=net.createServer();s.listen(0,"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);\n',
+        'const net=require("net");const s=net.createServer();s.listen(Number(process.env.SUPERAGENT_PORT ?? process.env.PORT ?? 0),"127.0.0.1",()=>{console.log("READY:"+s.address().port)});setInterval(()=>{},60000);\n',
       )
       // 相对路径启动：命令行里只有 `srv.cjs`，没有任何 worktree 绝对路径
       const { child, port: roguePort } = await spawnReady(['srv.cjs'], dir)
       const assignedPort = roguePort === 4499 ? 4498 : roguePort + 1
 
-      expect(await killPortOwner(assignedPort)).not.toContain(child.pid)
+      expect(await listenerPids(assignedPort)).not.toContain(child.pid)
       expect(await reapProcessesUnder(dir)).not.toContain(child.pid)
       expect(child.exitCode).toBeNull()
     },
